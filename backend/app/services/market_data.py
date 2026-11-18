@@ -152,6 +152,15 @@ def _listing_identity(
     return None
 
 
+def _unique_json_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    result: dict[str, object] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"duplicate JSON member name: {key}")
+        result[key] = value
+    return result
+
+
 def fetch_vanguard_exposures(
     config: VanguardFundConfig,
     client: _HttpClient | httpx.Client,
@@ -168,7 +177,12 @@ def fetch_vanguard_exposures(
         ):
             raise VanguardMarketDataError("Vanguard response status or request identity is invalid")
         response.raise_for_status()
-        payload = json.loads(response.content, parse_float=Decimal, parse_int=Decimal)
+        payload = json.loads(
+            response.content,
+            parse_float=Decimal,
+            parse_int=Decimal,
+            object_pairs_hook=_unique_json_object,
+        )
     except VanguardMarketDataError:
         raise
     except Exception as exc:

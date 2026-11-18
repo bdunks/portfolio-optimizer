@@ -463,6 +463,18 @@ def test_noncanonical_effective_date_is_rejected(date_value: str) -> None:
         )
 
 
+def test_duplicate_json_member_names_are_rejected_before_field_interpretation() -> None:
+    content = (FIXTURES / "vb.json").read_bytes()
+    duplicate = content.replace(
+        b'"percentOfFunds": 0.7027,',
+        b'"percentOfFunds": 0.7027, "percentOfFunds": 0,',
+        1,
+    )
+    assert duplicate != content
+    with pytest.raises(VanguardMarketDataError, match="request failed"):
+        _fetch(FakeClient(FakeResponse(duplicate)), _config("VB", "0969"))
+
+
 def test_invalid_json_and_http_failure_are_explicit() -> None:
     config = _config("VTI", "0970")
     with pytest.raises(VanguardMarketDataError, match="request failed"):

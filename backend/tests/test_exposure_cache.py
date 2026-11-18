@@ -376,6 +376,114 @@ def test_failed_mixed_provider_refresh_rolls_back_staged_changes_and_both_cache_
     engine.dispose()
 
 
+@pytest.mark.parametrize("provider", ["vanguard", "ishares"])
+def test_malformed_captured_provider_response_rolls_back_sqlite_publication(
+    tmp_path: Path, provider: str
+) -> None:
+    engine, factory = _database(tmp_path)
+    vanguard_url = (
+        "https://advisors.vanguard.com/investments/products/api/funds/0969/holdings/latest"
+    )
+    if provider == "vanguard":
+        source = VanguardFundConfig("VB", "0969", vanguard_url)
+        payload = (FIXTURE_DIR / "vanguard" / "vb.json").read_bytes()
+        malformed = payload.replace(
+            b'"percentOfFunds": 0.7027,',
+            b'"percentOfFunds": 0.7027, "percentOfFunds": 0,',
+            1,
+        )
+    else:
+        source = IsharesFundConfig("ITOT", ITOT_URL)
+        payload = (FIXTURE_DIR / "ishares" / "itot_excerpt.csv").read_bytes()
+        # Keep the captured preamble, header, and complete AAPL row; omit the terminal record.
+        malformed = b"".join(payload.splitlines(keepends=True)[:6])
+        assert b'"AAPL","APPLE"' in malformed
+        assert b"BlackRock" not in malformed
+
+    staged_path = tmp_path / "staged.csv"
+    staged = LocalCsvExposureConfig("SCHD", staged_path)
+    _simple_csv(staged_path, "SCHD", date(2026, 11, 19), security_key="STAGED")
+    if provider == "vanguard":
+        with _client(payload, vanguard_url) as client:
+            refresh_exposure_cache(
+                factory, [source], vanguard_client=client, clock=lambda: FETCHED_AT
+            )
+    else:
+        with _client(payload, ITOT_URL) as client:
+            refresh_exposure_cache(
+                factory, [source], ishares_client=client, clock=lambda: FETCHED_AT
+            )
+
+    ticker = source.ticker
+    with factory() as session:
+        state = session.get(ExposureCacheState, ticker)
+        assert state is not None
+        assert state.as_of_date is not None
+        assert state.cached_at is not None
+        rows_before = [
+            (row.dimension, row.exposure_key, row.weight, row.provider, row.as_of_date)
+            for row in _rows_for_ticker(session, ticker)
+        ]
+        coverage_before = [
+            (row.dimension, row.covered_weight, row.complete, row.observed_item_count)
+            for row in session.scalars(
+                select(ExposureDimensionCoverage)
+                .where(ExposureDimensionCoverage.ticker == ticker)
+                .order_by(ExposureDimensionCoverage.dimension)
+            ).all()
+        ]
+        success_before = (state.as_of_date, state.cached_at, state.publication_revision)
+
+    if provider == "vanguard":
+        bad_vanguard, bad_ishares = _client(malformed, vanguard_url), _client(b"", ITOT_URL)
+    else:
+        bad_vanguard, bad_ishares = _client(b"", vanguard_url), _client(malformed, ITOT_URL)
+    with (
+        bad_vanguard as vanguard_client,
+        bad_ishares as ishares_client,
+        pytest.raises(AppError),
+    ):
+        refresh_exposure_cache(
+            factory,
+            [staged, source],
+            vanguard_client=vanguard_client,
+            ishares_client=ishares_client,
+            clock=lambda: FETCHED_AT + timedelta(days=1),
+        )
+
+    with factory() as session:
+        state = session.get(ExposureCacheState, ticker)
+        assert state is not None
+        assert [
+            (row.dimension, row.exposure_key, row.weight, row.provider, row.as_of_date)
+            for row in _rows_for_ticker(session, ticker)
+        ] == rows_before
+        assert [
+            (row.dimension, row.covered_weight, row.complete, row.observed_item_count)
+            for row in session.scalars(
+                select(ExposureDimensionCoverage)
+                .where(ExposureDimensionCoverage.ticker == ticker)
+                .order_by(ExposureDimensionCoverage.dimension)
+            ).all()
+        ] == coverage_before
+        assert (state.as_of_date, state.cached_at, state.publication_revision) == success_before
+        assert _rows_for_ticker(session, "SCHD") == []
+        assert (
+            session.scalars(
+                select(ExposureDimensionCoverage).where(ExposureDimensionCoverage.ticker == "SCHD")
+            ).all()
+            == []
+        )
+        staged_state = session.get(ExposureCacheState, "SCHD")
+        assert staged_state is None or staged_state.last_attempt_status == "failure"
+        assert staged_state is None or (
+            staged_state.as_of_date is None
+            and staged_state.cached_at is None
+            and staged_state.publication_revision == 0
+        )
+    engine.dispose()
+
+
 def test_failed_staged_batch_preserves_every_previous_success_and_unrelated_ticker(
     tmp_path: Path,
 ) -> None:

@@ -201,6 +201,10 @@ def _parse_csv(text: str) -> tuple[date, tuple[IsharesHolding, ...]]:
         )
     if not rows:
         raise IsharesMarketDataError("iShares holdings CSV contains no positions")
+    if not footer_seen:
+        raise IsharesMarketDataError(
+            "iShares holdings CSV is missing the terminal BlackRock footer"
+        )
     return as_of, tuple(rows)
 
 

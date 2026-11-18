@@ -13,6 +13,7 @@ from typing import Any, Literal
 from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
+import httpx
 from fastapi import Depends, FastAPI, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
@@ -55,6 +56,7 @@ from app.schemas import (
     EtradeAuthStartResponse,
     EtradeAuthStatusResponse,
     EtradeAuthVerifyInput,
+    ExposureCacheTickerResponse,
     HealthResponse,
     LotCacheStatusResponse,
     LotPageResponse,
@@ -84,6 +86,12 @@ from app.services.demo_optimizer import (
     wash_sales,
 )
 from app.services.errors import AppError
+from app.services.exposure_cache import (
+    ExposureCacheTickerStatus,
+    ExposureSourceConfig,
+    get_exposure_cache_status,
+    refresh_exposure_cache,
+)
 from app.services.financial_input_loader import load_allocation_policy, load_financial_inputs
 from app.services.lot_cache import (
     PortfolioWithLotsReader,
@@ -207,6 +215,15 @@ def _whole_share_fields(shares: Decimal) -> dict[str, Any]:
     }
 
 
+def _exposure_cache_response(status: ExposureCacheTickerStatus) -> ExposureCacheTickerResponse:
+    value = asdict(status)
+    value["dimensions"] = tuple(
+        {**dimension, "covered_weight": str(dimension["covered_weight"])}
+        for dimension in value["dimensions"]
+    )
+    return ExposureCacheTickerResponse.model_validate(value)
+
+
 def _demo_seed(factory: sessionmaker[Session], broker: ReadOnlyBroker) -> None:
     with factory() as session:
         has_policy = session.scalar(select(PolicyRevision.id).limit(1)) is not None
@@ -235,6 +252,10 @@ def create_app(
     allowed_origins: list[str] | None = None,
     etrade_oauth: EtradeOAuthService | None = None,
     portfolio_lot_reader: PortfolioWithLotsReader | None = None,
+    exposure_sources: tuple[ExposureSourceConfig, ...] = (),
+    exposure_vanguard_client: httpx.Client | None = None,
+    exposure_ishares_client: httpx.Client | None = None,
+    exposure_clock: Callable[[], datetime] | None = None,
 ) -> FastAPI:
     """Create an isolated app with optional test OAuth service and explicit transport injection."""
     db_url = database_url or os.getenv("PORTFOLIO_DATABASE_URL", "sqlite:///data/portfolio.sqlite3")
@@ -479,6 +500,43 @@ def create_app(
             "allocation": allocation,
             "us_transition": us_transition,
         }
+
+    @application.post(
+        "/api/v1/market-data/exposures/refresh",
+        response_model=list[ExposureCacheTickerResponse],
+        responses=API_ERROR_RESPONSES,
+    )
+    def refresh_exposure_cache_endpoint() -> list[ExposureCacheTickerResponse]:
+        clock = exposure_clock or (lambda: datetime.now(UTC))
+        statuses = refresh_exposure_cache(
+            sessions,
+            exposure_sources,
+            clock=clock,
+            vanguard_client=exposure_vanguard_client,
+            ishares_client=exposure_ishares_client,
+            publication_hook=publication_hook,
+        )
+        return [_exposure_cache_response(status) for status in statuses]
+
+    @application.get(
+        "/api/v1/market-data/exposures/cache",
+        response_model=list[ExposureCacheTickerResponse],
+        responses=API_ERROR_RESPONSES,
+    )
+    def exposure_cache_status() -> list[ExposureCacheTickerResponse]:
+        if not exposure_sources:
+            return []
+        clock = exposure_clock or (lambda: datetime.now(UTC))
+        evaluation_time = clock()
+        if evaluation_time.tzinfo is None or evaluation_time.utcoffset() is None:
+            raise AppError("exposure_clock_invalid", "Exposure cache clock must be timezone-aware")
+        with sessions() as session:
+            statuses = get_exposure_cache_status(
+                session,
+                exposure_sources,
+                evaluation_date=evaluation_time.astimezone(UTC).date(),
+            )
+        return [_exposure_cache_response(status) for status in statuses]
 
     @application.post(
         "/api/v1/lots/refresh",

@@ -62,6 +62,13 @@ def _normalise_key(dimension: str, key: str) -> str:
     return key.strip().upper() if _normalise_dimension(dimension) == "security" else key.strip()
 
 
+def requires_lookthrough(inputs: FinancialInputs, ticker: str, asset_type: str) -> bool:
+    """Whether a security must use cached look-through rather than direct equity treatment."""
+    return asset_type.upper() != "EQUITY" or any(
+        row.ticker.upper() == ticker.upper() for row in inputs.exposure_cache
+    )
+
+
 def _selected_rows(
     exposures: Sequence[LookThroughExposureInput],
     dimension: str,
@@ -184,7 +191,10 @@ def aggregate_lookthrough_exposure(
         security = inputs.security_for(ticker)
         asset_type = security.identity.asset_type if security is not None else position.asset_type
         market_value = Decimal(1) if ticker in unit_notional_tickers else position.market_value_usd
-        if asset_type == "EQUITY" and normalized_dimension == "security":
+        if (
+            not requires_lookthrough(inputs, ticker, asset_type)
+            and normalized_dimension == "security"
+        ):
             values[("security", ticker)].append(market_value)
             continue
 

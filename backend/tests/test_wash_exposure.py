@@ -607,6 +607,26 @@ def test_direct_equity_exposure_does_not_require_lookthrough_metadata() -> None:
     assert aggregate.values[0].value_usd == Decimal(100)
 
 
+def test_cache_managed_equity_uses_cached_lookthrough_instead_of_direct_shortcut() -> None:
+    inputs = _inputs(
+        positions=(_position("ITOT", "100", asset_type="EQUITY"),),
+        exposure_cache=(
+            ExposureCacheInput(
+                "ITOT",
+                "ishares",
+                TRADE_DATE,
+                (ExposureDimensionCoverageInput("security", False),),
+            ),
+        ),
+    )
+
+    aggregate = aggregate_lookthrough_exposure(inputs)
+
+    assert aggregate.coverage.complete is False
+    assert aggregate.coverage.invalid_tickers == ("ITOT",)
+    assert all(row.exposure_key != "ITOT" for row in aggregate.values)
+
+
 def test_sector_coverage_requires_exact_unit_weight_per_ticker() -> None:
     holdings = (_position("A", "50"), _position("B", "50"), _position("C", "50"))
     exposures = (

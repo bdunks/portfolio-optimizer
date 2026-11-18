@@ -690,6 +690,12 @@ def test_execution_validation_rejects_incomplete_cache_managed_buy_candidate() -
     inputs = _inputs()
     inputs = replace(
         inputs,
+        securities=tuple(
+            replace(row, identity=replace(row.identity, asset_type="EQUITY"))
+            if row.identity.ticker == "NEWETF"
+            else row
+            for row in inputs.securities
+        ),
         account=replace(
             inputs.account,
             cash_usd=Decimal(1000),

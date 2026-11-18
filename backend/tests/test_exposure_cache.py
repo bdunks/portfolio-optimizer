@@ -782,6 +782,7 @@ def test_itot_cache_evidence_loads_and_freezes_after_restart(tmp_path: Path) -> 
                 complete=True,
             )
         )
+        session.add(Security(ticker="ITOT", asset_type="EQUITY"))
 
     with respond(200) as client:
         refresh_exposure_cache(factory, [source], ishares_client=client, clock=lambda: FETCHED_AT)
@@ -833,6 +834,10 @@ def test_itot_cache_evidence_loads_and_freezes_after_restart(tmp_path: Path) -> 
                 require_resolved_assignments=False,
             )
             assert inputs.exposure_cache
+            assert any(
+                row.dimension == "security" and not row.complete
+                for row in inputs.exposure_cache[0].dimensions
+            )
             evidence = inputs.exposure_cache[0]
             assert (evidence.ticker, evidence.provider, evidence.as_of_date) == (
                 "ITOT",

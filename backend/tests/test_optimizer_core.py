@@ -2097,6 +2097,38 @@ def test_buy_only_trade_group_is_ranked(monkeypatch: pytest.MonkeyPatch) -> None
     )
 
 
+def test_optimizer_buy_screen_rejects_incomplete_cache_equity() -> None:
+    inputs, _, _, _ = _buy_only_components_case()
+    inputs = replace(
+        inputs,
+        securities=tuple(
+            replace(row, identity=replace(row.identity, asset_type="EQUITY"))
+            if row.identity.ticker == "NEWETF"
+            else row
+            for row in inputs.securities
+        ),
+        exposure_cache=(
+            ExposureCacheInput(
+                "NEWETF",
+                "manual_csv",
+                TRADE_DATE,
+                (
+                    ExposureDimensionCoverageInput("security", False),
+                    ExposureDimensionCoverageInput("sector", True),
+                ),
+            ),
+        ),
+    )
+
+    result = optimize_worker(OptimizerRequest(inputs), time.monotonic() + 10)
+
+    assert result.status == "ready"
+    assert result.legs
+    assert "NEWETF" not in {leg.ticker for leg in result.legs}
+    assert "OTHERETF" in {leg.ticker for leg in result.legs}
+    assert any(leg.ticker == "OTHERETF" and leg.side == "BUY" for leg in result.legs)
+
+
 def test_solver_fallback_preserves_downstream_deadline_reserve(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

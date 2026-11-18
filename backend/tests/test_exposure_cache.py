@@ -1,0 +1,476 @@
+from __future__ import annotations
+
+import csv
+import io
+from collections.abc import Sequence
+from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
+from pathlib import Path
+
+import httpx
+import pytest
+from sqlalchemy import inspect, select, text
+from sqlalchemy.engine import Engine
+from sqlalchemy.orm import Session, sessionmaker
+
+from app.db.migrate import upgrade_database
+from app.db.models import (
+    ExposureCacheState,
+    ExposureDimensionCoverage,
+    Security,
+    SecurityExposure,
+)
+from app.db.session import create_database_engine, make_session_factory
+from app.services.errors import AppError
+from app.services.exposure_cache import (
+    ExposureCacheTickerStatus,
+    LocalCsvExposureConfig,
+    LocalExposureCsvError,
+    get_exposure_cache_status,
+    parse_local_exposure_csv,
+    refresh_exposure_cache,
+)
+from app.services.ishares_market_data import ITOT_URL, IsharesFundConfig
+from app.services.market_data import VanguardFundConfig
+
+FIXTURE_DIR = Path(__file__).parent / "fixtures"
+FETCHED_AT = datetime(2026, 11, 19, 12, 0, tzinfo=UTC)
+
+
+def _database(
+    tmp_path: Path, name: str = "exposure-cache.sqlite3"
+) -> tuple[Engine, sessionmaker[Session]]:
+    engine = create_database_engine(f"sqlite:///{tmp_path / name}")
+    upgrade_database(engine)
+    return engine, make_session_factory(engine)
+
+
+def _write_csv(
+    path: Path,
+    ticker: str,
+    as_of: date,
+    rows: Sequence[tuple[str, str, str]],
+) -> None:
+    output = io.StringIO(newline="")
+    writer = csv.writer(output, lineterminator="\n")
+    writer.writerow(("ticker", "as_of_date", "dimension", "exposure_key", "weight"))
+    for dimension, exposure_key, weight in rows:
+        writer.writerow((ticker, as_of.isoformat(), dimension, exposure_key, weight))
+    path.write_text(output.getvalue(), encoding="utf-8")
+
+
+def _simple_csv(
+    path: Path,
+    ticker: str,
+    as_of: date,
+    *,
+    security_key: str = "AAA",
+    security_weight: str = "1",
+    sector: str | None = None,
+) -> None:
+    rows = [("security", security_key, security_weight)]
+    if sector is not None:
+        rows.append(("sector", sector, "1"))
+    _write_csv(path, ticker, as_of, rows)
+
+
+def _client(body: bytes, expected_url: str | None = None) -> httpx.Client:
+    def handle(request: httpx.Request) -> httpx.Response:
+        if expected_url is not None:
+            assert str(request.url) == expected_url
+        return httpx.Response(200, content=body)
+
+    return httpx.Client(transport=httpx.MockTransport(handle))
+
+
+def _status(
+    factory: sessionmaker[Session],
+    source: LocalCsvExposureConfig | VanguardFundConfig | IsharesFundConfig,
+    evaluation_date: date,
+) -> ExposureCacheTickerStatus:
+    with factory() as session:
+        return get_exposure_cache_status(session, [source], evaluation_date=evaluation_date)[0]
+
+
+def _rows_for_ticker(session: Session, ticker: str) -> Sequence[SecurityExposure]:
+    return session.scalars(
+        select(SecurityExposure)
+        .join(Security, Security.id == SecurityExposure.security_id)
+        .where(Security.ticker == ticker)
+        .order_by(SecurityExposure.dimension, SecurityExposure.exposure_key)
+    ).all()
+
+
+def test_migration_and_multi_source_refresh_preserve_security_and_record_coverage(
+    tmp_path: Path,
+) -> None:
+    engine, factory = _database(tmp_path)
+    vanguard_url = "https://provider.invalid/vanguard/vb.json"
+    vanguard = VanguardFundConfig("VB", "0969", vanguard_url)
+    ishares = IsharesFundConfig("ITOT", ITOT_URL)
+    local_path = tmp_path / "schd.csv"
+    local = LocalCsvExposureConfig("SCHD", local_path)
+    _simple_csv(local_path, "SCHD", date(2026, 11, 18), sector="Utilities")
+    with factory.begin() as session:
+        session.add(
+            Security(
+                ticker="ITOT",
+                asset_type="EQUITY",
+                is_completion_etf=False,
+                cusip="KEEPITOTCLASS",
+            )
+        )
+
+    vanguard_body = (FIXTURE_DIR / "vanguard" / "vb.json").read_bytes()
+    ishares_body = (FIXTURE_DIR / "ishares" / "itot_excerpt.csv").read_bytes()
+    with (
+        _client(vanguard_body, vanguard_url) as vanguard_client,
+        _client(ishares_body, ITOT_URL) as ishares_client,
+    ):
+        statuses = refresh_exposure_cache(
+            factory,
+            [vanguard, ishares, local],
+            vanguard_client=vanguard_client,
+            ishares_client=ishares_client,
+            clock=lambda: FETCHED_AT,
+        )
+
+    assert [status.ticker for status in statuses] == ["VB", "ITOT", "SCHD"]
+    assert [status.provider for status in statuses] == ["vanguard", "ishares", "manual_csv"]
+    assert [status.as_of_date for status in statuses] == [
+        date(2026, 10, 31),
+        date(2026, 11, 17),
+        date(2026, 11, 18),
+    ]
+    assert all(status.cached_at == FETCHED_AT for status in statuses)
+    assert all(status.last_attempt_status == "success" for status in statuses)
+    assert all(
+        coverage.provider_universe_verified is False
+        for status in statuses
+        for coverage in status.dimensions
+    )
+    assert any(
+        coverage.dimension == "sector" and not coverage.complete
+        for coverage in statuses[0].dimensions
+    )
+
+    with factory() as session:
+        assert (
+            session.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
+            == "0013_exposure_cache"
+        )
+        vb = session.scalar(select(Security).where(Security.ticker == "VB"))
+        schd = session.scalar(select(Security).where(Security.ticker == "SCHD"))
+        itot = session.scalar(select(Security).where(Security.ticker == "ITOT"))
+        assert vb is not None
+        assert vb.asset_type == "ETF"
+        assert vb.is_completion_etf
+        assert schd is not None
+        assert schd.asset_type == "ETF"
+        assert itot is not None
+        assert itot.asset_type == "EQUITY"
+        assert itot.cusip == "KEEPITOTCLASS"
+        assert len(_rows_for_ticker(session, "VB")) > 0
+        assert len(_rows_for_ticker(session, "ITOT")) > 0
+        assert len(_rows_for_ticker(session, "SCHD")) == 2
+        assert session.scalar(select(ExposureCacheState).where(ExposureCacheState.ticker == "VB"))
+        assert (
+            session.scalar(
+                select(ExposureDimensionCoverage).where(
+                    ExposureDimensionCoverage.ticker == "ITOT",
+                    ExposureDimensionCoverage.dimension == "security",
+                )
+            )
+            is not None
+        )
+        assert "exposure_cache_state" in inspect(engine).get_table_names()
+    engine.dispose()
+
+
+def test_local_parser_requires_exact_format_and_reports_incomplete_dimension(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "holdings.csv"
+    _write_csv(
+        path,
+        "SCHD",
+        date(2026, 11, 18),
+        [("security", "AAA", "0.6"), ("sector", "Utilities", "0.75")],
+    )
+    parsed = parse_local_exposure_csv(LocalCsvExposureConfig("SCHD", path))
+    assert parsed.as_of_date == date(2026, 11, 18)
+    assert [row.weight for row in parsed.exposures] == [Decimal("0.6"), Decimal("0.75")]
+    coverage = {row.dimension: row for row in parsed.coverage}
+    assert coverage["security"].complete is False
+    assert coverage["sector"].covered_weight == Decimal("0.75")
+    assert coverage["sector"].complete is False
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        b"ticker,as_of_date,dimension,exposure_key,weight\nOTHER,2026-11-18,security,AAA,1\n",
+        b"ticker,as_of_date,dimension,exposure_key,weight\nSCHD,2026-11-18,security,AAA,0.6\nSCHD,2026-11-18,security,AAA,0.4\n",
+        b"ticker,as_of_date,dimension,exposure_key,weight\nSCHD,2026-11-18,security,AAA,0.6\nSCHD,2026-11-18,security,BBB,0.5\n",
+        b"ticker,as_of_date,dimension,exposure_key,weight\nSCHD,2026-11-18,security,AAA,NaN\n",
+        b"ticker,as_of_date,dimension,exposure_key,weight\nSCHD,2026-11-18,security,AAA,1e-1\n",
+        b"ticker,as_of_date,dimension,exposure_key,weight\nSCHD,2026-11-18,security,AAA,1\nSCHD,2026-11-19,security,BBB,0\n",
+        b'ticker,as_of_date,dimension,exposure_key,weight\nSCHD,2026-11-18,security,"unterminated,1\n',
+        b"ticker,as_of_date,dimension,exposure_key,weight\n",
+    ],
+)
+def test_local_parser_rejects_wrong_duplicate_overweight_malformed_or_interrupted_files(
+    tmp_path: Path, content: bytes
+) -> None:
+    path = tmp_path / "invalid.csv"
+    path.write_bytes(content)
+    with pytest.raises(LocalExposureCsvError):
+        parse_local_exposure_csv(LocalCsvExposureConfig("SCHD", path))
+
+
+def test_failed_staged_batch_preserves_every_previous_success_and_unrelated_ticker(
+    tmp_path: Path,
+) -> None:
+    engine, factory = _database(tmp_path)
+    first_path, second_path = tmp_path / "first.csv", tmp_path / "second.csv"
+    first = LocalCsvExposureConfig("SCHD", first_path)
+    second = LocalCsvExposureConfig("VTI", second_path)
+    old_date = date(2026, 11, 17)
+    _simple_csv(first_path, "SCHD", old_date, security_key="AAA")
+    _simple_csv(second_path, "VTI", old_date, security_key="BBB")
+    refresh_exposure_cache(factory, [first, second], clock=lambda: FETCHED_AT)
+    with factory() as session:
+        original_first = [
+            (row.dimension, row.exposure_key, row.weight, row.as_of_date)
+            for row in _rows_for_ticker(session, "SCHD")
+        ]
+        original_second = [
+            (row.dimension, row.exposure_key, row.weight, row.as_of_date)
+            for row in _rows_for_ticker(session, "VTI")
+        ]
+        first_state = session.get(ExposureCacheState, "SCHD")
+        assert first_state is not None
+        first_revision = first_state.publication_revision
+        original_cached_at = first_state.cached_at
+
+    _simple_csv(first_path, "SCHD", date(2026, 11, 18), security_key="CCC")
+    second_path.write_text("ticker,as_of_date,dimension,exposure_key,weight\n", encoding="utf-8")
+    with pytest.raises(AppError) as error:
+        refresh_exposure_cache(
+            factory, [first, second], clock=lambda: FETCHED_AT + timedelta(days=1)
+        )
+    assert error.value.code == "exposure_refresh_failed"
+    with factory() as session:
+        assert [
+            (row.dimension, row.exposure_key, row.weight, row.as_of_date)
+            for row in _rows_for_ticker(session, "SCHD")
+        ] == original_first
+        assert [
+            (row.dimension, row.exposure_key, row.weight, row.as_of_date)
+            for row in _rows_for_ticker(session, "VTI")
+        ] == original_second
+        first_state = session.get(ExposureCacheState, "SCHD")
+        second_state = session.get(ExposureCacheState, "VTI")
+        assert first_state is not None
+        assert second_state is not None
+        assert first_state.publication_revision == first_revision
+        assert first_state.cached_at == original_cached_at
+        assert first_state.as_of_date == old_date
+        assert first_state.last_attempt_status == "failure"
+        assert first_state.last_error_code == "exposure_batch_aborted"
+        assert second_state.last_attempt_status == "failure"
+        assert second_state.last_error_code == "exposure_source_invalid"
+
+    # A later subset refresh replaces only its requested ticker.
+    _simple_csv(first_path, "SCHD", old_date, security_key="DDD")
+    refresh_exposure_cache(factory, [first], clock=lambda: FETCHED_AT + timedelta(days=2))
+    with factory() as session:
+        assert [row.exposure_key for row in _rows_for_ticker(session, "VTI")] == ["BBB"]
+        assert [row.exposure_key for row in _rows_for_ticker(session, "SCHD")] == ["DDD"]
+    engine.dispose()
+
+
+def test_freshness_uses_holdings_date_and_failure_is_independent_of_age(tmp_path: Path) -> None:
+    engine, factory = _database(tmp_path)
+    path = tmp_path / "fresh.csv"
+    source_date = date(2026, 11, 17)
+    source = LocalCsvExposureConfig("SCHD", path)
+    _simple_csv(path, "SCHD", source_date)
+    first_receipt = datetime(2026, 11, 18, 10, 0, tzinfo=UTC)
+    refresh_exposure_cache(factory, [source], clock=lambda: first_receipt)
+
+    second_receipt = datetime(2026, 11, 19, 10, 0, tzinfo=UTC)
+    _simple_csv(path, "SCHD", source_date, security_key="BBB")
+    refresh_exposure_cache(factory, [source], clock=lambda: second_receipt)
+    with factory() as session:
+        state = session.get(ExposureCacheState, "SCHD")
+        assert state is not None
+        assert state.as_of_date == source_date
+        assert state.cached_at == second_receipt
+        assert state.publication_revision == 2
+
+    failure_time = datetime.combine(source_date + timedelta(days=95), datetime.min.time(), UTC)
+    path.write_text("ticker,as_of_date,dimension,exposure_key,weight\n", encoding="utf-8")
+    with pytest.raises(AppError):
+        refresh_exposure_cache(factory, [source], clock=lambda: failure_time)
+    day_95 = _status(factory, source, source_date + timedelta(days=95))
+    day_96 = _status(factory, source, source_date + timedelta(days=96))
+    assert day_95.freshness == "current"
+    assert day_96.freshness == "stale"
+    assert day_95.last_attempt_status == day_96.last_attempt_status == "failure"
+    assert day_95.as_of_date == day_96.as_of_date == source_date
+    assert day_95.cached_at == day_96.cached_at == second_receipt
+    assert day_95.last_error_code == "exposure_source_invalid"
+    assert any(row.dimension == "security" for row in day_95.dimensions)
+    with factory() as session:
+        assert [row.exposure_key for row in _rows_for_ticker(session, "SCHD")] == ["BBB"]
+    engine.dispose()
+
+
+def test_configured_missing_future_and_regressed_source_dates(tmp_path: Path) -> None:
+    engine, factory = _database(tmp_path)
+    path = tmp_path / "date.csv"
+    source = LocalCsvExposureConfig("SCHD", path)
+    missing = LocalCsvExposureConfig("VTI", tmp_path / "missing.csv")
+    with pytest.raises(AppError):
+        refresh_exposure_cache(factory, [missing], clock=lambda: FETCHED_AT)
+    missing_status = _status(factory, missing, FETCHED_AT.date())
+    assert missing_status.freshness == "configured_missing"
+    assert missing_status.last_attempt_status == "failure"
+    assert missing_status.provider is None
+
+    current_date = date(2026, 11, 17)
+    _simple_csv(path, "SCHD", current_date)
+    refresh_exposure_cache(factory, [source], clock=lambda: FETCHED_AT)
+    for rejected_date, expected_code in (
+        (current_date - timedelta(days=1), "exposure_date_regression"),
+        (FETCHED_AT.date() + timedelta(days=1), "exposure_date_invalid"),
+    ):
+        _simple_csv(path, "SCHD", rejected_date, security_key="BBB")
+        with pytest.raises(AppError):
+            refresh_exposure_cache(factory, [source], clock=lambda: FETCHED_AT)
+        status = _status(factory, source, FETCHED_AT.date())
+        assert status.last_error_code == expected_code
+        assert status.as_of_date == current_date
+        assert status.publication_revision == 1
+        with factory() as session:
+            assert [row.exposure_key for row in _rows_for_ticker(session, "SCHD")] == ["AAA"]
+    engine.dispose()
+
+
+def test_omitted_dimensions_are_replaced_and_post_write_failure_rolls_back(
+    tmp_path: Path,
+) -> None:
+    engine, factory = _database(tmp_path)
+    path = tmp_path / "dimensions.csv"
+    source = LocalCsvExposureConfig("SCHD", path)
+    current_date = date(2026, 11, 17)
+    _simple_csv(path, "SCHD", current_date, sector="Utilities")
+    refresh_exposure_cache(factory, [source], clock=lambda: FETCHED_AT)
+    with factory() as session:
+        assert {row.dimension for row in _rows_for_ticker(session, "SCHD")} == {
+            "security",
+            "sector",
+        }
+        first_state = session.get(ExposureCacheState, "SCHD")
+        assert first_state is not None
+        first_receipt = first_state.cached_at
+
+    # The next successful snapshot explicitly omits sector, clearing both its rows and metadata.
+    _simple_csv(path, "SCHD", current_date, security_key="BBB")
+    refresh_exposure_cache(factory, [source], clock=lambda: FETCHED_AT + timedelta(days=1))
+    with factory() as session:
+        assert {row.dimension for row in _rows_for_ticker(session, "SCHD")} == {"security"}
+        assert session.get(ExposureDimensionCoverage, ("SCHD", "sector")) is None
+        state = session.get(ExposureCacheState, "SCHD")
+        assert state is not None
+        second_receipt = state.cached_at
+        assert second_receipt != first_receipt
+        assert state.publication_revision == 2
+
+    _simple_csv(path, "SCHD", current_date, security_key="CCC")
+
+    def fail_after_writes() -> None:
+        raise RuntimeError("injected post-write rollback")
+
+    with pytest.raises(AppError) as error:
+        refresh_exposure_cache(
+            factory,
+            [source],
+            clock=lambda: FETCHED_AT + timedelta(days=2),
+            publication_hook=fail_after_writes,
+        )
+    assert error.value.code == "exposure_cache_publish_failed"
+    with factory() as session:
+        rows = _rows_for_ticker(session, "SCHD")
+        state = session.get(ExposureCacheState, "SCHD")
+        assert [(row.dimension, row.exposure_key, row.as_of_date) for row in rows] == [
+            ("security", "BBB", current_date)
+        ]
+        assert state is not None
+        assert state.provider == "manual_csv"
+        assert state.as_of_date == current_date
+        assert state.cached_at == second_receipt
+        assert state.publication_revision == 2
+        assert state.last_attempt_status == "failure"
+    engine.dispose()
+
+
+def test_newer_overlapping_publication_rejects_superseded_provider_attempt(tmp_path: Path) -> None:
+    engine, factory = _database(tmp_path)
+    vanguard_url = "https://provider.invalid/vanguard/vb.json"
+    vanguard = VanguardFundConfig("VB", "0969", vanguard_url)
+    path = tmp_path / "newer.csv"
+    local = LocalCsvExposureConfig("VB", path)
+    _simple_csv(path, "VB", FETCHED_AT.date(), security_key="NEW")
+    vanguard_body = (FIXTURE_DIR / "vanguard" / "vb.json").read_bytes()
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        assert str(request.url) == vanguard_url
+        # This refresh starts after the outer attempt captured revision zero and publishes first.
+        refresh_exposure_cache(factory, [local], clock=lambda: FETCHED_AT)
+        return httpx.Response(200, content=vanguard_body)
+
+    with (
+        httpx.Client(transport=httpx.MockTransport(handle)) as client,
+        pytest.raises(AppError) as error,
+    ):
+        refresh_exposure_cache(
+            factory,
+            [vanguard],
+            vanguard_client=client,
+            clock=lambda: FETCHED_AT,
+        )
+    assert error.value.code == "exposure_refresh_superseded"
+    with factory() as session:
+        state = session.get(ExposureCacheState, "VB")
+        rows = _rows_for_ticker(session, "VB")
+        assert state is not None
+        assert state.provider == "manual_csv"
+        assert state.publication_revision == 1
+        assert state.last_attempt_status == "success"
+        assert state.last_error_code is None
+        assert [(row.provider, row.exposure_key) for row in rows] == [("manual_csv", "NEW")]
+    engine.dispose()
+
+
+def test_success_survives_process_restart_with_sqlite_migration(tmp_path: Path) -> None:
+    engine, factory = _database(tmp_path, "restart.sqlite3")
+    path = tmp_path / "restart.csv"
+    source = LocalCsvExposureConfig("SCHD", path)
+    _simple_csv(path, "SCHD", date(2026, 11, 17), security_key="AAA")
+    refresh_exposure_cache(factory, [source], clock=lambda: FETCHED_AT)
+    database_url = str(engine.url)
+    engine.dispose()
+
+    restarted_engine = create_database_engine(database_url)
+    upgrade_database(restarted_engine)
+    restarted_factory = make_session_factory(restarted_engine)
+    status = _status(restarted_factory, source, FETCHED_AT.date())
+    assert status.freshness == "current"
+    assert status.as_of_date == date(2026, 11, 17)
+    assert status.provider == "manual_csv"
+    assert status.last_attempt_status == "success"
+    with restarted_factory() as session:
+        assert [row.exposure_key for row in _rows_for_ticker(session, "SCHD")] == ["AAA"]
+    restarted_engine.dispose()

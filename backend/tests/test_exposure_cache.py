@@ -209,6 +209,44 @@ def test_local_parser_requires_exact_format_and_reports_incomplete_dimension(
     assert coverage["sector"].complete is False
 
 
+def test_local_parser_normalizes_dimensions_and_keys_before_duplicate_and_total_checks(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "canonical.csv"
+    path.write_text(
+        "ticker,as_of_date,dimension,exposure_key,weight\n"
+        "SCHD,2026-11-18,security,AAA,0.5\n"
+        "SCHD,2026-11-18,ticker,aaa,0.5000000000000000000000000001\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(LocalExposureCsvError, match="duplicate dimension keys"):
+        parse_local_exposure_csv(LocalCsvExposureConfig("SCHD", path))
+
+    path.write_text(
+        "ticker,as_of_date,dimension,exposure_key,weight\n"
+        "SCHD,2026-11-18,SECTOR,Utilities,0.5\n"
+        "SCHD,2026-11-18,sector,Consumer,0.5000000000000000000000000001\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(LocalExposureCsvError, match="weights exceed one"):
+        parse_local_exposure_csv(LocalCsvExposureConfig("SCHD", path))
+
+
+def test_local_parser_accepts_exact_byte_limit_and_rejects_one_byte_over(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.services import exposure_cache
+
+    path = tmp_path / "boundary.csv"
+    content = b"ticker,as_of_date,dimension,exposure_key,weight\nSCHD,2026-11-18,security,AAA,1\n"
+    path.write_bytes(content)
+    monkeypatch.setattr(exposure_cache, "MAX_LOCAL_CSV_BYTES", len(content))
+    assert len(parse_local_exposure_csv(LocalCsvExposureConfig("SCHD", path)).exposures) == 1
+    monkeypatch.setattr(exposure_cache, "MAX_LOCAL_CSV_BYTES", len(content) - 1)
+    with pytest.raises(LocalExposureCsvError, match="size limit"):
+        parse_local_exposure_csv(LocalCsvExposureConfig("SCHD", path))
+
+
 @pytest.mark.parametrize(
     "content",
     [

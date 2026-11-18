@@ -11,7 +11,7 @@ import csv
 import io
 import re
 from collections import defaultdict
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from decimal import Decimal, InvalidOperation
@@ -31,6 +31,11 @@ from app.db.models import (
     SecurityExposure,
 )
 from app.domain.decimal_math import exact_sum
+from app.domain.exposure import (
+    EXPOSURE_CACHE_MAX_AGE_DAYS,
+    _normalise_dimension,
+    _normalise_key,
+)
 from app.schemas import ExposureInput
 from app.services.errors import AppError
 from app.services.ishares_market_data import (
@@ -44,7 +49,6 @@ from app.services.market_data import (
     fetch_vanguard_exposures,
 )
 
-EXPOSURE_CACHE_MAX_AGE_DAYS = 95
 MAX_LOCAL_CSV_BYTES = 8 * 1024 * 1024
 _PROVIDER_VALUES = ("vanguard", "ishares", "manual_csv")
 _SECURITY_DIMENSIONS = frozenset({"security", "ticker", "constituent", "constituent_ticker"})
@@ -144,7 +148,6 @@ class _StagedTicker:
 class _BaselineTicker:
     publication_revision: int
     as_of_date: date | None
-    last_attempted_at: datetime | None
 
 
 class _StageFailure(Exception):
@@ -161,21 +164,30 @@ class LocalExposureCsvError(ValueError):
     """The configured local exposure CSV does not satisfy the project-owned format."""
 
 
+def _iter_csv_records(reader: Iterator[list[str]]) -> Iterator[list[str]]:
+    try:
+        yield from reader
+    except csv.Error as exc:
+        raise LocalExposureCsvError("configured local exposure CSV is malformed UTF-8") from exc
+
+
 def parse_local_exposure_csv(config: LocalCsvExposureConfig) -> LocalCsvExposureResult:
     """Parse the exact configured five-column UTF-8 CSV format without network access."""
     ticker = _canonical_ticker(config.ticker)
     try:
-        content = config.path.read_bytes()
+        with config.path.open("rb") as stream:
+            content = stream.read(MAX_LOCAL_CSV_BYTES + 1)
     except OSError as exc:
         raise LocalExposureCsvError("configured local exposure file could not be read") from exc
     if len(content) > MAX_LOCAL_CSV_BYTES:
         raise LocalExposureCsvError("configured local exposure file exceeds the size limit")
     try:
         text = content.decode("utf-8", errors="strict")
-        rows = list(csv.reader(io.StringIO(text, newline=""), strict=True))
+        rows = csv.reader(io.StringIO(text, newline=""), strict=True)
+        header = next(rows, None)
     except (csv.Error, UnicodeError) as exc:
         raise LocalExposureCsvError("configured local exposure CSV is malformed UTF-8") from exc
-    if not rows or tuple(rows[0]) != _LOCAL_HEADER:
+    if header is None or tuple(header) != _LOCAL_HEADER:
         raise LocalExposureCsvError("configured local exposure CSV header is invalid")
 
     source_date: date | None = None
@@ -183,17 +195,23 @@ def parse_local_exposure_csv(config: LocalCsvExposureConfig) -> LocalCsvExposure
     seen: set[tuple[str, str]] = set()
     dimension_weights: dict[str, list[Decimal]] = defaultdict(list)
     dimension_counts: dict[str, int] = defaultdict(int)
-    for row_number, fields in enumerate(rows[1:], start=2):
+    for row_number, fields in enumerate(_iter_csv_records(rows), start=2):
         if len(fields) != len(_LOCAL_HEADER) or not any(field.strip() for field in fields):
             raise LocalExposureCsvError(f"configured local exposure row {row_number} is malformed")
         row_ticker, date_text, dimension, key, weight_text = fields
         if row_ticker != ticker:
             raise LocalExposureCsvError("configured local exposure CSV contains a different ticker")
-        if not _LOCAL_DIMENSION.fullmatch(dimension):
+        normalized_dimension = _normalise_dimension(dimension)
+        if not _LOCAL_DIMENSION.fullmatch(normalized_dimension):
             raise LocalExposureCsvError(
                 f"configured local exposure row {row_number} has invalid dimension"
             )
-        if not key or key != key.strip() or any(char in key for char in "\r\n\t"):
+        if not key or any(char in key for char in "\r\n\t"):
+            raise LocalExposureCsvError(
+                f"configured local exposure row {row_number} has invalid key"
+            )
+        normalized_key = _normalise_key(normalized_dimension, key)
+        if not normalized_key or any(char in normalized_key for char in "\r\n\t"):
             raise LocalExposureCsvError(
                 f"configured local exposure row {row_number} has invalid key"
             )
@@ -225,8 +243,7 @@ def parse_local_exposure_csv(config: LocalCsvExposureConfig) -> LocalCsvExposure
             raise LocalExposureCsvError(
                 f"configured local exposure row {row_number} has invalid weight"
             )
-        duplicate_key = key.upper() if dimension in _SECURITY_DIMENSIONS else key
-        identity = dimension, duplicate_key
+        identity = normalized_dimension, normalized_key
         if identity in seen:
             raise LocalExposureCsvError(
                 "configured local exposure CSV contains duplicate dimension keys"
@@ -235,8 +252,8 @@ def parse_local_exposure_csv(config: LocalCsvExposureConfig) -> LocalCsvExposure
         try:
             exposure = ExposureInput(
                 ticker=ticker,
-                dimension=dimension,
-                exposure_key=key,
+                dimension=normalized_dimension,
+                exposure_key=normalized_key,
                 weight=weight,
                 provider="manual_csv",
                 as_of_date=row_date,
@@ -246,8 +263,8 @@ def parse_local_exposure_csv(config: LocalCsvExposureConfig) -> LocalCsvExposure
                 f"configured local exposure row {row_number} is invalid"
             ) from exc
         exposures.append(exposure)
-        dimension_weights[dimension].append(weight)
-        dimension_counts[dimension] += 1
+        dimension_weights[normalized_dimension].append(weight)
+        dimension_counts[normalized_dimension] += 1
 
     if source_date is None:
         raise LocalExposureCsvError("configured local exposure CSV contains no holdings")
@@ -622,6 +639,15 @@ def _validate_source_result(
             raise ValueError("source exposure count exceeds observed scope")
 
 
+def _persisted_exposure_date(session: Session, ticker: str) -> date | None:
+    dates = session.scalars(
+        select(SecurityExposure.as_of_date)
+        .join(Security, Security.id == SecurityExposure.security_id)
+        .where(Security.ticker == ticker)
+    ).all()
+    return max(dates, default=None)
+
+
 def _capture_baseline(
     factory: sessionmaker[Session], tickers: tuple[str, ...]
 ) -> dict[str, _BaselineTicker]:
@@ -629,14 +655,23 @@ def _capture_baseline(
         states = session.scalars(
             select(ExposureCacheState).where(ExposureCacheState.ticker.in_(tickers))
         ).all()
-    existing = {state.ticker: state for state in states}
+        existing = {state.ticker: state for state in states}
+        persisted_dates = {ticker: _persisted_exposure_date(session, ticker) for ticker in tickers}
     return {
         ticker: _BaselineTicker(
             publication_revision=(
                 existing[ticker].publication_revision if ticker in existing else 0
             ),
-            as_of_date=(existing[ticker].as_of_date if ticker in existing else None),
-            last_attempted_at=(existing[ticker].last_attempted_at if ticker in existing else None),
+            as_of_date=max(
+                filter(
+                    None,
+                    (
+                        state.as_of_date if (state := existing.get(ticker)) is not None else None,
+                        persisted_dates.get(ticker),
+                    ),
+                ),
+                default=None,
+            ),
         )
         for ticker in tickers
     }
@@ -658,12 +693,18 @@ def _publish_batch(
                 select(ExposureCacheState).where(ExposureCacheState.ticker.in_(tuple(staged)))
             ).all()
         }
-        for ticker in staged:
+        for ticker, baseline_value in baseline.items():
             state = states.get(ticker)
             current_revision = state.publication_revision if state is not None else 0
             current_attempt = state.last_attempted_at if state is not None else None
-            if current_revision != baseline[ticker].publication_revision or (
+            if current_revision != baseline_value.publication_revision or (
                 current_attempt is not None and current_attempt > attempted_at
+            ):
+                raise _SupersededPublication
+            current_exposure_date = _persisted_exposure_date(session, ticker)
+            if (
+                current_exposure_date is not None
+                and staged[ticker].as_of_date < current_exposure_date
             ):
                 raise _SupersededPublication
 

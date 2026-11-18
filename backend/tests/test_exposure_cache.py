@@ -4,6 +4,7 @@ import csv
 import io
 import json
 from collections.abc import Sequence
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -14,14 +15,20 @@ from sqlalchemy import inspect, select, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
+from app.broker.fake import FakeBroker
 from app.db.migrate import upgrade_database
 from app.db.models import (
+    Account,
     ExposureCacheState,
     ExposureDimensionCoverage,
     Security,
     SecurityExposure,
+    SyncState,
 )
 from app.db.session import create_database_engine, make_session_factory
+from app.domain.exposure import aggregate_lookthrough_exposure
+from app.domain.financial_inputs import financial_inputs_from_provenance
+from app.schemas import ExposureInput
 from app.services.errors import AppError
 from app.services.exposure_cache import (
     ExposureCacheTickerStatus,
@@ -31,8 +38,10 @@ from app.services.exposure_cache import (
     parse_local_exposure_csv,
     refresh_exposure_cache,
 )
+from app.services.financial_input_loader import load_financial_inputs
 from app.services.ishares_market_data import ITOT_URL, IsharesFundConfig
 from app.services.market_data import VanguardFundConfig
+from app.services.sync import sync_portfolio
 
 FIXTURE_DIR = Path(__file__).parent / "fixtures"
 FETCHED_AT = datetime(2026, 11, 19, 12, 0, tzinfo=UTC)
@@ -732,3 +741,217 @@ def test_success_survives_process_restart_with_sqlite_migration(tmp_path: Path) 
     with restarted_factory() as session:
         assert [row.exposure_key for row in _rows_for_ticker(session, "SCHD")] == ["AAA"]
     restarted_engine.dispose()
+
+
+ITOT_SOURCE_DATE = date(2026, 11, 17)
+
+
+def test_itot_cache_evidence_loads_and_freezes_after_restart(tmp_path: Path) -> None:
+    engine, factory = _database(tmp_path, "itot-cache-restart.sqlite3")
+    database_url = str(engine.url)
+    source = IsharesFundConfig("ITOT", ITOT_URL)
+    body = (FIXTURE_DIR / "ishares" / "itot_excerpt.csv").read_bytes()
+    requested_urls: list[str] = []
+
+    def respond(status: int) -> httpx.Client:
+        def handle(request: httpx.Request) -> httpx.Response:
+            requested_urls.append(str(request.url))
+            return httpx.Response(status, content=body)
+
+        return httpx.Client(transport=httpx.MockTransport(handle))
+
+    with factory.begin() as session:
+        session.add(
+            Account(
+                id=1,
+                broker_account_id_key="test-managed-account",
+                display_name="Test account",
+                account_type="BROKERAGE",
+                tax_treatment="TAXABLE",
+                cash_usd=Decimal(100),
+                settled_buying_power_usd=Decimal(100),
+                source="TEST",
+                as_of=FETCHED_AT,
+            )
+        )
+        session.add(
+            SyncState(
+                id=1,
+                current_generation=1,
+                coverage={"lookthrough": False},
+                complete=True,
+            )
+        )
+
+    with respond(200) as client:
+        refresh_exposure_cache(factory, [source], ishares_client=client, clock=lambda: FETCHED_AT)
+    second_receipt = FETCHED_AT + timedelta(days=1)
+    with respond(200) as client:
+        refresh_exposure_cache(
+            factory, [source], ishares_client=client, clock=lambda: second_receipt
+        )
+    with respond(206) as client, pytest.raises(AppError):
+        refresh_exposure_cache(
+            factory,
+            [source],
+            ishares_client=client,
+            clock=lambda: FETCHED_AT + timedelta(days=2),
+        )
+
+    with factory() as session:
+        state = session.get(ExposureCacheState, "ITOT")
+        assert state is not None
+        assert state.provider == "ishares"
+        assert state.as_of_date == ITOT_SOURCE_DATE
+        assert state.cached_at == second_receipt
+        assert state.last_attempt_status == "failure"
+        assert state.publication_revision == 2
+        coverage_rows = session.scalars(
+            select(ExposureDimensionCoverage)
+            .where(ExposureDimensionCoverage.ticker == "ITOT")
+            .order_by(ExposureDimensionCoverage.dimension)
+        ).all()
+        assert coverage_rows
+        assert all(not row.provider_universe_verified for row in coverage_rows)
+    engine.dispose()
+
+    restarted_engine = create_database_engine(database_url)
+    upgrade_database(restarted_engine)
+    restarted_factory = make_session_factory(restarted_engine)
+    try:
+        with restarted_factory() as session:
+            account = session.get(Account, 1)
+            sync_state = session.get(SyncState, 1)
+            assert account is not None
+            assert sync_state is not None
+            inputs = load_financial_inputs(
+                session,
+                account,
+                sync_state,
+                None,
+                ITOT_SOURCE_DATE + timedelta(days=95),
+                require_resolved_assignments=False,
+            )
+            assert inputs.exposure_cache
+            evidence = inputs.exposure_cache[0]
+            assert (evidence.ticker, evidence.provider, evidence.as_of_date) == (
+                "ITOT",
+                "ishares",
+                ITOT_SOURCE_DATE,
+            )
+            assert tuple(row.dimension for row in evidence.dimensions) == tuple(
+                row.dimension for row in coverage_rows
+            )
+            assert tuple(row.complete for row in evidence.dimensions) == tuple(
+                row.complete for row in coverage_rows
+            )
+            assert inputs.source_metadata.lookthrough_complete is False
+            assert all(
+                (row.provider, row.as_of_date) == (evidence.provider, evidence.as_of_date)
+                for row in inputs.exposures
+            )
+            security_exposure = aggregate_lookthrough_exposure(
+                inputs, tickers=("ITOT",), dimension="security"
+            )
+            assert security_exposure.values
+            assert security_exposure.coverage.complete is False
+            assert security_exposure.coverage.invalid_tickers == ("ITOT",)
+
+            frozen = json.loads(json.dumps(inputs.to_provenance()))
+            assert "exposure_cache" in frozen
+            assert financial_inputs_from_provenance(frozen) == inputs
+            legacy_bundle = dict(frozen)
+            legacy_bundle.pop("exposure_cache")
+            assert financial_inputs_from_provenance(legacy_bundle).exposure_cache == ()
+            without_cache = replace(inputs, exposure_cache=())
+            assert "exposure_cache" not in without_cache.to_provenance()
+            assert (
+                financial_inputs_from_provenance(without_cache.to_provenance()).exposure_cache == ()
+            )
+        assert len(requested_urls) == 3
+        assert all(url == ITOT_URL for url in requested_urls)
+    finally:
+        restarted_engine.dispose()
+
+
+def test_broker_sync_preserves_successful_cache_and_updates_legacy_exposures(
+    tmp_path: Path,
+) -> None:
+    engine, factory = _database(tmp_path, "cache-sync-preservation.sqlite3")
+    source = IsharesFundConfig("ITOT", ITOT_URL)
+    itot_body = (FIXTURE_DIR / "ishares" / "itot_excerpt.csv").read_bytes()
+    with _client(itot_body, ITOT_URL) as client:
+        refresh_exposure_cache(factory, [source], ishares_client=client, clock=lambda: FETCHED_AT)
+
+    failed_path = tmp_path / "failed-first.csv"
+    failed_path.write_text("ticker,as_of_date,dimension,exposure_key,weight\n", encoding="utf-8")
+    failed_first = LocalCsvExposureConfig("FIRST", failed_path)
+    with pytest.raises(AppError):
+        refresh_exposure_cache(factory, [failed_first], clock=lambda: FETCHED_AT)
+
+    with factory.begin() as session:
+        for ticker in ("LEGACY", "FIRST"):
+            security = Security(ticker=ticker, asset_type="ETF")
+            session.add(security)
+            session.flush()
+            session.add(
+                SecurityExposure(
+                    security_id=security.id,
+                    dimension="security",
+                    exposure_key=f"OLD-{ticker}",
+                    weight=Decimal(1),
+                    provider="manual_csv",
+                    as_of_date=date(2026, 11, 18),
+                )
+            )
+        cached_before = [
+            (row.dimension, row.exposure_key, row.weight, row.provider, row.as_of_date)
+            for row in _rows_for_ticker(session, "ITOT")
+        ]
+        assert cached_before
+
+    snapshot = FakeBroker.demo_snapshot().model_copy(
+        update={
+            "exposures": [
+                ExposureInput(
+                    ticker="ITOT",
+                    dimension="security",
+                    exposure_key="CONFLICTING-BROKER-ROW",
+                    weight=Decimal(1),
+                    provider="manual_csv",
+                    as_of_date=date(2026, 11, 19),
+                ),
+                ExposureInput(
+                    ticker="LEGACY",
+                    dimension="security",
+                    exposure_key="NEW-LEGACY",
+                    weight=Decimal(1),
+                    provider="manual_csv",
+                    as_of_date=date(2026, 11, 19),
+                ),
+                ExposureInput(
+                    ticker="FIRST",
+                    dimension="security",
+                    exposure_key="NEW-FIRST",
+                    weight=Decimal(1),
+                    provider="manual_csv",
+                    as_of_date=date(2026, 11, 19),
+                ),
+            ]
+        }
+    )
+    sync_portfolio(factory, FakeBroker(snapshot), correlation_id="cache-protection")
+
+    with factory() as session:
+        cached_after = [
+            (row.dimension, row.exposure_key, row.weight, row.provider, row.as_of_date)
+            for row in _rows_for_ticker(session, "ITOT")
+        ]
+        assert cached_after == cached_before
+        assert [row.exposure_key for row in _rows_for_ticker(session, "LEGACY")] == ["NEW-LEGACY"]
+        assert [row.exposure_key for row in _rows_for_ticker(session, "FIRST")] == ["NEW-FIRST"]
+        failed_state = session.get(ExposureCacheState, "FIRST")
+        assert failed_state is not None
+        assert failed_state.publication_revision == 0
+        assert failed_state.last_attempt_status == "failure"
+    engine.dispose()

@@ -23,6 +23,8 @@ from app.domain.allocation import (
 )
 from app.domain.financial_inputs import (
     AccountInput,
+    ExposureCacheInput,
+    ExposureDimensionCoverageInput,
     FinancialInputs,
     InputSourceMetadata,
     LookThroughExposureInput,
@@ -682,6 +684,39 @@ def test_validator_rejects_buy_funding_shortfall_after_order_fee(
     assert not result.accepted
     assert result.reasons == ("accounting:insufficient_cash",)
     assert result.evaluation is None
+
+
+def test_execution_validation_rejects_incomplete_cache_managed_buy_candidate() -> None:
+    inputs = _inputs()
+    inputs = replace(
+        inputs,
+        account=replace(
+            inputs.account,
+            cash_usd=Decimal(1000),
+            settled_buying_power_usd=Decimal(1000),
+        ),
+        exposures=tuple(
+            replace(row, provider="manual_csv") if row.ticker == "NEWETF" else row
+            for row in inputs.exposures
+        ),
+        exposure_cache=(
+            ExposureCacheInput(
+                "NEWETF",
+                "manual_csv",
+                TRADE_DATE,
+                (
+                    ExposureDimensionCoverageInput("security", False),
+                    ExposureDimensionCoverageInput("sector", True),
+                ),
+            ),
+        ),
+    )
+    buy = ConsolidatedLeg("buy:NEWETF", "BUY", "NEWETF", Decimal(1), Decimal(100))
+
+    validation = validate_candidate(inputs, (buy,))
+
+    assert not validation.accepted
+    assert "buy_exposure_incomplete:NEWETF" in validation.reasons
 
 
 @pytest.mark.parametrize(

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import csv
 import io
+import json
 from collections.abc import Sequence
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
@@ -105,7 +106,9 @@ def test_migration_and_multi_source_refresh_preserve_security_and_record_coverag
     tmp_path: Path,
 ) -> None:
     engine, factory = _database(tmp_path)
-    vanguard_url = "https://provider.invalid/vanguard/vb.json"
+    vanguard_url = (
+        "https://advisors.vanguard.com/investments/products/api/funds/0969/holdings/latest"
+    )
     vanguard = VanguardFundConfig("VB", "0969", vanguard_url)
     ishares = IsharesFundConfig("ITOT", ITOT_URL)
     local_path = tmp_path / "schd.csv"
@@ -226,6 +229,113 @@ def test_local_parser_rejects_wrong_duplicate_overweight_malformed_or_interrupte
     path.write_bytes(content)
     with pytest.raises(LocalExposureCsvError):
         parse_local_exposure_csv(LocalCsvExposureConfig("SCHD", path))
+
+
+@pytest.mark.parametrize("failure", ["partial", "empty"])
+def test_failed_mixed_provider_refresh_rolls_back_staged_changes_and_both_cache_entries(
+    tmp_path: Path, failure: str
+) -> None:
+    engine, factory = _database(tmp_path)
+    vanguard_url = (
+        "https://advisors.vanguard.com/investments/products/api/funds/0969/holdings/latest"
+    )
+    vanguard = VanguardFundConfig("VB", "0969", vanguard_url)
+    ishares = IsharesFundConfig("ITOT", ITOT_URL)
+    vb_body = (FIXTURE_DIR / "vanguard" / "vb.json").read_bytes()
+    itot_body = (FIXTURE_DIR / "ishares" / "itot_excerpt.csv").read_bytes()
+
+    def clients(vb_status: int, vb_payload: bytes) -> tuple[httpx.Client, httpx.Client]:
+        def vanguard_handler(request: httpx.Request) -> httpx.Response:
+            assert str(request.url) == vanguard_url
+            return httpx.Response(vb_status, content=vb_payload)
+
+        def ishares_handler(request: httpx.Request) -> httpx.Response:
+            assert str(request.url) == ITOT_URL
+            return httpx.Response(200, content=itot_body)
+
+        return (
+            httpx.Client(transport=httpx.MockTransport(vanguard_handler)),
+            httpx.Client(transport=httpx.MockTransport(ishares_handler)),
+        )
+
+    initial_clients = clients(200, vb_body)
+    with initial_clients[0] as vanguard_client, initial_clients[1] as ishares_client:
+        refresh_exposure_cache(
+            factory,
+            [vanguard, ishares],
+            vanguard_client=vanguard_client,
+            ishares_client=ishares_client,
+            clock=lambda: FETCHED_AT,
+        )
+
+    with factory() as session:
+        original: dict[
+            str, tuple[list[tuple[object, ...]], list[tuple[object, ...]], date, int]
+        ] = {}
+        for ticker in ("VB", "ITOT"):
+            state = session.get(ExposureCacheState, ticker)
+            assert state is not None
+            assert state.as_of_date is not None
+            rows = _rows_for_ticker(session, ticker)
+            coverage = session.scalars(
+                select(ExposureDimensionCoverage)
+                .where(ExposureDimensionCoverage.ticker == ticker)
+                .order_by(ExposureDimensionCoverage.dimension)
+            ).all()
+            original[ticker] = (
+                [(r.dimension, r.exposure_key, r.weight, r.provider, r.as_of_date) for r in rows],
+                [
+                    (r.dimension, r.covered_weight, r.complete, r.observed_item_count)
+                    for r in coverage
+                ],
+                state.as_of_date,
+                state.publication_revision,
+            )
+
+    if failure == "empty":
+        payload = json.loads(vb_body)
+        payload["2026-10-31"]["equity"] = []
+        payload["2026-10-31"]["fixedIncome"] = []
+        vb_body = json.dumps(payload).encode()
+        vb_status = 200
+    else:
+        vb_status = 206
+    changed_path = tmp_path / "staged.csv"
+    staged_local = LocalCsvExposureConfig("SCHD", changed_path)
+    _simple_csv(changed_path, "SCHD", date(2026, 11, 19), security_key="STAGED")
+    current_clients = clients(vb_status, vb_body)
+    with (
+        current_clients[0] as vanguard_client,
+        current_clients[1] as ishares_client,
+        pytest.raises(AppError),
+    ):
+        refresh_exposure_cache(
+            factory,
+            [staged_local, vanguard, ishares],
+            vanguard_client=vanguard_client,
+            ishares_client=ishares_client,
+            clock=lambda: FETCHED_AT + timedelta(days=1),
+        )
+
+    with factory() as session:
+        for ticker in ("VB", "ITOT"):
+            state = session.get(ExposureCacheState, ticker)
+            assert state is not None
+            rows = _rows_for_ticker(session, ticker)
+            coverage = session.scalars(
+                select(ExposureDimensionCoverage)
+                .where(ExposureDimensionCoverage.ticker == ticker)
+                .order_by(ExposureDimensionCoverage.dimension)
+            ).all()
+            assert [
+                (r.dimension, r.exposure_key, r.weight, r.provider, r.as_of_date) for r in rows
+            ] == original[ticker][0]
+            assert [
+                (r.dimension, r.covered_weight, r.complete, r.observed_item_count) for r in coverage
+            ] == original[ticker][1]
+            assert (state.as_of_date, state.publication_revision) == original[ticker][2:]
+        assert _rows_for_ticker(session, "SCHD") == []
+    engine.dispose()
 
 
 def test_failed_staged_batch_preserves_every_previous_success_and_unrelated_ticker(
@@ -418,7 +528,9 @@ def test_omitted_dimensions_are_replaced_and_post_write_failure_rolls_back(
 
 def test_newer_overlapping_publication_rejects_superseded_provider_attempt(tmp_path: Path) -> None:
     engine, factory = _database(tmp_path)
-    vanguard_url = "https://provider.invalid/vanguard/vb.json"
+    vanguard_url = (
+        "https://advisors.vanguard.com/investments/products/api/funds/0969/holdings/latest"
+    )
     vanguard = VanguardFundConfig("VB", "0969", vanguard_url)
     path = tmp_path / "newer.csv"
     local = LocalCsvExposureConfig("VB", path)

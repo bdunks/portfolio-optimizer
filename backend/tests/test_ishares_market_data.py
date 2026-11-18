@@ -193,6 +193,22 @@ def test_response_size_transport_and_clock_are_bounded() -> None:
         _run_with_clock(datetime(2026, 11, 18, 14, 8, 29))
 
 
+@pytest.mark.parametrize(
+    ("status", "headers"),
+    [(206, {}), (200, {"content-range": "bytes 0-10/100"})],
+)
+def test_partial_ishares_responses_are_rejected(status: int, headers: dict[str, str]) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert str(request.url) == URL
+        return httpx.Response(status, content=FIXTURE.read_bytes(), headers=headers)
+
+    with (
+        httpx.Client(transport=httpx.MockTransport(handler)) as client,
+        pytest.raises(IsharesMarketDataError),
+    ):
+        fetch_ishares_exposures(IsharesFundConfig("ITOT", URL), client, clock=lambda: FETCHED_AT)
+
+
 def _run_with_clock(clock: datetime) -> IsharesExposureResult:
     def handler(_: httpx.Request) -> httpx.Response:
         return httpx.Response(200, content=FIXTURE.read_bytes())

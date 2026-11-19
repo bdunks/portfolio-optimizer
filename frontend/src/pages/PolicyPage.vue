@@ -136,156 +136,26 @@
 
     <ResourceFreshnessNotice :resources="['portfolio', 'policy']" />
 
-    <section class="revision-panel" aria-labelledby="revision-title">
-      <Card>
-        <CardHeader
-          class="tw:gap-3 tw:md:flex tw:md:flex-row tw:md:items-start tw:md:justify-between"
+    <section class="revision-panel" aria-label="Policy revision">
+      <Field class="tw:max-w-xs">
+        <FieldLabel for="policy-revision-select">Policy revision</FieldLabel>
+        <Select
+          :model-value="selectedRevisionId"
+          :disabled="saving || activating || !revisions.length"
+          @update:model-value="handleRevisionSelection"
         >
-          <div class="tw:space-y-2">
-            <h2 id="revision-title" class="tw:m-0! tw:text-lg tw:font-semibold tw:leading-tight">
-              Policy revision
-            </h2>
-            <p class="tw:m-0! tw:max-w-prose tw:text-sm tw:text-muted-foreground">
-              Revisions are immutable after save. Editing a revision always creates a new revision
-              from the selected source; unsaved form edits are never replaced by refreshes.
-            </p>
-          </div>
-          <Badge as="span" variant="secondary" role="status">{{ revisionStatus }}</Badge>
-        </CardHeader>
-        <CardContent class="tw:grid tw:gap-4">
-          <div class="tw:grid tw:items-end tw:gap-4 tw:md:grid-cols-[minmax(0,1fr)_auto_auto]">
-            <p v-if="activePolicy" class="tw:m-0! tw:text-sm">
-              Active revision limits: gain budget
-              {{ activePolicy.settings.gain_budget_usd ?? 'not configured' }} USD; SELL tickers /
-              lots / total orders {{ activePolicy.settings.max_sell_tickers_per_batch }} /
-              {{ activePolicy.settings.max_sell_lots_per_batch }} /
-              {{ activePolicy.settings.max_total_orders_per_batch }}.
-            </p>
-            <revisionForm.Field name="revisionId">
-              <template #default="{ field }">
-                <Field class="tw:max-w-xl">
-                  <FieldLabel for="policy-revision-select">Select source revision</FieldLabel>
-                  <Select
-                    :model-value="revisionSelectValue"
-                    :disabled="saving || activating"
-                    @update:model-value="handleRevisionSelection"
-                  >
-                    <SelectTrigger
-                      id="policy-revision-select"
-                      aria-label="Select policy source revision"
-                      :aria-invalid="field.state.meta.errors.length ? 'true' : undefined"
-                      :aria-describedby="
-                        field.state.meta.errors.length ? 'policy-revision-select-error' : undefined
-                      "
-                    >
-                      <SelectValue placeholder="Select a policy revision" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectGroup>
-                        <SelectItem :value="NEW_POLICY_SELECT_VALUE">
-                          New policy (no source revision)
-                        </SelectItem>
-                        <SelectItem
-                          v-for="revision in revisions"
-                          :key="revision.id"
-                          :value="revision.id"
-                        >
-                          Revision {{ revision.revision_number }} · {{ revision.status }} ·
-                          {{ revision.id }}
-                        </SelectItem>
-                      </SelectGroup>
-                    </SelectContent>
-                  </Select>
-                  <FieldError
-                    v-if="field.state.meta.errors.length"
-                    id="policy-revision-select-error"
-                    :errors="field.state.meta.errors"
-                  />
-                </Field>
-              </template>
-            </revisionForm.Field>
-            <div class="tw:grid tw:gap-1">
-              <span class="tw:text-sm tw:font-medium">Source revision ID</span>
-              <code class="tw:break-all tw:text-sm">{{
-                sourceRevisionId ?? 'None — creating the first policy revision'
-              }}</code>
-            </div>
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              :disabled="loading"
-              @click="refreshPolicy"
-            >
-              Load latest revisions
-            </Button>
-          </div>
-
-          <Alert
-            v-if="pendingRevisionId !== null"
-            role="alert"
-            class="tw:border-amber-300 tw:bg-amber-50 tw:text-amber-950"
-          >
-            <AlertDescription class="tw:text-current">
-              <p class="tw:m-0!">
-                There are unsaved edits. Loading another revision will discard them.
-              </p>
-            </AlertDescription>
-            <div class="tw:flex tw:flex-wrap tw:items-center tw:gap-2">
-              <Button
-                type="button"
-                variant="default"
-                size="sm"
-                class="primary-button"
-                :disabled="!canSave"
-                @click="saveAndLoadRevision"
-              >
-                Save edits and load
-              </Button>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                :disabled="saving || activating"
-                @click="cancelRevisionChange"
-              >
-                Keep editing
-              </Button>
-              <Button
-                type="button"
-                variant="destructive"
-                size="sm"
-                :disabled="saving || activating"
-                @click="discardAndLoadRevision"
-              >
-                Discard edits and load
-              </Button>
-            </div>
-          </Alert>
-          <Alert v-if="dirty" role="status" class="tw:border-sky-200 tw:bg-sky-50">
-            <AlertDescription>
-              Unsaved changes. This draft stays in memory while the workspace is open; reload would
-              discard it. Activation is unavailable until this exact form is saved as a revision.
-            </AlertDescription>
-          </Alert>
-          <Alert
-            v-else-if="savedRevisionId"
-            role="status"
-            class="tw:border-emerald-200 tw:bg-emerald-50"
-          >
-            <AlertDescription>
-              Current form matches saved revision {{ savedRevisionId }}. Only this saved content can
-              be activated.
-            </AlertDescription>
-          </Alert>
-          <p
-            v-else-if="!loading && initialized"
-            class="tw:m-0! tw:text-sm tw:text-muted-foreground"
-          >
-            Save this configuration to create an immutable revision before activation.
-          </p>
-        </CardContent>
-      </Card>
+          <SelectTrigger id="policy-revision-select" aria-label="Select policy revision">
+            <SelectValue placeholder="Select a policy revision" />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectGroup>
+              <SelectItem v-for="revision in revisions" :key="revision.id" :value="revision.id">
+                Revision {{ revision.revision_number }} · {{ revision.status }}
+              </SelectItem>
+            </SelectGroup>
+          </SelectContent>
+        </Select>
+      </Field>
     </section>
 
     <PolicyUSTransitionSettings
@@ -423,7 +293,6 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, toRef, watch } from 'vue';
-import { useForm } from '@tanstack/vue-form';
 import type {
   AllowedSecurityInput,
   OverrideInput,
@@ -444,8 +313,7 @@ import PolicyTaxBatchSettings from '@/components/PolicyTaxBatchSettings.vue';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardHeader } from '@/components/ui/card';
-import { Field, FieldError, FieldLabel } from '@/components/ui/field';
+import { Field, FieldLabel } from '@/components/ui/field';
 import {
   Select,
   SelectContent,
@@ -465,10 +333,6 @@ import { useWorkspace } from '@/composables/use-workspace';
 import { selectPortfolioLabelContext, selectRunPresentation } from '@/stores/workspace-selectors';
 import { selectionFromRun } from './recommendations-state';
 import type { EditablePolicyDraft, EditablePolicySettings, EditableSleeve } from './policy-form';
-import {
-  createPolicyRevisionSelectionSchema,
-  type PolicyRevisionFormValues,
-} from '@/forms/policy-revision';
 
 type TransitionSnapshotStatus = 'confirmed' | 'pending' | 'stale' | 'unverified' | 'unavailable';
 type TransitionBasketStatus =
@@ -505,10 +369,6 @@ const replacementContext = ref<ReplacementSetsContext | null>(null);
 const replacementTrigger = ref<HTMLElement | null>(null);
 const sourceRevisionId = toRef(editorState, 'sourceRevisionId');
 const selectedRevisionId = toRef(editorState, 'selectedRevisionId');
-const revisionChoice = toRef(editorState, 'revisionChoice');
-const savedRevisionId = toRef(editorState, 'savedRevisionId');
-const lastSavedRevision = toRef(editorState, 'lastSavedRevision');
-const pendingRevisionId = toRef(editorState, 'pendingRevisionId');
 const initialized = toRef(editorState, 'initialized');
 const validating = toRef(editorState, 'validating');
 const validationRequestError = toRef(editorState, 'validationRequestError');
@@ -562,32 +422,7 @@ const revisions = computed(() => {
     )
     .sort((left, right) => left.revision_number - right.revision_number);
 });
-const NEW_POLICY_SELECT_VALUE = '__new_policy__';
-const revisionSelectionSchema = createPolicyRevisionSelectionSchema(() =>
-  revisions.value.map((revision) => revision.id),
-);
-const revisionForm = useForm({
-  defaultValues: { revisionId: revisionChoice.value } satisfies PolicyRevisionFormValues,
-  validators: { onChange: revisionSelectionSchema },
-});
-const revisionFormValues = revisionForm.useSelector((state) => state.values);
-const revisionSelectValue = computed(() =>
-  revisionFormValues.value.revisionId === ''
-    ? NEW_POLICY_SELECT_VALUE
-    : revisionFormValues.value.revisionId,
-);
-
-watch(revisionChoice, (revisionId) => revisionForm.reset({ revisionId }), { flush: 'sync' });
 const portfolio = computed(() => (store.portfolio?.status === 'ready' ? store.portfolio : null));
-const revisionStatus = computed(() => {
-  if (lastSavedRevision.value?.status === 'ACTIVE')
-    return `ACTIVE · revision ${lastSavedRevision.value.revision_number}`;
-  if (savedRevisionId.value)
-    return `Saved · revision ${lastSavedRevision.value?.revision_number ?? savedRevisionId.value}`;
-  if (sourceRevisionId.value)
-    return `Editing source ${selectedRevisionId.value ?? sourceRevisionId.value}`;
-  return initialized.value ? 'New unsaved policy' : 'Loading policy';
-});
 const loading = computed(
   () => store.actionState.loadPolicy.pending || store.actionState.loadPortfolio.pending,
 );
@@ -921,32 +756,13 @@ async function refreshPolicy(): Promise<void> {
   // Refresh only the revision list; the controller deliberately retains the in-memory form.
 }
 
-function requestRevisionChange(value: string): void {
-  editor.requestRevisionChange(value, revisions.value);
-}
-
 function handleRevisionSelection(value: unknown): void {
   if (typeof value !== 'string') return;
-  const revisionId = value === NEW_POLICY_SELECT_VALUE ? '' : value;
-  revisionForm.setFieldValue('revisionId', revisionId);
-  if (!revisionSelectionSchema.safeParse({ revisionId }).success) return;
-  requestRevisionChange(revisionId);
-  revisionForm.reset({ revisionId: revisionChoice.value });
-}
-function cancelRevisionChange(): void {
-  editor.cancelRevisionChange();
-}
-
-function discardAndLoadRevision(): void {
-  editor.discardAndLoadRevision(revisions.value);
+  editor.requestRevisionChange(value, revisions.value);
 }
 
 async function saveDraft(): Promise<void> {
   if (canSave.value) await editor.saveDraft(canSave.value);
-}
-
-async function saveAndLoadRevision(): Promise<void> {
-  await editor.saveAndLoadRevision(revisions.value, canSave.value);
 }
 
 async function activateSaved(): Promise<void> {
@@ -961,12 +777,5 @@ onMounted(() => {
 <style scoped>
 .policy-page :deep(.page-actions) {
   flex-wrap: wrap;
-}
-
-.policy-page > .revision-panel h2 {
-  color: var(--foreground);
-  font-size: 1.125rem;
-  font-weight: 600;
-  line-height: 1.25;
 }
 </style>

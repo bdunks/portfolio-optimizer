@@ -210,7 +210,7 @@ describe('workspace-owned policy editor', () => {
     dispose();
   });
 
-  it('pre-populates canonical defaults when switching to + New Policy and discarding dirty edits', async () => {
+  it('ignores empty or unknown revision IDs when switching revisions', async () => {
     const source = revision('source', 1, 'ACTIVE');
     const validateDraft = vi.fn(() => Promise.resolve({ valid: true, errors: [] }));
     const { editor, dispose } = scopedEditor({ validateDraft });
@@ -218,18 +218,9 @@ describe('workspace-owned policy editor', () => {
     editor.initializeFromWorkspace(policy([], source));
     await flushPromises();
 
-    expect(editor.requestRevisionChange('', [source])).toBe('loaded');
-    expect(editor.dirty.value).toBe(false);
-    expect(editor.syntaxIssues.value).toEqual([]);
-    expect(editor.state.draft.settings.gain_budget_usd).toBe('0');
-    expect(editor.state.draft.settings.min_tlh_loss_usd).toBe('100.00');
-
-    expect(editor.requestRevisionChange(source.id, [source])).toBe('loaded');
-    editor.state.draft.settings.min_tlh_loss_usd = '999.00';
-    expect(editor.requestRevisionChange('', [source])).toBe('confirm');
-    expect(editor.discardAndLoadRevision([source])).toBe(true);
-    expect(editor.dirty.value).toBe(false);
-    expect(editor.state.draft.settings.min_tlh_loss_usd).toBe('100.00');
+    expect(editor.requestRevisionChange('', [source])).toBe('missing');
+    expect(editor.requestRevisionChange('does-not-exist', [source])).toBe('missing');
+    expect(editor.state.selectedRevisionId).toBe(source.id);
     dispose();
   });
 
@@ -372,7 +363,7 @@ describe('workspace-owned policy editor', () => {
     dispose();
   });
 
-  it('applies in-flight canonical defaults after switching away from and back to + New Policy', async () => {
+  it('does not overwrite a loaded revision when in-flight canonical defaults resolve', async () => {
     const pendingDefaults = deferred<PolicyDefaultsResponse>();
     const getDefaults = vi.fn(() => pendingDefaults.promise);
     const validateDraft = vi.fn(() => Promise.resolve({ valid: true, errors: [] }));
@@ -385,17 +376,13 @@ describe('workspace-owned policy editor', () => {
     expect(editor.requestRevisionChange(source.id, [source])).toBe('loaded');
     expect(editor.state.sourceRevisionId).toBe(source.id);
 
-    expect(editor.requestRevisionChange('', [source])).toBe('loaded');
-    expect(getDefaults).toHaveBeenCalledTimes(1);
-    expect(editor.state.sourceRevisionId).toBeNull();
-
     pendingDefaults.resolve({ settings: canonicalDefaults });
     await flushPromises();
 
     expect(editor.dirty.value).toBe(false);
-    expect(editor.state.draft.settings.min_tlh_loss_pct).toBe(canonicalDefaults.min_tlh_loss_pct);
-    expect(editor.state.draft.settings.min_tlh_loss_usd).toBe(canonicalDefaults.min_tlh_loss_usd);
-    expect(validateDraft).toHaveBeenCalledTimes(2);
+    expect(editor.state.sourceRevisionId).toBe(source.id);
+    expect(editor.state.draft.settings.min_tlh_loss_usd).toBe(settings.min_tlh_loss_usd);
+    expect(validateDraft).toHaveBeenCalledTimes(1);
     dispose();
   });
 
@@ -445,7 +432,6 @@ describe('workspace-owned policy editor', () => {
     await flushPromises();
     expect(editor.state.sourceRevisionId).toBe('active-7');
     expect(editor.state.selectedRevisionId).toBe('active-7');
-    expect(editor.state.revisionChoice).toBe('active-7');
     expect(editor.dirty.value).toBe(false);
     dispose();
   });
@@ -598,32 +584,18 @@ describe('workspace-owned policy editor', () => {
     dispose();
   });
 
-  it('supports explicit revision-switch cancel, discard, and save choices', async () => {
+  it('switches immediately to another existing revision even when dirty', async () => {
     const source = revision('source', 1);
     const target = revision('target', 2, 'DRAFT');
-    const saved = revision('intermediate-save', 3, 'DRAFT');
-    const { editor, dispose } = scopedEditor({ saveDraft: () => Promise.resolve(saved) });
+    const { editor, dispose } = scopedEditor();
     editor.initializeFromWorkspace(policy([], source));
     await flushPromises();
 
     editor.state.draft.settings.min_tlh_loss_usd = '1.00';
-    expect(editor.requestRevisionChange(target.id, [source, target])).toBe('confirm');
-    expect(editor.state.pendingRevisionId).toBe(target.id);
-    editor.cancelRevisionChange();
-    expect(editor.state.sourceRevisionId).toBe(source.id);
-    expect(editor.state.draft.settings.min_tlh_loss_usd).toBe('1.00');
-    expect(editor.state.pendingRevisionId).toBeNull();
-
-    expect(editor.requestRevisionChange(target.id, [source, target])).toBe('confirm');
-    expect(editor.discardAndLoadRevision([source, target])).toBe(true);
+    expect(editor.dirty.value).toBe(true);
+    expect(editor.requestRevisionChange(target.id, [source, target])).toBe('loaded');
     expect(editor.state.sourceRevisionId).toBe(target.id);
-    expect(editor.dirty.value).toBe(false);
-
-    editor.state.draft.settings.min_tlh_loss_usd = '2.00';
-    const next = revision('next', 4, 'DRAFT');
-    expect(editor.requestRevisionChange(next.id, [target, next])).toBe('confirm');
-    expect(await editor.saveAndLoadRevision([target, next])).toBe(true);
-    expect(editor.state.sourceRevisionId).toBe(next.id);
+    expect(editor.state.selectedRevisionId).toBe(target.id);
     expect(editor.state.draft.settings.min_tlh_loss_usd).toBe(settings.min_tlh_loss_usd);
     expect(editor.dirty.value).toBe(false);
     dispose();

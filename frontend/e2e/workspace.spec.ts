@@ -766,7 +766,7 @@ test('desktop and tablet workspace routes with keyboard access', async ({
     } else if (route.path === '/lots') {
       await expect(page.getByRole('heading', { name: 'No lots returned' })).toBeVisible();
     } else if (route.path === '/policy') {
-      await expect(page.getByRole('heading', { name: 'Policy revision' })).toBeVisible();
+      await expect(page.getByRole('combobox', { name: 'Select policy revision' })).toBeVisible();
     } else if (route.path === '/wash-sales') {
       await expect(
         page.getByRole('alert').filter({ hasText: 'Wash-sale data could not be loaded' }),
@@ -1563,11 +1563,10 @@ test('FakeBroker policy, review, and lot workflows', async ({
   await expect(page.getByRole('heading', { name: 'Ranked trade groups' })).toBeVisible();
 
   await page.getByRole('link', { name: /Allocation Policy/ }).click();
-  await expect(page.getByRole('heading', { name: 'Policy revision' })).toBeVisible();
   await expect(page.locator('.allocation-comparison-chart')).toHaveCount(0);
   await expect(page.getByRole('heading', { name: 'Allocation Policy' })).toBeVisible();
   const policyRevisionSelect = page.getByRole('combobox', {
-    name: 'Select policy source revision',
+    name: 'Select policy revision',
   });
   await policyRevisionSelect.focus();
   await expect(policyRevisionSelect).toBeFocused();
@@ -1982,7 +1981,7 @@ test('FakeBroker policy, review, and lot workflows', async ({
     await expect(page.locator('.policy-page')).toHaveAttribute('inert', '');
     await expect(saveDraftButton).toBeDisabled();
     releasePendingSave();
-    await expect(page.getByText(/Current form matches saved revision/)).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Activate saved revision' })).toBeEnabled();
   } finally {
     releasePendingSave();
     await page.unroute('**/api/v1/policy/drafts', policyDraftPostRoute);
@@ -1994,42 +1993,27 @@ test('FakeBroker policy, review, and lot workflows', async ({
   await policyRevisionSelect.focus();
   await page.keyboard.press('Enter');
   const originalRevisionOption = page.getByRole('option', {
-    name: `Revision ${initialPolicy.active!.revision_number} · ${initialPolicy.active!.status} · ${originalPolicyId}`,
+    name: `Revision ${initialPolicy.active!.revision_number} · ${initialPolicy.active!.status}`,
     exact: true,
   });
   await expect(originalRevisionOption).toBeVisible();
-  await page.keyboard.press('Home');
-  const firstRevisionOption = page.getByRole('option', {
-    name: 'New policy (no source revision)',
-    exact: true,
-  });
-  await expect(firstRevisionOption).toBeFocused();
-  await page.keyboard.press('ArrowDown');
-  await expect(originalRevisionOption).toBeFocused();
-  await page.keyboard.press('Enter');
-  const pendingRevisionNotice = page.getByText(
-    'There are unsaved edits. Loading another revision will discard them.',
-  );
-  await expect(pendingRevisionNotice).toBeVisible();
-  await page.getByRole('button', { name: 'Keep editing' }).click();
-  await expect(pendingRevisionNotice).toHaveCount(0);
-  await expect(retainedLoss).toHaveValue('4567.89');
-
-  await policyRevisionSelect.click();
   await originalRevisionOption.click();
-  await expect(pendingRevisionNotice).toBeVisible();
-  await page.getByRole('button', { name: 'Discard edits and load' }).click();
   await expect(retainedLoss).toHaveValue('3000');
   await expect(sleeveName).toHaveValue(originalUsLabel);
 
-  await page.getByRole('combobox', { name: 'Select policy source revision' }).click();
-  await page.getByRole('option').filter({ hasText: savedDraft!.id }).click();
+  await page.getByRole('combobox', { name: 'Select policy revision' }).click();
+  await page
+    .getByRole('option', {
+      name: `Revision ${savedDraft!.revision_number} · ${savedDraft!.status}`,
+      exact: true,
+    })
+    .click();
   await expect(retainedLoss).toHaveValue('3456.78');
   await expect(sleeveName).toHaveValue('Browser renamed US equities');
   const activateDraft = page.getByRole('button', { name: 'Activate saved revision' });
   await expect(activateDraft).toBeEnabled();
   await activateDraft.click();
-  await expect(page.getByText(/Current form matches saved revision/)).toBeVisible();
+  await expect(activateDraft).toBeDisabled();
   const activatedPolicy = await readPolicy(page, seededApp);
   expect(activatedPolicy.active?.id).toBe(savedDraft!.id);
   const renamedUsSleeve = activatedPolicy.active?.sleeves.find(

@@ -584,7 +584,7 @@ afterEach(() => {
 });
 
 describe('PolicyPage', () => {
-  it('validates revision choices and keeps controller selection resets authoritative', async () => {
+  it('switches between existing revisions and ignores unavailable revision IDs', async () => {
     const knownRevision: PolicyRevisionResponse = {
       ...activeRevision,
       id: 'revision-known-synthetic',
@@ -630,34 +630,15 @@ describe('PolicyPage', () => {
 
     policySelect.vm.$emit('update:modelValue', 'revision-not-available');
     await flushPromises();
-    const trigger = wrapper.get('#policy-revision-select');
-    expect(trigger.attributes('aria-invalid')).toBe('true');
-    expect(trigger.attributes('aria-describedby')).toBe('policy-revision-select-error');
-    expect(wrapper.get('#policy-revision-select-error').attributes('role')).toBe('alert');
-    expect(wrapper.get('#policy-revision-select-error').text()).toContain(
-      'Select a policy revision that is currently available.',
-    );
-    expect(requestRevisionChange).not.toHaveBeenCalled();
+    expect(requestRevisionChange).toHaveBeenCalledWith('revision-not-available', expect.any(Array));
     expect(editor.state.selectedRevisionId).toBe(knownRevision.id);
-
-    editor.state.revisionChoice = '';
-    await flushPromises();
-    expect(policySelect.props('modelValue')).toBe('__new_policy__');
-    expect(wrapper.find('#policy-revision-select-error').exists()).toBe(false);
-    expect(requestRevisionChange).not.toHaveBeenCalled();
-
-    editor.state.revisionChoice = knownRevision.id;
-    await flushPromises();
     expect(policySelect.props('modelValue')).toBe(knownRevision.id);
-    expect(requestRevisionChange).not.toHaveBeenCalled();
 
     policySelect.vm.$emit('update:modelValue', activeRevision.id);
     await flushPromises();
-    expect(requestRevisionChange).toHaveBeenCalledTimes(1);
     expect(requestRevisionChange).toHaveBeenCalledWith(activeRevision.id, expect.any(Array));
     expect(editor.state.selectedRevisionId).toBe(activeRevision.id);
     expect(policySelect.props('modelValue')).toBe(activeRevision.id);
-    expect(wrapper.find('#policy-revision-select-error').exists()).toBe(false);
     wrapper.unmount();
   });
 
@@ -746,22 +727,15 @@ describe('PolicyPage', () => {
       global: { plugins: [makePinia()] },
     });
     await flushPromises();
-    const revisionCard = wrapper.get('.revision-panel');
+    const revisionPanel = wrapper.get('.revision-panel');
     const validationBanner = wrapper.get('[data-policy-validation-banner]');
     expect(wrapper.find('.activation-panel').exists()).toBe(false);
-    expect(revisionCard.element.tagName).toBe('SECTION');
-    expect(revisionCard.attributes('aria-labelledby')).toBe('revision-title');
+    expect(revisionPanel.element.tagName).toBe('SECTION');
+    expect(revisionPanel.attributes('aria-label')).toBe('Policy revision');
     expect(validationBanner.element.tagName).toBe('SECTION');
-    expect(revisionCard.find('[data-slot="card"]').exists()).toBe(true);
-    expect(wrapper.get('#revision-title').element.tagName).toBe('H2');
-    const statusBadges = [
-      ...revisionCard.findAll('[data-slot="badge"]'),
-      ...validationBanner.findAll('[data-slot="badge"]'),
-    ];
-    expect(statusBadges.map((badge) => badge.text())).toEqual([
-      'Editing source revision-active-synthetic',
-      'Valid',
-    ]);
+    expect(revisionPanel.find('[data-slot="badge"]').exists()).toBe(false);
+    const statusBadges = validationBanner.findAll('[data-slot="badge"]');
+    expect(statusBadges.map((badge) => badge.text())).toEqual(['Valid']);
     expect(statusBadges.every((badge) => badge.attributes('role') === 'status')).toBe(true);
     expect(statusBadges.every((badge) => badge.attributes('data-variant') === 'secondary')).toBe(
       true,
@@ -772,18 +746,8 @@ describe('PolicyPage', () => {
       .find((select) => select.find('#policy-revision-select').exists());
     expect(policySelect?.props('modelValue')).toBe('revision-active-synthetic');
     expect(wrapper.get('#policy-revision-select').attributes('aria-label')).toBe(
-      'Select policy source revision',
+      'Select policy revision',
     );
-
-    policySelect?.vm.$emit('update:modelValue', '__new_policy__');
-    await flushPromises();
-    expect(policySelect?.props('modelValue')).toBe('__new_policy__');
-    expect(wrapper.get('.revision-panel').text()).toContain(
-      'None — creating the first policy revision',
-    );
-    policySelect?.vm.$emit('update:modelValue', 'revision-active-synthetic');
-    await flushPromises();
-    expect(policySelect?.props('modelValue')).toBe('revision-active-synthetic');
 
     expect(wrapper.get('.workspace-page').classes()).toContain('policy-page');
     expect(wrapper.text()).toContain('Allocation Policy');
@@ -943,7 +907,6 @@ describe('PolicyPage', () => {
       sleeve_key: 'other',
       sub_sleeve_key: null,
     });
-    expect(wrapper.text()).toContain('Current form matches saved revision');
     expect(wrapper.text()).not.toContain('Choose a holding reassignment for disabled sleeve');
 
     await taxInputByLabel(wrapper, 'Short-term marginal tax rate').setValue('30');
@@ -959,7 +922,6 @@ describe('PolicyPage', () => {
       sub_sleeve_key: null,
     });
     expect(draftPayloads[1]?.reassignments).toEqual({});
-    expect(wrapper.text()).toContain('Current form matches saved revision');
   });
 
   it('generates a sleeve key absent from saved sleeves after remount', async () => {
@@ -1074,10 +1036,12 @@ describe('PolicyPage', () => {
       return Promise.resolve(jsonResponse({}));
     });
     vi.stubGlobal('fetch', fetcher);
+    const pinia = makePinia();
     const wrapper = mountWithWorkspace(PolicyPage, {
-      global: { plugins: [makePinia()] },
+      global: { plugins: [pinia] },
     });
     await flushPromises();
+    const editor = useWorkspaceStore(pinia).policyEditor;
     const activate = wrapper
       .findAll('button')
       .find((button) => button.text().includes('Activate saved revision'))!;
@@ -1089,15 +1053,15 @@ describe('PolicyPage', () => {
     expect(wrapper.get('.policy-page').attributes('aria-busy')).toBe('true');
     const taxRate = taxInputByLabel(wrapper, 'Short-term marginal tax rate');
     await taxRate.setValue('30');
-    expect(wrapper.text()).toContain('Unsaved changes.');
+    expect(editor.dirty).toBe(true);
 
     resolveActivation(
       jsonResponse({ ...savedDraft, status: 'ACTIVE', activated_at: '2025-02-01T00:00:00Z' }),
     );
     await flushPromises();
 
-    expect(wrapper.text()).toContain('Unsaved changes.');
-    expect(wrapper.text()).not.toContain('Current form matches saved revision');
+    expect(editor.dirty).toBe(true);
+    expect((activate.element as HTMLButtonElement).disabled).toBe(true);
   });
 
   it('shows parent-disable validation beside the sleeve editor', async () => {
@@ -1189,7 +1153,7 @@ describe('PolicyPage', () => {
     await flushPromises();
     const taxRate = () => taxInputByLabel(first, 'Short-term marginal tax rate');
     await taxRate().setValue('27.50000000000000001');
-    expect(first.text()).toContain('Unsaved changes.');
+    expect(useWorkspaceStore(pinia).policyEditor.dirty).toBe(true);
 
     await first
       .findAll('button')
@@ -1209,8 +1173,8 @@ describe('PolicyPage', () => {
     expect(useWorkspaceStore(pinia).policyEditor.state.draft.settings.short_term_tax_rate).toBe(
       '0.2750000000000000001',
     );
-    expect(remounted.text()).toContain('Unsaved changes.');
-    expect(remounted.text()).toContain(activeRevision.id);
+    expect(useWorkspaceStore(pinia).policyEditor.dirty).toBe(true);
+    expect(useWorkspaceStore(pinia).policyEditor.state.sourceRevisionId).toBe(activeRevision.id);
     remounted.unmount();
 
     const unload = new Event('beforeunload', { cancelable: true });

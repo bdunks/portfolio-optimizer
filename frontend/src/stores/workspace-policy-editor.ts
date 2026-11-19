@@ -23,11 +23,9 @@ export type PolicyEditorState = {
   draft: EditablePolicyDraft;
   sourceRevisionId: string | null;
   selectedRevisionId: string | null;
-  revisionChoice: string;
   savedRevisionId: string | null;
   lastSavedRevision: PolicyRevisionResponse | null;
   baselineSignature: string;
-  pendingRevisionId: string | null;
   pendingSave: boolean;
   pendingActivation: boolean;
   initialized: boolean;
@@ -59,11 +57,9 @@ export function createWorkspacePolicyEditor(operations: PolicyEditorOperations) 
     draft: createEmptyPolicyDraft(),
     sourceRevisionId: null,
     selectedRevisionId: null,
-    revisionChoice: '',
     savedRevisionId: null,
     lastSavedRevision: null,
     baselineSignature: '',
-    pendingRevisionId: null,
     pendingSave: false,
     pendingActivation: false,
     initialized: false,
@@ -321,11 +317,9 @@ export function createWorkspacePolicyEditor(operations: PolicyEditorOperations) 
       replaceDraft(createEmptyPolicyDraft(effectiveDefaults));
       state.sourceRevisionId = null;
       state.selectedRevisionId = null;
-      state.revisionChoice = '';
       state.savedRevisionId = null;
       state.lastSavedRevision = null;
       state.baselineSignature = policyDraftSignature(state.draft);
-      state.pendingRevisionId = null;
       state.validationErrors = [];
       state.validationValid = false;
       state.validationRequestError = null;
@@ -345,11 +339,9 @@ export function createWorkspacePolicyEditor(operations: PolicyEditorOperations) 
       replaceDraft(revisionToDraft(revision));
       state.sourceRevisionId = revision.id;
       state.selectedRevisionId = revision.id;
-      state.revisionChoice = revision.id;
       state.savedRevisionId = revision.status === 'DRAFT' ? revision.id : null;
       state.lastSavedRevision = revision.status === 'DRAFT' ? revision : null;
       state.baselineSignature = policyDraftSignature(state.draft);
-      state.pendingRevisionId = null;
       state.validationErrors =
         revision.status === 'DRAFT' && revision.activation_errors
           ? [...revision.activation_errors]
@@ -385,54 +377,16 @@ export function createWorkspacePolicyEditor(operations: PolicyEditorOperations) 
     else clearDraft(policy?.defaults?.settings ?? cachedDefaults);
   }
 
-  function switchToRevision(
-    revisionId: string,
-    revisions: readonly PolicyRevisionResponse[],
-  ): boolean {
-    if (revisionId === '') {
-      clearDraft();
-      return true;
-    }
-    const revision = revisions.find((item) => item.id === revisionId);
-    if (!revision) return false;
-    loadRevision(revision);
-    return true;
-  }
-
   function requestRevisionChange(
     revisionId: string,
     revisions: readonly PolicyRevisionResponse[],
-  ): 'loaded' | 'confirm' | 'unchanged' | 'blocked' | 'missing' {
-    if (state.pendingSave || state.pendingActivation) {
-      state.revisionChoice = state.selectedRevisionId ?? '';
-      return 'blocked';
-    }
-    state.revisionChoice = revisionId;
+  ): 'loaded' | 'unchanged' | 'blocked' | 'missing' {
+    if (state.pendingSave || state.pendingActivation) return 'blocked';
     if (revisionId === (state.selectedRevisionId ?? '')) return 'unchanged';
-    if (dirty.value) {
-      state.pendingRevisionId = revisionId;
-      state.revisionChoice = state.selectedRevisionId ?? '';
-      return 'confirm';
-    }
-    const loaded = switchToRevision(revisionId, revisions);
-    if (!loaded) {
-      state.revisionChoice = state.selectedRevisionId ?? '';
-      return 'missing';
-    }
+    const revision = revisions.find((item) => item.id === revisionId);
+    if (!revision) return 'missing';
+    loadRevision(revision);
     return 'loaded';
-  }
-
-  function cancelRevisionChange(): void {
-    if (state.pendingSave || state.pendingActivation) return;
-    state.pendingRevisionId = null;
-    state.revisionChoice = state.selectedRevisionId ?? '';
-  }
-
-  function discardAndLoadRevision(revisions: readonly PolicyRevisionResponse[]): boolean {
-    if (state.pendingSave || state.pendingActivation || state.pendingRevisionId === null)
-      return false;
-    const pendingId = state.pendingRevisionId;
-    return switchToRevision(pendingId, revisions);
   }
 
   function sameOverride(
@@ -570,7 +524,6 @@ export function createWorkspacePolicyEditor(operations: PolicyEditorOperations) 
         state.baselineSignature = editedAfterSubmit ? exactSubmittedBaseline : signature.value;
         state.sourceRevisionId = revision.id;
         state.selectedRevisionId = revision.id;
-        state.revisionChoice = revision.id;
         state.savedRevisionId = revision.status === 'DRAFT' ? revision.id : null;
         state.lastSavedRevision = revision;
       });
@@ -592,17 +545,6 @@ export function createWorkspacePolicyEditor(operations: PolicyEditorOperations) 
     }
   }
 
-  async function saveAndLoadRevision(
-    revisions: readonly PolicyRevisionResponse[],
-    allowSave = true,
-  ): Promise<boolean> {
-    const pendingId = state.pendingRevisionId;
-    if (pendingId === null || !allowSave) return false;
-    const didSave = await saveDraft(allowSave);
-    if (!didSave || state.pendingRevisionId !== pendingId || dirty.value) return didSave;
-    return discardAndLoadRevision(revisions);
-  }
-
   async function activateSaved(): Promise<boolean> {
     if (!canActivate.value || !state.savedRevisionId) return false;
     const revisionId = state.savedRevisionId;
@@ -617,7 +559,6 @@ export function createWorkspacePolicyEditor(operations: PolicyEditorOperations) 
         state.savedRevisionId = null;
         state.sourceRevisionId = activated.id;
         state.selectedRevisionId = activated.id;
-        state.revisionChoice = activated.id;
       });
       if (dirty.value) {
         void runValidationNow();
@@ -663,10 +604,7 @@ export function createWorkspacePolicyEditor(operations: PolicyEditorOperations) 
     initializeFromWorkspace,
     syncDefaults,
     requestRevisionChange,
-    cancelRevisionChange,
-    discardAndLoadRevision,
     saveDraft,
-    saveAndLoadRevision,
     activateSaved,
     validateNow: runValidationNow,
   };

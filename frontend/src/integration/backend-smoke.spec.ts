@@ -378,7 +378,7 @@ describe('isolated local backend smoke', () => {
           exactRetainedLoss,
         'saved policy draft remount',
       );
-      expect(workspace.wrapper.text()).toContain('Current form matches saved revision');
+      expect(lifecycleStore.policyEditor.state.savedRevisionId).toBeTruthy();
       const savedSource = lifecycleStore.policyEditor.state.sourceRevisionId;
       expect(savedSource).not.toBe(initialSource);
       expect(lifecycleStore.currentRunView).toBe('current');

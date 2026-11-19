@@ -376,10 +376,11 @@ export function createWorkspacePolicyEditor(operations: PolicyEditorOperations) 
       syncDefaults(policy.defaults.settings);
     }
     if (state.initialized || state.pendingSave || state.pendingActivation) return;
-    const preferred =
-      latestByRevisionNumber(policy?.drafts ?? []) ??
-      policy?.active ??
-      latestByRevisionNumber(policy?.superseded ?? []);
+    const preferred = latestByRevisionNumber([
+      ...(policy?.drafts ?? []),
+      ...(policy?.active ? [policy.active] : []),
+      ...(policy?.superseded ?? []),
+    ]);
     if (preferred) loadRevision(preferred);
     else clearDraft(policy?.defaults?.settings ?? cachedDefaults);
   }

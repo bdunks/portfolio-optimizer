@@ -436,6 +436,20 @@ describe('workspace-owned policy editor', () => {
     dispose();
   });
 
+  it('selects the latest revision overall when active is newer than an older draft', async () => {
+    const { editor, dispose } = scopedEditor();
+    const olderDraft = revision('draft-5', 5, 'DRAFT');
+    const newerActive = revision('active-7', 7, 'ACTIVE');
+    const superseded = revision('superseded-6', 6, 'SUPERSEDED');
+    editor.initializeFromWorkspace(policy([olderDraft], newerActive, [superseded]));
+    await flushPromises();
+    expect(editor.state.sourceRevisionId).toBe('active-7');
+    expect(editor.state.selectedRevisionId).toBe('active-7');
+    expect(editor.state.revisionChoice).toBe('active-7');
+    expect(editor.dirty.value).toBe(false);
+    dispose();
+  });
+
   it('keeps a submitted snapshot baseline and later edits when a save resolves', async () => {
     let resolveSave!: (result: PolicyRevisionResponse) => void;
     let submittedPayload!: PolicyDraftInput;

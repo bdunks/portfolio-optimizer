@@ -97,10 +97,8 @@ describe('PolicyUSTransitionSettings', () => {
   it('applies selected roles and exact targets to the current draft', async () => {
     const draft = reactive(createEmptyPolicyDraft());
     draft.sleeves = roleSleeves();
-    draft.settings.cash_reserve_usd = '123.45';
-    draft.allowedSecurities = [
-      { ticker: 'VTI', sleeve_key: 'us-equities', replacement_set_id: 'core', priority: 1 },
-    ];
+    draft.settings.min_tlh_loss_usd = '123.45';
+    draft.allowedSecurities = [{ ticker: 'VTI', sleeve_key: 'us-equities', priority: 1 }];
     draft.overrides = [{ ticker: 'AAPL', sleeve_key: 'us-equities', sub_sleeve_key: 'legacy' }];
     draft.reassignments = { old: 'new' };
     draft.reassignmentHoldings = { old: ['AAPL'] };
@@ -159,7 +157,7 @@ describe('PolicyUSTransitionSettings', () => {
     ]);
     expect(draft.sleeves[3]?.is_cash_sleeve).toBe(true);
     expect(draft.settings).toBe(settings);
-    expect(draft.settings.cash_reserve_usd).toBe('123.45');
+    expect(draft.settings.min_tlh_loss_usd).toBe('123.45');
     expect(draft.allowedSecurities).toBe(allowedSecurities);
     expect(draft.overrides).toBe(overrides);
     expect(draft.reassignments).toBe(reassignments);
@@ -277,19 +275,34 @@ describe('PolicyUSTransitionSettings', () => {
         ticker: 'REMOTE',
         sleeve_key: 'us-equities',
         sub_sleeve_key: 'remote-new',
-        replacement_set_id: 'cross-scope',
         priority: 0,
         enabled: true,
       },
     ];
     const wrapper = mount(PolicyUSTransitionSettings, {
       attachTo: document.body,
-      props: { draft },
+      props: {
+        draft,
+        validationErrors: [
+          {
+            code: 'transition_destination_outside_direct_index_container',
+            message:
+              'The transition destination must be a strict descendant of the direct-indexing container',
+            section: 'sleeves',
+            field: 'role',
+            sleeve_key: 'remote-new',
+            ticker: null,
+          },
+        ],
+      },
     });
 
     const summary = wrapper.get('[data-us-transition-settings-root]');
-    expect(summary.text()).toContain('cross-scope · REMOTE · Enabled · Remote destination');
+    expect(summary.text()).toContain('REMOTE · Enabled · Remote destination');
     expect(summary.text()).not.toContain('New holdings (Remote destination)');
+    expect(summary.text()).toContain(
+      'The transition destination must be a strict descendant of the direct-indexing container',
+    );
     const trigger = wrapper.get('button[data-transition-replacement-trigger="us-equities"]');
     await trigger.trigger('click');
     expect(wrapper.emitted('open-replacements')?.[0]?.slice(0, 2)).toEqual(['us-equities', null]);

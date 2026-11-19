@@ -32,24 +32,24 @@
 
       <CardContent class="tw:min-w-0">
         <Alert
-          v-if="targetIssues.length"
+          v-if="sleeveSectionErrors.length"
           role="status"
           aria-live="polite"
-          class="tw:mb-4 tw:border-muted-foreground/20 tw:bg-muted/30"
+          variant="destructive"
+          class="tw:mb-4"
         >
-          <AlertTitle>Target check — activation is not valid yet</AlertTitle>
+          <AlertTitle>Sleeve and target validation issues</AlertTitle>
           <AlertDescription>
             <ul class="tw:list-disc tw:pl-5">
-              <li v-for="issue in targetIssues" :key="issue">{{ issue }}</li>
+              <li
+                v-for="(issue, index) in sleeveSectionErrors"
+                :key="`${index}:${issue.code}:${issue.sleeve_key ?? ''}:${issue.field}`"
+              >
+                <template v-if="issue.sleeve_key"
+                  ><strong>{{ issue.sleeve_key }}</strong> — </template
+                >{{ issue.message }}
+              </li>
             </ul>
-            <p class="tw:mt-2">
-              These client-side checks are guidance only; the backend response is authoritative.
-            </p>
-          </AlertDescription>
-        </Alert>
-        <Alert v-else role="status" class="tw:mb-4 tw:border-primary/30 tw:bg-primary/5">
-          <AlertDescription>
-            Enabled top-level and nested target sums are exactly 100%.
           </AlertDescription>
         </Alert>
 
@@ -135,7 +135,7 @@
             </SheetHeader>
 
             <FieldGroup class="tw:gap-4">
-              <Field>
+              <Field :data-invalid="contextualParentErrors.length ? 'true' : undefined">
                 <FieldLabel
                   :id="contextualControlId('parent-label')"
                   :for="contextualControlId('parent')"
@@ -153,6 +153,12 @@
                     :id="contextualControlId('parent')"
                     :aria-labelledby="contextualControlId('parent-label')"
                     class="tw:w-full"
+                    :aria-invalid="contextualParentErrors.length ? 'true' : undefined"
+                    :aria-describedby="
+                      contextualParentErrors.length
+                        ? contextualControlId('parent-error')
+                        : undefined
+                    "
                   >
                     <SelectValue placeholder="Choose parent" />
                   </SelectTrigger>
@@ -168,10 +174,19 @@
                     </SelectGroup>
                   </SelectContent>
                 </Select>
+                <FieldError
+                  v-if="contextualParentErrors.length"
+                  :id="contextualControlId('parent-error')"
+                  :errors="contextualParentErrors"
+                />
               </Field>
 
               <FieldGroup class="tw:gap-3">
-                <Field orientation="horizontal" class="tw:items-center tw:gap-2">
+                <Field
+                  orientation="horizontal"
+                  class="tw:items-center tw:gap-2"
+                  :data-invalid="contextualRoleErrors.length ? 'true' : undefined"
+                >
                   <Checkbox
                     :id="contextualControlId('cash-sleeve')"
                     :model-value="contextualSettingsSleeve.is_cash_sleeve ?? false"
@@ -190,6 +205,11 @@
                     }}
                   </FieldLabel>
                 </Field>
+                <FieldError
+                  v-if="contextualRoleErrors.length"
+                  :id="contextualControlId('role-error')"
+                  :errors="contextualRoleErrors"
+                />
               </FieldGroup>
             </FieldGroup>
           </SheetContent>
@@ -350,7 +370,7 @@ import { Card, CardContent, CardDescription, CardHeader } from '@/components/ui/
 
 import { Checkbox } from '@/components/ui/checkbox';
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from '@/components/ui/empty';
-import { Field, FieldGroup, FieldLabel } from '@/components/ui/field';
+import { Field, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field';
 import {
   Select,
   SelectContent,
@@ -380,14 +400,23 @@ import {
 import { policySleevesFormSchema } from '@/forms/policy-sleeves';
 import type { PolicySleeveFormRow, PolicySleevesFormValues } from '@/forms/policy-sleeves';
 import type { EditablePolicyDraft, EditableSleeve } from '@/pages/policy-form';
-import type { AllowedSecurityInput, PositionResponse } from '@/types/api';
+import type {
+  AllowedSecurityInput,
+  PolicyValidationErrorResponse,
+  PositionResponse,
+} from '@/types/api';
 
-const props = defineProps<{
-  draft: EditablePolicyDraft;
-  positions: readonly PositionResponse[] | null;
-  targetIssues: readonly string[];
-  sourceRevisionId: string | null;
-}>();
+const props = withDefaults(
+  defineProps<{
+    draft: EditablePolicyDraft;
+    positions: readonly PositionResponse[] | null;
+    validationErrors?: readonly PolicyValidationErrorResponse[];
+    sourceRevisionId: string | null;
+  }>(),
+  {
+    validationErrors: () => [],
+  },
+);
 const emit = defineEmits<{
   'update:sleeves': [sleeves: EditableSleeve[]];
   'update:reassignments': [
@@ -472,7 +501,27 @@ const contextualParentValue = computed(() =>
     : optionToken('parent', ''),
 );
 const deletion = computed(() => formValues.value.deletion);
-const targetIssues = computed(() => props.targetIssues);
+const sleeveSectionErrors = computed(() =>
+  props.validationErrors.filter(
+    (error) => error.section === 'sleeves' || error.section === 'reassignments',
+  ),
+);
+const contextualParentErrors = computed(() => {
+  const key = contextualSettingsSleeve.value?.sleeve_key;
+  if (!key) return [];
+  return sleeveSectionErrors.value
+    .filter((error) => error.sleeve_key === key && error.field === 'parent_sleeve_key')
+    .map((error) => error.message);
+});
+const contextualRoleErrors = computed(() => {
+  const key = contextualSettingsSleeve.value?.sleeve_key;
+  if (!key) return [];
+  return sleeveSectionErrors.value
+    .filter(
+      (error) => error.field === 'role' && (error.sleeve_key === key || error.sleeve_key === null),
+    )
+    .map((error) => error.message);
+});
 const reassignments = computed(() => props.draft.reassignments);
 const enabledSleeves = computed(() => sleeves.value.filter((sleeve) => sleeve.enabled !== false));
 const enabledTopLevelSleeves = computed(() =>
@@ -897,10 +946,6 @@ function replacementChipsForSleeve(sleeveKey: string): string[] {
       } else destination = child.display_name || child.sleeve_key;
     }
 
-    const setId =
-      security.replacement_set_id === undefined
-        ? 'Set ID unset'
-        : security.replacement_set_id || 'Empty set ID';
     const ticker = security.ticker.trim() || 'Missing ticker';
     const enabled =
       security.enabled === true
@@ -908,13 +953,16 @@ function replacementChipsForSleeve(sleeveKey: string): string[] {
         : security.enabled === false
           ? 'Disabled'
           : 'Enabled state unset';
-    return [`${setId} · ${ticker} · ${enabled} · ${destination}`];
+    return [`${ticker} · ${enabled} · ${destination}`];
   });
 }
 
 function cellProps(kind: PolicySleeveColumnKind, sleeve: PolicySleeveFormRow, rowIndex: number) {
   const reassignments = kind === 'enabled' ? reassignmentOptions(sleeve.sleeve_key) : [];
   const displayRow = displayRowByKey.value.get(sleeve.sleeve_key);
+  const rowErrors = sleeveSectionErrors.value.filter(
+    (error) => error.sleeve_key === sleeve.sleeve_key,
+  );
   return {
     kind,
     sleeve,
@@ -926,6 +974,7 @@ function cellProps(kind: PolicySleeveColumnKind, sleeve: PolicySleeveFormRow, ro
     isExpanded: displayRow ? !collapsedSleeveKeys.value.has(sleeve.sleeve_key) : false,
     reassignmentOptions: reassignments,
     replacementChips: kind === 'replacements' ? replacementChipsForSleeve(sleeve.sleeve_key) : [],
+    validationErrors: rowErrors,
     reassignmentValue: selectedOptionValue(
       reassignments,
       'reassignment',

@@ -456,12 +456,12 @@ describe('isolated local backend smoke', () => {
         (sleeve) => sleeve.parent_sleeve_key === null,
       )!;
       const decimalSleeveKey = decimalSleeve.sleeve_key;
-      decimalEditor.state.draft.settings.cash_reserve_usd = '0.00000001';
+      decimalEditor.state.draft.settings.min_tlh_loss_usd = '0.00000001';
       decimalSleeve.target_pct = '0.00000001';
       decimalSleeve.drift_band_pp = '0.00000001234567890123456789';
       expect(await decimalEditor.saveDraft()).toBe(true);
       const exponentRevision = decimalEditor.state.lastSavedRevision!;
-      expect(exponentRevision.settings.cash_reserve_usd).toBe('1E-8');
+      expect(exponentRevision.settings.min_tlh_loss_usd).toBe('1E-8');
       expect(
         exponentRevision.sleeves.find((sleeve) => sleeve.sleeve_key === decimalSleeveKey)
           ?.target_pct,
@@ -484,7 +484,7 @@ describe('isolated local backend smoke', () => {
         () => portfolioResource(workspace)?.status === 'ready',
         'ready holdings for exact reassignment identity capture',
       );
-      expect(reopenedStore.policyEditor.state.draft.settings.cash_reserve_usd).toBe('0.00000001');
+      expect(reopenedStore.policyEditor.state.draft.settings.min_tlh_loss_usd).toBe('0.00000001');
       expect(
         reopenedStore.policyEditor.state.draft.sleeves.find(
           (sleeve) => sleeve.sleeve_key === decimalSleeveKey,
@@ -496,10 +496,10 @@ describe('isolated local backend smoke', () => {
         )?.drift_band_pp,
       ).toBe('0.00000001234567890123456789');
       expect(reopenedStore.policyEditor.dirty).toBe(false);
-      reopenedStore.policyEditor.state.draft.settings.cash_reserve_usd =
+      reopenedStore.policyEditor.state.draft.settings.min_tlh_loss_usd =
         '0.000000010000000000000001';
       expect(await reopenedStore.policyEditor.saveDraft()).toBe(true);
-      expect(reopenedStore.policyEditor.state.lastSavedRevision?.settings.cash_reserve_usd).toBe(
+      expect(reopenedStore.policyEditor.state.lastSavedRevision?.settings.min_tlh_loss_usd).toBe(
         '1.0000000000000001E-8',
       );
 

@@ -578,22 +578,6 @@
                   v-if="activeSettings"
                   class="tw:m-0! tw:grid tw:grid-cols-[minmax(0,1fr)_auto] tw:gap-x-3 tw:gap-y-1 tw:text-sm"
                 >
-                  <dt>Prefer ETF buys</dt>
-                  <dd class="tw:m-0!">
-                    {{ activeSettings.prefer_etf_buys ? 'Enabled' : 'Disabled' }}
-                  </dd>
-                  <dt>Allow gain sales</dt>
-                  <dd class="tw:m-0!">
-                    {{ activeSettings.allow_gain_sales ? 'Enabled' : 'Disabled' }}
-                  </dd>
-                  <dt>Permit ETF harvest</dt>
-                  <dd class="tw:m-0!">
-                    {{ activeSettings.permit_etf_harvest ? 'Enabled' : 'Disabled' }}
-                  </dd>
-                  <dt>Permit muni exit</dt>
-                  <dd class="tw:m-0!">
-                    {{ activeSettings.permit_muni_exit ? 'Enabled' : 'Disabled' }}
-                  </dd>
                   <dt>Gain budget</dt>
                   <dd class="tw:m-0! tw:text-right">{{ gainBudgetLabel }}</dd>
                   <dt>Sell batch limits</dt>
@@ -628,12 +612,12 @@
                 </div>
                 <p class="tw:m-0! tw:text-sm tw:text-muted-foreground">
                   Candidates below come from this active policy and remain grouped by assigned
-                  sleeve, sub-sleeve and replacement-set ID.
+                  sleeve and sub-sleeve.
                 </p>
                 <ul v-if="replacementSetGroups.length" class="tw:m-0! tw:grid tw:gap-2 tw:p-0!">
                   <li
                     v-for="set in replacementSetGroups"
-                    :key="JSON.stringify([set.sleeveKey, set.subSleeveKey, set.replacementSetId])"
+                    :key="JSON.stringify([set.sleeveKey, set.subSleeveKey])"
                     class="tw:list-none tw:rounded-md tw:border tw:border-border tw:p-3"
                   >
                     <h4 class="tw:m-0! tw:text-sm! tw:font-semibold!">
@@ -647,8 +631,7 @@
                         class="tw:font-normal tw:text-muted-foreground"
                         >(unconfigured destination)</span
                       >
-                      · {{ set.subSleeveKey ?? 'No sub-sleeve' }} ·
-                      {{ set.replacementSetId || 'Unassigned replacement set' }}
+                      · {{ set.subSleeveKey ?? 'No sub-sleeve' }}
                     </h4>
                     <ul class="tw:m-0! tw:grid tw:gap-1 tw:pt-2 tw:pl-4">
                       <li
@@ -657,10 +640,8 @@
                         class="tw:text-sm"
                       >
                         <strong>{{ security.ticker }}</strong>
+                        <span> · Priority {{ security.priority }}</span>
                         <span> · {{ security.enabled ? 'Enabled' : 'Disabled' }}</span>
-                        <span v-if="security.exposure_suitability">
-                          · Suitability: {{ security.exposure_suitability }}</span
-                        >
                       </li>
                     </ul>
                   </li>
@@ -1169,22 +1150,16 @@ const replacementSetGroups = computed(() => {
     {
       sleeveKey: string;
       subSleeveKey: string | null;
-      replacementSetId: string;
       securities: AllowedSecurityResponse[];
     }
   >();
   for (const security of activePolicy.value?.allowed_securities ?? []) {
-    const key = JSON.stringify([
-      security.sleeve_key,
-      security.sub_sleeve_key,
-      security.replacement_set_id,
-    ]);
+    const key = JSON.stringify([security.sleeve_key, security.sub_sleeve_key]);
     let group = groups.get(key);
     if (!group) {
       group = {
         sleeveKey: security.sleeve_key,
         subSleeveKey: security.sub_sleeve_key,
-        replacementSetId: security.replacement_set_id,
         securities: [],
       };
       groups.set(key, group);

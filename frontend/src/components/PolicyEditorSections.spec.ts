@@ -248,13 +248,10 @@ function expectReplacementTable(
   expect(table.findAll('thead th[scope="col"]').map((header) => header.text().trim())).toEqual([
     'Order',
     'Ticker',
-    'Replacement set ID',
     'Priority',
     'Parent sleeve',
     'Sub-sleeve',
-    'Exposure suitability (API note)',
     'Enabled',
-
     'Actions',
   ]);
   return table.element;
@@ -331,14 +328,13 @@ describe('purpose-built policy editor sections', () => {
     expect(settings.st_loss_carryforward_usd).toBe('');
     await field('Maximum sell tickers per batch').setValue('12');
     expect(settings.max_sell_tickers_per_batch).toBe('12');
-    await field('Cash reserve').setValue('0.00');
-    expect(settings.cash_reserve_usd).toBe('0.00');
-    const preference = wrapper.findComponent(Select);
-    expect(preference.exists()).toBe(true);
-    preference.vm.$emit('update:modelValue', 'disabled');
-    expect(settings.prefer_etf_buys).toBe(false);
-    preference.vm.$emit('update:modelValue', 'choose');
-    expect(settings.prefer_etf_buys).toBeNull();
+    await field('Minimum TLH loss (%)').setValue('0.0300000000000000001');
+    expect(settings.min_tlh_loss_pct).toBe('0.0300000000000000001');
+    await field('Minimum TLH loss (USD)').setValue('250.00');
+    expect(settings.min_tlh_loss_usd).toBe('250.00');
+    await field('Maximum sector drift tolerance (pp, nullable)').setValue('5.50');
+    expect(settings.max_sector_drift_pp).toBe('5.50');
+    expect(wrapper.findAllComponents(Select)).toHaveLength(0);
   });
   it('gives multiple instances distinct accessible section IDs', () => {
     const host = {
@@ -381,7 +377,6 @@ describe('purpose-built policy editor sections', () => {
         ticker: 'REMOTE',
         sleeve_key: 'us',
         sub_sleeve_key: 'remote',
-        replacement_set_id: 'shared-set',
         priority: 0,
         enabled: false,
       },
@@ -389,7 +384,6 @@ describe('purpose-built policy editor sections', () => {
         ticker: 'VTI',
         sleeve_key: 'us',
         sub_sleeve_key: 'new',
-        replacement_set_id: 'shared-set',
         priority: 1,
         enabled: true,
       },
@@ -397,7 +391,6 @@ describe('purpose-built policy editor sections', () => {
         ticker: 'BAD',
         sleeve_key: 'international',
         sub_sleeve_key: 'new',
-        replacement_set_id: 'shared-set',
         priority: 2,
         enabled: true,
       },
@@ -406,17 +399,17 @@ describe('purpose-built policy editor sections', () => {
       props: {
         draft,
         positions: null,
-        targetIssues: [],
+        validationErrors: [],
         sourceRevisionId: null,
       },
     });
     const usRow = () => wrapper.get('tr[data-sleeve-key="us"]');
     const newRow = () => wrapper.get('tr[data-sleeve-key="new"]');
 
-    expect(usRow().text()).toContain('shared-set · REMOTE · Disabled · Remote destination');
-    expect(usRow().text()).toContain('shared-set · VTI · Enabled · New destination');
+    expect(usRow().text()).toContain('REMOTE · Disabled · Remote destination');
+    expect(usRow().text()).toContain('VTI · Enabled · New destination');
     expect(usRow().text()).not.toContain('New holdings');
-    expect(newRow().text()).toContain('shared-set · BAD · Enabled · New destination');
+    expect(newRow().text()).toContain('BAD · Enabled · New destination');
 
     const remote = draft.sleeves.find((item) => item.sleeve_key === 'remote');
     const newDestination = draft.sleeves.find((item) => item.sleeve_key === 'new');
@@ -424,10 +417,10 @@ describe('purpose-built policy editor sections', () => {
     remote.is_transition_destination = false;
     newDestination.is_transition_destination = true;
     await nextTick();
-    expect(usRow().text()).toContain('shared-set · VTI · Enabled · New holdings (New destination)');
-    expect(usRow().text()).toContain('shared-set · REMOTE · Disabled · Remote destination');
-    expect(newRow().text()).toContain('shared-set · BAD · Enabled · New destination');
-    expect(newRow().text()).not.toContain('shared-set · BAD · Enabled · New holdings');
+    expect(usRow().text()).toContain('VTI · Enabled · New holdings (New destination)');
+    expect(usRow().text()).toContain('REMOTE · Disabled · Remote destination');
+    expect(newRow().text()).toContain('BAD · Enabled · New destination');
+    expect(newRow().text()).not.toContain('BAD · Enabled · New holdings');
     wrapper.unmount();
   });
 
@@ -453,7 +446,7 @@ describe('purpose-built policy editor sections', () => {
       props: {
         draft,
         positions: [position('AAPL', 'us', 'legacy')],
-        targetIssues: [],
+        validationErrors: [],
         sourceRevisionId: null,
         'onUpdate:sleeves': (next: EditableSleeve[]) => {
           draft.sleeves = next;
@@ -563,7 +556,7 @@ describe('purpose-built policy editor sections', () => {
       props: {
         draft,
         positions: null,
-        targetIssues: [],
+        validationErrors: [],
         sourceRevisionId: null,
         'onUpdate:sleeves': (next: EditableSleeve[]) => {
           draft.sleeves = next;
@@ -605,7 +598,7 @@ describe('purpose-built policy editor sections', () => {
       props: {
         draft,
         positions: null,
-        targetIssues: [],
+        validationErrors: [],
         sourceRevisionId: null,
         'onUpdate:sleeves': (next: EditableSleeve[]) => {
           draft.sleeves = next;
@@ -675,7 +668,7 @@ describe('purpose-built policy editor sections', () => {
       props: {
         draft,
         positions: null,
-        targetIssues: [],
+        validationErrors: [],
         sourceRevisionId: null,
         'onUpdate:sleeves': (next: EditableSleeve[]) => {
           draft.sleeves = next;
@@ -726,7 +719,7 @@ describe('purpose-built policy editor sections', () => {
       props: {
         draft,
         positions: [position('AAPL', 'us'), position('BND', null, 'us')],
-        targetIssues: [],
+        validationErrors: [],
         sourceRevisionId: null,
         'onUpdate:sleeves': (next: EditableSleeve[]) => {
           draft.sleeves = next;
@@ -764,7 +757,7 @@ describe('purpose-built policy editor sections', () => {
       props: {
         draft,
         positions: null,
-        targetIssues: [],
+        validationErrors: [],
         sourceRevisionId: 'revision-1',
         'onUpdate:sleeves': (next: EditableSleeve[]) => {
           draft.sleeves = next;
@@ -797,7 +790,7 @@ describe('purpose-built policy editor sections', () => {
       props: {
         draft,
         positions: null,
-        targetIssues: [],
+        validationErrors: [],
         sourceRevisionId: 'revision-1',
         'onUpdate:sleeves': (next: EditableSleeve[]) => {
           draft.sleeves = next;
@@ -837,19 +830,15 @@ describe('purpose-built policy editor sections', () => {
         ticker: 'VTI',
         sleeve_key: 'us',
         sub_sleeve_key: null,
-        replacement_set_id: 'us-core',
         priority: 0,
         enabled: true,
-        exposure_suitability: 'Broad market',
       },
       {
         ticker: 'ITOT',
         sleeve_key: 'us',
         sub_sleeve_key: null,
-        replacement_set_id: 'us-core',
         priority: 1,
         enabled: true,
-        exposure_suitability: null,
       },
     ];
     const wrapper = mount(PolicyReplacementSetsEditor, {
@@ -874,16 +863,16 @@ describe('purpose-built policy editor sections', () => {
       ['VTI', 1],
     ]);
 
-    await replacementInput(wrapper, 'Exposure suitability note').setValue('Total-market ETF');
-    expect(draft.allowedSecurities[0]?.exposure_suitability).toBe('Total-market ETF');
+    await replacementInput(wrapper, 'Security ticker').setValue('ITOT-EDITED');
+    expect(draft.allowedSecurities[0]?.ticker).toBe('ITOT-EDITED');
     const itotRow = wrapper
       .findAll('tbody tr')
-      .find((row) => row.find('button[aria-label="Remove ITOT"]').exists());
-    if (!itotRow) throw new Error('Replacement row not found: ITOT');
+      .find((row) => row.find('button[aria-label="Remove ITOT-EDITED"]').exists());
+    if (!itotRow) throw new Error('Replacement row not found: ITOT-EDITED');
     itotRow.findComponent(Checkbox).vm.$emit('update:modelValue', false);
     await nextTick();
     expect(draft.allowedSecurities[0]?.enabled).toBe(false);
-    await wrapper.find('button[aria-label="Remove ITOT"]').trigger('click');
+    await wrapper.find('button[aria-label="Remove ITOT-EDITED"]').trigger('click');
     expect(draft.allowedSecurities.map((item) => item.ticker)).toEqual(['VTI']);
   });
 
@@ -983,7 +972,7 @@ describe('purpose-built policy editor sections', () => {
       props: {
         draft: sleeveDraft,
         positions: null,
-        targetIssues: [],
+        validationErrors: [],
         sourceRevisionId: 'source',
       },
     });
@@ -1000,10 +989,8 @@ describe('purpose-built policy editor sections', () => {
       {
         ticker: 'VTI',
         sleeve_key: 'us',
-        replacement_set_id: 'us-core',
         priority: 0,
         enabled: true,
-        exposure_suitability: 'Before edit',
       },
     ];
     const securitiesBefore = replacementDraft.allowedSecurities;
@@ -1011,13 +998,13 @@ describe('purpose-built policy editor sections', () => {
       props: { draft: replacementDraft },
     });
 
-    await replacementInput(replacementWrapper, 'Exposure suitability note').setValue('After edit');
+    await replacementInput(replacementWrapper, 'Security ticker').setValue('VTI-EDITED');
     expect(replacementDraft.allowedSecurities).toBe(securitiesBefore);
-    expect(replacementDraft.allowedSecurities[0]?.exposure_suitability).toBe('Before edit');
+    expect(replacementDraft.allowedSecurities[0]?.ticker).toBe('VTI');
     const securityUpdate = replacementWrapper.emitted('update:allowed-securities')?.[0]?.[0] as {
-      exposure_suitability?: string | null;
+      ticker?: string;
     }[];
-    expect(securityUpdate[0]?.exposure_suitability).toBe('After edit');
+    expect(securityUpdate[0]?.ticker).toBe('VTI-EDITED');
 
     const overrideDraft = reactive(createEmptyPolicyDraft());
     overrideDraft.sleeves = [sleeve('us'), sleeve('other')];
@@ -1188,15 +1175,59 @@ describe('purpose-built policy editor sections', () => {
       props: {
         draft: invalidDraft,
         positions: null,
-        targetIssues: ['Enabled targets must sum exactly 100%'],
+        validationErrors: [
+          {
+            code: 'top_level_target_sum',
+            message: 'Enabled targets must sum to 100%',
+            section: 'sleeves',
+            field: 'target_pct',
+            sleeve_key: 'us',
+          },
+        ],
         sourceRevisionId: null,
       },
     });
     const validationAlert = validation.get('[role="status"]');
     expect(validationAlert.attributes('aria-live')).toBe('polite');
-    expect(validationAlert.text()).toContain('Enabled targets must sum exactly 100%');
-    expect(validationAlert.text()).toContain(
-      'These client-side checks are guidance only; the backend response is authoritative.',
+    expect(validationAlert.text()).toContain('Enabled targets must sum to 100%');
+    expect(
+      validation
+        .get('input[aria-label="Target percent of portfolio for us"]')
+        .attributes('aria-invalid'),
+    ).toBe('true');
+
+    const overrideValidationDraft = reactive(createEmptyPolicyDraft());
+    overrideValidationDraft.sleeves = [sleeve('us')];
+    overrideValidationDraft.overrides = [
+      { ticker: 'AAPL', sleeve_key: 'missing', sub_sleeve_key: null },
+    ];
+    const overrideValidation = mount(PolicyHoldingOverridesEditor, {
+      props: {
+        draft: overrideValidationDraft,
+        positions: [position('AAPL', 'us')],
+        portfolioAvailable: true,
+        portfolioLoading: false,
+        validationErrors: [
+          {
+            code: 'missing_override_sleeve',
+            message: 'Assigned override sleeve does not exist.',
+            section: 'overrides',
+            field: 'sleeve_key',
+            ticker: 'AAPL',
+          },
+          {
+            code: 'unknown_override_ticker',
+            message: 'Ticker GONE is not in portfolio holdings.',
+            section: 'overrides',
+            field: 'ticker',
+            ticker: 'GONE',
+          },
+        ],
+      },
+    });
+    expect(overrideValidation.text()).toContain('Assigned override sleeve does not exist.');
+    expect(overrideValidation.get('[role="alert"]').text()).toContain(
+      'Ticker GONE is not in portfolio holdings.',
     );
 
     const errorDraft = reactive(createEmptyPolicyDraft());
@@ -1205,7 +1236,7 @@ describe('purpose-built policy editor sections', () => {
       props: {
         draft: errorDraft,
         positions: null,
-        targetIssues: [],
+        validationErrors: [],
         sourceRevisionId: null,
       },
     });

@@ -7,7 +7,7 @@ import { Select, SelectItem } from '@/components/ui/select';
 import PolicyReplacementSetsEditor from './PolicyReplacementSetsEditor.vue';
 import { createEmptyPolicyDraft } from '@/pages/policy-form';
 import type { EditableSleeve } from '@/pages/policy-form';
-import type { AllowedSecurityInput } from '@/types/api';
+import type { AllowedSecurityInput, PolicyValidationErrorResponse } from '@/types/api';
 
 type ReplacementSetsContext = {
   sleeveKey: string;
@@ -36,7 +36,6 @@ function sleeve(key: string, values: Partial<EditableSleeve> = {}): EditableSlee
 function candidate(
   ticker: string,
   sleeve_key: string,
-  replacement_set_id: string,
   priority?: number,
   extra: Partial<AllowedSecurityInput> = {},
 ): AllowedSecurityInput {
@@ -44,10 +43,8 @@ function candidate(
     ticker,
     sleeve_key,
     sub_sleeve_key: null,
-    replacement_set_id,
     ...(priority === undefined ? {} : { priority }),
     enabled: true,
-    exposure_suitability: null,
     ...extra,
   };
 }
@@ -59,12 +56,14 @@ function mountEditor(
   },
   context?: ReplacementSetsContext,
   attachTo?: Element,
+  validationErrors?: readonly PolicyValidationErrorResponse[],
 ) {
   return mount(PolicyReplacementSetsEditor, {
     ...(attachTo ? { attachTo } : {}),
     props: {
       draft,
       ...(context ? { context } : {}),
+      ...(validationErrors ? { validationErrors } : {}),
       'onUpdate:allowed-securities': onUpdate,
     },
   });
@@ -119,10 +118,8 @@ describe('PolicyReplacementSetsEditor', () => {
         ticker: '',
         sleeve_key: '',
         sub_sleeve_key: null,
-        replacement_set_id: '',
         priority: 0,
         enabled: true,
-        exposure_suitability: null,
       },
     ]);
 
@@ -133,14 +130,14 @@ describe('PolicyReplacementSetsEditor', () => {
     expect(draft.allowedSecurities).toEqual([]);
   });
 
-  it('moves same-sleeve/set siblings and swaps priorities immutably', async () => {
+  it('moves same-sleeve/sub-sleeve siblings and swaps priorities immutably', async () => {
     const draft = reactive(createEmptyPolicyDraft());
     draft.allowedSecurities = [
-      candidate('A', 'us', 'same', undefined, { exposure_suitability: null }),
-      candidate('X', 'us', 'different-set', 11),
-      candidate('B', 'us', 'same', 7),
-      candidate('C', 'international', 'same', 13),
-      candidate('D', 'us', 'same', 19),
+      candidate('A', 'us'),
+      candidate('X', 'us', 11, { sub_sleeve_key: 'other-sub' }),
+      candidate('B', 'us', 7),
+      candidate('C', 'international', 13),
+      candidate('D', 'us', 19),
     ];
     const wrapper = mountEditor(draft);
     const before = draft.allowedSecurities;
@@ -156,7 +153,6 @@ describe('PolicyReplacementSetsEditor', () => {
     expect(draft.allowedSecurities).not.toBe(before);
     expect(draft.allowedSecurities.map((item) => item.ticker)).toEqual(['B', 'X', 'A', 'C', 'D']);
     expect(draft.allowedSecurities.map((item) => item.priority)).toEqual([0, 11, 7, 13, 19]);
-    expect(draft.allowedSecurities[2]?.exposure_suitability).toBeNull();
   });
 
   it('repairs saved disabled or missing sleeves without clearing sub-sleeves', async () => {
@@ -171,9 +167,7 @@ describe('PolicyReplacementSetsEditor', () => {
         enabled: false,
       }),
     ];
-    draft.allowedSecurities = [
-      candidate('OLD', 'disabled', 'legacy', 0, { sub_sleeve_key: 'legacy-child' }),
-    ];
+    draft.allowedSecurities = [candidate('OLD', 'disabled', 0, { sub_sleeve_key: 'legacy-child' })];
     const wrapper = mountEditor(draft);
 
     await openSelect(wrapper, 0);
@@ -210,12 +204,9 @@ describe('PolicyReplacementSetsEditor', () => {
     );
   });
 
-  it('preserves null and empty notes while resyncing external edits without echo', async () => {
+  it('preserves optional fields while resyncing external edits without echo', async () => {
     const draft = reactive(createEmptyPolicyDraft());
-    draft.allowedSecurities = [
-      candidate('NULL', 'us', 'core', 0, { exposure_suitability: null }),
-      candidate('EMPTY', 'us', 'core', 1, { exposure_suitability: '' }),
-    ];
+    draft.allowedSecurities = [candidate('NULL', 'us', 0), candidate('EMPTY', 'us', 1)];
     const emissions: AllowedSecurityInput[][] = [];
     const wrapper = mountEditor(draft, (securities) => {
       emissions.push(securities);
@@ -224,22 +215,19 @@ describe('PolicyReplacementSetsEditor', () => {
 
     await labeledInput(wrapper, 'Security ticker').setValue('NULL2');
     await nextTick();
-    expect(draft.allowedSecurities.map((item) => item.exposure_suitability)).toEqual([null, '']);
+    expect(draft.allowedSecurities.map((item) => item.sub_sleeve_key)).toEqual([null, null]);
     expect(emissions).toHaveLength(1);
 
     draft.allowedSecurities = [
-      candidate('EXTERNAL', 'us', 'external', 3, {
+      candidate('EXTERNAL', 'us', 3, {
         sub_sleeve_key: 'child',
-        exposure_suitability: '',
       }),
     ];
     await nextTick();
 
     expect(wrapper.findAllComponents(Input).map((input) => input.props('modelValue'))).toEqual([
       'EXTERNAL',
-      'external',
       3,
-      '',
     ]);
     expect(emissions).toHaveLength(1);
     expect(draft.allowedSecurities[0]?.sub_sleeve_key).toBe('child');
@@ -247,7 +235,7 @@ describe('PolicyReplacementSetsEditor', () => {
 
   it('keeps blank priority invalid and associates the validation error', async () => {
     const draft = reactive(createEmptyPolicyDraft());
-    draft.allowedSecurities = [candidate('VTI', 'us', 'core', 0)];
+    draft.allowedSecurities = [candidate('VTI', 'us', 0)];
     const wrapper = mountEditor(draft);
 
     const priority = labeledInput(wrapper, 'Candidate priority');
@@ -265,7 +253,7 @@ describe('PolicyReplacementSetsEditor', () => {
 
   it('updates the enabled value through the checkbox control', async () => {
     const draft = reactive(createEmptyPolicyDraft());
-    draft.allowedSecurities = [candidate('VTI', 'us', 'core', 0)];
+    draft.allowedSecurities = [candidate('VTI', 'us', 0)];
     const wrapper = mountEditor(draft);
 
     await wrapper.get('[role="checkbox"]').trigger('click');
@@ -276,8 +264,8 @@ describe('PolicyReplacementSetsEditor', () => {
   it('uses per-instance IDs and keeps saved missing parent values visible for repair', async () => {
     const firstDraft = reactive(createEmptyPolicyDraft());
     const secondDraft = reactive(createEmptyPolicyDraft());
-    firstDraft.allowedSecurities = [candidate('ONE', 'missing-one', 'set', 0)];
-    secondDraft.allowedSecurities = [candidate('TWO', 'missing-two', 'set', 0)];
+    firstDraft.allowedSecurities = [candidate('ONE', 'missing-one', 0)];
+    secondDraft.allowedSecurities = [candidate('TWO', 'missing-two', 0)];
     const wrapper = mount({
       components: { PolicyReplacementSetsEditor },
       setup: () => ({ firstDraft, secondDraft }),
@@ -306,12 +294,11 @@ describe('PolicyReplacementSetsEditor', () => {
       sleeve_key: 'us',
       sub_sleeve_key: 'new',
     };
-    const nullOptional = candidate('B', 'us', 'set', 1, {
+    const nullOptional = candidate('B', 'us', 1, {
       sub_sleeve_key: 'new',
-      exposure_suitability: null,
     });
     const outsideContext: AllowedSecurityInput = { ticker: 'OUT', sleeve_key: 'international' };
-    const otherDestination = candidate('OTHER', 'us', 'set', 2, { sub_sleeve_key: 'legacy' });
+    const otherDestination = candidate('OTHER', 'us', 2, { sub_sleeve_key: 'legacy' });
     draft.allowedSecurities = [missingOptional, nullOptional, outsideContext, otherDestination];
     const wrapper = mountEditor(draft, undefined, { sleeveKey: 'new', label: 'New holdings' });
 
@@ -328,21 +315,19 @@ describe('PolicyReplacementSetsEditor', () => {
       sleeve_key: 'us',
       sub_sleeve_key: 'new',
     });
-    expect(Object.hasOwn(draft.allowedSecurities[0]!, 'replacement_set_id')).toBe(false);
     expect(Object.hasOwn(draft.allowedSecurities[0]!, 'priority')).toBe(false);
     expect(Object.hasOwn(draft.allowedSecurities[0]!, 'enabled')).toBe(false);
-    expect(Object.hasOwn(draft.allowedSecurities[0]!, 'exposure_suitability')).toBe(false);
     expect(draft.allowedSecurities[1]).toEqual(nullOptional);
     expect(draft.allowedSecurities[2]).toEqual(outsideContext);
     expect(draft.allowedSecurities[3]).toEqual(otherDestination);
   });
 
-  it('moves only candidates with the same explicit parent, set, and destination', async () => {
+  it('moves only candidates with the same explicit parent and destination', async () => {
     const draft = reactive(createEmptyPolicyDraft());
     draft.allowedSecurities = [
-      candidate('A', 'us', 'shared', 0, { sub_sleeve_key: 'new' }),
-      candidate('B', 'us', 'shared', 1, { sub_sleeve_key: 'legacy' }),
-      candidate('C', 'us', 'shared', 2, { sub_sleeve_key: 'new' }),
+      candidate('A', 'us', 0, { sub_sleeve_key: 'new' }),
+      candidate('B', 'us', 1, { sub_sleeve_key: 'legacy' }),
+      candidate('C', 'us', 2, { sub_sleeve_key: 'new' }),
     ];
     const wrapper = mountEditor(draft, undefined, { sleeveKey: 'us', label: 'US equities' });
 
@@ -394,9 +379,9 @@ describe('PolicyReplacementSetsEditor', () => {
       sleeve('new', { display_name: 'New holdings', parent_sleeve_key: 'us' }),
       sleeve('legacy', { display_name: 'Legacy holdings', parent_sleeve_key: 'us' }),
     ];
-    const first = candidate('A', 'us', 'set', 0, { sub_sleeve_key: 'new' });
-    const adjacent = candidate('B', 'us', 'set', 1, { sub_sleeve_key: 'new' });
-    const outsideContext = candidate('OUT', 'international', 'outside', 2);
+    const first = candidate('A', 'us', 0, { sub_sleeve_key: 'new' });
+    const adjacent = candidate('B', 'us', 1, { sub_sleeve_key: 'new' });
+    const outsideContext = candidate('OUT', 'international', 2);
     draft.allowedSecurities = [first, adjacent, outsideContext];
     const context = { sleeveKey: 'new', label: 'New holdings' };
     const wrapper = mountEditor(draft, undefined, context, document.body);
@@ -419,7 +404,7 @@ describe('PolicyReplacementSetsEditor', () => {
         .map((input) => (input.element as HTMLInputElement).value),
     ).toEqual(['B']);
     expect(draft.allowedSecurities).toEqual([
-      candidate('A', 'us', 'set', 0, { sub_sleeve_key: 'legacy' }),
+      candidate('A', 'us', 0, { sub_sleeve_key: 'legacy' }),
       adjacent,
       outsideContext,
     ]);
@@ -439,10 +424,59 @@ describe('PolicyReplacementSetsEditor', () => {
 
     expect(document.activeElement).toBe(onlyRowWrapper.get('button[id$="-add-candidate"]').element);
     expect(onlyRowDraft.allowedSecurities).toEqual([
-      candidate('A', 'us', 'set', 0, { sub_sleeve_key: 'legacy' }),
+      candidate('A', 'us', 0, { sub_sleeve_key: 'legacy' }),
       outsideContext,
     ]);
     onlyRowWrapper.unmount();
     wrapper.unmount();
+  });
+
+  it('renders backend validation alerts and inline row field errors', () => {
+    const draft = reactive(createEmptyPolicyDraft());
+    draft.sleeves = [
+      sleeve('us', { is_direct_index_container: true }),
+      sleeve('new', { parent_sleeve_key: 'us' }),
+    ];
+    draft.allowedSecurities = [candidate('VTI', 'us', 0, { sub_sleeve_key: 'new' })];
+    const wrapper = mountEditor(draft, undefined, undefined, undefined, [
+      {
+        code: 'duplicate_allowed_security',
+        message: 'Duplicate allowed security ticker VTI.',
+        section: 'allowed_securities',
+        field: 'ticker',
+        ticker: 'VTI',
+        sleeve_key: 'us',
+      },
+      {
+        code: 'missing_allowed_security_parent',
+        message: 'Choose a valid parent sleeve.',
+        section: 'allowed_securities',
+        field: 'sleeve_key',
+        ticker: 'VTI',
+        sleeve_key: 'us',
+      },
+      {
+        code: 'missing_allowed_security_sub_sleeve',
+        message: 'Sub-sleeve must belong to the parent sleeve.',
+        section: 'allowed_securities',
+        field: 'sub_sleeve_key',
+        ticker: 'VTI',
+        sleeve_key: 'us',
+      },
+      {
+        code: 'no_enabled_replacement_candidates',
+        message: 'Enable at least one replacement candidate.',
+        section: 'allowed_securities',
+        field: 'allowed_securities',
+      },
+    ]);
+
+    expect(wrapper.get('[role="alert"]').text()).toContain(
+      'Enable at least one replacement candidate.',
+    );
+    expect(labeledInput(wrapper, 'Security ticker').attributes('aria-invalid')).toBe('true');
+    expect(wrapper.text()).toContain('Duplicate allowed security ticker VTI.');
+    expect(wrapper.text()).toContain('Choose a valid parent sleeve.');
+    expect(wrapper.text()).toContain('Sub-sleeve must belong to the parent sleeve.');
   });
 });

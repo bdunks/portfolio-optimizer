@@ -2,9 +2,9 @@
 import { mount } from '@vue/test-utils';
 import { nextTick, reactive } from 'vue';
 import { describe, expect, it, vi } from 'vitest';
-import { Select } from '@/components/ui/select';
 import { createEmptyPolicySettings, type EditablePolicySettings } from '@/pages/policy-form';
 import PolicyTaxBatchSettings from './PolicyTaxBatchSettings.vue';
+import type { PolicyValidationErrorResponse } from '@/types/api';
 
 describe('PolicyTaxBatchSettings form', () => {
   it('preserves financial text and nullable blanks while exposing labelled controls', async () => {
@@ -19,9 +19,9 @@ describe('PolicyTaxBatchSettings form', () => {
 
     const inputs = wrapper.findAll('input[data-slot="input"]');
     const selectors = wrapper.findAll('button[role="combobox"]');
-    expect(inputs).toHaveLength(30);
-    expect(selectors).toHaveLength(4);
-    for (const control of [...inputs, ...selectors]) {
+    expect(inputs).toHaveLength(24);
+    expect(selectors).toHaveLength(0);
+    for (const control of inputs) {
       const id = control.attributes('id');
       expect(id).toBeTruthy();
       expect(wrapper.findAll('label').some((label) => label.attributes('for') === id)).toBe(true);
@@ -35,34 +35,70 @@ describe('PolicyTaxBatchSettings form', () => {
     expect(settings.short_term_tax_rate).toBe('0.2500000000000000001');
     await field('Incremental realized-gain budget').setValue('');
     expect(settings.gain_budget_usd).toBe('');
-    await field('YTD source').setValue('');
-    expect(settings.ytd_source).toBe('');
+    await field('Minimum TLH loss (%)').setValue('3.25');
+    expect(settings.min_tlh_loss_pct).toBe('3.25');
+    await field('Minimum TLH loss (USD)').setValue('150.00');
+    expect(settings.min_tlh_loss_usd).toBe('150.00');
+    await field('Maximum sector drift tolerance').setValue('4.5');
+    expect(settings.max_sector_drift_pp).toBe('4.5');
     expect(wrapper.text()).toContain('No minimum SELL notional is configured here.');
 
     await field('Band objective weight').setValue('1.25');
     expect(settings.objective_band_weight).toBe('1.25');
-    expect(wrapper.text()).toContain('1 bp = 0.01%');
     wrapper.unmount();
   });
 
-  it('keeps tri-state toggle values as boolean or null without string leakage', () => {
+  it('renders inline backend validation errors for settings, sector_drift, and objective_weights', () => {
     const settings = reactive(createEmptyPolicySettings());
+    const errors: PolicyValidationErrorResponse[] = [
+      {
+        code: 'invalid_tax_rate_order',
+        message: 'Short-term tax rate must be at least the long-term rate',
+        section: 'settings',
+        field: 'short_term_tax_rate',
+        sleeve_key: null,
+        ticker: null,
+      },
+      {
+        code: 'invalid_max_sector_drift_pp',
+        message: 'Maximum sector drift percentage points must be finite and between 0 and 100',
+        section: 'sector_drift',
+        field: 'max_sector_drift_pp',
+        sleeve_key: null,
+        ticker: null,
+      },
+      {
+        code: 'invalid_objective_weight_sum',
+        message: 'At least one core objective weight must be positive',
+        section: 'settings',
+        field: 'objective_weights',
+        sleeve_key: null,
+        ticker: null,
+      },
+    ];
     const wrapper = mount(PolicyTaxBatchSettings, {
       props: {
         settings,
         sourceRevisionId: null,
-        'onUpdate:settings': (next: EditablePolicySettings) => Object.assign(settings, next),
+        validationErrors: errors,
       },
     });
-    const selectors = wrapper.findAllComponents(Select);
-    expect(selectors).toHaveLength(4);
 
-    selectors[0]!.vm.$emit('update:modelValue', 'disabled');
-    expect(settings.prefer_etf_buys).toBe(false);
-    expect(typeof settings.prefer_etf_buys).toBe('boolean');
-    selectors[0]!.vm.$emit('update:modelValue', 'choose');
-    expect(settings.prefer_etf_buys).toBeNull();
+    const shortTerm = wrapper.get('input[id$="-short-term-tax-rate"]');
+    const shortTermError = wrapper.get('[id$="-short-term-tax-rate-error"]');
+    expect(shortTerm.attributes('aria-invalid')).toBe('true');
+    expect(shortTermError.text()).toContain(
+      'Short-term tax rate must be at least the long-term rate',
+    );
 
+    const sectorDrift = wrapper.get('input[id$="-max-sector-drift-pp"]');
+    const sectorDriftError = wrapper.get('[id$="-max-sector-drift-pp-error"]');
+    expect(sectorDrift.attributes('aria-invalid')).toBe('true');
+    expect(sectorDriftError.text()).toContain(
+      'Maximum sector drift percentage points must be finite and between 0 and 100',
+    );
+
+    expect(wrapper.text()).toContain('At least one core objective weight must be positive');
     wrapper.unmount();
   });
 
@@ -73,20 +109,15 @@ describe('PolicyTaxBatchSettings form', () => {
       props: { settings, sourceRevisionId: 'revision-1', 'onUpdate:settings': updateSettings },
     });
     const shortTerm = wrapper.get('input[id$="-short-term-tax-rate"]');
-    const preference = wrapper.get('button[id$="-prefer-etf-buys"]');
 
     settings.short_term_tax_rate = '0.2500000000000000001';
-    settings.prefer_etf_buys = false;
     await nextTick();
     expect((shortTerm.element as HTMLInputElement).value).toBe('0.2500000000000000001');
-    expect(preference.text()).toContain('Disabled');
     expect(updateSettings).not.toHaveBeenCalled();
 
     settings.short_term_tax_rate = null;
-    settings.prefer_etf_buys = null;
     await nextTick();
     expect((shortTerm.element as HTMLInputElement).value).toBe('');
-    expect(preference.text()).toContain('Choose');
     expect(updateSettings).not.toHaveBeenCalled();
 
     await shortTerm.setValue('0.00');

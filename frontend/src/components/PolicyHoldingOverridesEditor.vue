@@ -36,6 +36,26 @@
             holdings are guessed.
           </AlertDescription>
         </Alert>
+        <Alert
+          v-if="unmatchedOverrideErrors.length"
+          variant="destructive"
+          role="alert"
+          class="tw:mb-4"
+        >
+          <AlertDescription>
+            <ul class="tw:m-0 tw:list-disc tw:space-y-1 tw:pl-5">
+              <li
+                v-for="(issue, index) in unmatchedOverrideErrors"
+                :key="`${index}:${issue.code}:${issue.ticker ?? ''}:${issue.field}`"
+              >
+                <template v-if="issue.ticker"
+                  ><strong>{{ issue.ticker }}</strong> —
+                </template>
+                {{ issue.message }}
+              </li>
+            </ul>
+          </AlertDescription>
+        </Alert>
         <WorkspaceTableFrame label="Holding sleeve overrides">
           <Table class="tw:min-w-[48rem]">
             <TableCaption class="tw:sr-only">
@@ -65,7 +85,11 @@
                       </TableCell>
                       <TableCell v-else>
                         <FieldGroup class="tw:min-w-0 tw:gap-1">
-                          <Field>
+                          <Field
+                            :data-invalid="
+                              rowOverrideErrors(row.original.ticker).length ? 'true' : undefined
+                            "
+                          >
                             <FieldLabel
                               :id="`${sectionId}-override-${row.id}-label`"
                               :for="`${sectionId}-override-${row.id}`"
@@ -87,6 +111,14 @@
                                 :id="`${sectionId}-override-${row.id}`"
                                 :aria-labelledby="`${sectionId}-override-${row.id}-label`"
                                 class="tw:w-full"
+                                :aria-invalid="
+                                  rowOverrideErrors(row.original.ticker).length ? 'true' : undefined
+                                "
+                                :aria-describedby="
+                                  rowOverrideErrors(row.original.ticker).length
+                                    ? `${sectionId}-override-${row.id}-error`
+                                    : undefined
+                                "
                               >
                                 <SelectValue />
                               </SelectTrigger>
@@ -112,6 +144,11 @@
                                 </SelectGroup>
                               </SelectContent>
                             </Select>
+                            <FieldError
+                              v-if="rowOverrideErrors(row.original.ticker).length"
+                              :id="`${sectionId}-override-${row.id}-error`"
+                              :errors="rowOverrideErrors(row.original.ticker)"
+                            />
                           </Field>
                         </FieldGroup>
                       </TableCell>
@@ -150,7 +187,7 @@ import { z } from 'zod';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from '@/components/ui/empty';
-import { Field, FieldGroup, FieldLabel } from '@/components/ui/field';
+import { Field, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field';
 import {
   Select,
   SelectContent,
@@ -170,15 +207,21 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import WorkspaceTableFrame from '@/components/WorkspaceTableFrame.vue';
-import type { OverrideInput, PositionResponse } from '@/types/api';
+import type { OverrideInput, PolicyValidationErrorResponse, PositionResponse } from '@/types/api';
 import type { EditablePolicyDraft } from '@/pages/policy-form';
 
-const props = defineProps<{
-  draft: EditablePolicyDraft;
-  positions: readonly PositionResponse[] | null;
-  portfolioAvailable: boolean;
-  portfolioLoading: boolean;
-}>();
+const props = withDefaults(
+  defineProps<{
+    draft: EditablePolicyDraft;
+    positions: readonly PositionResponse[] | null;
+    portfolioAvailable: boolean;
+    portfolioLoading: boolean;
+    validationErrors?: readonly PolicyValidationErrorResponse[];
+  }>(),
+  {
+    validationErrors: () => [],
+  },
+);
 const emit = defineEmits<{
   'update:overrides': [overrides: OverrideInput[]];
 }>();
@@ -230,6 +273,24 @@ const overrideHoldings = computed<OverrideHolding[]>(() => {
   }
   return [...holdings.values()];
 });
+const overrideValidationErrors = computed(() =>
+  props.validationErrors.filter((error) => error.section === 'overrides'),
+);
+const renderedTickers = computed(
+  () => new Set(overrideHoldings.value.map((holding) => holding.ticker.toUpperCase())),
+);
+const unmatchedOverrideErrors = computed(() =>
+  overrideValidationErrors.value.filter(
+    (error) => !error.ticker || !renderedTickers.value.has(error.ticker.toUpperCase()),
+  ),
+);
+
+function rowOverrideErrors(ticker: string): string[] {
+  const normalized = ticker.toUpperCase();
+  return overrideValidationErrors.value
+    .filter((error) => (error.ticker ?? '').toUpperCase() === normalized)
+    .map((error) => error.message);
+}
 
 function uniqueSentinel(purpose: string, reservedValues: readonly string[]): string {
   const base = `__portfolio_optimizer_policy_holding_override_${purpose}__`;

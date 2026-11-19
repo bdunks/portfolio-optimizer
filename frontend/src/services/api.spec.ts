@@ -176,4 +176,85 @@ describe('typed local API transport', () => {
     );
     await expect(client.getPortfolio()).rejects.toBeInstanceOf(ApiError);
   });
+
+  it('fetches canonical policy defaults and validates policy drafts with optional abort signal', async () => {
+    const controller = new AbortController();
+    const defaultsResponse = {
+      settings: {
+        short_term_tax_rate: null,
+        long_term_tax_rate: null,
+        st_loss_carryforward_usd: '0',
+        lt_loss_carryforward_usd: '0',
+        ytd_realized_st_usd: '0',
+        ytd_realized_lt_usd: '0',
+        target_retained_net_loss_usd: '3000.00',
+        ordinary_income_deduction_limit_usd: '3000.00',
+        carryforward_loss_discount_factor: '0.50',
+        min_tlh_loss_pct: '3.0',
+        min_tlh_loss_usd: '100.00',
+        gain_budget_usd: '0',
+        max_incremental_tax_cost_usd: null,
+        st_gain_limit_usd: null,
+        lt_gain_limit_usd: null,
+        max_sell_tickers_per_batch: 10,
+        max_sell_lots_per_batch: 20,
+        max_total_orders_per_batch: 12,
+        max_batch_turnover_pct: '5.0',
+        max_sector_drift_pp: null,
+        objective_band_weight: '1.0',
+        objective_allocation_weight: '1.0',
+        objective_tax_weight: '1.0',
+        objective_cleanup_weight: '1.0',
+      },
+    };
+    const validateResponse = {
+      valid: false,
+      errors: [
+        {
+          code: 'top_level_target_sum',
+          message: 'Enabled top-level targets must sum exactly to 100%',
+          section: 'sleeves',
+          field: 'target_pct',
+          sleeve_key: null,
+          ticker: null,
+        },
+      ],
+    };
+    const fetcher = vi.fn<typeof fetch>((input) => {
+      if (input === '/api/v1/policy/defaults') {
+        return Promise.resolve(jsonResponse(defaultsResponse));
+      }
+      return Promise.resolve(jsonResponse(validateResponse));
+    });
+    const client = createApiClient(fetcher);
+
+    const defaults = await client.getPolicyDefaults();
+    const validated = await client.validatePolicyDraft(
+      {
+        settings: {
+          short_term_tax_rate: '0.370000000000000001',
+          gain_budget_usd: '0',
+        },
+        sleeves: [],
+      },
+      { signal: controller.signal },
+    );
+
+    expect(defaults).toEqual(defaultsResponse);
+    expect(validated).toEqual(validateResponse);
+    expect(fetcher.mock.calls[0]?.[0]).toBe('/api/v1/policy/defaults');
+    expect(fetcher.mock.calls[0]?.[1]).toMatchObject({ method: 'GET' });
+    expect(fetcher.mock.calls[1]?.[0]).toBe('/api/v1/policy/validate');
+    expect(fetcher.mock.calls[1]?.[1]).toMatchObject({
+      method: 'POST',
+      signal: controller.signal,
+    });
+    expect(bodyJson(fetcher.mock.calls[1]?.[1])).toEqual({
+      settings: {
+        short_term_tax_rate: '0.370000000000000001',
+        gain_budget_usd: '0',
+      },
+      sleeves: [],
+    });
+  });
 });

@@ -68,6 +68,78 @@
       />
     </div>
 
+    <section
+      v-if="initialized"
+      aria-label="Policy validation summary"
+      data-policy-validation-banner
+    >
+      <Alert v-if="validationRequestError" role="alert" variant="destructive">
+        <AlertTitle class="tw:flex tw:flex-wrap tw:items-center tw:justify-between tw:gap-2">
+          <span>Policy validation could not be completed</span>
+          <Badge as="span" variant="destructive" role="status">Validation unavailable</Badge>
+        </AlertTitle>
+        <AlertDescription>
+          <p class="tw:m-0!">
+            <code class="tw:font-bold">{{ validationRequestError.code }}</code>:
+            {{ validationRequestError.message }}
+          </p>
+          <ul v-if="validationRequestDetails.length" class="tw:mt-2 tw:list-disc tw:pl-5">
+            <li v-for="detail in validationRequestDetails" :key="detail">{{ detail }}</li>
+          </ul>
+        </AlertDescription>
+      </Alert>
+      <Alert
+        v-else-if="formIssues.length || validationErrors.length"
+        role="alert"
+        variant="destructive"
+      >
+        <AlertTitle class="tw:flex tw:flex-wrap tw:items-center tw:justify-between tw:gap-2">
+          <span>
+            {{ totalValidationIssueCount }}
+            {{ totalValidationIssueCount === 1 ? 'validation issue' : 'validation issues' }}
+          </span>
+          <Badge as="span" variant="destructive" role="status">Needs attention</Badge>
+        </AlertTitle>
+        <AlertDescription>
+          <p class="tw:m-0!">
+            {{
+              formIssues.length
+                ? 'Complete required wire fields before saving or activating.'
+                : 'Drafts without structural conflicts can still be saved; activation is blocked until all validation issues are resolved.'
+            }}
+          </p>
+          <ul class="tw:mt-2 tw:list-disc tw:space-y-1 tw:pl-5">
+            <li v-for="issue in formIssues" :key="`syntax:${issue}`">
+              <strong>Format</strong> — {{ issue }}
+            </li>
+            <li
+              v-for="(issue, index) in validationErrors"
+              :key="`${index}:${issue.code}:${issue.section}:${issue.field}:${issue.sleeve_key ?? ''}:${issue.ticker ?? ''}`"
+            >
+              <strong>{{ formatValidationContext(issue) }}</strong> — {{ issue.message }}
+              <code class="tw:ml-1 tw:text-xs">({{ issue.code }})</code>
+            </li>
+          </ul>
+        </AlertDescription>
+      </Alert>
+      <Alert v-else-if="validating || !validationCurrent" role="status" class="tw:border-border">
+        <AlertDescription class="tw:flex tw:flex-wrap tw:items-center tw:justify-between tw:gap-2">
+          <span>Checking policy validation against backend rules…</span>
+          <Badge as="span" variant="secondary" role="status">Validating…</Badge>
+        </AlertDescription>
+      </Alert>
+      <Alert
+        v-else
+        role="status"
+        class="tw:border-emerald-200 tw:bg-emerald-50 tw:text-emerald-950"
+      >
+        <AlertDescription class="tw:flex tw:flex-wrap tw:items-center tw:justify-between tw:gap-2">
+          <span>Backend policy validation passed.</span>
+          <Badge as="span" variant="secondary" role="status">Valid</Badge>
+        </AlertDescription>
+      </Alert>
+    </section>
+
     <ResourceFreshnessNotice :resources="['portfolio', 'policy']" />
 
     <section class="policy-overview" aria-labelledby="policy-overview-title">
@@ -273,6 +345,7 @@
 
     <PolicyUSTransitionSettings
       :draft="editorState.draft"
+      :validation-errors="validationErrors"
       @update:sleeves="updateSleeves"
       @open-replacements="openUSReplacements"
     >
@@ -340,15 +413,11 @@
     <PolicySleevesEditor
       :draft="editorState.draft"
       :positions="portfolio?.positions ?? null"
-      :target-issues="targetIssues"
+      :validation-errors="validationErrors"
       :source-revision-id="sourceRevisionId"
       @update:sleeves="updateSleeves"
       @update:reassignments="updateReassignments"
       @open-replacements="openSleeveReplacements"
-    />
-    <PolicySectorBandsEditor
-      :sector-bands="editorState.draft.sectorBands"
-      @update:sector-bands="updateSectorBands"
     />
 
     <section
@@ -361,6 +430,15 @@
         <p class="tw:m-0! tw:text-sm tw:text-muted-foreground">
           Open all configured candidates to reach custom, disabled, unassigned, or otherwise
           unavailable assignments.
+        </p>
+        <p
+          v-if="allowedSecurityErrors.length"
+          role="status"
+          class="tw:m-0! tw:text-sm tw:text-destructive"
+        >
+          {{ allowedSecurityErrors.length }}
+          {{ allowedSecurityErrors.length === 1 ? 'issue' : 'issues' }} in replacement securities —
+          open editor to review inline.
         </p>
       </div>
       <Button
@@ -396,6 +474,7 @@
         <PolicyReplacementSetsEditor
           :draft="editorState.draft"
           :context="replacementContext"
+          :validation-errors="validationErrors"
           @update:allowed-securities="updateAllowedSecurities"
         />
       </SheetContent>
@@ -405,99 +484,28 @@
       :positions="portfolio?.positions ?? null"
       :portfolio-available="store.portfolio !== null"
       :portfolio-loading="store.actionState.loadPortfolio.pending"
+      :validation-errors="validationErrors"
       @update:overrides="updateOverrides"
     />
 
     <PolicyTaxBatchSettings
       :settings="settings"
       :source-revision-id="sourceRevisionId"
+      :validation-errors="validationErrors"
       @update:settings="updateSettings"
     />
-
-    <Alert
-      v-if="formIssues.length"
-      role="alert"
-      aria-label="Form fields that must be completed before saving"
-      variant="destructive"
-    >
-      <AlertDescription>
-        <ul class="tw:list-disc tw:pl-5">
-          <li v-for="issue in formIssues" :key="issue">{{ issue }}</li>
-        </ul>
-      </AlertDescription>
-    </Alert>
-
-    <section class="activation-panel" aria-labelledby="activation-title">
-      <Card>
-        <CardHeader
-          class="tw:gap-3 tw:md:flex tw:md:flex-row tw:md:items-start tw:md:justify-between"
-        >
-          <div class="tw:space-y-2">
-            <h2 id="activation-title" class="tw:m-0! tw:text-lg tw:font-semibold tw:leading-tight">
-              Activation validation
-            </h2>
-            <p class="tw:m-0! tw:max-w-prose tw:text-sm tw:text-muted-foreground">
-              Invalid exact target sums may be saved as drafts. Only a saved, unchanged revision can
-              be activated; the backend remains authoritative.
-            </p>
-          </div>
-          <Badge
-            as="span"
-            :variant="activationIssues.length ? 'destructive' : 'secondary'"
-            role="status"
-          >
-            {{ activationIssues.length ? 'Needs attention' : 'Target sums valid' }}
-          </Badge>
-        </CardHeader>
-        <CardContent class="tw:grid tw:gap-4">
-          <Alert
-            v-if="activationIssues.length"
-            role="status"
-            class="tw:border-amber-300 tw:bg-amber-50"
-          >
-            <AlertDescription class="tw:text-amber-950">
-              <strong>Activation errors for saved revision</strong>
-              <ul class="tw:mt-2 tw:list-disc tw:pl-5">
-                <li v-for="issue in activationIssues" :key="issue">{{ issue }}</li>
-              </ul>
-            </AlertDescription>
-          </Alert>
-          <p
-            v-else
-            class="tw:m-0! tw:rounded-lg tw:border tw:border-emerald-200 tw:bg-emerald-50 tw:p-4 tw:text-sm"
-          >
-            No target-sum errors are currently reported. Other backend validation can still reject
-            activation.
-          </p>
-          <template v-if="lastSavedRevision?.activation_errors?.length">
-            <p class="tw:m-0! tw:text-sm tw:font-medium">
-              Backend activation_errors for revision {{ lastSavedRevision.id }}:
-            </p>
-            <ul aria-label="Backend activation errors" class="tw:list-disc tw:space-y-1 tw:pl-5">
-              <li
-                v-for="error in lastSavedRevision.activation_errors"
-                :key="`${error.code}:${error.message}`"
-              >
-                <strong>{{ error.code }}</strong> — {{ error.message }}
-              </li>
-            </ul>
-          </template>
-          <p class="tw:m-0! tw:border-t tw:pt-4 tw:text-sm tw:text-muted-foreground">
-            The accepted policy API persists sleeves, replacement-set security metadata, overrides
-            and the fields shown above. It does not expose per-sleeve tracking/exposure tolerances,
-            liquidity limits, or ETF-consolidation preference; those controls are not invented here.
-            Portfolio look-through suitability is stored only as the API's user-entered text.
-          </p>
-        </CardContent>
-      </Card>
-    </section>
   </section>
 </template>
 
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, toRef, watch } from 'vue';
 import { useForm } from '@tanstack/vue-form';
-import type { AllowedSecurityInput, OverrideInput, USTransitionResponse } from '@/types/api';
+import type {
+  AllowedSecurityInput,
+  OverrideInput,
+  PolicyValidationErrorResponse,
+  USTransitionResponse,
+} from '@/types/api';
 import ApiActionError from '@/components/ApiActionError.vue';
 import WorkspacePageHeader from '@/components/WorkspacePageHeader.vue';
 import WorkspaceCapabilityNotice from '@/components/WorkspaceCapabilityNotice.vue';
@@ -508,10 +516,8 @@ import PolicyReplacementSetsEditor from '@/components/PolicyReplacementSetsEdito
 import USAllocationTransition from '@/components/USAllocationTransition.vue';
 import PolicyUSTransitionSettings from '@/components/PolicyUSTransitionSettings.vue';
 import PolicySleevesEditor from '@/components/PolicySleevesEditor.vue';
-import PolicySectorBandsEditor from '@/components/PolicySectorBandsEditor.vue';
-import type { EditableSectorBand } from '@/pages/policy-form';
 import PolicyTaxBatchSettings from '@/components/PolicyTaxBatchSettings.vue';
-import { Alert, AlertDescription } from '@/components/ui/alert';
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader } from '@/components/ui/card';
@@ -586,12 +592,9 @@ const driftBandSummary = computed(() => {
     ? `${bands[0]} percentage points per enabled allocation`
     : `${bands.join(', ')} percentage points by allocation (no single global band)`;
 });
-const allowedSecurities = computed(() => editorState.draft.allowedSecurities);
 const replacementEditorOpen = ref(false);
 const replacementContext = ref<ReplacementSetsContext | null>(null);
 const replacementTrigger = ref<HTMLElement | null>(null);
-const overrides = computed(() => editorState.draft.overrides);
-const reassignments = computed(() => editorState.draft.reassignments);
 const sourceRevisionId = toRef(editorState, 'sourceRevisionId');
 const selectedRevisionId = toRef(editorState, 'selectedRevisionId');
 const revisionChoice = toRef(editorState, 'revisionChoice');
@@ -599,11 +602,50 @@ const savedRevisionId = toRef(editorState, 'savedRevisionId');
 const lastSavedRevision = toRef(editorState, 'lastSavedRevision');
 const pendingRevisionId = toRef(editorState, 'pendingRevisionId');
 const initialized = toRef(editorState, 'initialized');
+const validating = toRef(editorState, 'validating');
+const validationRequestError = toRef(editorState, 'validationRequestError');
 const dirty = computed(() => editor.dirty);
-const syntaxIssues = computed(() => editor.syntaxIssues);
-const targetIssues = computed(() => editor.targetIssues);
-const activationIssues = computed(() => editor.activationIssues);
+const formIssues = computed(() => editor.syntaxIssues);
+const validationErrors = computed(() => editor.validationErrors);
+const validationCurrent = computed(() => editor.validationCurrent);
+const allowedSecurityErrors = computed(() =>
+  validationErrors.value.filter((error) => error.section === 'allowed_securities'),
+);
+const totalValidationIssueCount = computed(
+  () => formIssues.value.length + validationErrors.value.length,
+);
+const validationRequestDetails = computed(() => {
+  const details = validationRequestError.value?.details;
+  if (!Array.isArray(details)) return [];
+  return details.flatMap((item) => {
+    if (typeof item !== 'object' || item === null) return [];
+    const record = item as Record<string, unknown>;
+    const message = typeof record.message === 'string' ? record.message : null;
+    if (!message) return [];
+    const loc = Array.isArray(record.location)
+      ? record.location.map((part) => String(part)).join('.')
+      : '';
+    return [loc ? `${loc}: ${message}` : message];
+  });
+});
 const canActivate = computed(() => editor.canActivate);
+
+const sectionLabels: Record<PolicyValidationErrorResponse['section'], string> = {
+  sleeves: 'Sleeves',
+  allowed_securities: 'Replacement ETFs',
+  overrides: 'Holding overrides',
+  settings: 'Tax & batch settings',
+  sector_drift: 'Sector drift',
+  reassignments: 'Reassignments',
+};
+
+function formatValidationContext(issue: PolicyValidationErrorResponse): string {
+  const parts: string[] = [sectionLabels[issue.section]];
+  if (issue.sleeve_key) parts.push(issue.sleeve_key);
+  if (issue.ticker) parts.push(issue.ticker);
+  if (issue.field && issue.field !== issue.section) parts.push(issue.field);
+  return parts.join(' · ');
+}
 
 const revisions = computed(() => {
   const policy = store.policy;
@@ -876,89 +918,12 @@ const policyTransitionContextNotice = computed(() => {
     return 'A saved optimizer run is frozen context, not current Policy effects.';
   return null;
 });
-const formIssues = computed(() => {
-  const issues: string[] = [...syntaxIssues.value];
-  if (sleeves.value.some((sleeve) => !sleeve.sleeve_key.trim() || !sleeve.display_name.trim()))
-    issues.push('Each sleeve needs a key and display name before saving.');
-  if (!unique(sleeves.value.map((sleeve) => sleeve.sleeve_key.trim())))
-    issues.push('Sleeve keys must be unique.');
-  if (
-    sleeves.value.some(
-      (sleeve) =>
-        sleeve.parent_sleeve_key &&
-        !sleeves.value.some((candidate) => candidate.sleeve_key === sleeve.parent_sleeve_key),
-    )
-  )
-    issues.push('Every nested sleeve must reference a sleeve in this draft.');
-  if (
-    allowedSecurities.value.some(
-      (security) =>
-        !security.ticker.trim() ||
-        !security.sleeve_key.trim() ||
-        !security.replacement_set_id?.trim(),
-    )
-  )
-    issues.push(
-      'Each replacement-set security needs a ticker, parent sleeve, and replacement-set ID before saving.',
-    );
-  if (allowedSecurities.value.some((security) => !Number.isSafeInteger(security.priority)))
-    issues.push('Replacement-set security priorities must be whole numbers.');
-  if (
-    allowedSecurities.value.some(
-      (security) =>
-        security.sub_sleeve_key &&
-        !sleeves.value.some(
-          (sleeve) =>
-            sleeve.sleeve_key === security.sub_sleeve_key &&
-            sleeve.parent_sleeve_key === security.sleeve_key,
-        ),
-    )
-  )
-    issues.push(
-      'Each replacement-set security sub-sleeve must be a direct child of its selected parent sleeve.',
-    );
-  if (overrides.value.some((override) => !override.ticker.trim() || !override.sleeve_key.trim()))
-    issues.push('Each explicit holding override needs a ticker and destination sleeve.');
-  if (
-    overrides.value.some((override) => {
-      const destination = sleeves.value.find(
-        (sleeve) => sleeve.sleeve_key === (override.sub_sleeve_key ?? override.sleeve_key),
-      );
-      return (
-        !destination ||
-        destination.enabled === false ||
-        (override.sub_sleeve_key && destination.parent_sleeve_key !== override.sleeve_key)
-      );
-    })
-  )
-    issues.push(
-      'Explicit overrides must target an enabled sleeve ' +
-        '(and any sub-sleeve must be its direct child).',
-    );
-  for (const sleeve of sleeves.value.filter((item) => item.enabled === false)) {
-    if (
-      heldInSleeve(sleeve.sleeve_key).some(
-        (holding) => !overrides.value.some((override) => override.ticker === holding.ticker),
-      ) &&
-      !reassignments.value[sleeve.sleeve_key]
-    )
-      issues.push(
-        'Choose a holding reassignment for disabled sleeve “' +
-          `${sleeve.display_name || sleeve.sleeve_key}”.`,
-      );
-  }
-  return [...new Set(issues)];
-});
 const canSave = computed(
   () => initialized.value && formIssues.value.length === 0 && !saving.value && !activating.value,
 );
 
 function updateSleeves(sleeves: EditableSleeve[]): void {
   editorState.draft.sleeves = sleeves;
-}
-
-function updateSectorBands(sectorBands: EditableSectorBand[]): void {
-  editorState.draft.sectorBands = sectorBands;
 }
 
 function updateAllowedSecurities(securities: AllowedSecurityInput[]): void {
@@ -1033,9 +998,12 @@ function updateSettings(settings: EditablePolicySettings): void {
   Object.assign(editorState.draft.settings, settings);
 }
 
-function unique(values: string[]): boolean {
-  return new Set(values).size === values.length;
-}
+watch(
+  () => store.policy?.defaults?.settings,
+  (defaults) => {
+    editor.syncDefaults(defaults);
+  },
+);
 
 function initializeFromWorkspace(): void {
   editor.initializeFromWorkspace(store.policy);
@@ -1082,13 +1050,6 @@ async function saveAndLoadRevision(): Promise<void> {
 async function activateSaved(): Promise<void> {
   await editor.activateSaved();
 }
-function heldInSleeve(key: string): Array<{ ticker: string }> {
-  return (
-    portfolio.value?.positions.filter(
-      (position) => position.sleeve_key === key || position.sub_sleeve_key === key,
-    ) ?? []
-  );
-}
 
 onMounted(() => {
   void loadInitial();
@@ -1100,8 +1061,7 @@ onMounted(() => {
   flex-wrap: wrap;
 }
 
-.policy-page > .revision-panel h2,
-.policy-page > .activation-panel h2 {
+.policy-page > .revision-panel h2 {
   color: var(--foreground);
   font-size: 1.125rem;
   font-weight: 600;

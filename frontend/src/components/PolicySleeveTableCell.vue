@@ -48,6 +48,11 @@
         <span v-if="hierarchyDepth > 0" class="tw:text-xs tw:text-muted-foreground">
           Sub-sleeve
         </span>
+        <FieldError
+          v-if="orderErrors.length"
+          :id="controlId('order-error')"
+          :errors="orderErrors"
+        />
       </div>
     </div>
   </div>
@@ -70,7 +75,7 @@
   </FieldGroup>
 
   <FieldGroup v-else-if="kind === 'target'" class="tw:min-w-0 tw:gap-1">
-    <Field>
+    <Field :data-invalid="targetErrors.length ? 'true' : undefined">
       <FieldLabel :for="controlId('target')" class="tw:sr-only">{{
         `Target percent ${targetBasis} for ${sleeve.display_name || sleeve.sleeve_key}`
       }}</FieldLabel>
@@ -80,16 +85,23 @@
         :aria-label="`Target percent ${targetBasis} for ${sleeve.display_name || sleeve.sleeve_key}`"
         inputmode="decimal"
         placeholder="0"
+        :aria-invalid="targetErrors.length ? 'true' : undefined"
+        :aria-describedby="targetErrors.length ? controlId('target-error') : undefined"
         @update:model-value="
           emit('edit-text', sleeve.sleeve_key, 'target_pct', String($event ?? ''))
         "
       />
       <span class="tw:text-xs tw:text-muted-foreground">Percent {{ targetBasis }}</span>
+      <FieldError
+        v-if="targetErrors.length"
+        :id="controlId('target-error')"
+        :errors="targetErrors"
+      />
     </Field>
   </FieldGroup>
 
   <FieldGroup v-else-if="kind === 'drift'" class="tw:min-w-0 tw:gap-1">
-    <Field>
+    <Field :data-invalid="driftErrors.length ? 'true' : undefined">
       <FieldLabel :for="controlId('drift')" class="tw:sr-only">
         {{ `Drift band in percentage points for ${sleeve.display_name || sleeve.sleeve_key}` }}
       </FieldLabel>
@@ -99,10 +111,13 @@
         :aria-label="`Drift band in percentage points for ${sleeve.display_name || sleeve.sleeve_key}`"
         inputmode="decimal"
         placeholder="0"
+        :aria-invalid="driftErrors.length ? 'true' : undefined"
+        :aria-describedby="driftErrors.length ? controlId('drift-error') : undefined"
         @update:model-value="
           emit('edit-text', sleeve.sleeve_key, 'drift_band_pp', String($event ?? ''))
         "
       />
+      <FieldError v-if="driftErrors.length" :id="controlId('drift-error')" :errors="driftErrors" />
     </Field>
   </FieldGroup>
 
@@ -120,7 +135,10 @@
         }}
       </FieldLabel>
     </Field>
-    <Field v-if="sleeve.enabled === false">
+    <Field
+      v-if="sleeve.enabled === false"
+      :data-invalid="reassignmentErrors.length ? 'true' : undefined"
+    >
       <span>Reassign held assets to</span>
       <FieldLabel
         :id="controlId('reassignment-label')"
@@ -137,6 +155,10 @@
           :id="controlId('reassignment')"
           :aria-labelledby="controlId('reassignment-label')"
           class="tw:w-full"
+          :aria-invalid="reassignmentErrors.length ? 'true' : undefined"
+          :aria-describedby="
+            reassignmentErrors.length ? controlId('reassignment-error') : undefined
+          "
         >
           <SelectValue placeholder="Choose destination" />
         </SelectTrigger>
@@ -152,7 +174,17 @@
           </SelectGroup>
         </SelectContent>
       </Select>
+      <FieldError
+        v-if="reassignmentErrors.length"
+        :id="controlId('reassignment-error')"
+        :errors="reassignmentErrors"
+      />
     </Field>
+    <FieldError
+      v-else-if="reassignmentErrors.length"
+      :id="controlId('reassignment-error')"
+      :errors="reassignmentErrors"
+    />
   </FieldGroup>
 
   <div
@@ -211,6 +243,7 @@
 </template>
 
 <script setup lang="ts">
+import { computed } from 'vue';
 import {
   ArrowDown,
   ArrowUp,
@@ -229,7 +262,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
-import { Field, FieldGroup, FieldLabel } from '@/components/ui/field';
+import { Field, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
 import {
   Select,
@@ -240,27 +273,60 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import type { EditableSleeve } from '@/pages/policy-form';
+import type { PolicyValidationErrorResponse } from '@/types/api';
 
 export type PolicySleeveColumnKind =
   'order' | 'name' | 'target' | 'drift' | 'enabled' | 'replacements' | 'actions';
 
 export type PolicySleeveSelectOption = { value: string; label: string };
 
-const props = defineProps<{
-  kind: PolicySleeveColumnKind;
-  sleeve: EditableSleeve;
-  rowIndex: number;
-  sectionId: string;
-  targetBasis: string;
-  hierarchyDepth: number;
-  hasChildren: boolean;
-  isExpanded: boolean;
-  reassignmentOptions: readonly PolicySleeveSelectOption[];
-  reassignmentValue: string;
-  replacementChips: readonly string[];
-  canMoveUp: boolean;
-  canMoveDown: boolean;
-}>();
+const props = withDefaults(
+  defineProps<{
+    kind: PolicySleeveColumnKind;
+    sleeve: EditableSleeve;
+    rowIndex: number;
+    sectionId: string;
+    targetBasis: string;
+    hierarchyDepth: number;
+    hasChildren: boolean;
+    isExpanded: boolean;
+    reassignmentOptions: readonly PolicySleeveSelectOption[];
+    reassignmentValue: string;
+    replacementChips: readonly string[];
+    validationErrors?: readonly PolicyValidationErrorResponse[];
+    canMoveUp: boolean;
+    canMoveDown: boolean;
+  }>(),
+  {
+    validationErrors: () => [],
+  },
+);
+
+const orderErrors = computed(() =>
+  props.validationErrors
+    .filter(
+      (error) =>
+        error.field === 'sleeve_key' ||
+        error.field === 'parent_sleeve_key' ||
+        error.field === 'role',
+    )
+    .map((error) => error.message),
+);
+const targetErrors = computed(() =>
+  props.validationErrors
+    .filter((error) => error.field === 'target_pct')
+    .map((error) => error.message),
+);
+const driftErrors = computed(() =>
+  props.validationErrors
+    .filter((error) => error.field === 'drift_band_pp')
+    .map((error) => error.message),
+);
+const reassignmentErrors = computed(() =>
+  props.validationErrors
+    .filter((error) => error.section === 'reassignments' || error.field === 'reassignments')
+    .map((error) => error.message),
+);
 
 const emit = defineEmits<{
   'edit-text': [

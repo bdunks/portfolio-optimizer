@@ -14,9 +14,11 @@ import type {
   OptimizerRunInput,
   OptimizerRunResponse,
   OptimizerSelectionInput,
+  PolicyDefaultsResponse,
   PolicyDraftInput,
   PolicyResponse,
   PolicyRevisionResponse,
+  PolicyValidateResponse,
   PortfolioNotSyncedResponse,
   PortfolioReadyResponse,
   RecommendationAnnotationInput,
@@ -69,6 +71,7 @@ interface RequestSpec<K extends ApiOperationName> {
   method: 'GET' | 'POST' | 'PATCH';
   query?: ApiQuery<K>;
   body?: ApiRequest<K>;
+  signal?: AbortSignal;
 }
 
 function assertLocalApiPath(path: string): void {
@@ -183,8 +186,10 @@ export function createApiClient(fetchOverride?: typeof fetch) {
           ...(spec.body === undefined ? {} : { 'Content-Type': 'application/json' }),
         },
         ...(spec.body === undefined ? {} : { body: JSON.stringify(spec.body) }),
+        ...(spec.signal === undefined ? {} : { signal: spec.signal }),
       });
     } catch (error) {
+      if (error instanceof Error && error.name === 'AbortError') throw error;
       const message = error instanceof Error ? error.message : 'The local API could not be reached';
       throw new ApiError('network_error', `Unable to reach the local API: ${message}`);
     }
@@ -239,6 +244,27 @@ export function createApiClient(fetchOverride?: typeof fetch) {
       operation: 'GET /api/v1/policy',
       path: '/api/v1/policy',
       method: 'GET',
+    });
+  }
+
+  async function getPolicyDefaults(): Promise<PolicyDefaultsResponse> {
+    return jsonRequest({
+      operation: 'GET /api/v1/policy/defaults',
+      path: '/api/v1/policy/defaults',
+      method: 'GET',
+    });
+  }
+
+  async function validatePolicyDraft(
+    payload: PolicyDraftInput,
+    options?: { signal?: AbortSignal },
+  ): Promise<PolicyValidateResponse> {
+    return jsonRequest({
+      operation: 'POST /api/v1/policy/validate',
+      path: '/api/v1/policy/validate',
+      method: 'POST',
+      body: payload,
+      ...(options?.signal ? { signal: options.signal } : {}),
     });
   }
 
@@ -411,6 +437,8 @@ export function createApiClient(fetchOverride?: typeof fetch) {
     getPortfolio,
     getLots,
     getPolicy,
+    getPolicyDefaults,
+    validatePolicyDraft,
     savePolicyDraft,
     activatePolicy,
     createRun,

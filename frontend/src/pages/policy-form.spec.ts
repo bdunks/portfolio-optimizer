@@ -1,15 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import {
+  applyExplicitUSTransitionSettings,
   createEmptyPolicyDraft,
   createEmptyPolicySettings,
   editableSettingsFromRevision,
-  exactDecimalSumIsHundred,
-  applyExplicitUSTransitionSettings,
   exactHundredComplement,
   policyDraftToPayload,
   policySettingsToInput,
   revisionToDraft,
-  targetActivationIssues,
   type EditablePolicySettings,
   type EditableSleeve,
 } from './policy-form';
@@ -30,35 +28,6 @@ function sleeve(
     enabled,
   };
 }
-
-describe('policy exact target validation', () => {
-  it('sums decimal strings exactly without binary floating-point tolerance', () => {
-    expect(exactDecimalSumIsHundred(['45.0000', '24', '17.00', '14', '0.000'])).toBe(true);
-    expect(exactDecimalSumIsHundred(['0.1', '99.9'])).toBe(true);
-    expect(exactDecimalSumIsHundred(['99.9999999999999999', '0'])).toBe(false);
-    expect(exactDecimalSumIsHundred(['50', 'not-a-number'])).toBe(false);
-  });
-
-  it('validates top-level and each enabled nested target independently', () => {
-    const valid = [
-      sleeve('us', '45'),
-      sleeve('dividend', '25'),
-      sleeve('cash', '30'),
-      sleeve('us-etf', '100', 'us'),
-      sleeve('direct-index', '0', 'us'),
-    ];
-    expect(targetActivationIssues(valid)).toEqual([]);
-    expect(
-      targetActivationIssues([...valid, sleeve('ignored-disabled', '99', null, false)]),
-    ).toEqual([]);
-    expect(targetActivationIssues([sleeve('us', '45'), sleeve('other', '54.999999')])).toEqual([
-      'Enabled top-level sleeve targets must total exactly 100%.',
-    ]);
-    expect(targetActivationIssues([sleeve('us', '100'), sleeve('us-etf', '99.9', 'us')])).toEqual([
-      'Enabled child targets of “us” must total exactly 100%.',
-    ]);
-  });
-});
 
 describe('explicit US transition settings', () => {
   it('computes exact complements and rejects blank, malformed, or out-of-range targets', () => {
@@ -275,41 +244,31 @@ describe('central policy conversion boundary', () => {
     lt_loss_carryforward_usd: '0.0000',
     ytd_realized_st_usd: '1.0000000000000000000000000000000002',
     ytd_realized_lt_usd: '-2.5000000000000000000000000000000001',
-    ytd_source: null,
-    ytd_as_of: null,
     target_retained_net_loss_usd: '0',
     ordinary_income_deduction_limit_usd: '3000.00',
     carryforward_loss_discount_factor: '0.50000000000000000001',
+    min_tlh_loss_pct: '3.0',
+    min_tlh_loss_usd: '100.00',
     gain_budget_usd: null,
     max_incremental_tax_cost_usd: '0.000',
     st_gain_limit_usd: null,
     lt_gain_limit_usd: '100.00000000000000000001',
-    budget_period: 'calendar_year',
     max_sell_tickers_per_batch: Number.MAX_SAFE_INTEGER,
     max_sell_lots_per_batch: 1,
     max_total_orders_per_batch: 12,
     max_batch_turnover_pct: '0.00000000000000000001',
-    min_buy_order_notional_usd: '500.0000',
-    cash_reserve_usd: '0.0000',
-    prefer_etf_buys: false,
-    allow_gain_sales: true,
-    permit_etf_harvest: false,
-    permit_muni_exit: true,
+    max_sector_drift_pp: '5.50',
     objective_band_weight: '1.00000000000000000001',
-    objective_allocation_weight: null,
+    objective_allocation_weight: '1.5',
     objective_tax_weight: '0.75',
-    objective_trading_cost_weight: '0.5',
-    objective_turnover_weight: '0.25',
     objective_cleanup_weight: '2.0',
-    estimated_spread_bps: '5.00',
-    estimated_fee_per_order_usd: '1.00',
   };
 
   function validSettings(): EditablePolicySettings {
     return editableSettingsFromRevision(apiSettings);
   }
 
-  it('round-trips every generated persisted setting with exact decimal and boolean values', () => {
+  it('round-trips every generated persisted setting with exact decimal values', () => {
     const editable = validSettings();
     expect(editable.max_sell_tickers_per_batch).toBe(String(Number.MAX_SAFE_INTEGER));
     expect(editable.short_term_tax_rate).toBe(apiSettings.short_term_tax_rate);
@@ -329,12 +288,51 @@ describe('central policy conversion boundary', () => {
       activation_errors: [],
     };
     expect(revisionToDraft(revision).settings).toEqual(editable);
-    expect(Object.keys(apiSettings)).toHaveLength(34);
+    expect(Object.keys(apiSettings)).toHaveLength(24);
   });
+
+  it('populates new drafts from canonical API defaults with zero syntax errors', () => {
+    const canonicalDefaults: PolicySettingsResponse = {
+      short_term_tax_rate: null,
+      long_term_tax_rate: null,
+      st_loss_carryforward_usd: '0',
+      lt_loss_carryforward_usd: '0',
+      ytd_realized_st_usd: '0',
+      ytd_realized_lt_usd: '0',
+      target_retained_net_loss_usd: '3000.00',
+      ordinary_income_deduction_limit_usd: '3000.00',
+      carryforward_loss_discount_factor: '0.50',
+      min_tlh_loss_pct: '3.0',
+      min_tlh_loss_usd: '100.00',
+      gain_budget_usd: '0',
+      max_incremental_tax_cost_usd: null,
+      st_gain_limit_usd: null,
+      lt_gain_limit_usd: null,
+      max_sell_tickers_per_batch: 10,
+      max_sell_lots_per_batch: 20,
+      max_total_orders_per_batch: 12,
+      max_batch_turnover_pct: '5.0',
+      max_sector_drift_pp: null,
+      objective_band_weight: '1.0',
+      objective_allocation_weight: '1.0',
+      objective_tax_weight: '1.0',
+      objective_cleanup_weight: '1.0',
+    };
+
+    const draft = createEmptyPolicyDraft(canonicalDefaults);
+    expect(draft.settings.gain_budget_usd).toBe('0');
+    expect(draft.settings.min_tlh_loss_pct).toBe('3.0');
+    expect(draft.settings.min_tlh_loss_usd).toBe('100.00');
+    expect(draft.settings.max_sell_tickers_per_batch).toBe('10');
+    expect(draft.settings.max_sector_drift_pp).toBeNull();
+    expect(policyDraftToPayload(draft, null).issues).toEqual([]);
+    expect(policyDraftToPayload(draft, null).payload?.settings).toEqual(canonicalDefaults);
+  });
+
   it('normalizes bounded API exponent decimals losslessly without expanding hostile exponents', () => {
     const sourceSettings: PolicySettingsResponse = {
       ...apiSettings,
-      cash_reserve_usd: '1E-8',
+      min_tlh_loss_usd: '1E-8',
       target_retained_net_loss_usd: '1.234567890123456789E-8',
     };
     const draft = revisionToDraft({
@@ -364,11 +362,11 @@ describe('central policy conversion boundary', () => {
       activation_errors: [],
     });
 
-    expect(draft.settings.cash_reserve_usd).toBe('0.00000001');
+    expect(draft.settings.min_tlh_loss_usd).toBe('0.00000001');
     expect(draft.settings.target_retained_net_loss_usd).toBe('0.00000001234567890123456789');
     expect(draft.sleeves[0]?.target_pct).toBe('0.00000001');
     expect(draft.sleeves[0]?.drift_band_pp).toBe('0.00000009876543210987654321');
-    expect(policyDraftToPayload(draft, 'source').payload?.settings.cash_reserve_usd).toBe(
+    expect(policyDraftToPayload(draft, 'source').payload?.settings.min_tlh_loss_usd).toBe(
       '0.00000001',
     );
 
@@ -378,13 +376,13 @@ describe('central policy conversion boundary', () => {
       status: 'DRAFT',
       created_at: '2025-01-01T00:00:00Z',
       activated_at: null,
-      settings: { ...apiSettings, cash_reserve_usd: '1E-10000000' },
+      settings: { ...apiSettings, min_tlh_loss_usd: '1E-10000000' },
       sleeves: [],
       allowed_securities: [],
       overrides: [],
       activation_errors: [],
     });
-    expect(huge.settings.cash_reserve_usd).toBe('1E-10000000');
+    expect(huge.settings.min_tlh_loss_usd).toBe('1E-10000000');
     expect(policyDraftToPayload(huge, 'source').payload).toBeNull();
   });
 
@@ -394,88 +392,47 @@ describe('central policy conversion boundary', () => {
     expect(createEmptyPolicySettings().short_term_tax_rate).toBe('');
     editable.short_term_tax_rate = '';
     editable.gain_budget_usd = '';
-    editable.cash_reserve_usd = '0.0000';
+    editable.max_sector_drift_pp = '';
+    editable.min_tlh_loss_usd = '0.0000';
     const converted = policySettingsToInput(editable);
     expect(converted.value?.short_term_tax_rate).toBeNull();
     expect(converted.value?.long_term_tax_rate).toBeNull();
     expect(converted.value?.gain_budget_usd).toBeNull();
-    expect(converted.value?.cash_reserve_usd).toBe('0.0000');
+    expect(converted.value?.max_sector_drift_pp).toBeNull();
+    expect(converted.value?.min_tlh_loss_usd).toBe('0.0000');
     expect(converted.value?.target_retained_net_loss_usd).toBe('0');
 
-    editable.cash_reserve_usd = '';
+    editable.min_tlh_loss_usd = '';
     expect(policySettingsToInput(editable).value).toBeNull();
     expect(policySettingsToInput(editable).issues).toContain(
-      'cash reserve is required; blank values are not changed to zero.',
+      'minimum TLH loss USD is required; blank values are not changed to zero.',
     );
   });
-  it('preserves signed legacy caps while rejecting negative new objective and cost parameters', () => {
+
+  it('defers range and sign checks to backend validation while catching malformed syntax', () => {
     const editable = validSettings();
-    editable.gain_budget_usd = '-2.00';
-    editable.max_incremental_tax_cost_usd = '-1.00';
-    editable.st_gain_limit_usd = '-3.00';
-    editable.lt_gain_limit_usd = '-4.00';
+    editable.objective_band_weight = '-0.01';
+    editable.short_term_tax_rate = '1.5';
+    editable.max_sector_drift_pp = '105';
+    editable.max_sell_tickers_per_batch = '0';
+    // Syntactically valid JSON wire values serialize cleanly so POST /api/v1/policy/validate is authoritative.
     const converted = policySettingsToInput(editable);
-    expect(converted.value?.gain_budget_usd).toBe('-2.00');
-    expect(converted.value?.max_incremental_tax_cost_usd).toBe('-1.00');
-    expect(converted.value?.st_gain_limit_usd).toBe('-3.00');
-    expect(converted.value?.lt_gain_limit_usd).toBe('-4.00');
+    expect(converted.issues).toEqual([]);
+    expect(converted.value?.objective_band_weight).toBe('-0.01');
+    expect(converted.value?.short_term_tax_rate).toBe('1.5');
+    expect(converted.value?.max_sector_drift_pp).toBe('105');
+    expect(converted.value?.max_sell_tickers_per_batch).toBe(0);
 
-    const fields = [
-      'objective_band_weight',
-      'objective_allocation_weight',
-      'objective_tax_weight',
-      'objective_trading_cost_weight',
-      'objective_turnover_weight',
-      'objective_cleanup_weight',
-      'estimated_spread_bps',
-      'estimated_fee_per_order_usd',
-    ] as const;
-    for (const field of fields) {
-      editable[field] = '-0.01';
-      expect(policySettingsToInput(editable).value).toBeNull();
-      expect(policySettingsToInput(editable).issues.join(' ')).toContain(
-        'must be an exact decimal string or blank (null)',
-      );
-      editable[field] = '0';
-      expect(policySettingsToInput(editable).value).not.toBeNull();
-      editable[field] = null;
-      expect(policySettingsToInput(editable).value).not.toBeNull();
-    }
-  });
-
-  it('converts positive safe integer limits and rejects invalid values', () => {
-    const editable = validSettings();
-    expect(policySettingsToInput(editable).value?.max_sell_tickers_per_batch).toBe(
-      Number.MAX_SAFE_INTEGER,
-    );
-    for (const invalid of ['', '0', '1.5', '9007199254740992', '1e2']) {
+    for (const invalid of ['', '1.5', '9007199254740992', '1e2']) {
       editable.max_sell_tickers_per_batch = invalid;
       expect(policySettingsToInput(editable).value).toBeNull();
       expect(policySettingsToInput(editable).issues.join(' ')).toContain(
-        'max sell tickers per batch must be a positive safe whole number.',
+        'max sell tickers per batch must be a safe whole number.',
       );
     }
   });
 
-  it('validates sector bounds and totals with exact decimal arithmetic', () => {
-    const draft = createEmptyPolicyDraft();
-    draft.settings = validSettings();
-    draft.sectorBands = [
-      { sector_key: 'Technology', target_weight_pct: '100.000000000000000001', band_pct: '0' },
-      { sector_key: 'Other', target_weight_pct: '0', band_pct: '0' },
-    ];
-    expect(policyDraftToPayload(draft, 'source').issues).toContain(
-      'Sector targets and bands must be between 0 and 100.',
-    );
-
-    draft.sectorBands = [
-      { sector_key: 'Technology', target_weight_pct: '99.999999999999999999', band_pct: '100' },
-      { sector_key: 'Other', target_weight_pct: '0.000000000000000001', band_pct: '0' },
-    ];
-    expect(policyDraftToPayload(draft, 'source').issues).toEqual([]);
-  });
-
-  it('blocks invalid exact-decimal syntax but allows a valid non-100% target draft', () => {
+  it('blocks invalid exact-decimal syntax while deferring sleeve/business rules to backend validation', () => {
     const draft = createEmptyPolicyDraft();
     draft.settings = validSettings();
     draft.sleeves = [sleeve('custom', '99.99999999999999999999')];
@@ -485,18 +442,14 @@ describe('central policy conversion boundary', () => {
       {
         ticker: 'AAA',
         sleeve_key: 'custom',
-        replacement_set_id: 'custom-set',
         priority: 1,
         enabled: true,
-        exposure_suitability: 'first',
       },
       {
         ticker: 'BBB',
         sleeve_key: 'custom',
-        replacement_set_id: 'custom-set',
         priority: 0,
         enabled: true,
-        exposure_suitability: null,
       },
     ];
     draft.overrides = [{ ticker: 'AAPL', sleeve_key: 'custom', sub_sleeve_key: null }];
@@ -512,21 +465,8 @@ describe('central policy conversion boundary', () => {
     expect(tickerOrder).toEqual(['AAA', 'BBB']);
     expect(converted.payload?.overrides).toEqual(draft.overrides);
     expect(converted.payload?.reassignments).toEqual({ retired: 'custom' });
-    expect(targetActivationIssues(draft.sleeves)).toContain(
-      'Enabled top-level sleeve targets must total exactly 100%.',
-    );
 
     draft.settings.ytd_realized_st_usd = '1.0000000000000000000000000000000003x';
     expect(policyDraftToPayload(draft, 'source-revision').payload).toBeNull();
-  });
-
-  it('does not collapse explicit false booleans or emit unresolved nullable booleans', () => {
-    const editable = validSettings();
-    expect(policySettingsToInput(editable).value?.prefer_etf_buys).toBe(false);
-    editable.prefer_etf_buys = null;
-    expect(policySettingsToInput(editable).value).toBeNull();
-    expect(policySettingsToInput(editable).issues).toContain(
-      'Choose each policy rule toggle explicitly.',
-    );
   });
 });

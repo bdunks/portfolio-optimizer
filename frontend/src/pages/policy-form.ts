@@ -14,18 +14,12 @@ export type EditableSleeve = Omit<SleeveInput, 'target_pct' | 'drift_band_pp'> &
   drift_band_pp: string;
 };
 
-export type EditableSectorBand = {
-  sector_key: string;
-  target_weight_pct: string;
-  band_pct: string;
-};
-
 type EditorSettingValue<T> =
-  Exclude<T, undefined> extends boolean
-    ? boolean | null
-    : Exclude<T, undefined> extends number
-      ? string
-      : string | null;
+  Exclude<T, undefined> extends number
+    ? string
+    : null extends Exclude<T, undefined>
+      ? string | null
+      : string;
 
 /** Editable settings stay keyed and typed from the generated API input contract. */
 export type EditablePolicySettings = {
@@ -35,15 +29,19 @@ export type EditablePolicySettings = {
 export type EditablePolicyDraft = {
   settings: EditablePolicySettings;
   sleeves: EditableSleeve[];
-  sectorBands: EditableSectorBand[];
   allowedSecurities: AllowedSecurityInput[];
   overrides: OverrideInput[];
   reassignments: Record<string, string>;
   reassignmentHoldings: Record<string, string[]>;
 };
 
+// Minimal syntactic/wire-format guards only: these ensure values serialize cleanly as
+// PolicyDraftInput JSON (valid ExactDecimal strings, safe JSON integers instead of NaN,
+// and non-blank Pydantic min_length=1 identifiers) before sending to POST /api/v1/policy/validate.
+// All range, sign, target-sum, tree, role, override, and cross-field rules are enforced
+// authoritatively by the backend /policy/validate endpoint.
 const decimalPattern = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/;
-const positiveIntegerPattern = /^[1-9]\d*$/;
+const wholeIntegerPattern = /^[+-]?\d+$/;
 const batchIntegerFields = [
   'max_sell_tickers_per_batch',
   'max_sell_lots_per_batch',
@@ -57,9 +55,13 @@ const requiredDecimalFields = [
   ['retained net loss target', 'target_retained_net_loss_usd'],
   ['ordinary-income deduction limit', 'ordinary_income_deduction_limit_usd'],
   ['carryforward discount factor', 'carryforward_loss_discount_factor'],
+  ['minimum TLH loss percent', 'min_tlh_loss_pct'],
+  ['minimum TLH loss USD', 'min_tlh_loss_usd'],
   ['maximum batch turnover', 'max_batch_turnover_pct'],
-  ['minimum replacement BUY notional', 'min_buy_order_notional_usd'],
-  ['cash reserve', 'cash_reserve_usd'],
+  ['band objective weight', 'objective_band_weight'],
+  ['allocation objective weight', 'objective_allocation_weight'],
+  ['tax objective weight', 'objective_tax_weight'],
+  ['cleanup objective weight', 'objective_cleanup_weight'],
 ] as const satisfies ReadonlyArray<[string, keyof EditablePolicySettings]>;
 const nullableDecimalFields = [
   ['ST tax rate', 'short_term_tax_rate'],
@@ -68,31 +70,28 @@ const nullableDecimalFields = [
   ['maximum tax cost', 'max_incremental_tax_cost_usd'],
   ['ST gain limit', 'st_gain_limit_usd'],
   ['LT gain limit', 'lt_gain_limit_usd'],
-  ['band objective weight', 'objective_band_weight'],
-  ['allocation objective weight', 'objective_allocation_weight'],
-  ['tax objective weight', 'objective_tax_weight'],
-  ['trading-cost objective weight', 'objective_trading_cost_weight'],
-  ['turnover objective weight', 'objective_turnover_weight'],
-  ['cleanup objective weight', 'objective_cleanup_weight'],
-  ['estimated spread (bps)', 'estimated_spread_bps'],
-  ['estimated fee per order (USD)', 'estimated_fee_per_order_usd'],
+  ['maximum sector drift', 'max_sector_drift_pp'],
 ] as const satisfies ReadonlyArray<[string, keyof EditablePolicySettings]>;
-const nonnegativeNullableDecimalFields = new Set<keyof EditablePolicySettings>([
-  'objective_band_weight',
-  'objective_allocation_weight',
-  'objective_tax_weight',
-  'objective_trading_cost_weight',
-  'objective_turnover_weight',
-  'objective_cleanup_weight',
-  'estimated_spread_bps',
-  'estimated_fee_per_order_usd',
-]);
 const decimalSettingKeys = new Set<keyof EditablePolicySettings>([
   ...requiredDecimalFields.map(([, key]) => key),
   ...nullableDecimalFields.map(([, key]) => key),
 ]);
 const maxNormalizedDecimalLength = 4096;
 const scientificDecimalPattern = /^([+-]?)(?:(\d+)(?:\.(\d*))?|\.(\d+))[eE]([+-]?\d+)$/;
+
+export function isValidDecimalSyntax(value: string): boolean {
+  return decimalPattern.test(value.trim());
+}
+
+export function parseSafeWholeInteger(value: string): number | null {
+  const trimmed = value.trim();
+  if (!wholeIntegerPattern.test(trimmed)) return null;
+  const exact = BigInt(trimmed);
+  if (exact < BigInt(Number.MIN_SAFE_INTEGER) || exact > BigInt(Number.MAX_SAFE_INTEGER)) {
+    return null;
+  }
+  return Number(exact);
+}
 
 export function normalizeServerDecimalNotation(value: string): string {
   if (value.length > maxNormalizedDecimalLength) return value;
@@ -124,14 +123,11 @@ export function normalizeServerDecimalNotation(value: string): string {
   const result = `${sign}${normalized}`;
   return result.length <= maxNormalizedDecimalLength ? result : value;
 }
-const booleanFields = [
-  'prefer_etf_buys',
-  'allow_gain_sales',
-  'permit_etf_harvest',
-  'permit_muni_exit',
-] as const satisfies ReadonlyArray<keyof EditablePolicySettings>;
 
-export function createEmptyPolicySettings(): EditablePolicySettings {
+export function createEmptyPolicySettings(
+  defaults?: PolicySettingsResponse | null,
+): EditablePolicySettings {
+  if (defaults) return editableSettingsFromRevision(defaults);
   return {
     short_term_tax_rate: '',
     long_term_tax_rate: '',
@@ -139,42 +135,33 @@ export function createEmptyPolicySettings(): EditablePolicySettings {
     lt_loss_carryforward_usd: '',
     ytd_realized_st_usd: '',
     ytd_realized_lt_usd: '',
-    ytd_source: '',
-    ytd_as_of: '',
     target_retained_net_loss_usd: '',
     ordinary_income_deduction_limit_usd: '',
     carryforward_loss_discount_factor: '',
+    min_tlh_loss_pct: '',
+    min_tlh_loss_usd: '',
     gain_budget_usd: '',
     max_incremental_tax_cost_usd: '',
     st_gain_limit_usd: '',
     lt_gain_limit_usd: '',
-    budget_period: '',
     max_sell_tickers_per_batch: '',
     max_sell_lots_per_batch: '',
     max_total_orders_per_batch: '',
     max_batch_turnover_pct: '',
-    min_buy_order_notional_usd: '',
-    cash_reserve_usd: '',
-    prefer_etf_buys: null,
-    allow_gain_sales: null,
-    permit_etf_harvest: null,
-    permit_muni_exit: null,
+    max_sector_drift_pp: '',
     objective_band_weight: '',
     objective_allocation_weight: '',
     objective_tax_weight: '',
-    objective_trading_cost_weight: '',
-    objective_turnover_weight: '',
     objective_cleanup_weight: '',
-    estimated_spread_bps: '',
-    estimated_fee_per_order_usd: '',
   };
 }
 
-export function createEmptyPolicyDraft(): EditablePolicyDraft {
+export function createEmptyPolicyDraft(
+  defaults?: PolicySettingsResponse | null,
+): EditablePolicyDraft {
   return {
-    settings: createEmptyPolicySettings(),
+    settings: createEmptyPolicySettings(defaults),
     sleeves: [],
-    sectorBands: [],
     allowedSecurities: [],
     overrides: [],
     reassignments: {},
@@ -220,29 +207,17 @@ export function revisionToDraft(revision: PolicyRevisionResponse): EditablePolic
   return {
     settings: editableSettingsFromRevision(revision.settings),
     sleeves: editableSleevesFromRevision(revision.sleeves),
-    sectorBands: (revision.sector_bands ?? []).map((row) => ({
-      sector_key: row.sector_key,
-      target_weight_pct: normalizeServerDecimalNotation(row.target_weight_pct),
-      band_pct: normalizeServerDecimalNotation(row.band_pct),
+    allowedSecurities: revision.allowed_securities.map((security) => ({
+      ticker: security.ticker,
+      sleeve_key: security.sleeve_key,
+      sub_sleeve_key: security.sub_sleeve_key,
+      priority: security.priority,
+      enabled: security.enabled,
     })),
-    allowedSecurities: revision.allowed_securities.map((security) => ({ ...security })),
     overrides: revision.overrides.map((override) => ({ ...override })),
     reassignments: {},
     reassignmentHoldings: {},
   };
-}
-
-export function exactDecimalSumIsHundred(values: readonly string[]): boolean {
-  if (values.length === 0) return false;
-  const parts = values.map(decimalParts);
-  if (parts.some((part) => part === null)) return false;
-  const decimals = parts as Array<{ coefficient: bigint; scale: number }>;
-  const scale = Math.max(...decimals.map((part) => part.scale));
-  const sum = decimals.reduce(
-    (total, part) => total + part.coefficient * 10n ** BigInt(scale - part.scale),
-    0n,
-  );
-  return sum === 100n * 10n ** BigInt(scale);
 }
 
 function decimalParts(value: string): { coefficient: bigint; scale: number } | null {
@@ -410,38 +385,13 @@ export function applyExplicitUSTransitionSettings(
   }));
   return { sleeves: next, issues: [], ordinaryTwoChild };
 }
-export function targetActivationIssues(sleeves: readonly EditableSleeve[]): string[] {
-  const enabled = sleeves.filter((sleeve) => sleeve.enabled !== false);
-  const topLevel = enabled.filter((sleeve) => !sleeve.parent_sleeve_key);
-  const issues: string[] = [];
-  if (topLevel.length === 0) {
-    issues.push('At least one enabled top-level sleeve is required.');
-  } else if (!exactDecimalSumIsHundred(topLevel.map((sleeve) => sleeve.target_pct))) {
-    issues.push('Enabled top-level sleeve targets must total exactly 100%.');
-  }
-  for (const parent of enabled) {
-    const children = enabled.filter((sleeve) => sleeve.parent_sleeve_key === parent.sleeve_key);
-    if (children.length && !exactDecimalSumIsHundred(children.map((sleeve) => sleeve.target_pct))) {
-      const parentName = parent.display_name || parent.sleeve_key;
-      issues.push(`Enabled child targets of “${parentName}” must total exactly 100%.`);
-    }
-  }
-  return issues;
-}
 
-function batchInteger(
-  value: string | null,
-  label: string,
-): { value: number | null; issue?: string } {
-  const trimmed = value?.trim() ?? '';
-  if (!positiveIntegerPattern.test(trimmed)) {
-    return { value: null, issue: `${label} must be a positive safe whole number.` };
+function batchInteger(value: string, label: string): { value: number | null; issue?: string } {
+  const parsed = parseSafeWholeInteger(value);
+  if (parsed === null) {
+    return { value: null, issue: `${label} must be a safe whole number.` };
   }
-  const exact = BigInt(trimmed);
-  if (exact > BigInt(Number.MAX_SAFE_INTEGER)) {
-    return { value: null, issue: `${label} must be a positive safe whole number.` };
-  }
-  return { value: Number(exact) };
+  return { value: parsed };
 }
 
 export function policySettingsValidationIssues(settings: EditablePolicySettings): string[] {
@@ -450,35 +400,15 @@ export function policySettingsValidationIssues(settings: EditablePolicySettings)
     const value = settings[key];
     if (typeof value !== 'string' || !value.trim()) {
       issues.push(`${label} is required; blank values are not changed to zero.`);
-    } else if (!decimalPattern.test(value.trim())) {
+    } else if (!isValidDecimalSyntax(value)) {
       issues.push(`${label} must be an exact decimal string.`);
     }
   }
   for (const [label, key] of nullableDecimalFields) {
     const value = settings[key];
-    if (
-      typeof value === 'string' &&
-      value.trim() &&
-      (!decimalPattern.test(value.trim()) ||
-        (nonnegativeNullableDecimalFields.has(key) && value.trim().startsWith('-')))
-    ) {
+    if (typeof value === 'string' && value.trim() && !isValidDecimalSyntax(value)) {
       issues.push(`${label} must be an exact decimal string or blank (null).`);
     }
-  }
-  const budgetPeriod = settings.budget_period;
-  if (typeof budgetPeriod !== 'string' || !budgetPeriod.trim()) {
-    issues.push('Budget period is required.');
-  }
-  const ytdAsOf = settings.ytd_as_of;
-  if (
-    typeof ytdAsOf === 'string' &&
-    ytdAsOf.trim() &&
-    !/^\d{4}-\d{2}-\d{2}$/.test(ytdAsOf.trim())
-  ) {
-    issues.push('YTD as-of must be a date or blank (null).');
-  }
-  for (const key of booleanFields) {
-    if (settings[key] === null) issues.push('Choose each policy rule toggle explicitly.');
   }
   for (const key of batchIntegerFields) {
     const parsed = batchInteger(settings[key], key.replaceAll('_', ' '));
@@ -494,10 +424,10 @@ export function policySettingsToInput(settings: EditablePolicySettings): {
   const issues = policySettingsValidationIssues(settings);
   if (issues.length) return { value: null, issues };
   const nullable = (value: string | null): string | null => (!value?.trim() ? null : value.trim());
-  const required = (value: string | null): string => value!.trim();
+  const required = (value: string): string => value.trim();
   const parsedIntegers = batchIntegerFields.map((key) => batchInteger(settings[key], key));
   if (parsedIntegers.some((item) => item.value === null)) {
-    return { value: null, issues: ['Batch limits must be positive safe whole numbers.'] };
+    return { value: null, issues: ['Batch limits must be safe whole numbers.'] };
   }
   const integers = parsedIntegers.map((item) => item.value as number);
   const value: PolicySettingsInput = {
@@ -507,34 +437,24 @@ export function policySettingsToInput(settings: EditablePolicySettings): {
     lt_loss_carryforward_usd: required(settings.lt_loss_carryforward_usd),
     ytd_realized_st_usd: required(settings.ytd_realized_st_usd),
     ytd_realized_lt_usd: required(settings.ytd_realized_lt_usd),
-    ytd_source: nullable(settings.ytd_source),
-    ytd_as_of: nullable(settings.ytd_as_of),
     target_retained_net_loss_usd: required(settings.target_retained_net_loss_usd),
     ordinary_income_deduction_limit_usd: required(settings.ordinary_income_deduction_limit_usd),
     carryforward_loss_discount_factor: required(settings.carryforward_loss_discount_factor),
+    min_tlh_loss_pct: required(settings.min_tlh_loss_pct),
+    min_tlh_loss_usd: required(settings.min_tlh_loss_usd),
     gain_budget_usd: nullable(settings.gain_budget_usd),
     max_incremental_tax_cost_usd: nullable(settings.max_incremental_tax_cost_usd),
     st_gain_limit_usd: nullable(settings.st_gain_limit_usd),
     lt_gain_limit_usd: nullable(settings.lt_gain_limit_usd),
-    budget_period: required(settings.budget_period),
     max_sell_tickers_per_batch: integers[0]!,
     max_sell_lots_per_batch: integers[1]!,
     max_total_orders_per_batch: integers[2]!,
     max_batch_turnover_pct: required(settings.max_batch_turnover_pct),
-    min_buy_order_notional_usd: required(settings.min_buy_order_notional_usd),
-    cash_reserve_usd: required(settings.cash_reserve_usd),
-    prefer_etf_buys: settings.prefer_etf_buys as boolean,
-    allow_gain_sales: settings.allow_gain_sales as boolean,
-    permit_etf_harvest: settings.permit_etf_harvest as boolean,
-    permit_muni_exit: settings.permit_muni_exit as boolean,
-    objective_band_weight: nullable(settings.objective_band_weight),
-    objective_allocation_weight: nullable(settings.objective_allocation_weight),
-    objective_tax_weight: nullable(settings.objective_tax_weight),
-    objective_trading_cost_weight: nullable(settings.objective_trading_cost_weight),
-    objective_turnover_weight: nullable(settings.objective_turnover_weight),
-    objective_cleanup_weight: nullable(settings.objective_cleanup_weight),
-    estimated_spread_bps: nullable(settings.estimated_spread_bps),
-    estimated_fee_per_order_usd: nullable(settings.estimated_fee_per_order_usd),
+    max_sector_drift_pp: nullable(settings.max_sector_drift_pp),
+    objective_band_weight: required(settings.objective_band_weight),
+    objective_allocation_weight: required(settings.objective_allocation_weight),
+    objective_tax_weight: required(settings.objective_tax_weight),
+    objective_cleanup_weight: required(settings.objective_cleanup_weight),
   };
   return { value, issues: [] };
 }
@@ -542,7 +462,6 @@ export function policySettingsToInput(settings: EditablePolicySettings): {
 export function policyDraftSignature(draft: EditablePolicyDraft): string {
   return JSON.stringify({
     settings: draft.settings,
-    sectorBands: draft.sectorBands,
     sleeves: draft.sleeves,
     allowedSecurities: draft.allowedSecurities,
     overrides: draft.overrides,
@@ -557,63 +476,62 @@ export function policyDraftToPayload(
 ): { payload: PolicyDraftInput | null; issues: string[] } {
   const settings = policySettingsToInput(draft.settings);
   const issues = [...settings.issues];
+  if (draft.sleeves.some((sleeve) => !sleeve.sleeve_key.trim() || !sleeve.display_name.trim())) {
+    issues.push('Each sleeve needs a key and display name before sending.');
+  }
   for (const sleeve of draft.sleeves) {
-    if (!sleeve.target_pct.trim() || !decimalPattern.test(sleeve.target_pct.trim())) {
+    if (!sleeve.target_pct.trim() || !isValidDecimalSyntax(sleeve.target_pct)) {
       issues.push('Sleeve targets must be exact decimal strings.');
     }
-    if (!sleeve.drift_band_pp.trim() || !decimalPattern.test(sleeve.drift_band_pp.trim())) {
+    if (!sleeve.drift_band_pp.trim() || !isValidDecimalSyntax(sleeve.drift_band_pp)) {
       issues.push('Sleeve drift bands must be exact decimal strings.');
     }
   }
-  const sectorKeys = draft.sectorBands.map((band) => band.sector_key.trim());
-  if (new Set(sectorKeys).size !== sectorKeys.length) issues.push('Sector keys must be unique.');
-  for (const band of draft.sectorBands) {
-    if (!band.sector_key.trim()) issues.push('Sector keys are required.');
-    if (
-      !decimalPattern.test(band.target_weight_pct.trim()) ||
-      !decimalPattern.test(band.band_pct.trim())
-    ) {
-      issues.push('Sector targets and bands must be exact decimal strings.');
-    }
-    if (
-      [band.target_weight_pct, band.band_pct].some(
-        (value) => exactHundredComplement(value.trim()) === null,
-      )
-    ) {
-      issues.push('Sector targets and bands must be between 0 and 100.');
-    }
+  if (
+    draft.allowedSecurities.some(
+      (security) => !security.ticker.trim() || !security.sleeve_key.trim(),
+    )
+  ) {
+    issues.push('Each replacement security needs a ticker and parent sleeve.');
   }
   if (
-    draft.sectorBands.length &&
-    !exactDecimalSumIsHundred(draft.sectorBands.map((band) => band.target_weight_pct))
+    draft.allowedSecurities.some(
+      (security) => security.priority !== undefined && !Number.isSafeInteger(security.priority),
+    )
   ) {
-    issues.push(
-      'Configured sector targets must total exactly 100% of invested look-through security exposure.',
-    );
+    issues.push('Replacement security priorities must be safe whole numbers.');
+  }
+  if (draft.overrides.some((override) => !override.ticker.trim() || !override.sleeve_key.trim())) {
+    issues.push('Each explicit holding override needs a ticker and destination sleeve.');
   }
   if (issues.length || !settings.value) return { payload: null, issues: [...new Set(issues)] };
   return {
     payload: {
       source_revision_id: sourceRevisionId,
       settings: settings.value,
-      sector_bands: draft.sectorBands.map((band) => ({
-        sector_key: band.sector_key.trim(),
-        target_weight_pct: band.target_weight_pct.trim(),
-        band_pct: band.band_pct.trim(),
-      })),
       sleeves: draft.sleeves.map((sleeve, index) => ({
         ...sleeve,
+        sleeve_key: sleeve.sleeve_key.trim(),
+        display_name: sleeve.display_name.trim(),
         sort_order: index,
         target_pct: sleeve.target_pct.trim(),
         drift_band_pp: sleeve.drift_band_pp.trim(),
       })),
-      allowed_securities: draft.allowedSecurities.map((security) => ({
-        ...security,
-        exposure_suitability: !security.exposure_suitability?.trim()
-          ? null
-          : security.exposure_suitability,
+      allowed_securities: draft.allowedSecurities.map((security) => {
+        const mapped: AllowedSecurityInput = {
+          ticker: security.ticker.trim(),
+          sleeve_key: security.sleeve_key.trim(),
+        };
+        if (security.sub_sleeve_key !== undefined) mapped.sub_sleeve_key = security.sub_sleeve_key;
+        if (security.priority !== undefined) mapped.priority = security.priority;
+        if (security.enabled !== undefined) mapped.enabled = security.enabled;
+        return mapped;
+      }),
+      overrides: draft.overrides.map((override) => ({
+        ...override,
+        ticker: override.ticker.trim(),
+        sleeve_key: override.sleeve_key.trim(),
       })),
-      overrides: draft.overrides.map((override) => ({ ...override })),
       reassignments: Object.fromEntries(
         Object.entries(draft.reassignments).filter(([, target]) => !!target),
       ),

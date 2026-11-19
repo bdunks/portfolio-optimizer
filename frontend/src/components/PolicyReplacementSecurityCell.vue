@@ -29,28 +29,17 @@
   </div>
 
   <FieldGroup v-else-if="kind === 'ticker'" class="tw:min-w-0 tw:gap-1">
-    <Field>
+    <Field :data-invalid="tickerError ? 'true' : undefined">
       <FieldLabel :for="controlId('ticker')" class="tw:sr-only">Security ticker</FieldLabel>
       <Input
         :id="controlId('ticker')"
         :model-value="security.ticker"
         placeholder="Ticker"
+        :aria-invalid="tickerError ? 'true' : undefined"
+        :aria-describedby="tickerError ? controlId('ticker-error') : undefined"
         @update:model-value="emit('edit-text', rowId, 'ticker', String($event ?? ''))"
       />
-    </Field>
-  </FieldGroup>
-
-  <FieldGroup v-else-if="kind === 'replacementSetId'" class="tw:min-w-0 tw:gap-1">
-    <Field>
-      <FieldLabel :for="controlId('replacement-set-id')" class="tw:sr-only">
-        Replacement set ID
-      </FieldLabel>
-      <Input
-        :id="controlId('replacement-set-id')"
-        :model-value="security.replacement_set_id ?? ''"
-        placeholder="Set ID"
-        @update:model-value="emit('edit-text', rowId, 'replacement_set_id', String($event ?? ''))"
-      />
+      <FieldError v-if="tickerError" :id="controlId('ticker-error')" :errors="[tickerError]" />
     </Field>
   </FieldGroup>
 
@@ -75,7 +64,7 @@
   </FieldGroup>
 
   <FieldGroup v-else-if="kind === 'parentSleeve'" class="tw:min-w-0 tw:gap-1">
-    <Field>
+    <Field :data-invalid="parentError ? 'true' : undefined">
       <FieldLabel
         :id="controlId('parent-sleeve-label')"
         :for="controlId('parent-sleeve')"
@@ -91,6 +80,8 @@
           :id="controlId('parent-sleeve')"
           :aria-labelledby="controlId('parent-sleeve-label')"
           class="tw:w-full"
+          :aria-invalid="parentError ? 'true' : undefined"
+          :aria-describedby="parentError ? controlId('parent-sleeve-error') : undefined"
         >
           <SelectValue placeholder="Choose sleeve" />
         </SelectTrigger>
@@ -102,11 +93,16 @@
           </SelectGroup>
         </SelectContent>
       </Select>
+      <FieldError
+        v-if="parentError"
+        :id="controlId('parent-sleeve-error')"
+        :errors="[parentError]"
+      />
     </Field>
   </FieldGroup>
 
   <FieldGroup v-else-if="kind === 'subSleeve'" class="tw:min-w-0 tw:gap-1">
-    <Field>
+    <Field :data-invalid="subSleeveError ? 'true' : undefined">
       <FieldLabel
         :id="controlId('sub-sleeve-label')"
         :for="controlId('sub-sleeve')"
@@ -122,6 +118,8 @@
           :id="controlId('sub-sleeve')"
           :aria-labelledby="controlId('sub-sleeve-label')"
           class="tw:w-full"
+          :aria-invalid="subSleeveError ? 'true' : undefined"
+          :aria-describedby="subSleeveError ? controlId('sub-sleeve-error') : undefined"
         >
           <SelectValue placeholder="None" />
         </SelectTrigger>
@@ -137,19 +135,10 @@
           </SelectGroup>
         </SelectContent>
       </Select>
-    </Field>
-  </FieldGroup>
-
-  <FieldGroup v-else-if="kind === 'exposureSuitability'" class="tw:min-w-0 tw:gap-1">
-    <Field>
-      <FieldLabel :for="controlId('exposure-suitability')" class="tw:sr-only">
-        Exposure suitability note
-      </FieldLabel>
-      <Input
-        :id="controlId('exposure-suitability')"
-        :model-value="security.exposure_suitability ?? ''"
-        placeholder="Optional API text"
-        @update:model-value="emit('edit-text', rowId, 'exposure_suitability', String($event ?? ''))"
+      <FieldError
+        v-if="subSleeveError"
+        :id="controlId('sub-sleeve-error')"
+        :errors="[subSleeveError]"
       />
     </Field>
   </FieldGroup>
@@ -199,15 +188,7 @@ import {
 import type { AllowedSecurityInput } from '@/types/api';
 
 export type ReplacementSecurityCellKind =
-  | 'order'
-  | 'ticker'
-  | 'replacementSetId'
-  | 'priority'
-  | 'parentSleeve'
-  | 'subSleeve'
-  | 'exposureSuitability'
-  | 'enabled'
-  | 'actions';
+  'order' | 'ticker' | 'priority' | 'parentSleeve' | 'subSleeve' | 'enabled' | 'actions';
 
 export type ReplacementSecuritySelectOption = { value: string; label: string };
 
@@ -221,17 +202,16 @@ const props = defineProps<{
   subSleeveOptions: readonly ReplacementSecuritySelectOption[];
   selectedParentValue: string;
   selectedSubSleeveValue: string;
+  tickerError?: string;
   priorityError?: string;
+  parentError?: string;
+  subSleeveError?: string;
   canMoveUp: boolean;
   canMoveDown: boolean;
 }>();
 
 const emit = defineEmits<{
-  'edit-text': [
-    rowId: string,
-    key: 'ticker' | 'replacement_set_id' | 'exposure_suitability',
-    value: string,
-  ];
+  'edit-text': [rowId: string, key: 'ticker', value: string];
   'edit-priority': [rowId: string, value: string];
   'edit-parent': [rowId: string, optionValue: string];
   'edit-sub-sleeve': [rowId: string, optionValue: string];

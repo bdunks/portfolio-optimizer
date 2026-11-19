@@ -2,13 +2,14 @@
 import { flushPromises } from '@vue/test-utils';
 import { mountWithWorkspace } from '@/test-utils/workspace-mount';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createPinia, setActivePinia } from 'pinia';
+import { createPinia, disposePinia, setActivePinia, type Pinia } from 'pinia';
 import type {
   OptimizerRecommendationsResponse,
   PolicyDraftInput,
   PolicyRevisionResponse,
   PolicyResponse,
   PolicySettingsResponse,
+  PolicyValidateResponse,
   PortfolioReadyResponse,
   USTransitionResponse,
 } from '@/types/api';
@@ -92,6 +93,33 @@ async function setSleeveSelect(
   await flushPromises();
 }
 
+const policyDefaults: PolicySettingsResponse = {
+  short_term_tax_rate: '0.24',
+  long_term_tax_rate: '0.15',
+  st_loss_carryforward_usd: '0.00',
+  lt_loss_carryforward_usd: '0.00',
+  ytd_realized_st_usd: '0.00',
+  ytd_realized_lt_usd: '0.00',
+  target_retained_net_loss_usd: '3000.00',
+  ordinary_income_deduction_limit_usd: '3000.00',
+  carryforward_loss_discount_factor: '0.50',
+  gain_budget_usd: null,
+  max_incremental_tax_cost_usd: null,
+  st_gain_limit_usd: null,
+  lt_gain_limit_usd: null,
+  min_tlh_loss_pct: '0.02',
+  min_tlh_loss_usd: '100.00',
+  max_sector_drift_pp: '5.00',
+  max_sell_tickers_per_batch: 6,
+  max_sell_lots_per_batch: 15,
+  max_total_orders_per_batch: 10,
+  max_batch_turnover_pct: '25.00',
+  objective_band_weight: '100.0',
+  objective_allocation_weight: '10.0',
+  objective_tax_weight: '1.0',
+  objective_cleanup_weight: '0.5',
+};
+
 const settings: PolicySettingsResponse = {
   short_term_tax_rate: '0.2500',
   long_term_tax_rate: null,
@@ -99,8 +127,6 @@ const settings: PolicySettingsResponse = {
   lt_loss_carryforward_usd: '15.20',
   ytd_realized_st_usd: '-4.01',
   ytd_realized_lt_usd: '0.00',
-  ytd_source: 'FakeBroker',
-  ytd_as_of: '2025-01-31',
   target_retained_net_loss_usd: '3000.00',
   ordinary_income_deduction_limit_usd: '3000.00',
   carryforward_loss_discount_factor: '0.5000',
@@ -108,25 +134,17 @@ const settings: PolicySettingsResponse = {
   max_incremental_tax_cost_usd: '25.00',
   st_gain_limit_usd: null,
   lt_gain_limit_usd: '100.00',
-  budget_period: 'calendar_year',
+  min_tlh_loss_pct: '0.0200',
+  min_tlh_loss_usd: '100.00',
+  max_sector_drift_pp: '5.00',
   max_sell_tickers_per_batch: 10,
   max_sell_lots_per_batch: 20,
   max_total_orders_per_batch: 12,
   max_batch_turnover_pct: '5.00',
-  min_buy_order_notional_usd: '500.00',
-  cash_reserve_usd: '0.00',
-  prefer_etf_buys: true,
-  allow_gain_sales: false,
-  permit_etf_harvest: true,
-  permit_muni_exit: false,
-  objective_band_weight: null,
-  objective_allocation_weight: null,
-  objective_tax_weight: null,
-  objective_trading_cost_weight: null,
-  objective_turnover_weight: null,
-  objective_cleanup_weight: null,
-  estimated_spread_bps: null,
-  estimated_fee_per_order_usd: null,
+  objective_band_weight: '100.0',
+  objective_allocation_weight: '10.0',
+  objective_tax_weight: '1.0',
+  objective_cleanup_weight: '0.5',
 };
 
 const activeRevision: PolicyRevisionResponse = {
@@ -156,10 +174,8 @@ const activeRevision: PolicyRevisionResponse = {
       ticker: 'VTI',
       sleeve_key: 'us',
       sub_sleeve_key: null,
-      replacement_set_id: 'us-core',
       priority: 0,
       enabled: true,
-      exposure_suitability: 'Broad US equity',
     },
   ],
   overrides: [],
@@ -435,13 +451,24 @@ async function mountTransitionPolicy(
       );
     if (url.pathname === '/api/v1/policy')
       return Promise.resolve(
-        jsonResponse({ active, drafts: [], superseded: [] } satisfies PolicyResponse),
+        jsonResponse({
+          active,
+          drafts: [],
+          superseded: [],
+          defaults: { settings: policyDefaults },
+        } satisfies PolicyResponse),
+      );
+    if (url.pathname === '/api/v1/policy/defaults')
+      return Promise.resolve(jsonResponse({ settings: policyDefaults }));
+    if (url.pathname === '/api/v1/policy/validate')
+      return Promise.resolve(
+        jsonResponse({ valid: true, errors: [] } satisfies PolicyValidateResponse),
       );
     if (url.pathname === '/api/v1/portfolio') return Promise.resolve(jsonResponse(portfolio));
     return Promise.reject(new Error(`Unhandled local API request: ${url.pathname}`));
   });
   vi.stubGlobal('fetch', fetcher);
-  const pinia = createPinia();
+  const pinia = makePinia();
   setActivePinia(pinia);
   const wrapper = mountWithWorkspace(PolicyPage, { global: { plugins: [pinia] } });
   await flushPromises();
@@ -473,12 +500,17 @@ function revisionFromPayload(payload: PolicyDraftInput): PolicyRevisionResponse 
       max_incremental_tax_cost_usd: payload.settings.max_incremental_tax_cost_usd ?? null,
       st_gain_limit_usd: payload.settings.st_gain_limit_usd ?? null,
       lt_gain_limit_usd: payload.settings.lt_gain_limit_usd ?? null,
+      min_tlh_loss_pct: String(payload.settings.min_tlh_loss_pct),
+      min_tlh_loss_usd: String(payload.settings.min_tlh_loss_usd),
+      max_sector_drift_pp: payload.settings.max_sector_drift_pp ?? null,
       max_sell_tickers_per_batch: Number(payload.settings.max_sell_tickers_per_batch),
       max_sell_lots_per_batch: Number(payload.settings.max_sell_lots_per_batch),
       max_total_orders_per_batch: Number(payload.settings.max_total_orders_per_batch),
       max_batch_turnover_pct: String(payload.settings.max_batch_turnover_pct),
-      min_buy_order_notional_usd: String(payload.settings.min_buy_order_notional_usd),
-      cash_reserve_usd: String(payload.settings.cash_reserve_usd),
+      objective_band_weight: String(payload.settings.objective_band_weight),
+      objective_allocation_weight: String(payload.settings.objective_allocation_weight),
+      objective_tax_weight: String(payload.settings.objective_tax_weight),
+      objective_cleanup_weight: String(payload.settings.objective_cleanup_weight),
     },
     sleeves: payload.sleeves.map((sleeve) => ({
       sleeve_key: sleeve.sleeve_key,
@@ -498,10 +530,8 @@ function revisionFromPayload(payload: PolicyDraftInput): PolicyRevisionResponse 
         ticker: security.ticker,
         sleeve_key: security.sleeve_key,
         sub_sleeve_key: security.sub_sleeve_key ?? null,
-        replacement_set_id: security.replacement_set_id ?? 'default',
         priority: security.priority ?? 0,
         enabled: security.enabled ?? true,
-        exposure_suitability: security.exposure_suitability ?? null,
       })) ?? [],
     overrides:
       payload.overrides?.map((override) => ({
@@ -512,6 +542,9 @@ function revisionFromPayload(payload: PolicyDraftInput): PolicyRevisionResponse 
       {
         code: 'top_level_target_sum',
         message: 'Enabled top-level targets must sum exactly to 100%',
+        section: 'sleeves',
+        field: 'target_pct',
+        sleeve_key: null,
       },
     ],
   };
@@ -528,12 +561,24 @@ function taxInputByLabel(wrapper: ReturnType<typeof mountWithWorkspace>, labelTe
   return taxSettings.get(`input[data-slot="input"][id="${inputId}"]`);
 }
 
+const activePinias: Pinia[] = [];
+
+function makePinia(): Pinia {
+  const pinia = createPinia();
+  activePinias.push(pinia);
+  return pinia;
+}
+
 beforeEach(() => {
   vi.unstubAllGlobals();
-  setActivePinia(createPinia());
+  setActivePinia(makePinia());
 });
 
 afterEach(() => {
+  while (activePinias.length) {
+    const pinia = activePinias.pop();
+    if (pinia) disposePinia(pinia);
+  }
   vi.unstubAllGlobals();
 });
 
@@ -550,15 +595,26 @@ describe('PolicyPage', () => {
       const url = requestAddress(input);
       if (url.pathname === '/api/v1/policy') {
         return Promise.resolve(
-          jsonResponse({ active: activeRevision, drafts: [knownRevision], superseded: [] }),
+          jsonResponse({
+            active: activeRevision,
+            drafts: [knownRevision],
+            superseded: [],
+            defaults: { settings: policyDefaults },
+          } satisfies PolicyResponse),
         );
       }
+      if (url.pathname === '/api/v1/policy/defaults')
+        return Promise.resolve(jsonResponse({ settings: policyDefaults }));
+      if (url.pathname === '/api/v1/policy/validate')
+        return Promise.resolve(
+          jsonResponse({ valid: true, errors: [] } satisfies PolicyValidateResponse),
+        );
       if (url.pathname === '/api/v1/portfolio')
         return Promise.resolve(jsonResponse(notSyncedPortfolioResponse()));
       return Promise.reject(new Error(`Unhandled local API request: ${url.pathname}`));
     });
     vi.stubGlobal('fetch', fetcher);
-    const pinia = createPinia();
+    const pinia = makePinia();
     const wrapper = mountWithWorkspace(PolicyPage, {
       global: { plugins: [pinia] },
     });
@@ -615,8 +671,35 @@ describe('PolicyPage', () => {
           active: activeRevision,
           drafts: savedRevision ? [savedRevision] : [],
           superseded: [],
+          defaults: { settings: policyDefaults },
         };
         return Promise.resolve(jsonResponse(policy));
+      }
+      if (url.pathname === '/api/v1/policy/defaults')
+        return Promise.resolve(jsonResponse({ settings: policyDefaults }));
+      if (url.pathname === '/api/v1/policy/validate' && init?.method === 'POST') {
+        if (typeof init.body !== 'string') throw new Error('Expected serialized policy input');
+        const payload = JSON.parse(init.body) as PolicyDraftInput;
+        const target = payload.sleeves[0]?.target_pct;
+        if (target && target !== '100.0000' && target !== '100') {
+          return Promise.resolve(
+            jsonResponse({
+              valid: false,
+              errors: [
+                {
+                  code: 'top_level_target_sum',
+                  message: 'Enabled top-level targets must sum exactly to 100%',
+                  section: 'sleeves',
+                  field: 'target_pct',
+                  sleeve_key: null,
+                },
+              ],
+            } satisfies PolicyValidateResponse),
+          );
+        }
+        return Promise.resolve(
+          jsonResponse({ valid: true, errors: [] } satisfies PolicyValidateResponse),
+        );
       }
       if (url.pathname === '/api/v1/portfolio') {
         return Promise.resolve(
@@ -659,34 +742,30 @@ describe('PolicyPage', () => {
     });
     vi.stubGlobal('fetch', fetcher);
     const wrapper = mountWithWorkspace(PolicyPage, {
-      global: { plugins: [createPinia()] },
+      global: { plugins: [makePinia()] },
     });
     await flushPromises();
     const revisionCard = wrapper.get('.revision-panel');
-    const activationCard = wrapper.get('.activation-panel');
+    const validationBanner = wrapper.get('[data-policy-validation-banner]');
+    expect(wrapper.find('.activation-panel').exists()).toBe(false);
     expect(revisionCard.element.tagName).toBe('SECTION');
     expect(revisionCard.attributes('aria-labelledby')).toBe('revision-title');
-    expect(activationCard.element.tagName).toBe('SECTION');
-    expect(activationCard.attributes('aria-labelledby')).toBe('activation-title');
+    expect(validationBanner.element.tagName).toBe('SECTION');
     expect(revisionCard.find('[data-slot="card"]').exists()).toBe(true);
-    expect(activationCard.find('[data-slot="card"]').exists()).toBe(true);
     expect(wrapper.get('#revision-title').element.tagName).toBe('H2');
-    expect(wrapper.get('#activation-title').element.tagName).toBe('H2');
     const statusBadges = [
       ...revisionCard.findAll('[data-slot="badge"]'),
-      ...activationCard.findAll('[data-slot="badge"]'),
+      ...validationBanner.findAll('[data-slot="badge"]'),
     ];
     expect(statusBadges.map((badge) => badge.text())).toEqual([
       'Editing source revision-active-synthetic',
-      'Target sums valid',
+      'Valid',
     ]);
     expect(statusBadges.every((badge) => badge.attributes('role') === 'status')).toBe(true);
     expect(statusBadges.every((badge) => badge.attributes('data-variant') === 'secondary')).toBe(
       true,
     );
-    expect(wrapper.get('.activation-panel').text()).toContain(
-      'No target-sum errors are currently reported.',
-    );
+    expect(validationBanner.text()).toContain('Backend policy validation passed.');
     const policySelect = wrapper
       .findAllComponents(Select)
       .find((select) => select.find('#policy-revision-select').exists());
@@ -809,9 +888,16 @@ describe('PolicyPage', () => {
             active: sourceRevision,
             drafts: savedRevision ? [savedRevision] : [],
             superseded: [],
-          }),
+            defaults: { settings: policyDefaults },
+          } satisfies PolicyResponse),
         );
       }
+      if (url.pathname === '/api/v1/policy/defaults')
+        return Promise.resolve(jsonResponse({ settings: policyDefaults }));
+      if (url.pathname === '/api/v1/policy/validate' && init?.method === 'POST')
+        return Promise.resolve(
+          jsonResponse({ valid: true, errors: [] } satisfies PolicyValidateResponse),
+        );
       if (url.pathname === '/api/v1/portfolio')
         return Promise.resolve(jsonResponse(readyPortfolio));
       if (url.pathname === '/api/v1/policy/drafts' && init?.method === 'POST') {
@@ -838,7 +924,7 @@ describe('PolicyPage', () => {
     });
     vi.stubGlobal('fetch', fetcher);
     const wrapper = mountWithWorkspace(PolicyPage, {
-      global: { plugins: [createPinia()] },
+      global: { plugins: [makePinia()] },
     });
     await flushPromises();
 
@@ -882,9 +968,16 @@ describe('PolicyPage', () => {
             active: activeRevision,
             drafts: savedRevision ? [savedRevision] : [],
             superseded: [],
-          }),
+            defaults: { settings: policyDefaults },
+          } satisfies PolicyResponse),
         );
       }
+      if (url.pathname === '/api/v1/policy/defaults')
+        return Promise.resolve(jsonResponse({ settings: policyDefaults }));
+      if (url.pathname === '/api/v1/policy/validate' && init?.method === 'POST')
+        return Promise.resolve(
+          jsonResponse({ valid: true, errors: [] } satisfies PolicyValidateResponse),
+        );
       if (url.pathname === '/api/v1/portfolio')
         return Promise.resolve(jsonResponse(notSyncedPortfolioResponse()));
       if (url.pathname === '/api/v1/policy/drafts' && init?.method === 'POST') {
@@ -901,7 +994,7 @@ describe('PolicyPage', () => {
     vi.stubGlobal('fetch', fetcher);
     const mountPage = () =>
       mountWithWorkspace(PolicyPage, {
-        global: { plugins: [createPinia()] },
+        global: { plugins: [makePinia()] },
       });
     const firstMount = mountPage();
     await flushPromises();
@@ -953,9 +1046,20 @@ describe('PolicyPage', () => {
       const url = requestAddress(input);
       if (url.pathname === '/api/v1/policy' && init?.method !== 'POST') {
         return Promise.resolve(
-          jsonResponse({ active: activeRevision, drafts: [savedDraft], superseded: [] }),
+          jsonResponse({
+            active: activeRevision,
+            drafts: [savedDraft],
+            superseded: [],
+            defaults: { settings: policyDefaults },
+          } satisfies PolicyResponse),
         );
       }
+      if (url.pathname === '/api/v1/policy/defaults')
+        return Promise.resolve(jsonResponse({ settings: policyDefaults }));
+      if (url.pathname === '/api/v1/policy/validate' && init?.method === 'POST')
+        return Promise.resolve(
+          jsonResponse({ valid: true, errors: [] } satisfies PolicyValidateResponse),
+        );
       if (url.pathname === '/api/v1/portfolio')
         return Promise.resolve(jsonResponse(notSyncedPortfolioResponse()));
       if (url.pathname.endsWith('/activate'))
@@ -966,7 +1070,7 @@ describe('PolicyPage', () => {
     });
     vi.stubGlobal('fetch', fetcher);
     const wrapper = mountWithWorkspace(PolicyPage, {
-      global: { plugins: [createPinia()] },
+      global: { plugins: [makePinia()] },
     });
     await flushPromises();
     const activate = wrapper
@@ -1012,7 +1116,18 @@ describe('PolicyPage', () => {
       const url = requestAddress(input);
       if (url.pathname === '/api/v1/policy')
         return Promise.resolve(
-          jsonResponse({ active: revisionWithChild, drafts: [], superseded: [] }),
+          jsonResponse({
+            active: revisionWithChild,
+            drafts: [],
+            superseded: [],
+            defaults: { settings: policyDefaults },
+          } satisfies PolicyResponse),
+        );
+      if (url.pathname === '/api/v1/policy/defaults')
+        return Promise.resolve(jsonResponse({ settings: policyDefaults }));
+      if (url.pathname === '/api/v1/policy/validate')
+        return Promise.resolve(
+          jsonResponse({ valid: true, errors: [] } satisfies PolicyValidateResponse),
         );
       if (url.pathname === '/api/v1/portfolio')
         return Promise.resolve(jsonResponse(notSyncedPortfolioResponse()));
@@ -1020,7 +1135,7 @@ describe('PolicyPage', () => {
     });
     vi.stubGlobal('fetch', fetcher);
     const wrapper = mountWithWorkspace(PolicyPage, {
-      global: { plugins: [createPinia()] },
+      global: { plugins: [makePinia()] },
     });
     await flushPromises();
 
@@ -1045,15 +1160,22 @@ describe('PolicyPage', () => {
           active: activeRevision,
           drafts: [],
           superseded: [],
+          defaults: { settings: policyDefaults },
         };
         return Promise.resolve(jsonResponse(policyResponse));
       }
+      if (url.pathname === '/api/v1/policy/defaults')
+        return Promise.resolve(jsonResponse({ settings: policyDefaults }));
+      if (url.pathname === '/api/v1/policy/validate')
+        return Promise.resolve(
+          jsonResponse({ valid: true, errors: [] } satisfies PolicyValidateResponse),
+        );
       if (url.pathname === '/api/v1/portfolio')
         return Promise.resolve(jsonResponse(notSyncedPortfolioResponse()));
       return Promise.reject(new Error(`Unhandled local API request: ${url.pathname}`));
     });
     vi.stubGlobal('fetch', fetcher);
-    const pinia = createPinia();
+    const pinia = makePinia();
     const mountPage = () =>
       mountWithWorkspace(PolicyPage, {
         global: { plugins: [pinia] },
@@ -1110,34 +1232,41 @@ describe('PolicyPage', () => {
           ticker: 'ITOT',
           sleeve_key: 'us',
           sub_sleeve_key: 'new',
-          replacement_set_id: 'us-core',
           priority: 1,
           enabled: true,
-          exposure_suitability: null,
         },
         {
           ticker: 'VEA',
           sleeve_key: 'custom-parent',
           sub_sleeve_key: null,
-          replacement_set_id: 'custom-set',
           priority: 0,
           enabled: false,
-          exposure_suitability: 'Preserved custom destination',
         },
       ],
     };
     const fetcher = vi.fn<typeof fetch>((input) => {
       const url = requestAddress(input);
       if (url.pathname === '/api/v1/policy') {
-        const response: PolicyResponse = { active: contextualRevision, drafts: [], superseded: [] };
+        const response: PolicyResponse = {
+          active: contextualRevision,
+          drafts: [],
+          superseded: [],
+          defaults: { settings: policyDefaults },
+        };
         return Promise.resolve(jsonResponse(response));
       }
+      if (url.pathname === '/api/v1/policy/defaults')
+        return Promise.resolve(jsonResponse({ settings: policyDefaults }));
+      if (url.pathname === '/api/v1/policy/validate')
+        return Promise.resolve(
+          jsonResponse({ valid: true, errors: [] } satisfies PolicyValidateResponse),
+        );
       if (url.pathname === '/api/v1/portfolio')
         return Promise.resolve(jsonResponse(notSyncedPortfolioResponse()));
       return Promise.reject(new Error(`Unhandled local API request: ${url.pathname}`));
     });
     vi.stubGlobal('fetch', fetcher);
-    const pinia = createPinia();
+    const pinia = makePinia();
     const wrapper = mountWithWorkspace(PolicyPage, {
       attachTo: document.body,
       global: { plugins: [pinia] },
@@ -1446,11 +1575,241 @@ describe('PolicyPage', () => {
     expect(overview.text()).toContain('0 USD');
     expect(overview.text()).toContain('10 / 20 / 12');
     expect(wrapper.get('[data-policy-tax-settings-root]').text()).toContain(
-      'each order requires individual user approval',
+      'individual user approval',
     );
     expect(wrapper.get('[aria-labelledby="current-allocation-title"]').text()).toContain(
       'unverified',
     );
     wrapper.unmount();
+  });
+
+  it('debounces real-time /validate calls, renders inline errors, and never saves drafts', async () => {
+    vi.useFakeTimers();
+    let validateCalls = 0;
+    let draftSaveCalls = 0;
+    try {
+      const overrideRevision: PolicyRevisionResponse = {
+        ...activeRevision,
+        overrides: [{ ticker: 'AAPL', sleeve_key: 'us', sub_sleeve_key: null }],
+      };
+      const fetcher = vi.fn<typeof fetch>((input, init) => {
+        const url = requestAddress(input);
+        if (url.pathname === '/health')
+          return Promise.resolve(
+            jsonResponse({
+              status: 'ok',
+              schema_ready: true,
+              broker_mode: 'demo',
+              live_broker_enabled: false,
+              order_submission_enabled: false,
+            }),
+          );
+        if (url.pathname === '/api/v1/policy') {
+          return Promise.resolve(
+            jsonResponse({
+              active: overrideRevision,
+              drafts: [],
+              superseded: [],
+              defaults: { settings: policyDefaults },
+            } satisfies PolicyResponse),
+          );
+        }
+        if (url.pathname === '/api/v1/portfolio')
+          return Promise.resolve(jsonResponse(notSyncedPortfolioResponse()));
+        if (url.pathname === '/api/v1/policy/drafts' && init?.method === 'POST') {
+          draftSaveCalls += 1;
+          return Promise.resolve(jsonResponse(overrideRevision, 201));
+        }
+        if (url.pathname === '/api/v1/policy/validate' && init?.method === 'POST') {
+          validateCalls += 1;
+          if (typeof init.body !== 'string') throw new Error('Expected serialized policy input');
+          const payload = JSON.parse(init.body) as PolicyDraftInput;
+          const target = payload.sleeves[0]?.target_pct;
+          if (target === '85') {
+            return Promise.resolve(
+              jsonResponse({
+                valid: false,
+                errors: [
+                  {
+                    code: 'top_level_target_sum',
+                    message: 'Enabled top-level targets must sum to 100%',
+                    section: 'sleeves',
+                    field: 'target_pct',
+                    sleeve_key: 'us',
+                  },
+                  {
+                    code: 'invalid_max_sector_drift_pp',
+                    message: 'Maximum sector drift must be non-negative',
+                    section: 'sector_drift',
+                    field: 'max_sector_drift_pp',
+                  },
+                  {
+                    code: 'missing_override_sleeve',
+                    message: 'Override sleeve does not exist',
+                    section: 'overrides',
+                    field: 'sleeve_key',
+                    ticker: 'AAPL',
+                  },
+                ],
+              } satisfies PolicyValidateResponse),
+            );
+          }
+          return Promise.resolve(
+            jsonResponse({ valid: true, errors: [] } satisfies PolicyValidateResponse),
+          );
+        }
+        return Promise.reject(new Error(`Unhandled local API request: ${url.pathname}`));
+      });
+      vi.stubGlobal('fetch', fetcher);
+      const wrapper = mountWithWorkspace(PolicyPage, {
+        global: { plugins: [makePinia()] },
+      });
+      await flushPromises();
+      await vi.advanceTimersByTimeAsync(0);
+      await flushPromises();
+
+      expect(validateCalls).toBe(1);
+      expect(wrapper.get('[data-policy-validation-banner]').text()).toContain('Valid');
+
+      const target = wrapper.get('input[aria-label="Target percent of portfolio for US equity"]');
+      await target.setValue('85');
+      await vi.advanceTimersByTimeAsync(200);
+      expect(validateCalls).toBe(1);
+
+      await vi.advanceTimersByTimeAsync(60);
+      await flushPromises();
+      expect(validateCalls).toBe(2);
+      expect(draftSaveCalls).toBe(0);
+
+      const banner = wrapper.get('[data-policy-validation-banner]');
+      expect(banner.text()).toContain('3 validation issues');
+      expect(banner.text()).toContain('top_level_target_sum');
+      expect(banner.text()).toContain('invalid_max_sector_drift_pp');
+      expect(wrapper.get('[data-policy-sleeves-root]').text()).toContain(
+        'Enabled top-level targets must sum to 100%',
+      );
+      expect(wrapper.get('[data-policy-tax-settings-root]').text()).toContain(
+        'Maximum sector drift must be non-negative',
+      );
+      expect(wrapper.get('[data-policy-holding-overrides-root]').text()).toContain(
+        'Override sleeve does not exist',
+      );
+      const activateButton = wrapper
+        .findAll('button')
+        .find((button) => button.text().includes('Activate saved revision'));
+      expect((activateButton?.element as HTMLButtonElement | undefined)?.disabled).toBe(true);
+      wrapper.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('pre-populates empty policy drafts from canonical API defaults cleanly', async () => {
+    vi.useFakeTimers();
+    try {
+      const fetcher = vi.fn<typeof fetch>((input) => {
+        const url = requestAddress(input);
+        if (url.pathname === '/api/v1/policy') {
+          return Promise.resolve(
+            jsonResponse({
+              active: null,
+              drafts: [],
+              superseded: [],
+              defaults: { settings: policyDefaults },
+            } satisfies PolicyResponse),
+          );
+        }
+        if (url.pathname === '/api/v1/portfolio')
+          return Promise.resolve(jsonResponse(notSyncedPortfolioResponse()));
+        if (url.pathname === '/api/v1/policy/validate')
+          return Promise.resolve(
+            jsonResponse({ valid: true, errors: [] } satisfies PolicyValidateResponse),
+          );
+        return Promise.reject(new Error(`Unhandled local API request: ${url.pathname}`));
+      });
+      vi.stubGlobal('fetch', fetcher);
+      const pinia = makePinia();
+      const wrapper = mountWithWorkspace(PolicyPage, { global: { plugins: [pinia] } });
+      await flushPromises();
+      await vi.advanceTimersByTimeAsync(0);
+      await flushPromises();
+
+      const editor = useWorkspaceStore(pinia).policyEditor;
+      expect(editor.dirty).toBe(false);
+      expect(editor.state.draft.settings.short_term_tax_rate).toBe(
+        policyDefaults.short_term_tax_rate,
+      );
+      expect(editor.state.draft.settings.min_tlh_loss_pct).toBe(policyDefaults.min_tlh_loss_pct);
+      expect(editor.state.draft.settings.min_tlh_loss_usd).toBe(policyDefaults.min_tlh_loss_usd);
+      expect(editor.state.draft.settings.max_sector_drift_pp).toBe(
+        policyDefaults.max_sector_drift_pp,
+      );
+      expect(editor.state.draft.settings.objective_band_weight).toBe(
+        policyDefaults.objective_band_weight,
+      );
+      expect(wrapper.get('[data-policy-validation-banner]').text()).toContain('Valid');
+      wrapper.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('surfaces HTTP 422 validation request errors in the top banner and keeps Activate disabled', async () => {
+    vi.useFakeTimers();
+    try {
+      const fetcher = vi.fn<typeof fetch>((input) => {
+        const url = requestAddress(input);
+        if (url.pathname === '/api/v1/policy') {
+          return Promise.resolve(
+            jsonResponse({
+              active: activeRevision,
+              drafts: [],
+              superseded: [],
+              defaults: { settings: policyDefaults },
+            } satisfies PolicyResponse),
+          );
+        }
+        if (url.pathname === '/api/v1/portfolio')
+          return Promise.resolve(jsonResponse(notSyncedPortfolioResponse()));
+        if (url.pathname === '/api/v1/policy/validate') {
+          return Promise.resolve(
+            jsonResponse(
+              {
+                code: 'request_validation_error',
+                message: 'Input should be a valid decimal',
+                correlation_id: 'corr-validate-422',
+                details: [
+                  {
+                    location: ['body', 'settings', 'min_tlh_loss_usd'],
+                    message: 'Input should be a valid decimal',
+                  },
+                ],
+              },
+              422,
+            ),
+          );
+        }
+        return Promise.reject(new Error(`Unhandled local API request: ${url.pathname}`));
+      });
+      vi.stubGlobal('fetch', fetcher);
+      const wrapper = mountWithWorkspace(PolicyPage, { global: { plugins: [makePinia()] } });
+      await flushPromises();
+      await vi.advanceTimersByTimeAsync(0);
+      await flushPromises();
+
+      const banner = wrapper.get('[data-policy-validation-banner]');
+      expect(banner.text()).toContain('Validation unavailable');
+      expect(banner.text()).toContain('request_validation_error');
+      expect(banner.text()).toContain(
+        'body.settings.min_tlh_loss_usd: Input should be a valid decimal',
+      );
+      const activateButton = wrapper
+        .findAll('button')
+        .find((button) => button.text().includes('Activate saved revision'));
+      expect((activateButton?.element as HTMLButtonElement | undefined)?.disabled).toBe(true);
+      wrapper.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

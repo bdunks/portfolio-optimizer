@@ -50,6 +50,20 @@
         </div>
       </CardHeader>
       <CardContent class="tw:grid tw:gap-2">
+        <Alert v-if="roleValidationErrors.length" variant="destructive" role="alert">
+          <AlertDescription>
+            <ul class="tw:m-0 tw:list-disc tw:space-y-1 tw:pl-5">
+              <li
+                v-for="(issue, index) in roleValidationErrors"
+                :key="`${index}:${issue.code}:${issue.sleeve_key ?? ''}`"
+              >
+                <template v-if="issue.sleeve_key"
+                  ><strong>{{ issue.sleeve_key }}</strong> — </template
+                >{{ issue.message }}
+              </li>
+            </ul>
+          </AlertDescription>
+        </Alert>
         <p class="tw:m-0! tw:text-sm tw:text-muted-foreground">
           Replacement investments on the explicitly designated US allocation retain their configured
           destination. New holdings is named only when that sub-sleeve is explicitly designated.
@@ -281,9 +295,10 @@ import type {
   EditableSleeve,
   USTransitionSelection,
 } from '@/pages/policy-form';
+import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader } from '@/components/ui/card';
-import type { AllowedSecurityInput } from '@/types/api';
+import type { AllowedSecurityInput, PolicyValidationErrorResponse } from '@/types/api';
 import { Field, FieldGroup, FieldLabel } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
 import {
@@ -305,11 +320,23 @@ import {
 type RoleOption = { value: string; label: string; disabled?: boolean };
 type BranchRole = 'legacy' | 'destination';
 
-const props = defineProps<{ draft: EditablePolicyDraft }>();
+const props = withDefaults(
+  defineProps<{
+    draft: EditablePolicyDraft;
+    validationErrors?: readonly PolicyValidationErrorResponse[];
+  }>(),
+  {
+    validationErrors: () => [],
+  },
+);
 const emit = defineEmits<{
   'update:sleeves': [sleeves: EditableSleeve[]];
   'open-replacements': [sleeveKey: string, newSubSleeveKey: string | null, trigger: HTMLElement];
 }>();
+
+const roleValidationErrors = computed(() =>
+  props.validationErrors.filter((error) => error.section === 'sleeves' && error.field === 'role'),
+);
 
 const settingsId = useId();
 const settingsRoot = ref<HTMLElement | null>(null);
@@ -450,10 +477,6 @@ const usReplacementItems = computed(() => {
   return props.draft.allowedSecurities
     .filter((security: AllowedSecurityInput) => security.sleeve_key === explicitUsKey.value)
     .map((security: AllowedSecurityInput) => {
-      const setId =
-        security.replacement_set_id === undefined
-          ? 'Set ID unset'
-          : security.replacement_set_id || 'Empty set ID';
       const ticker = security.ticker.trim() || 'Missing ticker';
       const enabled =
         security.enabled === true
@@ -473,7 +496,7 @@ const usReplacementItems = computed(() => {
                 : (props.draft.sleeves.find(
                     (sleeve) => sleeve.sleeve_key === security.sub_sleeve_key,
                   )?.display_name ?? `Missing destination (${security.sub_sleeve_key})`);
-      return `${setId} · ${ticker} · ${enabled} · ${subSleeve}`;
+      return `${ticker} · ${enabled} · ${subSleeve}`;
     });
 });
 

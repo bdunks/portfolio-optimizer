@@ -636,10 +636,6 @@ describe('IndexPage', () => {
         created_at: '2026-01-01T00:00:00Z',
         activated_at: '2026-01-01T00:00:00Z',
         settings: {
-          prefer_etf_buys: false,
-          allow_gain_sales: false,
-          permit_etf_harvest: false,
-          permit_muni_exit: false,
           gain_budget_usd: '0.00',
           max_sell_tickers_per_batch: 2,
           max_sell_lots_per_batch: 4,
@@ -704,55 +700,43 @@ describe('IndexPage', () => {
             ticker: 'VTI',
             sleeve_key: 'transition_nested',
             sub_sleeve_key: 'new',
-            replacement_set_id: 'new-us-set',
             priority: 1,
             enabled: true,
-            exposure_suitability: 'broad-market',
           },
           {
             ticker: 'SCHB',
             sleeve_key: 'transition_nested',
             sub_sleeve_key: 'new',
-            replacement_set_id: 'new-us-set',
             priority: 2,
             enabled: false,
-            exposure_suitability: 'broad-market',
           },
           {
             ticker: 'VXF',
             sleeve_key: 'transition_nested',
             sub_sleeve_key: 'new',
-            replacement_set_id: 'second-set',
             priority: 3,
             enabled: true,
-            exposure_suitability: null,
           },
           {
             ticker: 'CUSTOM',
             sleeve_key: 'custom-destination',
             sub_sleeve_key: null,
-            replacement_set_id: 'custom-set',
             priority: 1,
             enabled: false,
-            exposure_suitability: 'custom-only',
           },
           {
             ticker: 'COLLISION-ONE',
-            sleeve_key: 'a',
-            sub_sleeve_key: 'b:c',
-            replacement_set_id: 'd',
+            sleeve_key: 'a:b',
+            sub_sleeve_key: 'c',
             priority: 1,
             enabled: true,
-            exposure_suitability: null,
           },
           {
             ticker: 'COLLISION-TWO',
             sleeve_key: 'a',
-            sub_sleeve_key: 'b',
-            replacement_set_id: 'c:d',
+            sub_sleeve_key: 'b:c',
             priority: 2,
             enabled: true,
-            exposure_suitability: null,
           },
         ],
         overrides: [],
@@ -807,18 +791,16 @@ describe('IndexPage', () => {
       'Individual equities, VB and VXF default to U.S. direct-index container',
     );
     expect(policy.text()).toContain('Configured U.S. new destination: New U.S. holdings');
-    expect(policy.text()).toContain('Prefer ETF buysDisabled');
-    expect(policy.text()).toContain('Allow gain salesDisabled');
     expect(policy.text()).toContain('Gain budget0.00 USD');
     expect(policy.text()).toContain('2 tickers · 4 lots · 6 total orders');
     expect(policy.text()).toContain(
       'Small legacy and DRIP lots are not blocked by a minimum SELL notional',
     );
-    expect(policy.text()).toContain('new-us-set');
     expect(policy.text()).toContain('VTI');
+    expect(policy.text()).toContain('Priority 1 · Enabled');
     expect(policy.text()).toContain('SCHB');
-    expect(policy.text()).toContain('Disabled · Suitability: broad-market');
-    expect(policy.text()).toContain('second-set');
+    expect(policy.text()).toContain('Priority 2 · Disabled');
+    expect(policy.text()).toContain('VXF');
     expect(policy.text()).toContain('custom-destination (unconfigured destination)');
     expect(policy.text()).toContain('COLLISION-ONE');
     expect(policy.text()).toContain('COLLISION-TWO');

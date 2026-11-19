@@ -20,10 +20,9 @@
               }}
             </h2>
             <CardDescription class="replacement-editor-description">
-              Replacement-set IDs group securities; priority, suitability, enabled status, and
-              allocation assignments are explicit policy data. Distinct investments are a
-              user-entered wash-sale assumption, not a guarantee or automated exposure-equivalence
-              check.
+              Priority, enabled status, and allocation assignments are explicit policy data per
+              sleeve. Distinct investments are a user-entered wash-sale assumption, not a guarantee
+              or automated exposure-equivalence check.
             </CardDescription>
           </div>
           <Button :id="addButtonId" type="button" variant="outline" size="sm" @click="addSecurity">
@@ -34,12 +33,33 @@
       </CardHeader>
 
       <CardContent class="tw:min-w-0">
+        <Alert
+          v-if="allowedSecurityErrors.length"
+          variant="destructive"
+          role="alert"
+          class="tw:mb-4"
+        >
+          <AlertTitle>Replacement security validation issues</AlertTitle>
+          <AlertDescription>
+            <ul class="tw:list-disc tw:pl-5">
+              <li
+                v-for="(issue, index) in allowedSecurityErrors"
+                :key="`${index}:${issue.code}:${issue.sleeve_key ?? ''}:${issue.ticker ?? ''}:${issue.field}`"
+              >
+                <template v-if="issue.ticker"
+                  ><strong>{{ issue.ticker }}</strong> —
+                </template>
+                {{ issue.message }}
+              </li>
+            </ul>
+          </AlertDescription>
+        </Alert>
         <div>
           <Table
             role="region"
             aria-label="Replacement security candidates"
             tabindex="0"
-            class="tw:min-w-[76rem]"
+            class="tw:min-w-[60rem]"
           >
             <TableCaption class="tw:sr-only">
               Configured replacement-set securities and policy settings
@@ -68,7 +88,7 @@
                       </TableCell>
                     </template>
                   </TableRow>
-                  <TableEmpty v-if="tableRows.length === 0" :colspan="9">
+                  <TableEmpty v-if="tableRows.length === 0" :colspan="7">
                     <Empty class="tw:border-0 tw:bg-transparent">
                       <EmptyHeader>
                         <EmptyTitle>{{
@@ -78,7 +98,7 @@
                         }}</EmptyTitle>
                         <EmptyDescription>
                           Nothing is inferred or added automatically. Add a security to configure a
-                          replacement set.
+                          replacement candidate.
                         </EmptyDescription>
                       </EmptyHeader>
                     </Empty>
@@ -102,11 +122,10 @@ import type { Component } from 'vue';
 import { h, computed, nextTick, shallowRef, useId, watch } from 'vue';
 import PolicyReplacementSecurityCell from '@/components/PolicyReplacementSecurityCell.vue';
 import type { ReplacementSecurityCellKind } from '@/components/PolicyReplacementSecurityCell.vue';
-
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader } from '@/components/ui/card';
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from '@/components/ui/empty';
-
 import {
   Table,
   TableBody,
@@ -117,7 +136,7 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
-import type { AllowedSecurityInput } from '@/types/api';
+import type { AllowedSecurityInput, PolicyValidationErrorResponse } from '@/types/api';
 import type { EditablePolicyDraft, EditableSleeve } from '@/pages/policy-form';
 import { policyReplacementSetsSchema } from '@/forms/policy-replacement-sets';
 
@@ -128,10 +147,17 @@ type ReplacementSetsContext = {
   newSubSleeveKey?: string;
 };
 
-const props = defineProps<{
-  draft: EditablePolicyDraft;
-  context?: ReplacementSetsContext | null;
-}>();
+const props = withDefaults(
+  defineProps<{
+    draft: EditablePolicyDraft;
+    context?: ReplacementSetsContext | null;
+    validationErrors?: readonly PolicyValidationErrorResponse[];
+  }>(),
+  {
+    context: null,
+    validationErrors: () => [],
+  },
+);
 const emit = defineEmits<{
   'update:allowed-securities': [securities: AllowedSecurityInput[]];
 }>();
@@ -146,10 +172,8 @@ type ReplacementFormSecurity = {
   ticker: string;
   sleeve_key: string;
   sub_sleeve_key?: string | null | undefined;
-  replacement_set_id?: string | undefined;
   priority?: number | undefined;
   enabled?: boolean | undefined;
-  exposure_suitability?: string | null | undefined;
 };
 type ReplacementFormRow = { rowId: string; security: ReplacementFormSecurity };
 type SelectChoice = { value: string; label: string; domainValue: string | null };
@@ -173,6 +197,9 @@ const sleeves = computed(() => props.draft.sleeves);
 const enabledSleeves = computed(() => sleeves.value.filter((sleeve) => sleeve.enabled !== false));
 const enabledTopLevelSleeves = computed(() =>
   enabledSleeves.value.filter((sleeve) => !sleeve.parent_sleeve_key),
+);
+const allowedSecurityErrors = computed(() =>
+  props.validationErrors.filter((error) => error.section === 'allowed_securities'),
 );
 
 function enabledChildren(parentKey: string): EditableSleeve[] {
@@ -268,19 +295,26 @@ const priorityErrors = computed<Record<string, string>>(() => {
   return errors;
 });
 
+function rowFieldError(security: ReplacementFormSecurity, fieldName: string): string | undefined {
+  const ticker = security.ticker.trim().toUpperCase();
+  if (!ticker) return undefined;
+  const match = allowedSecurityErrors.value.find(
+    (error) =>
+      error.field === fieldName &&
+      (error.ticker ?? '').toUpperCase() === ticker &&
+      (!error.sleeve_key || error.sleeve_key === security.sleeve_key),
+  );
+  return match?.message;
+}
+
 function securityInput(security: ReplacementFormSecurity): AllowedSecurityInput {
   const input: AllowedSecurityInput = {
     ticker: security.ticker,
     sleeve_key: security.sleeve_key,
   };
   if (security.sub_sleeve_key !== undefined) input.sub_sleeve_key = security.sub_sleeve_key;
-  if (security.replacement_set_id !== undefined) {
-    input.replacement_set_id = security.replacement_set_id;
-  }
   if (security.priority !== undefined) input.priority = security.priority;
   if (security.enabled !== undefined) input.enabled = security.enabled;
-  if (security.exposure_suitability !== undefined)
-    input.exposure_suitability = security.exposure_suitability;
   return input;
 }
 
@@ -359,14 +393,8 @@ function updateSecurity(rowId: string, patch: Partial<AllowedSecurityInput>): vo
   }
 }
 
-function setSecurityText(
-  rowId: string,
-  key: 'ticker' | 'replacement_set_id' | 'exposure_suitability',
-  value: string,
-): void {
+function setSecurityText(rowId: string, key: 'ticker', value: string): void {
   if (key === 'ticker') updateSecurity(rowId, { ticker: value });
-  else if (key === 'replacement_set_id') updateSecurity(rowId, { replacement_set_id: value });
-  else updateSecurity(rowId, { exposure_suitability: value });
 }
 
 function setSecurityPriority(rowId: string, value: string): void {
@@ -447,10 +475,8 @@ async function addSecurity(): Promise<void> {
       security: {
         ticker: '',
         ...assignment,
-        replacement_set_id: '',
         priority: currentSecurities.length,
         enabled: true,
-        exposure_suitability: null,
       },
     },
   ]);
@@ -482,7 +508,6 @@ function siblingTargetIndex(rowId: string, direction: -1 | 1): number | null {
     .filter(
       ({ candidate }) =>
         candidate.security.sleeve_key === row.security.sleeve_key &&
-        candidate.security.replacement_set_id === row.security.replacement_set_id &&
         candidate.security.sub_sleeve_key === row.security.sub_sleeve_key,
     );
   const siblingPosition = siblings.findIndex(({ candidate }) => candidate.rowId === rowId);
@@ -524,7 +549,12 @@ function replacementCellProps(
   const security = securityInput(row.security);
   const parent = kind === 'parentSleeve' ? parentChoices(security) : [];
   const subSleeve = kind === 'subSleeve' ? subSleeveChoices(security) : [];
-  const priorityError = priorityErrors.value[row.rowId];
+  const tickerError = kind === 'ticker' ? rowFieldError(row.security, 'ticker') : undefined;
+  const priorityError = kind === 'priority' ? priorityErrors.value[row.rowId] : undefined;
+  const parentError =
+    kind === 'parentSleeve' ? rowFieldError(row.security, 'sleeve_key') : undefined;
+  const subSleeveError =
+    kind === 'subSleeve' ? rowFieldError(row.security, 'sub_sleeve_key') : undefined;
   return {
     kind,
     rowId: row.rowId,
@@ -535,7 +565,10 @@ function replacementCellProps(
     subSleeveOptions: subSleeve,
     selectedParentValue: selectedOptionValue(parent, security.sleeve_key),
     selectedSubSleeveValue: selectedOptionValue(subSleeve, security.sub_sleeve_key ?? null),
+    ...(tickerError ? { tickerError } : {}),
     ...(priorityError ? { priorityError } : {}),
+    ...(parentError ? { parentError } : {}),
+    ...(subSleeveError ? { subSleeveError } : {}),
     canMoveUp: kind === 'order' && canMoveSecurity(row.rowId, -1),
     canMoveDown: kind === 'order' && canMoveSecurity(row.rowId, 1),
   };
@@ -572,15 +605,9 @@ const makeColumn = (
 const columns: Array<ColumnDef<typeof replacementTableFeatures, ReplacementFormRow>> = [
   makeColumn('order', 'Order', (row) => row.rowId),
   makeColumn('ticker', 'Ticker', (row) => row.security.ticker),
-  makeColumn('replacementSetId', 'Replacement set ID', (row) => row.security.replacement_set_id),
   makeColumn('priority', 'Priority', (row) => row.security.priority),
   makeColumn('parentSleeve', 'Parent sleeve', (row) => row.security.sleeve_key),
   makeColumn('subSleeve', 'Sub-sleeve', (row) => row.security.sub_sleeve_key),
-  makeColumn(
-    'exposureSuitability',
-    'Exposure suitability (API note)',
-    (row) => row.security.exposure_suitability,
-  ),
   makeColumn('enabled', 'Enabled', (row) => row.security.enabled),
   makeColumn('actions', 'Actions', (row) => row.rowId),
 ];

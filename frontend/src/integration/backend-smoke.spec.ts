@@ -305,7 +305,7 @@ describe('isolated local backend smoke', () => {
         if (!label) return undefined;
         const inputId = label.attributes('for');
         if (!inputId) return undefined;
-        return taxSettings.find(`input[data-slot="input"][id="${inputId}"]`);
+        return taxSettings.find(`input[id="${inputId}"]`);
       };
       const retainedLossInput = findRetainedLossInput();
       expect(retainedLossInput).toBeDefined();

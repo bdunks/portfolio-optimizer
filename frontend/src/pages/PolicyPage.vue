@@ -44,9 +44,10 @@
     </WorkspacePageHeader>
 
     <WorkspaceCapabilityNotice label="Local policy only.">
-      This editor makes no broker, OAuth, order-preview, or order submission calls. Tax rates are
-      sent in API fraction units (for example, 0.25 means 25%); all money, targets, and percentage
-      values are preserved as entered.
+      This editor makes no broker, OAuth, order-preview, or order submission calls. ST/LT marginal
+      tax rates are displayed and edited as percentages (for example, 25 means 25% and is sent as
+      0.25 on the API); all money, targets, and percentage values are preserved without float
+      rounding.
     </WorkspaceCapabilityNotice>
 
     <div class="tw:grid tw:gap-2" aria-label="Policy request errors">

@@ -5,6 +5,88 @@ import {
   type EditablePolicySettings,
 } from '@/pages/policy-form';
 
+const DECIMAL_WITH_EXPONENT_PATTERN = /^([+-]?)(?:(\d+)(?:\.(\d*))?|\.(\d+))(?:[eE]([+-]?\d+))?$/;
+const MAX_DECIMAL_SHIFT_LENGTH = 4096;
+
+function parseBoundedInt(text: string): number | null {
+  let sign = 1;
+  let index = 0;
+  if (text[0] === '-') {
+    sign = -1;
+    index = 1;
+  } else if (text[0] === '+') {
+    index = 1;
+  }
+  if (index >= text.length) return null;
+  let value = 0;
+  for (; index < text.length; index += 1) {
+    const code = text.charCodeAt(index) - 48;
+    if (code < 0 || code > 9) return null;
+    value = value * 10 + code;
+    if (value > MAX_DECIMAL_SHIFT_LENGTH) return null;
+  }
+  return sign * value;
+}
+
+function shiftDecimalString(raw: string, shiftRightBy: number): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > MAX_DECIMAL_SHIFT_LENGTH) return null;
+  const match = DECIMAL_WITH_EXPONENT_PATTERN.exec(trimmed);
+  if (!match) return null;
+
+  const sign = match[1] === '-' ? '-' : '';
+  const intPart = match[2] ?? '';
+  const fracPart = match[3] ?? match[4] ?? '';
+  const exponentText = match[5];
+
+  let exponent = 0;
+  if (exponentText !== undefined) {
+    const parsedExp = parseBoundedInt(exponentText);
+    if (parsedExp === null) return null;
+    exponent = parsedExp;
+  }
+
+  const allDigits = `${intPart}${fracPart}`;
+  if (/^0+$/.test(allDigits)) return '0';
+
+  const point = intPart.length + exponent + shiftRightBy;
+  if (point > MAX_DECIMAL_SHIFT_LENGTH || allDigits.length - point > MAX_DECIMAL_SHIFT_LENGTH) {
+    return null;
+  }
+
+  let whole: string;
+  let fraction: string;
+  if (point <= 0) {
+    whole = '0';
+    fraction = `${'0'.repeat(-point)}${allDigits}`;
+  } else if (point >= allDigits.length) {
+    whole = `${allDigits}${'0'.repeat(point - allDigits.length)}`;
+    fraction = '';
+  } else {
+    whole = allDigits.slice(0, point);
+    fraction = allDigits.slice(point);
+  }
+
+  whole = whole.replace(/^0+(?=\d)/, '') || '0';
+  fraction = fraction.replace(/0+$/, '');
+
+  const combined = fraction.length > 0 ? `${whole}.${fraction}` : whole;
+  if (combined.length + sign.length > MAX_DECIMAL_SHIFT_LENGTH) return null;
+  return `${sign}${combined}`;
+}
+
+/** Convert an API decimal-fraction tax rate (e.g. "0.37") to a UI percentage string ("37"). */
+export function fractionToPercentString(value: string | null | undefined): string {
+  if (value === null || value === undefined || !value.trim()) return '';
+  return shiftDecimalString(value, 2) ?? value;
+}
+
+/** Convert a UI percentage tax rate (e.g. "37") to an API decimal-fraction string ("0.37"). */
+export function percentToFractionString(value: string | null | undefined): string | null {
+  if (value === null || value === undefined || !value.trim()) return null;
+  return shiftDecimalString(value, -2) ?? value;
+}
+
 // Minimal syntactic/wire-format guards only (decimal syntax, non-blank required strings, and safe
 // integers so invalid numbers never turn into NaN). Range, sign, and cross-field rules remain
 // authoritative on the backend POST /api/v1/policy/validate endpoint.

@@ -559,7 +559,7 @@ function taxInputByLabel(wrapper: ReturnType<typeof mountWithWorkspace>, labelTe
   if (!label) throw new Error(`Tax settings label not found: ${labelText}`);
   const inputId = label.attributes('for');
   if (!inputId) throw new Error(`Tax settings label has no input association: ${labelText}`);
-  return taxSettings.get(`input[data-slot="input"][id="${inputId}"]`);
+  return taxSettings.get(`input[data-slot="input-group-control"][id="${inputId}"]`);
 }
 
 const activePinias: Pinia[] = [];
@@ -787,7 +787,10 @@ describe('PolicyPage', () => {
 
     expect(wrapper.get('.workspace-page').classes()).toContain('policy-page');
     expect(wrapper.text()).toContain('Allocation Policy');
-    expect(wrapper.text()).toContain('ST/LT tax rates use fraction units');
+    expect(wrapper.text()).toContain(
+      'ST/LT marginal tax rates are displayed and edited as percentages',
+    );
+    expect(wrapper.text()).not.toContain('use fraction units');
     const target = wrapper.find('input[aria-label="Target percent of portfolio for US equity"]');
     expect(wrapper.find('[data-slot="checkbox"][id$="-transition-destination"]').exists()).toBe(
       false,
@@ -943,11 +946,12 @@ describe('PolicyPage', () => {
     expect(wrapper.text()).toContain('Current form matches saved revision');
     expect(wrapper.text()).not.toContain('Choose a holding reassignment for disabled sleeve');
 
-    await taxInputByLabel(wrapper, 'Short-term marginal tax rate').setValue('0.3000');
+    await taxInputByLabel(wrapper, 'Short-term marginal tax rate').setValue('30');
     await wrapper.find('button.primary-button').trigger('click');
     await flushPromises();
 
     expect(draftPayloads).toHaveLength(2);
+    expect(draftPayloads[1]?.settings.short_term_tax_rate).toBe('0.3');
     expect(draftPayloads[1]?.source_revision_id).toBe('revision-draft-synthetic');
     expect(draftPayloads[1]?.overrides).toContainEqual({
       ticker: 'AAPL',
@@ -1084,7 +1088,7 @@ describe('PolicyPage', () => {
     expect(wrapper.get('.policy-page').element.hasAttribute('inert')).toBe(true);
     expect(wrapper.get('.policy-page').attributes('aria-busy')).toBe('true');
     const taxRate = taxInputByLabel(wrapper, 'Short-term marginal tax rate');
-    await taxRate.setValue('0.3000');
+    await taxRate.setValue('30');
     expect(wrapper.text()).toContain('Unsaved changes.');
 
     resolveActivation(
@@ -1184,7 +1188,7 @@ describe('PolicyPage', () => {
     const first = mountPage();
     await flushPromises();
     const taxRate = () => taxInputByLabel(first, 'Short-term marginal tax rate');
-    await taxRate().setValue('0.2750000000000000001');
+    await taxRate().setValue('27.50000000000000001');
     expect(first.text()).toContain('Unsaved changes.');
 
     await first
@@ -1192,7 +1196,7 @@ describe('PolicyPage', () => {
       .find((button) => button.text().includes('Refresh policy list'))!
       .trigger('click');
     await flushPromises();
-    expect(taxRate().element).toHaveProperty('value', '0.2750000000000000001');
+    expect(taxRate().element).toHaveProperty('value', '27.50000000000000001');
     expect(policyReads).toBe(2);
     first.unmount();
 
@@ -1200,6 +1204,9 @@ describe('PolicyPage', () => {
     await flushPromises();
     expect(taxInputByLabel(remounted, 'Short-term marginal tax rate').element).toHaveProperty(
       'value',
+      '27.50000000000000001',
+    );
+    expect(useWorkspaceStore(pinia).policyEditor.state.draft.settings.short_term_tax_rate).toBe(
       '0.2750000000000000001',
     );
     expect(remounted.text()).toContain('Unsaved changes.');
@@ -1830,7 +1837,7 @@ describe('PolicyPage', () => {
     expect(editor.state.draft.settings.max_sector_drift_pp).toBe('6.125000000000000001');
 
     // Editing Tax & Batch Settings afterwards preserves max_sector_drift_pp and vice-versa.
-    await taxInputByLabel(wrapper, 'Short-term marginal tax rate').setValue('0.3125');
+    await taxInputByLabel(wrapper, 'Short-term marginal tax rate').setValue('31.25');
     expect(editor.state.draft.settings.short_term_tax_rate).toBe('0.3125');
     expect(editor.state.draft.settings.max_sector_drift_pp).toBe('6.125000000000000001');
     await driftInput.setValue('');
@@ -1927,6 +1934,124 @@ describe('PolicyPage', () => {
         'true',
       );
       expect(taxBatch.text()).not.toContain('Max sector drift must be between 0 and 100');
+      wrapper.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('displays and edits percentage tax rates, TLH thresholds, and collapsed drawer errors end to end in PolicyPage', async () => {
+    vi.useFakeTimers();
+    const validatedPayloads: PolicyDraftInput[] = [];
+    const savedPayloads: PolicyDraftInput[] = [];
+    try {
+      const percentRevision: PolicyRevisionResponse = {
+        ...activeRevision,
+        settings: {
+          ...settings,
+          short_term_tax_rate: '0.29',
+          long_term_tax_rate: '0.238',
+          min_tlh_loss_pct: '3.0',
+          min_tlh_loss_usd: '100.00',
+        },
+      };
+      const fetcher = vi.fn<typeof fetch>((input, init) => {
+        const url = requestAddress(input);
+        if (url.pathname === '/api/v1/policy') {
+          return Promise.resolve(
+            jsonResponse({
+              active: percentRevision,
+              drafts: [],
+              superseded: [],
+              defaults: { settings: policyDefaults },
+            } satisfies PolicyResponse),
+          );
+        }
+        if (url.pathname === '/api/v1/portfolio')
+          return Promise.resolve(jsonResponse(notSyncedPortfolioResponse()));
+        if (url.pathname === '/api/v1/policy/validate' && init?.method === 'POST') {
+          if (typeof init.body !== 'string') throw new Error('Expected serialized policy input');
+          const payload = JSON.parse(init.body) as PolicyDraftInput;
+          validatedPayloads.push(payload);
+          if (payload.settings.objective_band_weight === '0') {
+            return Promise.resolve(
+              jsonResponse({
+                valid: false,
+                errors: [
+                  {
+                    code: 'invalid_objective_weight_sum',
+                    message: 'At least one core objective weight must be positive',
+                    section: 'settings',
+                    field: 'objective_weights',
+                  },
+                ],
+              } satisfies PolicyValidateResponse),
+            );
+          }
+          return Promise.resolve(
+            jsonResponse({ valid: true, errors: [] } satisfies PolicyValidateResponse),
+          );
+        }
+        if (url.pathname === '/api/v1/policy/drafts' && init?.method === 'POST') {
+          if (typeof init.body !== 'string') throw new Error('Expected serialized policy input');
+          const payload = JSON.parse(init.body) as PolicyDraftInput;
+          savedPayloads.push(payload);
+          return Promise.resolve(jsonResponse(revisionFromPayload(payload), 201));
+        }
+        return Promise.reject(new Error(`Unhandled local API request: ${url.pathname}`));
+      });
+      vi.stubGlobal('fetch', fetcher);
+
+      const wrapper = mountWithWorkspace(PolicyPage, {
+        global: { plugins: [makePinia()] },
+      });
+      await flushPromises();
+      await vi.advanceTimersByTimeAsync(0);
+      await flushPromises();
+
+      const stInput = taxInputByLabel(wrapper, 'Short-term marginal tax rate');
+      const ltInput = taxInputByLabel(wrapper, 'Long-term marginal tax rate');
+      expect((stInput.element as HTMLInputElement).value).toBe('29');
+      expect((ltInput.element as HTMLInputElement).value).toBe('23.8');
+
+      // Both drawers start collapsed on initial PolicyPage render.
+      const taxBatch = wrapper.get('[data-policy-tax-settings-root]');
+      const optTrigger = taxBatch.get('button[data-advanced-drawer-trigger="optimizer"]');
+      expect(optTrigger.attributes('aria-expanded')).toBe('false');
+      expect(
+        taxBatch.get('button[data-advanced-drawer-trigger="tax"]').attributes('aria-expanded'),
+      ).toBe('false');
+
+      await stInput.setValue('37');
+      await ltInput.setValue('20');
+      await taxInputByLabel(wrapper, 'Minimum TLH loss (%)').setValue('4.5');
+      await taxInputByLabel(wrapper, 'Minimum TLH loss (USD)').setValue('250.00');
+
+      await vi.advanceTimersByTimeAsync(300);
+      await flushPromises();
+      const lastValidated = validatedPayloads[validatedPayloads.length - 1];
+      expect(lastValidated?.settings.short_term_tax_rate).toBe('0.37');
+      expect(lastValidated?.settings.long_term_tax_rate).toBe('0.2');
+      expect(lastValidated?.settings.min_tlh_loss_pct).toBe('4.5');
+      expect(lastValidated?.settings.min_tlh_loss_usd).toBe('250.00');
+
+      // Expand Advanced Optimizer Tuning, trigger an objective_weights error, collapse, and inspect badge.
+      await optTrigger.trigger('click');
+      await flushPromises();
+      await taxInputByLabel(wrapper, 'Band objective weight').setValue('0');
+      await vi.advanceTimersByTimeAsync(300);
+      await flushPromises();
+
+      await optTrigger.trigger('click');
+      await flushPromises();
+      expect(optTrigger.attributes('aria-expanded')).toBe('false');
+      expect(taxBatch.get('[data-advanced-drawer-errors="optimizer"]').text()).toContain('1 error');
+
+      await wrapper.get('button.primary-button').trigger('click');
+      await flushPromises();
+      expect(savedPayloads[0]?.settings.short_term_tax_rate).toBe('0.37');
+      expect(savedPayloads[0]?.settings.long_term_tax_rate).toBe('0.2');
+      expect(savedPayloads[0]?.settings.objective_band_weight).toBe('0');
       wrapper.unmount();
     } finally {
       vi.useRealTimers();

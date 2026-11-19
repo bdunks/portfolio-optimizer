@@ -370,14 +370,14 @@ describe('purpose-built policy editor sections', () => {
     const shortTermLabel = label('Short-term marginal tax rate');
     const shortTermInput = field('Short-term marginal tax rate');
     expect(shortTermLabel.attributes('for')).toBe(shortTermInput.attributes('id'));
-    await shortTermInput.setValue('0.2500000000000000001');
+    await shortTermInput.setValue('25.00000000000000001');
     expect(settings.short_term_tax_rate).toBe('0.2500000000000000001');
     await field('ST loss carryforward').setValue('');
     expect(settings.st_loss_carryforward_usd).toBe('');
     await field('Maximum sell tickers per batch').setValue('12');
     expect(settings.max_sell_tickers_per_batch).toBe('12');
-    await field('Minimum TLH loss (%)').setValue('0.0300000000000000001');
-    expect(settings.min_tlh_loss_pct).toBe('0.0300000000000000001');
+    await field('Minimum TLH loss (%)').setValue('3.50000000000000001');
+    expect(settings.min_tlh_loss_pct).toBe('3.50000000000000001');
     await field('Minimum TLH loss (USD)').setValue('250.00');
     expect(settings.min_tlh_loss_usd).toBe('250.00');
     expect(wrapper.find('input[id$="-max-sector-drift-pp"]').exists()).toBe(false);

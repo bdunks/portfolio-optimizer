@@ -15,6 +15,7 @@ import type { QueryClient } from '@tanstack/vue-query';
 import IndexPage from './IndexPage.vue';
 import type { PolicyResponse } from '@/types/api';
 
+import { api } from '@/services/api';
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -358,6 +359,24 @@ describe('IndexPage', () => {
     expect(wrapper.findAll('.overview-page-action')).toHaveLength(2);
     wrapper.unmount();
   });
+  it('loads exposure cache on Overview and refreshes only after an explicit click', async () => {
+    const getCache = vi.spyOn(api, 'getExposureCache').mockResolvedValue([]);
+    const refreshCache = vi.spyOn(api, 'refreshExposureCache').mockResolvedValue([]);
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const router = createRouter({ history: createMemoryHistory(), routes: [] });
+    const wrapper = mountWithWorkspace(IndexPage, { global: { plugins: [pinia, router] } });
+    await flushPromises();
+    expect(getCache).toHaveBeenCalledOnce();
+    expect(refreshCache).not.toHaveBeenCalled();
+    expect(wrapper.text()).toContain('No look-through source is configured.');
+    await wrapper.findAll('button').find((button) => button.text().includes('Refresh ETF Look-Through'))?.trigger('click');
+    await flushPromises();
+    expect(refreshCache).toHaveBeenCalledOnce();
+    wrapper.unmount();
+    vi.restoreAllMocks();
+  });
+
   it('leads with confirmed optimization outcomes and a grouped API-sourced preview', async () => {
     const pinia = createPinia();
     setActivePinia(pinia);

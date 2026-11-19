@@ -235,18 +235,6 @@ class PolicySettingsInput(StrictModel):
     objective_tax_weight: ExactDecimal = Decimal("1.0")
     objective_cleanup_weight: ExactDecimal = Decimal("1.0")
 
-    @field_validator(
-        "objective_band_weight",
-        "objective_allocation_weight",
-        "objective_tax_weight",
-        "objective_cleanup_weight",
-    )
-    @classmethod
-    def nonnegative_objective_parameters(cls, value: Decimal) -> Decimal:
-        if value < 0:
-            raise ValueError("objective weights must be nonnegative")
-        return value
-
 
 class PolicyDraftInput(StrictModel):
     settings: PolicySettingsInput
@@ -621,9 +609,32 @@ class PolicyOverrideResponse(StrictModel):
     sub_sleeve_key: str | None
 
 
+PolicyValidationSection = Literal[
+    "sleeves",
+    "allowed_securities",
+    "overrides",
+    "settings",
+    "sector_drift",
+    "reassignments",
+]
+
+
 class PolicyValidationErrorResponse(StrictModel):
     code: str
     message: str
+    section: PolicyValidationSection
+    field: str
+    sleeve_key: str | None = None
+    ticker: str | None = None
+
+
+class PolicyValidateResponse(StrictModel):
+    valid: bool
+    errors: list[PolicyValidationErrorResponse]
+
+
+class PolicyDefaultsResponse(StrictModel):
+    settings: PolicySettingsResponse
 
 
 class PolicyRevisionResponse(StrictModel):
@@ -643,6 +654,7 @@ class PolicyResponse(StrictModel):
     active: PolicyRevisionResponse | None
     drafts: list[PolicyRevisionResponse]
     superseded: list[PolicyRevisionResponse]
+    defaults: PolicyDefaultsResponse
 
 
 class ActivityEventResponse(StrictModel):

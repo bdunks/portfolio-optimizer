@@ -66,9 +66,11 @@ from app.schemas import (
     OptimizerRunInput,
     OptimizerRunResponse,
     OptimizerSelectionInput,
+    PolicyDefaultsResponse,
     PolicyDraftInput,
     PolicyResponse,
     PolicyRevisionResponse,
+    PolicyValidateResponse,
     PortfolioResponse,
     RecommendationAnnotationInput,
     SyncResponseDTO,
@@ -110,8 +112,10 @@ from app.services.optimizer_service import (
 )
 from app.services.policy import (
     activate_policy,
+    canonical_policy_defaults,
     create_policy_draft,
     policy_to_dict,
+    validate_policy_draft,
     validate_policy_revision,
 )
 from app.services.portfolio_presentation import present_portfolio_evaluation
@@ -762,7 +766,28 @@ def create_app(
             "active": next((serialized[r.id] for r in revisions if r.status == "ACTIVE"), None),
             "drafts": [serialized[r.id] for r in revisions if r.status == "DRAFT"],
             "superseded": [serialized[r.id] for r in revisions if r.status == "SUPERSEDED"],
+            "defaults": canonical_policy_defaults(),
         }
+
+    @application.get(
+        "/api/v1/policy/defaults",
+        response_model=PolicyDefaultsResponse,
+        responses=API_ERROR_RESPONSES,
+    )
+    def policy_defaults() -> dict[str, Any]:
+        return canonical_policy_defaults()
+
+    @application.post(
+        "/api/v1/policy/validate",
+        response_model=PolicyValidateResponse,
+        responses=API_ERROR_RESPONSES,
+    )
+    def validate_policy_draft_endpoint(
+        payload: PolicyDraftInput,
+        session: Session = session_dependency,
+    ) -> dict[str, Any]:
+        errors = validate_policy_draft(session, payload)
+        return {"valid": len(errors) == 0, "errors": errors}
 
     @application.post(
         "/api/v1/policy/drafts",
@@ -1150,4 +1175,6 @@ def _standard_app(*, exposure_clock: Callable[[], datetime] | None = None) -> Fa
         exposure_clock=exposure_clock,
         enable_itot_refresh=os.getenv("PORTFOLIO_ENABLE_ITOT_REFRESH") == "1",
     )
+
+
 app = _standard_app()

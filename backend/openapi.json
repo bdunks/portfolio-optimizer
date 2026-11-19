@@ -2077,6 +2077,19 @@
         "title": "OverrideInput",
         "type": "object"
       },
+      "PolicyDefaultsResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "settings": {
+            "$ref": "#/components/schemas/PolicySettingsResponse"
+          }
+        },
+        "required": [
+          "settings"
+        ],
+        "title": "PolicyDefaultsResponse",
+        "type": "object"
+      },
       "PolicyDraftInput": {
         "additionalProperties": false,
         "properties": {
@@ -2174,6 +2187,9 @@
               }
             ]
           },
+          "defaults": {
+            "$ref": "#/components/schemas/PolicyDefaultsResponse"
+          },
           "drafts": {
             "items": {
               "$ref": "#/components/schemas/PolicyRevisionResponse"
@@ -2192,7 +2208,8 @@
         "required": [
           "active",
           "drafts",
-          "superseded"
+          "superseded",
+          "defaults"
         ],
         "title": "PolicyResponse",
         "type": "object"
@@ -2705,6 +2722,28 @@
         "title": "PolicySleeveResponse",
         "type": "object"
       },
+      "PolicyValidateResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "errors": {
+            "items": {
+              "$ref": "#/components/schemas/PolicyValidationErrorResponse"
+            },
+            "title": "Errors",
+            "type": "array"
+          },
+          "valid": {
+            "title": "Valid",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "valid",
+          "errors"
+        ],
+        "title": "PolicyValidateResponse",
+        "type": "object"
+      },
       "PolicyValidationErrorResponse": {
         "additionalProperties": false,
         "properties": {
@@ -2712,14 +2751,54 @@
             "title": "Code",
             "type": "string"
           },
+          "field": {
+            "title": "Field",
+            "type": "string"
+          },
           "message": {
             "title": "Message",
             "type": "string"
+          },
+          "section": {
+            "enum": [
+              "sleeves",
+              "allowed_securities",
+              "overrides",
+              "settings",
+              "sector_drift",
+              "reassignments"
+            ],
+            "title": "Section",
+            "type": "string"
+          },
+          "sleeve_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sleeve Key"
+          },
+          "ticker": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ticker"
           }
         },
         "required": [
           "code",
-          "message"
+          "message",
+          "section",
+          "field"
         ],
         "title": "PolicyValidationErrorResponse",
         "type": "object"
@@ -6204,6 +6283,94 @@
         "summary": "Policy"
       }
     },
+    "/api/v1/policy/defaults": {
+      "get": {
+        "operationId": "policy_defaults_api_v1_policy_defaults_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PolicyDefaultsResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Consistent API error envelope"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Consistent API error envelope"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Consistent API error envelope"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Consistent API error envelope"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Consistent API error envelope"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Consistent API error envelope"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Consistent API error envelope"
+          }
+        },
+        "summary": "Policy Defaults"
+      }
+    },
     "/api/v1/policy/drafts": {
       "post": {
         "operationId": "save_policy_draft_api_v1_policy_drafts_post",
@@ -6300,6 +6467,104 @@
           }
         },
         "summary": "Save Policy Draft"
+      }
+    },
+    "/api/v1/policy/validate": {
+      "post": {
+        "operationId": "validate_policy_draft_endpoint_api_v1_policy_validate_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PolicyDraftInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PolicyValidateResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Consistent API error envelope"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Consistent API error envelope"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Consistent API error envelope"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Consistent API error envelope"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Consistent API error envelope"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Consistent API error envelope"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Consistent API error envelope"
+          }
+        },
+        "summary": "Validate Policy Draft Endpoint"
       }
     },
     "/api/v1/policy/{revision_id}/activate": {

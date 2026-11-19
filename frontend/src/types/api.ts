@@ -311,6 +311,10 @@ export type OverrideInput = {
   "sub_sleeve_key"?: string | null;
 };
 
+export type PolicyDefaultsResponse = {
+  "settings": PolicySettingsResponse;
+};
+
 export type PolicyDraftInput = {
   "settings": PolicySettingsInput;
   "sleeves": Array<SleeveInput>;
@@ -330,6 +334,7 @@ export type PolicyResponse = {
   "active": PolicyRevisionResponse | null;
   "drafts": Array<PolicyRevisionResponse>;
   "superseded": Array<PolicyRevisionResponse>;
+  "defaults": PolicyDefaultsResponse;
 };
 
 export type PolicyRevisionResponse = {
@@ -413,9 +418,18 @@ export type PolicySleeveResponse = {
   "enabled": boolean;
 };
 
+export type PolicyValidateResponse = {
+  "valid": boolean;
+  "errors": Array<PolicyValidationErrorResponse>;
+};
+
 export type PolicyValidationErrorResponse = {
   "code": string;
   "message": string;
+  "section": "sleeves" | "allowed_securities" | "overrides" | "settings" | "sector_drift" | "reassignments";
+  "field": string;
+  "sleeve_key"?: string | null;
+  "ticker"?: string | null;
 };
 
 export type PortfolioAccountResponse = {
@@ -796,6 +810,36 @@ export interface ApiOperations {
     request: never;
     responses: {
       "200": PolicyResponse;
+      "403": ErrorEnvelope;
+      "404": ErrorEnvelope;
+      "409": ErrorEnvelope;
+      "422": ErrorEnvelope;
+      "500": ErrorEnvelope;
+      "502": ErrorEnvelope;
+      "503": ErrorEnvelope;
+    };
+  };
+  "GET /api/v1/policy/defaults": {
+    path: Record<never, never>;
+    query: Record<never, never>;
+    request: never;
+    responses: {
+      "200": PolicyDefaultsResponse;
+      "403": ErrorEnvelope;
+      "404": ErrorEnvelope;
+      "409": ErrorEnvelope;
+      "422": ErrorEnvelope;
+      "500": ErrorEnvelope;
+      "502": ErrorEnvelope;
+      "503": ErrorEnvelope;
+    };
+  };
+  "POST /api/v1/policy/validate": {
+    path: Record<never, never>;
+    query: Record<never, never>;
+    request: PolicyDraftInput;
+    responses: {
+      "200": PolicyValidateResponse;
       "403": ErrorEnvelope;
       "404": ErrorEnvelope;
       "409": ErrorEnvelope;

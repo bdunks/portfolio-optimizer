@@ -216,7 +216,7 @@ def test_460_security_2500_lot_loads_are_bulk_and_round_trip_immutable_inputs(
         )
         assert response.status_code == 200, response.text
         assert response.json()["position_count"] == 460
-        assert portfolio_selects == 12
+        assert portfolio_selects == 11
 
         lot_page = client.get("/api/v1/lots?limit=500")
         assert lot_page.status_code == 200, lot_page.text
@@ -371,7 +371,7 @@ def test_460_security_2500_lot_loads_are_bulk_and_round_trip_immutable_inputs(
         )
         assert len(inputs.positions) == 460
         assert len(inputs.lots) == 2500
-        assert full_input_selects == 14
+        assert full_input_selects == 13
         assert inputs.exposures[0].ticker == "VTI"
         assert inputs.exposures[0].weight == Decimal("0.25")
         assert len(inputs.transactions) == 1
@@ -398,43 +398,6 @@ def test_460_security_2500_lot_loads_are_bulk_and_round_trip_immutable_inputs(
             inputs.to_provenance(), proposed_trade_date=DEMO_PROPOSED_TRADE_DATE
         )
         assert restored == inputs
-        malformed_sector_bundle = inputs.to_provenance()
-        malformed_sector_policy = malformed_sector_bundle["policy"]
-        assert isinstance(malformed_sector_policy, dict)
-        malformed_sector_bands = malformed_sector_policy["sector_bands"]
-        assert isinstance(malformed_sector_bands, list)
-        assert isinstance(malformed_sector_bands[0], dict)
-        malformed_sector_bands[0]["target_weight_pct"] = "NaN"
-        with pytest.raises(ValueError, match="frozen sector band policy data is invalid"):
-            financial_inputs_from_provenance(
-                malformed_sector_bundle,
-                proposed_trade_date=DEMO_PROPOSED_TRADE_DATE,
-            )
-        for invalid_key in (None, 7):
-            malformed_key_bundle = inputs.to_provenance()
-            malformed_key_policy = malformed_key_bundle["policy"]
-            assert isinstance(malformed_key_policy, dict)
-            malformed_key_policy["sector_bands"] = [
-                {"sector_key": invalid_key, "target_weight_pct": "100", "band_pct": "0"}
-            ]
-            with pytest.raises(ValueError, match="frozen sector band policy data is malformed"):
-                financial_inputs_from_provenance(
-                    malformed_key_bundle,
-                    proposed_trade_date=DEMO_PROPOSED_TRADE_DATE,
-                )
-
-        duplicate_key_bundle = inputs.to_provenance()
-        duplicate_key_policy = duplicate_key_bundle["policy"]
-        assert isinstance(duplicate_key_policy, dict)
-        duplicate_key_policy["sector_bands"] = [
-            {"sector_key": "Technology", "target_weight_pct": "50", "band_pct": "0"},
-            {"sector_key": " Technology ", "target_weight_pct": "50", "band_pct": "0"},
-        ]
-        with pytest.raises(ValueError, match="frozen sector band policy data is invalid"):
-            financial_inputs_from_provenance(
-                duplicate_key_bundle,
-                proposed_trade_date=DEMO_PROPOSED_TRADE_DATE,
-            )
         frozen_policy_provenance = cast(dict[str, object], inputs.to_provenance()["policy"])
         frozen_sleeves = frozen_policy_provenance["sleeves"]
         frozen_settings = cast(
@@ -443,8 +406,7 @@ def test_460_security_2500_lot_loads_are_bulk_and_round_trip_immutable_inputs(
         )
         assert isinstance(frozen_settings, dict)
         assert Decimal(frozen_settings["objective_band_weight"]) == Decimal("1.0")
-        assert Decimal(frozen_settings["estimated_spread_bps"]) == Decimal("5.0")
-        assert Decimal(frozen_settings["estimated_fee_per_order_usd"]) == Decimal("1.00")
+        assert "sector_bands" not in frozen_policy_provenance
         restored_settings = dict(restored.policy.settings.values)
         assert restored_settings["objective_band_weight"] == Decimal("1.0")
         assert restored_settings["min_tlh_loss_pct"] == Decimal("3.0")
@@ -524,12 +486,25 @@ def test_460_security_2500_lot_loads_are_bulk_and_round_trip_immutable_inputs(
 
         legacy_metadata_bundle = inputs.to_provenance()
         legacy_meta_policy = cast(dict[str, object], legacy_metadata_bundle["policy"])
+        legacy_meta_policy["sector_bands"] = [
+            {"sector_key": "Technology", "target_weight_pct": "100", "band_pct": "5"}
+        ]
         legacy_meta_settings = cast(dict[str, object], legacy_meta_policy["settings"])
         legacy_meta_settings.update(
             {
                 "ytd_source": "manual adjustment",
                 "ytd_as_of": "2026-11-05",
                 "budget_period": "calendar_year",
+                "min_buy_order_notional_usd": "500.00",
+                "cash_reserve_usd": "0.00",
+                "prefer_etf_buys": True,
+                "allow_gain_sales": False,
+                "permit_etf_harvest": False,
+                "permit_muni_exit": False,
+                "objective_trading_cost_weight": "1.0",
+                "objective_turnover_weight": "1.0",
+                "estimated_spread_bps": "5.0",
+                "estimated_fee_per_order_usd": "1.00",
             }
         )
         for row in cast(list[dict[str, object]], legacy_meta_policy["allowed_securities"]):

@@ -26,7 +26,6 @@ from app.domain.financial_inputs import (
     LookThroughExposureInput,
     LotInput,
     PolicyInput,
-    PolicySectorBandInput,
     PolicySettings,
     PositionInput,
     QuoteInput,
@@ -64,10 +63,9 @@ def _inputs_for_case(family: str, seed: int) -> FinancialInputs:
     cent_jitter = Decimal(rng.randrange(-2, 3)) / Decimal(100)
     nested = family == "nested-allocation"
     cash = Decimal(0) if family == "reserve-repair" else Decimal(20)
-    fee = Decimal(2) if family == "fee-consolidation" else Decimal("0.25")
-    reserve = Decimal(15) if family == "reserve-repair" else Decimal(0)
-    minimum_buy = Decimal(5) if family == "tiny-replacement-buy" else Decimal(0)
     allow_gain_sales = family == "loss-gain-offset"
+    gain_budget = Decimal(100) if allow_gain_sales else Decimal(0)
+    max_sector_drift = Decimal(5) if family == "sector-constraints" else None
 
     if nested:
         sleeves = (
@@ -123,41 +121,23 @@ def _inputs_for_case(family: str, seed: int) -> FinancialInputs:
             "target_retained_net_loss_usd": Decimal(0),
             "ordinary_income_deduction_limit_usd": Decimal(3000),
             "carryforward_loss_discount_factor": Decimal("0.85"),
-            "gain_budget_usd": Decimal(100),
+            "min_tlh_loss_pct": Decimal(0),
+            "min_tlh_loss_usd": Decimal(0),
+            "gain_budget_usd": gain_budget,
             "max_incremental_tax_cost_usd": Decimal(100),
             "st_gain_limit_usd": Decimal(100),
             "lt_gain_limit_usd": Decimal(100),
             "max_batch_turnover_pct": Decimal(100),
-            "min_buy_order_notional_usd": minimum_buy,
-            "cash_reserve_usd": reserve,
+            "max_sector_drift_pp": max_sector_drift,
             "max_sell_tickers_per_batch": 2,
             "max_sell_lots_per_batch": 3,
             "max_total_orders_per_batch": 3,
-            "prefer_etf_buys": True,
-            "allow_gain_sales": allow_gain_sales,
-            "permit_etf_harvest": False,
-            "permit_muni_exit": False,
             "objective_band_weight": Decimal("0.20"),
             "objective_allocation_weight": Decimal("0.25"),
             "objective_tax_weight": Decimal("0.25"),
-            "objective_trading_cost_weight": Decimal("0.10"),
-            "objective_turnover_weight": Decimal("0.05"),
             "objective_cleanup_weight": Decimal("0.15"),
-            "estimated_spread_bps": Decimal(10),
-            "estimated_fee_per_order_usd": fee,
         }
     )
-
-    if family == "sector-constraints":
-        sector_bands = (
-            PolicySectorBandInput("technology", Decimal(65), Decimal(5)),
-            PolicySectorBandInput("healthcare", Decimal(35), Decimal(5)),
-        )
-    else:
-        sector_bands = (
-            PolicySectorBandInput("technology", Decimal(50), Decimal(50)),
-            PolicySectorBandInput("healthcare", Decimal(50), Decimal(50)),
-        )
 
     policy = PolicyInput(
         revision_id=f"synthetic-{family}-policy-v1",
@@ -165,7 +145,6 @@ def _inputs_for_case(family: str, seed: int) -> FinancialInputs:
         settings=settings,
         revision_number=1,
         status="ACTIVE",
-        sector_bands=sector_bands,
     )
     security_rows = (
         SecurityInput(SecurityIdentity("EQ1", "EQUITY"), security_id=1),
@@ -272,6 +251,7 @@ def _inputs_for_case(family: str, seed: int) -> FinancialInputs:
         ("EQ2", (("healthcare", Decimal(1)),)),
         ("ETF_A", etf_a_sectors),
         ("ETF_B", etf_b_sectors),
+        ("ITOT", (("technology", Decimal("0.65")), ("healthcare", Decimal("0.35")))),
     ):
         exposures.extend(
             LookThroughExposureInput(ticker, "sector", key, weight, "manual_csv", TRADE_DATE)

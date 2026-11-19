@@ -15,8 +15,8 @@ from time import monotonic
 from typing import Literal
 
 from app.domain.financial_inputs import FinancialInputs, LotInput
-from app.domain.portfolio_accounting import ConsolidatedLeg, LotAllocation
-from app.optimizer.validation import CandidateValidation, read_objective_policy, validate_candidate
+from app.domain.portfolio_accounting import ConsolidatedLeg, LotAllocation, mark_price_from_quote
+from app.optimizer.validation import CandidateValidation, validate_candidate
 
 StopReason = Literal["exhausted", "max_assignments", "deadline"]
 
@@ -143,18 +143,7 @@ def _validate_universe(
 
 def _quote_mark(inputs: FinancialInputs, ticker: str) -> Decimal | None:
     quote = inputs.quote_for(ticker)
-    if quote is None:
-        return None
-    if quote.bid_usd is not None and quote.ask_usd is not None:
-        if quote.bid_usd > 0 and quote.ask_usd > 0 and quote.bid_usd <= quote.ask_usd:
-            return (quote.bid_usd + quote.ask_usd) / Decimal(2)
-    elif quote.last_usd is not None and quote.last_usd > 0:
-        return quote.last_usd
-    elif quote.bid_usd is not None and quote.bid_usd > 0:
-        return quote.bid_usd
-    elif quote.ask_usd is not None and quote.ask_usd > 0:
-        return quote.ask_usd
-    return None
+    return mark_price_from_quote(quote) if quote is not None else None
 
 
 def _require_quote_mark(inputs: FinancialInputs, ticker: str) -> Decimal:
@@ -186,7 +175,6 @@ def _build_legs(
     sells: tuple[SellLotBound, ...],
     buys: tuple[BuyTickerBound, ...],
     quantities: tuple[int, ...],
-    spread_bps: Decimal,
 ) -> tuple[ConsolidatedLeg, ...]:
     sell_quantities = quantities[: len(sells)]
     buy_quantities = quantities[len(sells) :]
@@ -197,12 +185,10 @@ def _build_legs(
                 LotAllocation(bound.broker_lot_id, Decimal(quantity))
             )
 
-    half_spread = spread_bps / Decimal(10000)
     sell_tickers = sorted(
         allocations_by_ticker,
         key=lambda ticker: (
             -_require_quote_mark(inputs, ticker)
-            * (Decimal(1) - half_spread)
             * sum((allocation.shares for allocation in allocations_by_ticker[ticker]), Decimal(0)),
             ticker,
         ),
@@ -213,8 +199,7 @@ def _build_legs(
         allocations = tuple(
             sorted(allocations_by_ticker[ticker], key=lambda allocation: allocation.broker_lot_id)
         )
-        quote_mark = _require_quote_mark(inputs, ticker)
-        price = quote_mark * (Decimal(1) - half_spread)
+        price = _require_quote_mark(inputs, ticker)
         legs.append(
             ConsolidatedLeg(
                 leg_id=f"sell:{ticker}",
@@ -231,8 +216,7 @@ def _build_legs(
     for index, (bound, quantity) in enumerate(zip(buys, buy_quantities, strict=True)):
         if not quantity:
             continue
-        quote_mark = _require_quote_mark(inputs, bound.ticker)
-        price = quote_mark * (Decimal(1) + half_spread)
+        price = _require_quote_mark(inputs, bound.ticker)
         legs.append(
             ConsolidatedLeg(
                 leg_id=f"buy:{bound.ticker}",
@@ -290,10 +274,6 @@ def enumerate_small_case(
     started = monotonic()
     deadline = started + time_limit_seconds
 
-    objective_policy, _ = read_objective_policy(inputs)
-    spread_bps = (
-        objective_policy.estimated_spread_bps if objective_policy is not None else Decimal(0)
-    )
     incumbent_validation = validate_candidate(inputs, incumbent_legs, deadline=deadline)
     incumbent_completed = (
         "validation_deadline_exceeded" not in incumbent_validation.reasons
@@ -319,7 +299,7 @@ def enumerate_small_case(
                 stop_reason = "max_assignments"
                 break
             assignments_examined += 1
-            legs = _build_legs(inputs, sells, buys, quantities, spread_bps)
+            legs = _build_legs(inputs, sells, buys, quantities)
             key = _canonical_key(legs)
             if key in seen:
                 continue

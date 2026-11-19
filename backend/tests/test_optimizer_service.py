@@ -204,8 +204,6 @@ def _batch_inputs() -> FinancialInputs:
             "max_sell_lots_per_batch": 8,
             "max_total_orders_per_batch": 6,
             "max_batch_turnover_pct": "5.0",
-            "min_buy_order_notional_usd": "500.00",
-            "cash_reserve_usd": "25.00",
         }
     )
     return replace(
@@ -306,7 +304,8 @@ def test_batch_overrides_are_immutable_tightenings() -> None:
     assert settings["max_total_orders_per_batch"] == 4
     assert limited.policy.settings.get("max_sell_tickers_per_batch") == 3
     assert inputs.policy.settings.get("max_sell_tickers_per_batch") == 5
-    assert settings["cash_reserve_usd"] == "25.00"
+    assert "cash_reserve_usd" not in settings
+    assert "min_buy_order_notional_usd" not in settings
 
 
 def test_batch_override_cannot_widen_active_policy() -> None:
@@ -388,24 +387,18 @@ async def test_run_validated_candidate_does_not_publish_rejected_candidate(
 
 
 @pytest.mark.asyncio
-async def test_run_validated_candidate_rejects_fee_underfunded_nonempty_basket(
+async def test_run_validated_candidate_rejects_underfunded_nonempty_basket(
     monkeypatch: pytest.MonkeyPatch,
     optimizer_runtime: tuple[ProcessSupervisor, optimizer_service.BoundedValidationExecutor],
 ) -> None:
     supervisor, _validation_executor = optimizer_runtime
     inputs = _inputs()
-    settings = dict(inputs.policy.settings.values)
-    settings["estimated_fee_per_order_usd"] = Decimal(1)
     inputs = replace(
         inputs,
         account=replace(
             inputs.account,
-            cash_usd=Decimal(100),
-            settled_buying_power_usd=Decimal(100),
-        ),
-        policy=replace(
-            inputs.policy,
-            settings=PolicySettings(tuple(sorted(settings.items()))),
+            cash_usd=Decimal(99),
+            settled_buying_power_usd=Decimal(99),
         ),
     )
     buy = ConsolidatedLeg(
@@ -1725,8 +1718,6 @@ async def test_create_run_persists_native_fee_adjusted_multilot_basket(
             "max_sell_lots_per_batch": settings.get("max_sell_lots_per_batch"),
             "max_total_orders_per_batch": settings.get("max_total_orders_per_batch"),
             "max_batch_turnover_pct": str(settings.get("max_batch_turnover_pct")),
-            "min_buy_order_notional_usd": str(settings.get("min_buy_order_notional_usd")),
-            "cash_reserve_usd": str(settings.get("cash_reserve_usd")),
         },
     )
     frozen_bundle = inputs.to_provenance()
@@ -1812,8 +1803,17 @@ async def test_create_run_persists_native_fee_adjusted_multilot_basket(
         validation = validate_candidate(inputs, native_legs)
         assert validation.accepted, validation.reasons
         assert validation.evaluation is not None
-        assert validation.estimated_trading_cost_usd == Decimal(2)
-        assert validation.evaluation.proposed.cash_usd == Decimal(198)
+        assert validation.estimated_trading_cost_usd == Decimal(0)
+        sell_notional = exact_sum(
+            exact_product(leg.shares, leg.estimated_unit_price_usd) for leg in sells
+        )
+        buy_notional = exact_sum(
+            exact_product(leg.shares, leg.estimated_unit_price_usd) for leg in buys
+        )
+        expected_cash_after = exact_difference(
+            exact_sum((inputs.account.cash_usd, sell_notional)), buy_notional
+        )
+        assert validation.evaluation.proposed.cash_usd == expected_cash_after
         assert {effect.term for effect in validation.evaluation.lot_effects} == {"ST", "LT"}
         effects = {effect.broker_lot_id: effect for effect in validation.evaluation.lot_effects}
         gross_realized = exact_sum(
@@ -1827,7 +1827,7 @@ async def test_create_run_persists_native_fee_adjusted_multilot_basket(
         assert exact_difference(
             gross_realized,
             exact_sum(effect.realized_pl_usd for effect in effects.values()),
-        ) == Decimal(1)
+        ) == Decimal(0)
 
         with session_factory() as session:
             saved_run = session.get(OptimizerRun, run_id)
@@ -1836,11 +1836,11 @@ async def test_create_run_persists_native_fee_adjusted_multilot_basket(
             assert saved_run.status == "COMPLETE"
             assert saved_run.metrics["orders_count"] == 2
             assert saved_run.metrics["constraints_satisfied"] is True
-            assert saved_run.metrics["cash_after_usd"] == "198"
-            assert saved_run.metrics["estimated_trading_cost_usd"] == "2"
+            assert saved_run.metrics["cash_after_usd"] == str(expected_cash_after)
+            assert saved_run.metrics["estimated_trading_cost_usd"] == "0"
             policy = cast(dict[str, object], saved_run.frozen_input_bundle["policy"])
             fee_settings = cast(dict[str, object], policy["settings"])
-            assert fee_settings["estimated_fee_per_order_usd"] == "1"
+            assert fee_settings["gain_budget_usd"] == "100"
 
             readback_legs = cast(list[dict[str, object]], response["consolidated_legs"])
             assert len(readback_legs) == 2

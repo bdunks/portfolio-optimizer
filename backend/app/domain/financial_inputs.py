@@ -15,7 +15,6 @@ from app.domain.allocation import (
     SleeveAssignment,
     resolve_holding,
 )
-from app.domain.decimal_math import exact_sum
 
 type SettingValue = Decimal | date | bool | int | str | None
 
@@ -38,25 +37,33 @@ _DECIMAL_SETTINGS = frozenset(
         "lt_gain_limit_usd",
         "max_batch_turnover_pct",
         "max_sector_drift_pp",
-        "min_buy_order_notional_usd",
-        "cash_reserve_usd",
         "objective_band_weight",
         "objective_allocation_weight",
         "objective_tax_weight",
-        "objective_trading_cost_weight",
-        "objective_turnover_weight",
         "objective_cleanup_weight",
-        "estimated_spread_bps",
-        "estimated_fee_per_order_usd",
     }
 )
 _INT_SETTINGS = frozenset(
     {"max_sell_tickers_per_batch", "max_sell_lots_per_batch", "max_total_orders_per_batch"}
 )
-_BOOL_SETTINGS = frozenset(
-    {"prefer_etf_buys", "allow_gain_sales", "permit_etf_harvest", "permit_muni_exit"}
+_BOOL_SETTINGS: frozenset[str] = frozenset()
+_LEGACY_IGNORED_SETTINGS = frozenset(
+    {
+        "ytd_source",
+        "ytd_as_of",
+        "budget_period",
+        "min_buy_order_notional_usd",
+        "cash_reserve_usd",
+        "prefer_etf_buys",
+        "allow_gain_sales",
+        "permit_etf_harvest",
+        "permit_muni_exit",
+        "objective_trading_cost_weight",
+        "objective_turnover_weight",
+        "estimated_spread_bps",
+        "estimated_fee_per_order_usd",
+    }
 )
-_LEGACY_IGNORED_SETTINGS = frozenset({"ytd_source", "ytd_as_of", "budget_period"})
 
 
 def _parse_date(value: object) -> date:
@@ -139,13 +146,6 @@ class PolicySettings:
 
 
 @dataclass(frozen=True, slots=True)
-class PolicySectorBandInput:
-    sector_key: str
-    target_weight_pct: Decimal
-    band_pct: Decimal
-
-
-@dataclass(frozen=True, slots=True)
 class PolicyInput:
     revision_id: str
     allocation: AllocationPolicy
@@ -154,7 +154,6 @@ class PolicyInput:
     status: str = ""
     created_at: datetime | None = None
     activated_at: datetime | None = None
-    sector_bands: tuple[PolicySectorBandInput, ...] = ()
 
     def to_provenance(self) -> dict[str, object]:
         return {
@@ -181,14 +180,6 @@ class PolicyInput:
                     "is_cash_sleeve": row.cash_sleeve,
                 }
                 for row in self.allocation.sleeves
-            ],
-            "sector_bands": [
-                {
-                    "sector_key": row.sector_key,
-                    "target_weight_pct": str(row.target_weight_pct),
-                    "band_pct": str(row.band_pct),
-                }
-                for row in self.sector_bands
             ],
             "allowed_securities": [
                 {
@@ -540,42 +531,6 @@ def financial_inputs_from_provenance(
     sleeve_data = policy_data.get("sleeves")
     allowed_data = policy_data.get("allowed_securities")
     override_data = policy_data.get("overrides")
-    sector_band_data = policy_data.get("sector_bands", [])
-    if not isinstance(sector_band_data, list):
-        raise TypeError("frozen sector band policy data is malformed")
-    if any(
-        not isinstance(row, dict) or not isinstance(row.get("sector_key"), str)
-        for row in sector_band_data
-    ):
-        raise ValueError("frozen sector band policy data is malformed")
-    sector_bands = tuple(
-        PolicySectorBandInput(
-            sector_key=row["sector_key"].strip(),
-            target_weight_pct=Decimal(str(row["target_weight_pct"])),
-            band_pct=Decimal(str(row["band_pct"])),
-        )
-        for row in sector_band_data
-        if isinstance(row, dict)
-    )
-    if len(sector_bands) != len(sector_band_data):
-        raise ValueError("frozen sector band policy data is malformed")
-    sector_keys = [row.sector_key for row in sector_bands]
-    if (
-        any(not key.strip() for key in sector_keys)
-        or len(set(sector_keys)) != len(sector_keys)
-        or any(
-            not row.target_weight_pct.is_finite()
-            or not row.band_pct.is_finite()
-            or not Decimal(0) <= row.target_weight_pct <= Decimal(100)
-            or not Decimal(0) <= row.band_pct <= Decimal(100)
-            for row in sector_bands
-        )
-        or (
-            sector_bands
-            and exact_sum(row.target_weight_pct for row in sector_bands) != Decimal(100)
-        )
-    ):
-        raise ValueError("frozen sector band policy data is invalid")
     if not all(
         isinstance(value, (dict, list))
         for value in (settings_data, sleeve_data, allowed_data, override_data)
@@ -632,7 +587,6 @@ def financial_inputs_from_provenance(
         revision_id=str(policy_data.get("id", "")),
         allocation=AllocationPolicy(sleeves, allowed, overrides),
         settings=PolicySettings.from_mapping(settings_data),
-        sector_bands=sector_bands,
         revision_number=int(policy_data.get("revision_number", 0)),
         status=str(policy_data.get("status", "")),
         created_at=_parse_datetime(policy_data["created_at"])

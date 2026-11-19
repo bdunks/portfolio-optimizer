@@ -11,7 +11,7 @@ import time
 from collections import defaultdict
 from dataclasses import dataclass, replace
 from datetime import timedelta
-from decimal import ROUND_FLOOR, Decimal
+from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 from importlib.metadata import PackageNotFoundError, version
 from typing import Any
 
@@ -27,6 +27,7 @@ from app.domain.portfolio_accounting import (
     LotAllocation,
     PortfolioEvaluation,
     evaluate_portfolio,
+    mark_price_from_quote,
 )
 from app.domain.tax import (
     TaxAffineRegion,
@@ -46,14 +47,16 @@ from app.domain.wash import (
 from app.optimizer.validation import (
     CandidateValidation,
     ObjectivePolicy,
+    read_itot_sector_targets,
     read_objective_policy,
+    read_unit_sector_weights,
     validate_candidate,
 )
 
 _ZERO = Decimal(0)
 _ONE = Decimal(1)
 _HUNDRED = Decimal(100)
-_BASIS_POINTS = Decimal(10000)
+_SOLVER_ROUNDING_TOLERANCE = Decimal("1e-5")
 _INTEGER_SEARCH_INCOMPLETE = "whole_share_search_incomplete_continuous_relaxation_rounded_down"
 _DOWNSTREAM_TIME_RESERVE_SECONDS = 1.0
 _DOWNSTREAM_TIME_RESERVE_FRACTION = 0.2
@@ -164,6 +167,7 @@ class _SectorModel:
     invested_usd: Decimal
     current_values: tuple[tuple[str, Decimal], ...]
     ticker_weights: tuple[tuple[str, tuple[tuple[str, Decimal], ...]], ...] = ()
+    tolerance: Decimal = _ZERO
 
 
 @dataclass(frozen=True, slots=True)
@@ -195,33 +199,12 @@ def _setting_int(inputs: FinancialInputs, key: str) -> int | None:
 def _build_sector_model(
     inputs: FinancialInputs, current_positions: tuple[Any, ...]
 ) -> tuple[_SectorModel | None, tuple[str, ...]]:
-    raw_bands = inputs.policy.sector_bands
-    if not raw_bands:
-        if inputs.policy.status.strip().upper() == "ACTIVE":
-            return None, ("configuration_required:sector_bands",)
+    target_rows, tolerance, target_errors = read_itot_sector_targets(inputs)
+    if target_errors:
+        return None, target_errors
+    if target_rows is None or tolerance is None:
         return None, ()
-
-    bands: list[tuple[str, Decimal, Decimal]] = []
-    seen: set[str] = set()
-    for band in raw_bands:
-        key = band.sector_key.strip()
-        target = band.target_weight_pct
-        tolerance = band.band_pct
-        if (
-            not key
-            or key in seen
-            or not target.is_finite()
-            or not tolerance.is_finite()
-            or target < _ZERO
-            or target > _HUNDRED
-            or tolerance < _ZERO
-            or tolerance > _HUNDRED
-        ):
-            return None, ("invalid_sector_band_policy",)
-        seen.add(key)
-        bands.append((key, target / _HUNDRED, tolerance / _HUNDRED))
-    if exact_sum(band.target_weight_pct for band in raw_bands) != _HUNDRED:
-        return None, ("invalid_sector_band_target_sum",)
+    target_by_sector = dict(target_rows)
 
     try:
         exposure = aggregate_lookthrough_exposure(inputs, dimension="sector")
@@ -235,44 +218,17 @@ def _build_sector_model(
     invested_usd = exact_sum(row.market_value_usd for row in current_positions)
     if exact_sum(current_values.values()) != invested_usd:
         return None, ("sector_exposure_not_fully_allocated",)
-    if any(key not in seen and value > _ZERO for key, value in current_values.items()):
-        return None, ("sector_exposure_not_configured",)
+    all_sectors = sorted(set(target_by_sector) | set(current_values))
+    bands = tuple((key, target_by_sector.get(key, _ZERO), tolerance) for key in all_sectors)
     return (
         _SectorModel(
-            tuple(bands),
+            bands,
             invested_usd,
             tuple(sorted(current_values.items())),
+            tolerance=tolerance,
         ),
         (),
     )
-
-
-def _unit_sector_weights(
-    inputs: FinancialInputs, ticker: str
-) -> tuple[tuple[str, Decimal], ...] | None:
-    ticker_key = ticker.upper()
-    unit_inputs = replace(
-        inputs,
-        positions=tuple(row for row in inputs.positions if row.ticker.upper() != ticker_key),
-    )
-    try:
-        exposure = aggregate_lookthrough_exposure(
-            unit_inputs, tickers=(ticker_key,), dimension="sector"
-        )
-    except ArithmeticError, TypeError, ValueError:
-        return None
-    if exposure.coverage.complete is not True:
-        return None
-    weights = tuple(
-        sorted(
-            (row.exposure_key, row.value_usd)
-            for row in exposure.values
-            if row.dimension == "sector" and row.value_usd != _ZERO
-        )
-    )
-    if exact_sum(value for _, value in weights) != _ONE:
-        return None
-    return weights
 
 
 def _whole_floor(value: Decimal) -> Decimal:
@@ -390,18 +346,7 @@ def _replacement_witness_shares(
     return whole_minimum if whole_minimum <= whole_maximum else None
 
 
-def _mark_price(quote: QuoteInput) -> Decimal | None:
-    if quote.bid_usd is not None and quote.ask_usd is not None:
-        if quote.bid_usd <= 0 or quote.ask_usd <= 0 or quote.bid_usd > quote.ask_usd:
-            return None
-        return (quote.bid_usd + quote.ask_usd) / Decimal(2)
-    if quote.last_usd is not None and quote.last_usd > 0:
-        return quote.last_usd
-    if quote.bid_usd is not None and quote.bid_usd > 0:
-        return quote.bid_usd
-    if quote.ask_usd is not None and quote.ask_usd > 0:
-        return quote.ask_usd
-    return None
+_mark_price = mark_price_from_quote
 
 
 def _quote_is_current(inputs: FinancialInputs, quote: QuoteInput | None) -> bool:
@@ -412,13 +357,6 @@ def _quote_is_current(inputs: FinancialInputs, quote: QuoteInput | None) -> bool
         and quote.as_of <= inputs.account.as_of
         and _mark_price(quote) is not None
     )
-
-
-def _execution_prices(mark: Decimal, spread_bps: Decimal) -> tuple[Decimal, Decimal]:
-    half_spread = spread_bps / _BASIS_POINTS
-    sell_price = mark * (_ONE - half_spread)
-    buy_price = mark * (_ONE + half_spread)
-    return sell_price, buy_price
 
 
 def _asset_flags(asset_type: str) -> tuple[bool, bool, bool]:
@@ -445,29 +383,61 @@ def _validate_target_sums(inputs: FinancialInputs) -> tuple[str, ...]:
 
 def _configured_limits(
     inputs: FinancialInputs,
-) -> tuple[int, int, int, Decimal, Decimal, Decimal] | None:
+) -> tuple[int, int, int, Decimal] | None:
     sell_ticker_limit = _setting_int(inputs, "max_sell_tickers_per_batch")
     sell_lot_limit = _setting_int(inputs, "max_sell_lots_per_batch")
     order_limit = _setting_int(inputs, "max_total_orders_per_batch")
-    turnover_pct = _setting_decimal(inputs, "max_batch_turnover_pct")
-    buy_minimum = _setting_decimal(inputs, "min_buy_order_notional_usd")
-    cash_reserve = _setting_decimal(inputs, "cash_reserve_usd", _ZERO)
+    try:
+        turnover_pct = _setting_decimal(inputs, "max_batch_turnover_pct")
+    except ValueError:
+        return None
     if (
         sell_ticker_limit is None
         or sell_lot_limit is None
         or order_limit is None
         or turnover_pct is None
-        or buy_minimum is None
-        or cash_reserve is None
         or sell_ticker_limit <= 0
         or sell_lot_limit <= 0
         or order_limit <= 0
         or not _ZERO <= turnover_pct <= _HUNDRED
-        or buy_minimum < 0
-        or cash_reserve < 0
     ):
         return None
-    return sell_ticker_limit, sell_lot_limit, order_limit, turnover_pct, buy_minimum, cash_reserve
+    return sell_ticker_limit, sell_lot_limit, order_limit, turnover_pct
+
+
+def _read_screening_policy(
+    inputs: FinancialInputs,
+) -> tuple[Decimal | None, Decimal, Decimal, tuple[str, ...]]:
+    errors: list[str] = []
+    gain_budget: Decimal | None = None
+    try:
+        gain_budget = _setting_decimal(inputs, "gain_budget_usd")
+        if gain_budget is not None and gain_budget < _ZERO:
+            errors.append("invalid_configuration:gain_budget_usd")
+    except ValueError:
+        errors.append("invalid_configuration:gain_budget_usd")
+
+    min_tlh_loss_pct = _ZERO
+    try:
+        parsed_pct = _setting_decimal(inputs, "min_tlh_loss_pct", _ZERO)
+        if parsed_pct is None or parsed_pct < _ZERO or parsed_pct > _HUNDRED:
+            errors.append("invalid_configuration:min_tlh_loss_pct")
+        else:
+            min_tlh_loss_pct = parsed_pct
+    except ValueError:
+        errors.append("invalid_configuration:min_tlh_loss_pct")
+
+    min_tlh_loss_usd = _ZERO
+    try:
+        parsed_usd = _setting_decimal(inputs, "min_tlh_loss_usd", _ZERO)
+        if parsed_usd is None or parsed_usd < _ZERO:
+            errors.append("invalid_configuration:min_tlh_loss_usd")
+        else:
+            min_tlh_loss_usd = parsed_usd
+    except ValueError:
+        errors.append("invalid_configuration:min_tlh_loss_usd")
+
+    return gain_budget, min_tlh_loss_pct, min_tlh_loss_usd, tuple(errors)
 
 
 def _enabled_allowed(inputs: FinancialInputs) -> dict[str, int]:
@@ -486,18 +456,20 @@ def _current_overweight_rank(
     baseline: PortfolioEvaluation,
     position: PositionInput,
     sale_notional: Decimal,
-) -> Decimal:
+) -> tuple[Decimal, Decimal]:
     if position.assignment is None:
-        return _ZERO
+        return _ZERO, _ZERO
     path = assignment_path(
         inputs.policy.allocation, position.assignment.sleeve_key, position.assignment.sub_sleeve_key
     )
     if path is None:
-        return _ZERO
+        return _ZERO, _ZERO
     target_rows = {row.sleeve_key: row for row in baseline.allocation.target.sleeves}
     values = dict(baseline.current.sleeve_values_usd)
-    bonus: list[Decimal] = []
+    band_bonus: list[Decimal] = []
+    allocation_bonus: list[Decimal] = []
     total = baseline.current.portfolio_total_usd
+    sale_pct = sale_notional * _HUNDRED / total if total else _ZERO
     for key in path:
         target_row = target_rows.get(key)
         sleeve = next((item for item in inputs.policy.allocation.sleeves if item.key == key), None)
@@ -509,12 +481,61 @@ def _current_overweight_rank(
             parent = target_rows.get(sleeve.parent_key)
             band = band * (parent.target_whole_portfolio_pct if parent else _ZERO) / _HUNDRED
         current_pct = values.get(key, _ZERO) * _HUNDRED / total if total else _ZERO
-        excess = max(_ZERO, current_pct - target - band)
-        if excess:
-            bonus.append(
-                min(excess, sale_notional * _HUNDRED / total if total else _ZERO) / _HUNDRED
-            )
-    return exact_sum(bonus)
+        band_excess = max(_ZERO, current_pct - target - band)
+        if band_excess:
+            band_bonus.append(min(band_excess, sale_pct) / _HUNDRED)
+        allocation_excess = max(_ZERO, current_pct - target)
+        if allocation_excess:
+            allocation_bonus.append(min(allocation_excess, sale_pct) / _HUNDRED)
+    return exact_sum(band_bonus), exact_sum(allocation_bonus)
+
+
+def _sleeve_cleanup_flags(
+    inputs: FinancialInputs,
+    baseline: PortfolioEvaluation,
+    position: PositionInput,
+    is_equity: bool,
+    is_completion_etf: bool,
+) -> tuple[bool, bool]:
+    if position.assignment is None:
+        return False, False
+    path = assignment_path(
+        inputs.policy.allocation,
+        position.assignment.sleeve_key,
+        position.assignment.sub_sleeve_key,
+    )
+    if not path:
+        return False, False
+    target_rows = {row.sleeve_key: row for row in baseline.allocation.target.sleeves}
+    current_values = dict(baseline.current.sleeve_values_usd)
+    sleeve_map = {row.key: row for row in inputs.policy.allocation.sleeves if row.enabled}
+    total = baseline.current.portfolio_total_usd
+    has_zero_target_sleeve = False
+    di_cleanup_active = False
+    for key in path:
+        sleeve = sleeve_map.get(key)
+        target_row = target_rows.get(key)
+        if sleeve is None or target_row is None:
+            continue
+        if sleeve.target_pct == _ZERO:
+            has_zero_target_sleeve = True
+        if sleeve.direct_index_sleeve and (is_equity or is_completion_etf):
+            if sleeve.parent_key is None:
+                current_pct = (
+                    percentage(current_values.get(key, _ZERO), total) if total > _ZERO else _ZERO
+                )
+                target_pct = target_row.target_whole_portfolio_pct
+            else:
+                parent_value = current_values.get(sleeve.parent_key, _ZERO)
+                current_pct = (
+                    percentage(current_values.get(key, _ZERO), parent_value)
+                    if parent_value > _ZERO
+                    else _ZERO
+                )
+                target_pct = target_row.target_within_parent_pct
+            if target_pct == _ZERO or current_pct > target_pct:
+                di_cleanup_active = True
+    return has_zero_target_sleeve, di_cleanup_active
 
 
 def _screen(
@@ -532,20 +553,16 @@ def _screen(
     except BasketValidationError as error:
         return None, (f"current_portfolio_invalid:{error.code}",)
     warnings: list[str] = []
-    if config.estimated_fee_per_order_usd > _ZERO:
-        warnings.append(
-            "fixed_order_fee_tax_proxy: screening tests one-share P/L after one consolidated fee; "
-            "convex search allocates SELL fees linearly over maximum screened shares per ticker; "
-            "published tax uses exact consolidated-order validation."
-        )
     position_by_ticker = {row.ticker.upper(): row for row in inputs.positions}
     security_by_ticker = {row.identity.ticker.upper(): row for row in inputs.securities}
     quote_by_ticker = {row.ticker.upper(): row for row in inputs.quotes}
     inputs_profile = TaxProfile.from_policy_settings(inputs.policy.settings)
-    gain_sales_allowed = inputs.policy.settings.get("allow_gain_sales", False) is True
-    etf_harvest_allowed = inputs.policy.settings.get("permit_etf_harvest", False) is True
-    muni_exit_allowed = inputs.policy.settings.get("permit_muni_exit", False) is True
-    preferred_etfs = inputs.policy.settings.get("prefer_etf_buys", False) is True
+    gain_budget, min_tlh_loss_pct, min_tlh_loss_usd, screening_errors = _read_screening_policy(
+        inputs
+    )
+    if screening_errors:
+        return None, screening_errors
+    gain_sales_allowed = gain_budget is None or gain_budget > _ZERO
     total = baseline.current.portfolio_total_usd
     target_errors = _validate_target_sums(inputs)
     if target_errors:
@@ -588,80 +605,78 @@ def _screen(
             warnings.append(f"fractional_remainder_not_executable:{lot.broker_lot_id}")
             if lot.fractional_cleanup_unsupported:
                 warnings.append(f"fractional_cleanup_unsupported:{lot.broker_lot_id}")
-        mark = _mark_price(quote)
-        if mark is None:
-            continue
-        sell_price, _ = _execution_prices(mark, config.estimated_spread_bps)
-        if sell_price <= 0:
+        sell_price = _mark_price(quote)
+        if sell_price is None or sell_price <= 0:
             continue
         gain_per_share = sell_price - lot.adjusted_unit_basis_usd
-        one_share_net_gain = gain_per_share - config.estimated_fee_per_order_usd
-        is_equity, is_etf, is_muni = _asset_flags(security.identity.asset_type)
+        is_equity, is_etf, _is_muni = _asset_flags(security.identity.asset_type)
         sale_notional = sell_price * whole_available
-        band_bonus = _current_overweight_rank(inputs, baseline, position, sale_notional)
+        band_bonus, allocation_bonus = _current_overweight_rank(
+            inputs, baseline, position, sale_notional
+        )
+        has_zero_target_sleeve, di_cleanup_active = _sleeve_cleanup_flags(
+            inputs,
+            baseline,
+            position,
+            is_equity,
+            security.identity.is_completion_etf,
+        )
+        meets_tlh_thresholds = False
+        if gain_per_share < _ZERO:
+            unrealized_loss_usd = (-gain_per_share) * whole_available
+            unrealized_loss_pct = (-gain_per_share) * _HUNDRED / sell_price
+            meets_tlh_thresholds = (
+                min_tlh_loss_usd == _ZERO or unrealized_loss_usd >= min_tlh_loss_usd
+            ) and (min_tlh_loss_pct == _ZERO or unrealized_loss_pct >= min_tlh_loss_pct)
+
         categories: list[str] = []
-        if one_share_net_gain < 0:
+        if gain_per_share < _ZERO and meets_tlh_thresholds:
             if is_equity:
                 categories.append("stock_tlh")
-            elif is_etf and etf_harvest_allowed:
+            elif is_etf:
                 categories.append("etf_tlh")
-            elif is_muni and muni_exit_allowed:
-                categories.append("municipal_exit")
-        if gain_sales_allowed:
-            if is_muni and muni_exit_allowed:
-                categories.append("municipal_exit")
-            elif is_equity:
+        if di_cleanup_active and (gain_per_share <= _ZERO or gain_sales_allowed):
+            categories.append("gain_aware_stock_cleanup")
+        if gain_sales_allowed and gain_per_share > _ZERO:
+            if is_equity and "gain_aware_stock_cleanup" not in categories:
                 categories.append("gain_aware_stock_cleanup")
             elif is_etf:
                 categories.append("allowed_etf_swap_exit")
-        if band_bonus > 0 and (one_share_net_gain <= 0 or gain_sales_allowed):
+        if (band_bonus > _ZERO or has_zero_target_sleeve) and (
+            gain_per_share <= _ZERO or gain_sales_allowed
+        ):
             categories.append("allocation_exit")
         if not categories:
             continue
 
-        if one_share_net_gain > 0 and not inputs_profile.tax_rates_complete:
+        if gain_per_share > _ZERO and not inputs_profile.tax_rates_complete:
             warnings.append(f"gain_candidate_blocked_incomplete_tax_rates:{lot.broker_lot_id}")
             continue
         if lot.fractional_cleanup_unsupported and lot.available_shares < 1:
             continue
         quantity_gain = gain_per_share * whole_available
-        net_quantity_gain = quantity_gain - config.estimated_fee_per_order_usd
         term = classify_holding_period(lot.acquired_date, inputs.proposed_trade_date)
-        st_gain = net_quantity_gain if term == "ST" else _ZERO
-        lt_gain = net_quantity_gain if term == "LT" else _ZERO
+        st_gain = quantity_gain if term == "ST" else _ZERO
+        lt_gain = quantity_gain if term == "LT" else _ZERO
         tax_eval = evaluate_tax(inputs_profile, st_gain, lt_gain)
         tax_benefit = tax_eval.estimated_tax_benefit_usd or _ZERO
-        cost = (
-            sale_notional * config.estimated_spread_bps / _BASIS_POINTS
-            + config.estimated_fee_per_order_usd
-        )
         cleanup_fraction = Decimal(1) / Decimal(max(1, len(inputs.lots)))
         rank = exact_sum(
             (
                 config.weight("objective_tax_weight") * tax_benefit / total if total else _ZERO,
                 config.weight("objective_band_weight") * band_bonus,
-                config.weight("objective_allocation_weight") * band_bonus,
+                config.weight("objective_allocation_weight") * allocation_bonus,
                 config.weight("objective_cleanup_weight") * cleanup_fraction,
-                -(
-                    config.weight("objective_trading_cost_weight") * cost / total
-                    if total
-                    else _ZERO
-                ),
-                -(
-                    config.weight("objective_turnover_weight") * sale_notional / total
-                    if total
-                    else _ZERO
-                ),
             )
         )
         candidates.append(
             _SaleCandidate(
                 lot,
                 whole_available,
-                mark,
+                sell_price,
                 sell_price,
                 gain_per_share,
-                "ST" if inputs_profile.tax_rates_complete and st_gain != 0 else "LT",
+                term,
                 tuple(categories),
                 rank,
             )
@@ -674,7 +689,7 @@ def _screen(
     limits = _configured_limits(inputs)
     if limits is None:
         return None, ("configuration_required:batch_limits_and_cash_policy",)
-    sell_ticker_limit, sell_lot_limit, order_limit, turnover_pct, buy_minimum, cash_reserve = limits
+    sell_ticker_limit, sell_lot_limit, order_limit, turnover_pct = limits
     wash_blocked: set[str] = set()
     wash_dependency_groups: list[tuple[frozenset[str], tuple[_SaleCandidate, ...]]] = []
 
@@ -800,8 +815,6 @@ def _screen(
             candidate for candidate in candidates if candidate.lot.broker_lot_id not in wash_blocked
         ]
     sell_order_capacity = min(sell_ticker_limit, order_limit)
-    if config.estimated_spread_bps >= _BASIS_POINTS:
-        return None, ("invalid_configuration:estimated_spread_bps_must_be_less_than_10000",)
     if time.monotonic() >= deadline:
         return None, ("deadline_during_sell_wash_screening",)
     candidates.sort(key=lambda row: (-row.rank, row.lot.ticker.upper(), row.lot.broker_lot_id))
@@ -969,10 +982,10 @@ def _screen(
         if security is None or not security.tradable or not _quote_is_current(inputs, quote):
             continue
         assert quote is not None
-        is_equity, is_etf, is_muni = _asset_flags(security.identity.asset_type)
-        if preferred_etfs and not (is_etf or security.identity.is_completion_etf):
-            continue
-        if is_muni:
+        if not (
+            security.identity.asset_type.upper() in {"ETF", "MUTUAL_FUND"}
+            or security.identity.is_completion_etf
+        ):
             continue
         resolution = resolve_holding(inputs.policy.allocation, security.identity)
         if resolution.assignment is None:
@@ -984,11 +997,8 @@ def _screen(
         )
         if path is None:
             continue
-        mark = _mark_price(quote)
-        if mark is None:
-            continue
-        _, buy_price = _execution_prices(mark, config.estimated_spread_bps)
-        if buy_price <= 0 or buy_price < 0:
+        buy_price = _mark_price(quote)
+        if buy_price is None or buy_price <= 0:
             continue
         if requires_lookthrough(inputs, ticker, security.identity.asset_type):
             try:
@@ -1005,20 +1015,14 @@ def _screen(
         if total <= 0:
             continue
         if sector_model is not None:
-            sector_weights = _unit_sector_weights(inputs, ticker)
+            sector_weights, _sector_err = read_unit_sector_weights(inputs, ticker)
             if sector_weights is None:
                 warnings.append(f"buy_sector_exposure_incomplete:{ticker}")
-                continue
-            configured_sectors = {key for key, _, _ in sector_model.bands}
-            if any(
-                key not in configured_sectors and value > _ZERO for key, value in sector_weights
-            ):
-                warnings.append(f"buy_sector_exposure_not_configured:{ticker}")
                 continue
             sector_weights_by_ticker[ticker] = sector_weights
         max_turnover_usd = total * turnover_pct / _HUNDRED
         max_shares = _whole_floor(max_turnover_usd / buy_price)
-        if max_shares <= 0 or buy_price * max_shares < buy_minimum:
+        if max_shares <= 0:
             continue
         buy_wash_assessments = assess_proposed_buys(
             inputs,
@@ -1034,7 +1038,9 @@ def _screen(
                 for reason in assessment.reasons
             )
             continue
-        buy_candidates.append(_BuyCandidate(ticker, max_shares, mark, buy_price, path, priority))
+        buy_candidates.append(
+            _BuyCandidate(ticker, max_shares, buy_price, buy_price, path, priority)
+        )
     # Reserve a BUY order only when a fundable replacement repairs a hard boundary that an
     # actual screened sale would worsen. Keep this replacement with the reduced sale set so
     # later global BUY truncation cannot discard the witness for reserving its order slot.
@@ -1051,13 +1057,8 @@ def _screen(
             exact_product(candidate.execution_price, _whole_floor(candidate.maximum_shares))
             for candidate in reserve_sales
         )
-        order_fees = exact_product(
-            config.estimated_fee_per_order_usd, Decimal(len(reserve_tickers) + 1)
-        )
-        cash_fundable = inputs.account.cash_usd + whole_sale_proceeds - cash_reserve - order_fees
-        settled_fundable = (
-            inputs.account.settled_buying_power_usd + whole_sale_proceeds - order_fees
-        )
+        cash_fundable = inputs.account.cash_usd + whole_sale_proceeds
+        settled_fundable = inputs.account.settled_buying_power_usd + whole_sale_proceeds
         fundable_notional = min(cash_fundable, settled_fundable)
 
         reserve_sale_ids = {candidate.lot.broker_lot_id for candidate in reserve_sales}
@@ -1096,7 +1097,7 @@ def _screen(
                 fundable_shares = min(
                     buy.maximum_shares, _whole_floor(fundable_notional / buy.execution_price)
                 )
-                minimum_shares = max(_ONE, _whole_ceil(buy_minimum / buy.execution_price))
+                minimum_shares = _ONE
                 witness_shares = _replacement_witness_shares(
                     inputs,
                     validation.evaluation,
@@ -1136,8 +1137,8 @@ def _screen(
                 buy_notional = exact_product(witness_shares, buy.execution_price)
                 required_sale_proceeds = max(
                     _ZERO,
-                    buy_notional + cash_reserve + order_fees - inputs.account.cash_usd,
-                    buy_notional + order_fees - inputs.account.settled_buying_power_usd,
+                    buy_notional - inputs.account.cash_usd,
+                    buy_notional - inputs.account.settled_buying_power_usd,
                 )
                 required_sell_turnover = max(
                     required_sale_proceeds,
@@ -1211,18 +1212,24 @@ def _screen(
     if sector_model is not None:
         for ticker in sorted(selected_tickers):
             if ticker not in sector_weights_by_ticker:
-                sector_weights = _unit_sector_weights(inputs, ticker)
+                sector_weights, sector_err = read_unit_sector_weights(inputs, ticker)
                 if sector_weights is None:
-                    return None, (f"sector_exposure_incomplete:{ticker}",)
-                configured_sectors = {key for key, _, _ in sector_model.bands}
-                if any(
-                    key not in configured_sectors and value > _ZERO for key, value in sector_weights
-                ):
-                    return None, (f"sector_exposure_not_configured:{ticker}",)
+                    return None, (sector_err or f"sector_exposure_incomplete:{ticker}",)
                 sector_weights_by_ticker[ticker] = sector_weights
         active_buy_tickers = {candidate.ticker for candidate in buy_candidates}
+        observed_sectors = {
+            sector_key
+            for ticker in selected_tickers | active_buy_tickers
+            for sector_key, _ in sector_weights_by_ticker[ticker]
+        }
+        target_by_sector = {key: target for key, target, _ in sector_model.bands}
+        all_sectors = sorted(set(target_by_sector) | observed_sectors)
+        bands = tuple(
+            (key, target_by_sector.get(key, _ZERO), sector_model.tolerance) for key in all_sectors
+        )
         sector_model = replace(
             sector_model,
+            bands=bands,
             ticker_weights=tuple(
                 sorted(
                     (ticker, sector_weights_by_ticker[ticker])
@@ -1252,7 +1259,7 @@ def _model_region(
     request: OptimizerRequest,
     screen: _Screen,
     config: ObjectivePolicy,
-    limits: tuple[int, int, int, Decimal, Decimal, Decimal],
+    limits: tuple[int, int, int, Decimal],
     profile: TaxProfile,
     region: TaxAffineRegion | None,
 ) -> tuple[cp.Problem, tuple[cp.Variable, ...], tuple[cp.Variable, ...]]:
@@ -1281,13 +1288,6 @@ def _model_region(
     sell_by_ticker: dict[str, list[tuple[int, _SaleCandidate]]] = defaultdict(list)
     for index, candidate in enumerate(screen.sales):
         sell_by_ticker[candidate.lot.ticker.upper()].append((index, candidate))
-    sale_fee_per_share: dict[str, Decimal] = {}
-    sale_fee_proxy: Any = cp.Constant(0.0)
-    for ticker, rows in sell_by_ticker.items():
-        maximum_shares = exact_sum(candidate.maximum_shares for _, candidate in rows)
-        fee_per_share = config.estimated_fee_per_order_usd / maximum_shares
-        sale_fee_per_share[ticker] = fee_per_share
-        sale_fee_proxy += _cp_float(fee_per_share) * sum(sell_vars[index] for index, _ in rows)
     current_positions = {row.ticker.upper(): row for row in inputs.positions}
     sleeve_deltas: dict[str, Any] = defaultdict(lambda: cp.Constant(0.0))
     cash_path: tuple[str, ...] = ()
@@ -1331,7 +1331,7 @@ def _model_region(
             sell_turnover += _cp_float(candidate.execution_price) * variable
             for key in path:
                 sleeve_deltas[key] -= _cp_float(position_value_per_share) * variable
-            gain = candidate.gain_per_share - sale_fee_per_share[ticker]
+            gain = candidate.gain_per_share
             if candidate.term == "ST":
                 realized_st += _cp_float(gain) * variable
                 if gain > 0:
@@ -1391,25 +1391,12 @@ def _model_region(
             constraints.append(proposed_sector_value >= _cp_float(lower_bound) * proposed_invested)
             constraints.append(proposed_sector_value <= _cp_float(upper_bound) * proposed_invested)
 
-    buy_fee_proxy: Any = cp.Constant(0.0)
-    for variable, candidate in zip(buy_vars, screen.buys, strict=True):
-        buy_fee_proxy += (
-            _cp_float(config.estimated_fee_per_order_usd)
-            * variable
-            / max(_cp_float(candidate.maximum_shares), 1.0)
-        )
-    fee_proxy = sale_fee_proxy + buy_fee_proxy
-
-    _, _, _, turnover_pct, _, cash_reserve = limits
+    _, _, _, turnover_pct = limits
     total = baseline.current.portfolio_total_usd
     constraints.append(sell_turnover + buy_turnover <= _cp_float(total * turnover_pct / _HUNDRED))
+    constraints.append(_cp_float(inputs.account.cash_usd) + sell_proceeds - buy_spend >= 0)
     constraints.append(
-        _cp_float(inputs.account.cash_usd) + sell_proceeds - buy_spend - fee_proxy
-        >= _cp_float(cash_reserve)
-    )
-    constraints.append(
-        _cp_float(inputs.account.settled_buying_power_usd) + sell_proceeds - buy_spend - fee_proxy
-        >= 0
+        _cp_float(inputs.account.settled_buying_power_usd) + sell_proceeds - buy_spend >= 0
     )
 
     gain_budget = _setting_decimal(inputs, "gain_budget_usd")
@@ -1504,28 +1491,13 @@ def _model_region(
             / _cp_float(parent_scale)
         )
 
-    spread_cost: Any = cp.Constant(0.0)
-    for index, candidate in enumerate(screen.sales):
-        spread_cost += (
-            _cp_float(candidate.mark_price * config.estimated_spread_bps / _BASIS_POINTS)
-            * sell_vars[index]
-        )
-    for candidate, variable in zip(screen.buys, buy_vars, strict=True):
-        spread_cost += (
-            _cp_float(candidate.mark_price * config.estimated_spread_bps / _BASIS_POINTS) * variable
-        )
-    trading_cost_proxy = spread_cost + fee_proxy
-    turnover_expr = sell_turnover + buy_turnover
     cleanup_denominator = max(1, baseline.lot_count_before + baseline.position_count_before)
     cleanup_reward = (lot_cleanup + position_cleanup) / cleanup_denominator
     objective = cp.Minimize(
-        _cp_float(config.weight("objective_band_weight")) * sum(band_terms)
-        + _cp_float(config.weight("objective_allocation_weight")) * sum(allocation_terms)
+        _cp_float(config.weight("objective_band_weight")) * sum(band_terms, cp.Constant(0.0))
+        + _cp_float(config.weight("objective_allocation_weight"))
+        * sum(allocation_terms, cp.Constant(0.0))
         + _cp_float(config.weight("objective_tax_weight")) * incremental_tax / _cp_float(total)
-        + _cp_float(config.weight("objective_trading_cost_weight"))
-        * trading_cost_proxy
-        / _cp_float(total)
-        + _cp_float(config.weight("objective_turnover_weight")) * turnover_expr / _cp_float(total)
         - _cp_float(config.weight("objective_cleanup_weight")) * cleanup_reward
     )
     problem = cp.Problem(objective, constraints)
@@ -1624,7 +1596,12 @@ def _canonical_legs(
     return (*sells, *buys)
 
 
-def _decimal_solution(value: object, maximum: Decimal, minimum: Decimal = _ZERO) -> Decimal:
+def _decimal_solution(
+    value: object,
+    maximum: Decimal,
+    minimum: Decimal = _ZERO,
+    snap_tolerance: Decimal = _ZERO,
+) -> Decimal:
     if value is None:
         return _ZERO
     shape = getattr(value, "shape", None)
@@ -1650,6 +1627,10 @@ def _decimal_solution(value: object, maximum: Decimal, minimum: Decimal = _ZERO)
         return _ZERO
     if raw > _ZERO and minimum > _ZERO and maximum >= minimum:
         raw = max(raw, minimum)
+    if snap_tolerance > _ZERO and raw > _ZERO:
+        ceiled = raw.to_integral_value(rounding=ROUND_CEILING)
+        if ceiled <= maximum and ceiled - raw <= snap_tolerance:
+            return ceiled
     return _whole_floor(raw)
 
 
@@ -1730,15 +1711,7 @@ def _repair_and_validate(
             for lot_id, shares in required_clearance.items()
         ):
             continue
-        # A sub-minimum BUY is never emitted; try the independently validated sale-only remainder.
-        minimum_buy = _setting_decimal(inputs, "min_buy_order_notional_usd", _ZERO) or _ZERO
-        filtered = tuple(
-            leg
-            for leg in candidate
-            if leg.side != "BUY"
-            or exact_product(leg.shares, leg.estimated_unit_price_usd) >= minimum_buy
-        )
-        sell_ids = tuple(leg.leg_id for leg in filtered if leg.side == "SELL")
+        sell_ids = tuple(leg.leg_id for leg in candidate if leg.side == "SELL")
         filtered = tuple(
             ConsolidatedLeg(
                 leg.leg_id,
@@ -1751,7 +1724,7 @@ def _repair_and_validate(
                 1 if leg.side == "BUY" else 0,
                 leg.group_ids,
             )
-            for leg in filtered
+            for leg in candidate
         )
         validation = validate_candidate(inputs, filtered, deadline)
         if validation.accepted:
@@ -1990,8 +1963,8 @@ def optimize_worker(request: OptimizerRequest, computation_deadline: float) -> O
             config_errors,
         )
         return OptimizerResult("configuration_required", (), meta)
-    if config.estimated_spread_bps >= _BASIS_POINTS:
-        warnings = ("invalid_configuration:estimated_spread_bps_must_be_less_than_10000",)
+    _, _, _, screening_errors = _read_screening_policy(inputs)
+    if screening_errors:
         meta = _metadata(
             inputs,
             "configuration_required",
@@ -2012,7 +1985,7 @@ def optimize_worker(request: OptimizerRequest, computation_deadline: float) -> O
             None,
             None,
             0,
-            warnings,
+            screening_errors,
         )
         return OptimizerResult("configuration_required", (), meta)
     limits = _configured_limits(inputs)
@@ -2100,7 +2073,10 @@ def optimize_worker(request: OptimizerRequest, computation_deadline: float) -> O
             if any("deadline" in error for error in screen_errors)
             else (
                 "configuration_required"
-                if any("configuration_required:" in error for error in screen_errors)
+                if any(
+                    "configuration_required:" in error or "invalid_configuration:" in error
+                    for error in screen_errors
+                )
                 else "infeasible"
             )
         )
@@ -2130,18 +2106,14 @@ def optimize_worker(request: OptimizerRequest, computation_deadline: float) -> O
     baseline_validation_started = time.monotonic()
     baseline_result = validate_candidate(inputs, (), computation_deadline)
     repair_validate_rank_seconds = max(0.0, time.monotonic() - baseline_validation_started)
-    baseline_reserve_repairable = (
-        not baseline_result.accepted
-        and baseline_result.reasons == ("cash_reserve_breached_after_fees",)
-        and baseline_result.evaluation is not None
-    )
-    if (
-        not baseline_result.accepted and not baseline_reserve_repairable
-    ) or baseline_result.objective_value is None:
+    if not baseline_result.accepted or baseline_result.objective_value is None:
         meta = _metadata(
             inputs,
             "configuration_required"
-            if any("configuration_required" in reason for reason in baseline_result.reasons)
+            if any(
+                "configuration_required" in reason or "invalid_configuration" in reason
+                for reason in baseline_result.reasons
+            )
             else "infeasible",
             None,
             (),
@@ -2217,39 +2189,82 @@ def optimize_worker(request: OptimizerRequest, computation_deadline: float) -> O
         solved_regions += 1
         repair_started = time.monotonic()
         mandatory_clearance_shares = dict(screen.mandatory_clearance_shares)
-        sale_values = tuple(
-            _decimal_solution(
-                variable.value,
-                candidate.maximum_shares,
-                max(
-                    _ONE if candidate.lot.broker_lot_id in (request.sell_lot_ids or ()) else _ZERO,
-                    mandatory_clearance_shares.get(candidate.lot.broker_lot_id, _ZERO),
-                ),
+        sale_limits = tuple(
+            max(
+                _ONE if candidate.lot.broker_lot_id in (request.sell_lot_ids or ()) else _ZERO,
+                mandatory_clearance_shares.get(candidate.lot.broker_lot_id, _ZERO),
             )
-            for variable, candidate in zip(sell_vars, screen.sales, strict=True)
+            for candidate in screen.sales
+        )
+        sale_values = tuple(
+            _decimal_solution(variable.value, candidate.maximum_shares, minimum_shares)
+            for variable, candidate, minimum_shares in zip(
+                sell_vars, screen.sales, sale_limits, strict=True
+            )
         )
         buy_values = tuple(
             _decimal_solution(variable.value, candidate.maximum_shares)
             for variable, candidate in zip(buy_vars, screen.buys, strict=True)
         )
-        proposed = _canonical_legs(screen, sale_values, buy_values)
-        repaired, validation, attempts = _repair_and_validate(
-            inputs, proposed, computation_deadline, screen.mandatory_clearance_shares
+        snapped_sale_values = tuple(
+            _decimal_solution(
+                variable.value,
+                candidate.maximum_shares,
+                minimum_shares,
+                snap_tolerance=_SOLVER_ROUNDING_TOLERANCE,
+            )
+            for variable, candidate, minimum_shares in zip(
+                sell_vars, screen.sales, sale_limits, strict=True
+            )
         )
+        snapped_buy_values = tuple(
+            _decimal_solution(
+                variable.value,
+                candidate.maximum_shares,
+                snap_tolerance=_SOLVER_ROUNDING_TOLERANCE,
+            )
+            for variable, candidate in zip(buy_vars, screen.buys, strict=True)
+        )
+        candidates_to_try: list[tuple[tuple[Decimal, ...], tuple[Decimal, ...]]] = []
+        if (snapped_sale_values, snapped_buy_values) != (sale_values, buy_values):
+            candidates_to_try.append((snapped_sale_values, snapped_buy_values))
+        candidates_to_try.append((sale_values, buy_values))
+        repaired: tuple[ConsolidatedLeg, ...] | None = None
+        validation: CandidateValidation | None = None
+        for try_sales, try_buys in candidates_to_try:
+            proposed = _canonical_legs(screen, try_sales, try_buys)
+            repaired_try, validation_try, attempts = _repair_and_validate(
+                inputs, proposed, computation_deadline, screen.mandatory_clearance_shares
+            )
+            rounding_attempts += attempts
+            if repaired_try is not None and request.sell_lot_ids is not None:
+                actual_lot_ids = {
+                    allocation.broker_lot_id
+                    for leg in repaired_try
+                    if leg.side == "SELL"
+                    for allocation in leg.selected_lots
+                }
+                if actual_lot_ids != set(request.sell_lot_ids):
+                    repaired_try = None
+                    validation_try = None
+                    region_complete = False
+                    solver_statuses.append("selected_lot_set_mismatch")
+            if (
+                repaired_try is not None
+                and validation_try is not None
+                and validation_try.accepted
+                and validation_try.objective_value is not None
+                and (
+                    validation is None
+                    or validation.objective_value is None
+                    or validation_try.objective_value < validation.objective_value
+                )
+            ):
+                repaired = repaired_try
+                validation = validation_try
+            if repaired_try is not None and attempts == 1:
+                break
         repair_validate_rank_seconds += max(0.0, time.monotonic() - repair_started)
-        rounding_attempts += attempts
-        if repaired is not None and request.sell_lot_ids is not None:
-            actual_lot_ids = {
-                allocation.broker_lot_id
-                for leg in repaired
-                if leg.side == "SELL"
-                for allocation in leg.selected_lots
-            }
-            if actual_lot_ids != set(request.sell_lot_ids):
-                repaired = None
-                validation = None
-                region_complete = False
-                solver_statuses.append("selected_lot_set_mismatch")
         if (
             repaired is None
             or validation is None

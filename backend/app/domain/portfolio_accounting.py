@@ -27,7 +27,7 @@ from app.domain.decimal_math import (
     exact_sum,
     percentage,
 )
-from app.domain.financial_inputs import FinancialInputs, LotInput, PositionInput
+from app.domain.financial_inputs import FinancialInputs, LotInput, PositionInput, QuoteInput
 from app.domain.trade_dates import classify_holding_period
 
 LegSide = Literal["BUY", "SELL"]
@@ -515,6 +515,21 @@ def _transition_evaluation(
     )
 
 
+def mark_price_from_quote(quote: QuoteInput) -> Decimal | None:
+    """Return market-value price from a quote: bid/ask midpoint, else last, else single-sided."""
+    if quote.bid_usd is not None and quote.ask_usd is not None:
+        if quote.bid_usd > 0 and quote.ask_usd > 0 and quote.bid_usd <= quote.ask_usd:
+            return (quote.bid_usd + quote.ask_usd) / Decimal(2)
+        return None
+    if quote.last_usd is not None and quote.last_usd > 0:
+        return quote.last_usd
+    if quote.bid_usd is not None and quote.bid_usd > 0:
+        return quote.bid_usd
+    if quote.ask_usd is not None and quote.ask_usd > 0:
+        return quote.ask_usd
+    return None
+
+
 def evaluate_portfolio(
     inputs: FinancialInputs,
     proposed_legs: Sequence[ConsolidatedLeg] = (),
@@ -704,15 +719,6 @@ def evaluate_portfolio(
                 )
             bought_assignment[ticker] = resolution.assignment
 
-    cash_reserve_value = inputs.policy.settings.get("cash_reserve_usd", Decimal(0))
-    if (
-        not isinstance(cash_reserve_value, Decimal)
-        or not cash_reserve_value.is_finite()
-        or cash_reserve_value < 0
-    ):
-        raise _invalid(
-            "invalid_cash_reserve", "Configured cash reserve must be a nonnegative Decimal"
-        )
     cash = cash_usd
 
     leg_by_id = {leg.leg_id: leg for leg in legs}
@@ -726,10 +732,10 @@ def evaluate_portfolio(
                 )
         else:
             cash = exact_difference(exact_difference(cash, notional), estimated_fee_per_order_usd)
-            if cash < cash_reserve_value:
+            if cash < 0:
                 raise _invalid(
                     "insufficient_cash",
-                    f"BUY leg {leg.leg_id} breaches the configured cash reserve",
+                    f"BUY leg {leg.leg_id} would make cash negative",
                 )
         for dependency_id in leg.depends_on_leg_ids:
             if leg_by_id[dependency_id].sequence >= leg.sequence:
@@ -738,10 +744,8 @@ def evaluate_portfolio(
                     f"Funding SELL {dependency_id} must precede {leg.leg_id}",
                 )
 
-    if legs and cash < cash_reserve_value:
-        raise _invalid(
-            "insufficient_cash", "Proposed basket ends below the configured cash reserve"
-        )
+    if legs and cash < 0:
+        raise _invalid("insufficient_cash", "Proposed basket would make cash negative")
     current_positions = {
         ticker: PositionBalance(
             position.ticker,

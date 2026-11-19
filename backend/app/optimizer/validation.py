@@ -23,6 +23,7 @@ from app.domain.portfolio_accounting import (
     ConsolidatedLeg,
     PortfolioEvaluation,
     evaluate_portfolio,
+    mark_price_from_quote,
 )
 from app.domain.tax import TaxEvaluation, TaxProfile, evaluate_tax
 from app.domain.wash import (
@@ -39,22 +40,14 @@ _OBJECTIVE_WEIGHT_KEYS = (
     "objective_band_weight",
     "objective_allocation_weight",
     "objective_tax_weight",
-    "objective_trading_cost_weight",
-    "objective_turnover_weight",
     "objective_cleanup_weight",
 )
-_REQUIRED_DECIMAL_KEYS = (
-    *_OBJECTIVE_WEIGHT_KEYS,
-    "estimated_spread_bps",
-    "estimated_fee_per_order_usd",
-)
+_REQUIRED_DECIMAL_KEYS = _OBJECTIVE_WEIGHT_KEYS
 
 
 @dataclass(frozen=True, slots=True)
 class ObjectivePolicy:
     weights: tuple[tuple[str, Decimal], ...]
-    estimated_spread_bps: Decimal
-    estimated_fee_per_order_usd: Decimal
 
     def weight(self, name: str) -> Decimal:
         return dict(self.weights)[name]
@@ -110,9 +103,7 @@ def read_objective_policy(
     if weight_sum <= 0:
         return None, ("configuration_required:positive_objective_weight_sum",)
     normalized = tuple((key, values[key] / weight_sum) for key in _OBJECTIVE_WEIGHT_KEYS)
-    return ObjectivePolicy(
-        normalized, values["estimated_spread_bps"], values["estimated_fee_per_order_usd"]
-    ), ()
+    return ObjectivePolicy(normalized), ()
 
 
 def _setting_decimal(
@@ -134,7 +125,6 @@ def _setting_int(inputs: FinancialInputs, key: str) -> int | None:
 def _frozen_leg_input_errors(
     inputs: FinancialInputs,
     legs: Sequence[ConsolidatedLeg],
-    config: ObjectivePolicy,
 ) -> list[str]:
     errors: list[str] = []
     if inputs.source_metadata.sync_complete is not True:
@@ -161,24 +151,11 @@ def _frozen_leg_input_errors(
         if not quote_current:
             errors.append(f"frozen_quote_stale_or_unusable:{ticker}")
             continue
-        mark: Decimal | None = None
-        if quote.bid_usd is not None and quote.ask_usd is not None:
-            if quote.bid_usd > 0 and quote.ask_usd > 0 and quote.bid_usd <= quote.ask_usd:
-                mark = (quote.bid_usd + quote.ask_usd) / Decimal(2)
-        elif quote.last_usd is not None and quote.last_usd > 0:
-            mark = quote.last_usd
-        elif quote.bid_usd is not None and quote.bid_usd > 0:
-            mark = quote.bid_usd
-        elif quote.ask_usd is not None and quote.ask_usd > 0:
-            mark = quote.ask_usd
+        mark = mark_price_from_quote(quote)
         if mark is None:
             errors.append(f"frozen_quote_price_unusable:{ticker}")
             continue
-        half_spread = config.estimated_spread_bps / Decimal(10000)
-        expected_price = mark * (
-            Decimal(1) - half_spread if leg.side == "SELL" else Decimal(1) + half_spread
-        )
-        if leg.estimated_unit_price_usd != expected_price:
+        if leg.estimated_unit_price_usd != mark:
             errors.append(f"execution_price_not_frozen_quote_derivation:{ticker}")
         if leg.side != "SELL":
             continue
@@ -264,8 +241,7 @@ def _cash_and_limits(
     inputs: FinancialInputs,
     legs: Sequence[ConsolidatedLeg],
     evaluation: PortfolioEvaluation,
-    config: ObjectivePolicy,
-) -> tuple[list[str], Decimal, Decimal]:
+) -> tuple[list[str], Decimal]:
     reasons: list[str] = []
     sells = tuple(leg for leg in legs if leg.side == "SELL")
     buys = tuple(leg for leg in legs if leg.side == "BUY")
@@ -286,19 +262,13 @@ def _cash_and_limits(
     if max_orders is not None and len(legs) > max_orders:
         reasons.append("max_total_orders_exceeded")
 
-    fee_total = exact_product(config.estimated_fee_per_order_usd, Decimal(len(legs)))
-    net_cash = evaluation.proposed.cash_usd
-    cash_reserve = _setting_decimal(inputs, "cash_reserve_usd", _ZERO)
-    if cash_reserve is None or cash_reserve < 0:
-        reasons.append("invalid_cash_reserve")
-    elif net_cash < cash_reserve:
-        reasons.append("cash_reserve_breached_after_fees")
+    if evaluation.proposed.cash_usd < 0:
+        reasons.append("insufficient_cash")
 
     settled_available = inputs.account.settled_buying_power_usd
     order_by_sequence = sorted(legs, key=lambda leg: (leg.sequence, leg.leg_id))
     for leg in order_by_sequence:
         notional = exact_product(leg.shares, leg.estimated_unit_price_usd)
-        settled_available = exact_difference(settled_available, config.estimated_fee_per_order_usd)
         if leg.side == "SELL":
             settled_available = exact_sum((settled_available, notional))
         else:
@@ -308,7 +278,10 @@ def _cash_and_limits(
             break
 
     turnover = exact_sum(exact_product(leg.shares, leg.estimated_unit_price_usd) for leg in legs)
-    turnover_pct = _setting_decimal(inputs, "max_batch_turnover_pct")
+    try:
+        turnover_pct = _setting_decimal(inputs, "max_batch_turnover_pct")
+    except ValueError:
+        turnover_pct = None
     if turnover_pct is None or turnover_pct < 0 or turnover_pct > _HUNDRED:
         reasons.append("invalid_max_batch_turnover_pct")
     elif evaluation.current.portfolio_total_usd <= 0 or turnover > exact_product(
@@ -316,28 +289,18 @@ def _cash_and_limits(
     ):
         reasons.append("max_batch_turnover_exceeded")
 
-    minimum_buy = _setting_decimal(inputs, "min_buy_order_notional_usd", _ZERO)
-    if minimum_buy is None or minimum_buy < 0:
-        reasons.append("invalid_min_buy_order_notional_usd")
-    else:
-        for leg in buys:
-            if exact_product(leg.shares, leg.estimated_unit_price_usd) < minimum_buy:
-                reasons.append(f"buy_order_below_minimum:{leg.ticker}")
-
     allowed = {
         row.ticker.upper() for row in inputs.policy.allocation.allowed_securities if row.enabled
     }
-    prefer_etfs = inputs.policy.settings.get("prefer_etf_buys", False) is True
     for leg in buys:
         if leg.ticker.upper() not in allowed:
             reasons.append(f"buy_not_in_enabled_allowed_securities:{leg.ticker}")
         security = inputs.security_for(leg.ticker)
-        if (
-            prefer_etfs
-            and security is not None
-            and security.identity.asset_type.upper() not in {"ETF", "MUTUAL_FUND"}
+        if security is not None and not (
+            security.identity.asset_type.upper() in {"ETF", "MUTUAL_FUND"}
+            or security.identity.is_completion_etf
         ):
-            reasons.append(f"buy_not_preferred_etf:{leg.ticker}")
+            reasons.append(f"buy_not_etf:{leg.ticker}")
 
     positive_st: list[Decimal] = []
     positive_lt: list[Decimal] = []
@@ -352,13 +315,24 @@ def _cash_and_limits(
         ("st_gain_limit_usd", gross_st),
         ("lt_gain_limit_usd", gross_lt),
     ):
-        limit = _setting_decimal(inputs, key)
-        if limit is not None and (limit < 0 or actual > limit):
-            reasons.append(f"{key}_exceeded")
+        try:
+            limit = _setting_decimal(inputs, key)
+        except ValueError:
+            reasons.append(f"invalid_configuration:{key}")
+            continue
+        if limit is not None:
+            if limit < 0:
+                reasons.append(f"invalid_configuration:{key}")
+            elif actual > limit:
+                reasons.append(f"{key}_exceeded")
 
     tax_profile = TaxProfile.from_policy_settings(inputs.policy.settings)
     tax = evaluate_tax(tax_profile, evaluation.realized_st_usd, evaluation.realized_lt_usd)
-    max_tax = _setting_decimal(inputs, "max_incremental_tax_cost_usd")
+    try:
+        max_tax = _setting_decimal(inputs, "max_incremental_tax_cost_usd")
+    except ValueError:
+        reasons.append("invalid_configuration:max_incremental_tax_cost_usd")
+        max_tax = None
     if tax.incremental_tax_cost_usd is None:
         if max_tax is not None and legs:
             reasons.append("tax_cost_unverifiable_with_incomplete_rates")
@@ -367,7 +341,7 @@ def _cash_and_limits(
     elif max_tax is not None and tax.incremental_tax_cost_usd > max_tax:
         reasons.append("max_incremental_tax_cost_exceeded")
 
-    return reasons, turnover, fee_total
+    return reasons, turnover
 
 
 def _wash_validation(
@@ -479,40 +453,86 @@ def _exposure_validation(
     return reasons, coverage
 
 
+def read_unit_sector_weights(
+    inputs: FinancialInputs, ticker: str
+) -> tuple[tuple[tuple[str, Decimal], ...] | None, str | None]:
+    """Return unit-notional look-through sector weights for one ticker, or a fail-closed reason."""
+    ticker_key = ticker.upper()
+    unit_inputs = replace(
+        inputs,
+        positions=tuple(row for row in inputs.positions if row.ticker.upper() != ticker_key),
+    )
+    try:
+        exposure = aggregate_lookthrough_exposure(
+            unit_inputs, tickers=(ticker_key,), dimension="sector"
+        )
+    except ArithmeticError, TypeError, ValueError:
+        return None, f"sector_exposure_unavailable:{ticker}"
+    if exposure.coverage.complete is not True:
+        return None, f"sector_exposure_incomplete:{ticker}"
+    weights = tuple(
+        sorted(
+            (row.exposure_key, row.value_usd)
+            for row in exposure.values
+            if row.dimension == "sector" and row.value_usd != _ZERO
+        )
+    )
+    if not weights or exact_sum(value for _, value in weights) != Decimal(1):
+        return None, f"sector_exposure_not_fully_allocated:{ticker}"
+    return weights, None
+
+
+def read_itot_sector_targets(
+    inputs: FinancialInputs,
+) -> tuple[tuple[tuple[str, Decimal], ...] | None, Decimal | None, tuple[str, ...]]:
+    """Derive ITOT look-through sector targets and tolerance when max_sector_drift_pp is set."""
+    raw_drift = inputs.policy.settings.get("max_sector_drift_pp")
+    if raw_drift is None:
+        return None, None, ()
+    if (
+        not isinstance(raw_drift, Decimal)
+        or not raw_drift.is_finite()
+        or raw_drift < _ZERO
+        or raw_drift > _HUNDRED
+    ):
+        return None, None, ("invalid_configuration:max_sector_drift_pp",)
+    tolerance = raw_drift / _HUNDRED
+    unit_itot_inputs = replace(
+        inputs,
+        positions=tuple(row for row in inputs.positions if row.ticker.upper() != "ITOT"),
+    )
+    try:
+        itot_exposure = aggregate_lookthrough_exposure(
+            unit_itot_inputs, tickers=("ITOT",), dimension="sector"
+        )
+    except ArithmeticError, TypeError, ValueError:
+        return None, None, ("itot_sector_exposure_unavailable",)
+    if itot_exposure.coverage.complete is not True:
+        return None, None, ("itot_sector_exposure_unavailable",)
+    sector_rows = [row for row in itot_exposure.values if row.dimension == "sector"]
+    if not sector_rows:
+        return None, None, ("itot_sector_exposure_unavailable",)
+    targets: dict[str, Decimal] = {}
+    for row in sector_rows:
+        if not row.value_usd.is_finite() or row.value_usd < _ZERO:
+            return None, None, ("itot_sector_exposure_unavailable",)
+        targets[row.exposure_key] = exact_sum((targets.get(row.exposure_key, _ZERO), row.value_usd))
+    if exact_sum(targets.values()) != Decimal(1):
+        return None, None, ("itot_sector_exposure_unavailable",)
+    return tuple(sorted(targets.items())), tolerance, ()
+
+
 def _sector_band_errors(
     inputs: FinancialInputs,
     evaluation: PortfolioEvaluation,
     legs: Sequence[ConsolidatedLeg],
 ) -> list[str]:
-    raw_bands = inputs.policy.sector_bands
-    if not raw_bands:
-        return (
-            ["configuration_required:sector_bands"]
-            if inputs.policy.status.strip().upper() == "ACTIVE"
-            else []
-        )
-
-    bands: list[tuple[str, Decimal, Decimal]] = []
-    seen: set[str] = set()
-    for band in raw_bands:
-        key = band.sector_key.strip()
-        target = band.target_weight_pct
-        tolerance = band.band_pct
-        if (
-            not key
-            or key in seen
-            or not target.is_finite()
-            or not tolerance.is_finite()
-            or target < _ZERO
-            or target > _HUNDRED
-            or tolerance < _ZERO
-            or tolerance > _HUNDRED
-        ):
-            return ["invalid_sector_band_policy"]
-        seen.add(key)
-        bands.append((key, target / _HUNDRED, tolerance / _HUNDRED))
-    if exact_sum(band.target_weight_pct for band in raw_bands) != _HUNDRED:
-        return ["invalid_sector_band_target_sum"]
+    target_rows, tolerance, target_errors = read_itot_sector_targets(inputs)
+    if target_errors:
+        return list(target_errors)
+    if target_rows is None or tolerance is None:
+        return []
+    target_by_sector = dict(target_rows)
 
     try:
         current_exposure = aggregate_lookthrough_exposure(inputs, dimension="sector")
@@ -528,59 +548,36 @@ def _sector_band_errors(
     current_invested = exact_sum(row.market_value_usd for row in evaluation.current.positions)
     if exact_sum(current_values.values()) != current_invested:
         return ["sector_exposure_not_fully_allocated"]
-    if any(key not in seen and value > _ZERO for key, value in current_values.items()):
-        return ["sector_exposure_not_configured"]
 
     current_positions = {row.ticker.upper(): row for row in evaluation.current.positions}
     proposed_positions = {row.ticker.upper(): row for row in evaluation.proposed.positions}
     sector_deltas: dict[str, Decimal] = {}
     reasons: list[str] = []
     for ticker in sorted({leg.ticker.upper() for leg in legs}):
-        unit_inputs = replace(
-            inputs,
-            positions=tuple(row for row in inputs.positions if row.ticker.upper() != ticker),
-        )
-        try:
-            unit_exposure = aggregate_lookthrough_exposure(
-                unit_inputs, tickers=(ticker,), dimension="sector"
-            )
-        except ArithmeticError, TypeError, ValueError:
-            reasons.append(f"sector_exposure_unavailable:{ticker}")
-            continue
-        if unit_exposure.coverage.complete is not True:
-            reasons.append(f"sector_exposure_incomplete:{ticker}")
-            continue
-        weights = {
-            row.exposure_key: row.value_usd
-            for row in unit_exposure.values
-            if row.dimension == "sector" and row.value_usd != _ZERO
-        }
-        if exact_sum(weights.values()) != Decimal(1):
-            reasons.append(f"sector_exposure_not_fully_allocated:{ticker}")
-            continue
-        if any(key not in seen and value > _ZERO for key, value in weights.items()):
-            reasons.append(f"sector_exposure_not_configured:{ticker}")
+        weights, error_reason = read_unit_sector_weights(inputs, ticker)
+        if weights is None:
+            reasons.append(error_reason or f"sector_exposure_unavailable:{ticker}")
             continue
         before = current_positions.get(ticker)
         after = proposed_positions.get(ticker)
         before_value = before.market_value_usd if before is not None else _ZERO
         after_value = after.market_value_usd if after is not None else _ZERO
         change = exact_difference(after_value, before_value)
-        for sector_key, weight in weights.items():
+        for sector_key, weight in weights:
             sector_deltas[sector_key] = exact_sum(
                 (sector_deltas.get(sector_key, _ZERO), exact_product(change, weight))
             )
 
     if reasons:
         return reasons
+    all_sectors = sorted(set(target_by_sector) | set(current_values) | set(sector_deltas))
     proposed_values = {
-        key: exact_sum((value, sector_deltas.get(key, _ZERO)))
-        for key, value in current_values.items()
+        key: exact_sum((current_values.get(key, _ZERO), sector_deltas.get(key, _ZERO)))
+        for key in all_sectors
     }
-    for key in seen:
-        proposed_values.setdefault(key, sector_deltas.get(key, _ZERO))
     proposed_invested = exact_sum(row.market_value_usd for row in evaluation.proposed.positions)
-    for sector_key, target, tolerance in bands:
+    for sector_key in all_sectors:
+        target = target_by_sector.get(sector_key, _ZERO)
         current_weight = (
             current_values.get(sector_key, _ZERO) / current_invested if current_invested else _ZERO
         )
@@ -600,8 +597,6 @@ def _objective(
     inputs: FinancialInputs,
     evaluation: PortfolioEvaluation,
     tax: TaxEvaluation,
-    turnover: Decimal,
-    trading_cost: Decimal,
     config: ObjectivePolicy,
 ) -> tuple[Decimal, tuple[str, ...], tuple[tuple[str, Decimal], ...]]:
     allocation_drift, band_slack, drift_reasons = _distance_sum(inputs, evaluation)
@@ -609,8 +604,6 @@ def _objective(
     if portfolio_value <= 0:
         return _ZERO, ("invalid_portfolio_total",), ()
     tax_cost = tax.incremental_tax_cost_usd or _ZERO
-    cost_ratio = trading_cost / portfolio_value
-    turnover_ratio = turnover / portfolio_value
     cleanup_count = (
         evaluation.position_count_before
         - evaluation.position_count_after
@@ -633,44 +626,11 @@ def _objective(
             exact_product(config.weight("objective_tax_weight"), tax_cost / portfolio_value),
         ),
         (
-            "objective_trading_cost_weight",
-            exact_product(config.weight("objective_trading_cost_weight"), cost_ratio),
-        ),
-        (
-            "objective_turnover_weight",
-            exact_product(config.weight("objective_turnover_weight"), turnover_ratio),
-        ),
-        (
             "objective_cleanup_weight",
             exact_product(config.weight("objective_cleanup_weight"), cleanup_reward.copy_negate()),
         ),
     )
     return exact_sum(value for _, value in components), drift_reasons, components
-
-
-def _trading_cost(
-    config: ObjectivePolicy,
-    legs: Sequence[ConsolidatedLeg],
-    inputs: FinancialInputs,
-) -> Decimal:
-    spread_costs: list[Decimal] = []
-    for leg in legs:
-        quote = inputs.quote_for(leg.ticker)
-        mark = None
-        if quote is not None and quote.bid_usd is not None and quote.ask_usd is not None:
-            mark = (quote.bid_usd + quote.ask_usd) / Decimal(2)
-        elif quote is not None:
-            mark = quote.last_usd
-        if mark is None:
-            mark = leg.estimated_unit_price_usd
-        spread_costs.append(
-            exact_product(
-                exact_product(leg.shares, mark), config.estimated_spread_bps / Decimal(10000)
-            )
-        )
-    spread = exact_sum(spread_costs)
-    fees = exact_product(config.estimated_fee_per_order_usd, Decimal(len(legs)))
-    return exact_sum((spread, fees))
 
 
 def validate_candidate(
@@ -689,7 +649,7 @@ def validate_candidate(
     errors: list[str] = []
     warnings: list[str] = []
     normalized_legs = tuple(legs)
-    errors.extend(_frozen_leg_input_errors(inputs, normalized_legs, config))
+    errors.extend(_frozen_leg_input_errors(inputs, normalized_legs))
     for leg in normalized_legs:
         if leg.shares != leg.shares.to_integral_value():
             errors.append(f"fractional_{leg.side.lower()}_shares:{leg.ticker}")
@@ -704,11 +664,7 @@ def validate_candidate(
             False, tuple(errors), tuple(warnings), None, None, (), None, None, None, None
         )
     try:
-        evaluation = evaluate_portfolio(
-            inputs,
-            normalized_legs,
-            estimated_fee_per_order_usd=config.estimated_fee_per_order_usd,
-        )
+        evaluation = evaluate_portfolio(inputs, normalized_legs)
     except BasketValidationError as error:
         return CandidateValidation(
             False,
@@ -736,9 +692,7 @@ def validate_candidate(
             None,
             None,
         )
-    limit_errors, turnover, _fee_total = _cash_and_limits(
-        inputs, normalized_legs, evaluation, config
-    )
+    limit_errors, _turnover = _cash_and_limits(inputs, normalized_legs, evaluation)
     errors.extend(limit_errors)
     if deadline is not None and time.monotonic() >= deadline:
         errors.append("validation_deadline_exceeded")
@@ -826,9 +780,8 @@ def validate_candidate(
             estimated_trading_cost_usd=None,
             buy_wash_assessments=buy_wash_assessments,
         )
-    trading_cost = _trading_cost(config, normalized_legs, inputs)
     objective_value, drift_errors, objective_components = _objective(
-        inputs, evaluation, tax, turnover, trading_cost, config
+        inputs, evaluation, tax, config
     )
     errors.extend(drift_errors)
     if deadline is not None and time.monotonic() >= deadline:
@@ -847,7 +800,7 @@ def validate_candidate(
         exposure_coverage=exposure_coverage,
         objective_value=objective_value,
         estimated_tax_benefit_usd=tax.estimated_tax_benefit_usd,
-        estimated_trading_cost_usd=trading_cost,
+        estimated_trading_cost_usd=_ZERO,
         buy_wash_assessments=buy_wash_assessments,
         objective_components=objective_components,
     )

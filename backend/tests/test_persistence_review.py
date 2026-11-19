@@ -717,8 +717,6 @@ def test_consolidation_migration_preserves_legacy_subset_notes_and_frozen_inputs
         assert policy is not None
         assert policy.objective_band_weight == Decimal("1.0")
         assert policy.objective_cleanup_weight == Decimal("1.0")
-        assert policy.estimated_spread_bps is None
-        assert policy.estimated_fee_per_order_usd is None
         assert run.proposed_trade_date == date(2026, 11, 5)
         missing_date_run = session.get(OptimizerRun, "legacy-no-date")
         assert missing_date_run is not None
@@ -783,7 +781,7 @@ def test_alembic_cli_uses_private_protected_engine_and_environment_url(tmp_path:
             assert connection.scalar(text("PRAGMA journal_mode")).lower() == "wal"
             assert connection.scalar(text("PRAGMA busy_timeout")) == 5000
             assert connection.scalar(text("SELECT version_num FROM alembic_version")) == (
-                "0014_policy_metadata_cleanup_and_tlh_sector"
+                "0015_drop_optimizer_policy_columns_and_sector_bands"
             )
     finally:
         engine.dispose()
@@ -1399,7 +1397,7 @@ def test_migration_0013_to_0014_preserves_fks_deduplicates_allowed_and_reopens_l
 
     with engine.connect() as connection:
         assert connection.scalar(text("SELECT version_num FROM alembic_version")) == (
-            "0014_policy_metadata_cleanup_and_tlh_sector"
+            "0015_drop_optimizer_policy_columns_and_sector_bands"
         )
         assert connection.execute(text("PRAGMA foreign_key_check")).all() == []
 
@@ -1407,7 +1405,16 @@ def test_migration_0013_to_0014_preserves_fks_deduplicates_allowed_and_reopens_l
         assert connection.scalar(text("SELECT count(*) FROM policy_revision")) == 2
         assert connection.scalar(text("SELECT count(*) FROM policy_sleeve")) == 5
         assert connection.scalar(text("SELECT count(*) FROM policy_security_override")) == 1
-        assert connection.scalar(text("SELECT count(*) FROM policy_sector_band")) == 1
+        assert not inspect(connection).has_table("policy_sector_band")
+        assert (
+            connection.execute(
+                text(
+                    "SELECT sql FROM sqlite_master WHERE type = 'index' "
+                    "AND name = 'ix_policy_sector_band_revision'"
+                )
+            ).scalar_one_or_none()
+            is None
+        )
         assert connection.scalar(text("SELECT count(*) FROM optimizer_run")) == 2
         assert connection.scalar(text("SELECT count(*) FROM recommendation_group")) == 1
         assert connection.scalar(text("SELECT count(*) FROM recommendation_leg")) == 2
@@ -1418,7 +1425,21 @@ def test_migration_0013_to_0014_preserves_fks_deduplicates_allowed_and_reopens_l
             row["name"]: row
             for row in connection.execute(text("PRAGMA table_info(policy_revision)")).mappings()
         }
-        assert {"ytd_source", "ytd_as_of", "budget_period"}.isdisjoint(policy_table_info)
+        assert {
+            "ytd_source",
+            "ytd_as_of",
+            "budget_period",
+            "prefer_etf_buys",
+            "allow_gain_sales",
+            "permit_etf_harvest",
+            "permit_muni_exit",
+            "min_buy_order_notional_usd",
+            "cash_reserve_usd",
+            "estimated_spread_bps",
+            "estimated_fee_per_order_usd",
+            "objective_trading_cost_weight",
+            "objective_turnover_weight",
+        }.isdisjoint(policy_table_info)
         for col, expected_default in (
             ("min_tlh_loss_pct", "'3.0'"),
             ("min_tlh_loss_usd", "'100.00'"),
@@ -1566,3 +1587,432 @@ def test_migration_0013_to_0014_preserves_fks_deduplicates_allowed_and_reopens_l
             exported = client.get(f"/api/v1/optimizer/runs/{run_id}/export?format=json")
             assert exported.status_code == 200, exported.text
     app.state.engine.dispose()
+
+
+def test_migration_0014_to_0015_drops_deprecated_columns_and_sector_bands_without_fk_loss(
+    tmp_path: Path,
+) -> None:
+    database_path = tmp_path / "upgrade-0014-to-0015.sqlite3"
+    database_url = f"sqlite:///{database_path}"
+    engine = create_database_engine(database_url)
+    _upgrade_to(engine, "0014_policy_metadata_cleanup_and_tlh_sector")
+    timestamp = datetime(2026, 11, 5, 20, tzinfo=UTC)
+    created_sql = timestamp.strftime("%Y-%m-%d %H:%M:%S.%f")
+
+    legacy_bundle: dict[str, object] = {
+        "schema": "demo-run-input-v2",
+        "account": {
+            "local_account_id": 1,
+            "account_key_fingerprint": "acct-fp-0014",
+            "display_name": "Legacy 0014 account",
+            "account_type": "BROKERAGE",
+            "tax_treatment": "TAXABLE",
+            "source": "DEMO",
+            "as_of": timestamp.isoformat(),
+            "cash_usd": "1000",
+            "settled_buying_power_usd": "1000",
+        },
+        "source_generation": 1,
+        "proposed_trade_date": "2026-11-05",
+        "securities": [
+            {
+                "security_id": 1,
+                "ticker": "AAPL",
+                "asset_type": "EQUITY",
+                "is_completion_etf": False,
+                "tradable": True,
+            },
+            {
+                "security_id": 2,
+                "ticker": "VTI",
+                "asset_type": "ETF",
+                "is_completion_etf": False,
+                "tradable": True,
+            },
+        ],
+        "positions": [
+            {
+                "ticker": "AAPL",
+                "asset_type": "EQUITY",
+                "is_completion_etf": False,
+                "shares": "10",
+                "sync_generation": 1,
+                "as_of": timestamp.isoformat(),
+                "market_value_usd": "1500",
+                "sleeve_key": "us_equities",
+                "sub_sleeve_key": "direct_indexing",
+            }
+        ],
+        "lots": [
+            {
+                "ticker": "AAPL",
+                "broker_lot_id": "LOT-0014-1",
+                "acquired_date": "2025-01-10",
+                "shares": "10",
+                "available_shares": "10",
+                "adjusted_unit_basis_usd": "200",
+                "broker_wash_adjustment_usd": None,
+                "source": "DEMO",
+                "as_of": timestamp.isoformat(),
+                "fractional_cleanup_unsupported": False,
+                "quality_flags": [],
+                "sync_generation": 1,
+            }
+        ],
+        "quotes": {
+            "AAPL": {
+                "bid_usd": "149",
+                "ask_usd": "151",
+                "last_usd": "150",
+                "source": "DEMO",
+                "as_of": timestamp.isoformat(),
+                "quality": "good",
+                "sync_generation": 1,
+            },
+            "VTI": {
+                "bid_usd": "249",
+                "ask_usd": "251",
+                "last_usd": "250",
+                "source": "DEMO",
+                "as_of": timestamp.isoformat(),
+                "quality": "good",
+                "sync_generation": 1,
+            },
+        },
+        "policy": {
+            "id": "policy-0014",
+            "revision_number": 1,
+            "status": "ACTIVE",
+            "created_at": timestamp.isoformat(),
+            "activated_at": timestamp.isoformat(),
+            "settings": {
+                "short_term_tax_rate": "0.35",
+                "long_term_tax_rate": "0.15",
+                "st_loss_carryforward_usd": "0",
+                "lt_loss_carryforward_usd": "0",
+                "ytd_realized_st_usd": "0",
+                "ytd_realized_lt_usd": "0",
+                "target_retained_net_loss_usd": "3000",
+                "ordinary_income_deduction_limit_usd": "3000",
+                "carryforward_loss_discount_factor": "0.50",
+                "min_tlh_loss_pct": "2.5",
+                "min_tlh_loss_usd": "75.00",
+                "gain_budget_usd": "0",
+                "max_incremental_tax_cost_usd": None,
+                "st_gain_limit_usd": None,
+                "lt_gain_limit_usd": None,
+                "max_sell_tickers_per_batch": 10,
+                "max_sell_lots_per_batch": 20,
+                "max_total_orders_per_batch": 12,
+                "max_batch_turnover_pct": "10",
+                "max_sector_drift_pp": "5.5",
+                "min_buy_order_notional_usd": "500.00",
+                "cash_reserve_usd": "250.00",
+                "prefer_etf_buys": True,
+                "allow_gain_sales": False,
+                "permit_etf_harvest": True,
+                "permit_muni_exit": True,
+                "objective_band_weight": "1.0",
+                "objective_allocation_weight": "1.0",
+                "objective_tax_weight": "1.0",
+                "objective_trading_cost_weight": "0.5",
+                "objective_turnover_weight": "0.25",
+                "objective_cleanup_weight": "1.0",
+                "estimated_spread_bps": "5.0",
+                "estimated_fee_per_order_usd": "1.50",
+            },
+            "sleeves": [
+                {
+                    "sleeve_key": "us_equities",
+                    "display_name": "US Equities",
+                    "sort_order": 0,
+                    "parent_sleeve_key": None,
+                    "target_pct": "100",
+                    "drift_band_pp": "5",
+                    "enabled": True,
+                    "is_direct_index_container": True,
+                    "is_direct_index_sleeve": False,
+                    "is_transition_destination": False,
+                    "is_cash_sleeve": False,
+                },
+                {
+                    "sleeve_key": "direct_indexing",
+                    "display_name": "Direct Indexing",
+                    "sort_order": 0,
+                    "parent_sleeve_key": "us_equities",
+                    "target_pct": "50",
+                    "drift_band_pp": "5",
+                    "enabled": True,
+                    "is_direct_index_container": False,
+                    "is_direct_index_sleeve": True,
+                    "is_transition_destination": False,
+                    "is_cash_sleeve": False,
+                },
+                {
+                    "sleeve_key": "us_etf",
+                    "display_name": "US ETF",
+                    "sort_order": 1,
+                    "parent_sleeve_key": "us_equities",
+                    "target_pct": "50",
+                    "drift_band_pp": "5",
+                    "enabled": True,
+                    "is_direct_index_container": False,
+                    "is_direct_index_sleeve": False,
+                    "is_transition_destination": True,
+                    "is_cash_sleeve": False,
+                },
+            ],
+            "sector_bands": [
+                {"sector_key": "Technology", "target_weight_pct": "100", "band_pct": "10"}
+            ],
+            "allowed_securities": [
+                {
+                    "ticker": "VTI",
+                    "sleeve_key": "us_equities",
+                    "sub_sleeve_key": "us_etf",
+                    "priority": 1,
+                    "enabled": True,
+                }
+            ],
+            "overrides": [],
+        },
+        "transactions": [],
+        "exposures": [],
+        "source_metadata": {
+            "sync_complete": True,
+            "sync_started_at": timestamp.isoformat(),
+            "sync_completed_at": timestamp.isoformat(),
+            "transaction_history_complete": True,
+            "transaction_history_start_date": "2026-10-01",
+            "transaction_history_end_date": "2026-11-05",
+            "lookthrough_complete": True,
+        },
+        "source_checksum": None,
+    }
+    legacy_fingerprint = _fingerprint(legacy_bundle)
+    legacy_bundle["input_fingerprint"] = legacy_fingerprint
+
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                "INSERT INTO account (id, broker_account_id_key, display_name, account_type, cash_usd, "
+                "settled_buying_power_usd, source, as_of) VALUES "
+                "(1, 'acct-0014', 'Legacy 0014 account', 'BROKERAGE', '1000', '1000', 'DEMO', :ts)"
+            ),
+            {"ts": created_sql},
+        )
+        connection.execute(
+            text(
+                "INSERT INTO sync_state (id, current_generation, started_at, completed_at, coverage, complete) "
+                "VALUES (1, 1, :ts, :ts, :coverage, 1)"
+            ),
+            {"ts": created_sql, "coverage": json.dumps({"positions": True, "lots": True})},
+        )
+        connection.execute(
+            text(
+                "INSERT INTO security (id, ticker, asset_type, is_completion_etf, tradable) VALUES "
+                "(1, 'AAPL', 'EQUITY', 0, 1), (2, 'VTI', 'ETF', 0, 1)"
+            )
+        )
+        connection.execute(
+            text(
+                "INSERT INTO current_position (id, account_id, security_id, shares, market_value_usd, "
+                "sync_generation, as_of) VALUES (1, 1, 1, '10', '1500', 1, :ts)"
+            ),
+            {"ts": created_sql},
+        )
+        connection.execute(
+            text(
+                "INSERT INTO current_tax_lot (id, account_id, broker_lot_id, security_id, acquired_date, "
+                "shares, available_shares, adjusted_unit_basis_usd, source, as_of, quality_flags, "
+                "fractional_cleanup_unsupported, sync_generation) VALUES "
+                "(1, 1, 'LOT-0014-1', 1, '2025-01-10', '10', '10', '200', 'DEMO', :ts, '[]', 0, 1)"
+            ),
+            {"ts": created_sql},
+        )
+        connection.execute(
+            text(
+                "INSERT INTO current_quote (id, security_id, bid_usd, ask_usd, last_usd, source, as_of, "
+                "quality, sync_generation) VALUES "
+                "(1, 1, '149', '151', '150', 'DEMO', :ts, 'good', 1), "
+                "(2, 2, '249', '251', '250', 'DEMO', :ts, 'good', 1)"
+            ),
+            {"ts": created_sql},
+        )
+        connection.execute(
+            text(
+                "INSERT INTO policy_revision (id, revision_number, status, created_at, activated_at, "
+                "min_tlh_loss_pct, min_tlh_loss_usd, gain_budget_usd, max_sector_drift_pp, "
+                "min_buy_order_notional_usd, cash_reserve_usd, prefer_etf_buys, allow_gain_sales, "
+                "permit_etf_harvest, permit_muni_exit, objective_trading_cost_weight, "
+                "objective_turnover_weight, estimated_spread_bps, estimated_fee_per_order_usd) VALUES "
+                "('policy-0014', 1, 'ACTIVE', :ts, :ts, '2.5', '75.00', '0', '5.5', "
+                "'500.00', '250.00', 1, 0, 1, 1, '0.5', '0.25', '5.0', '1.50')"
+            ),
+            {"ts": created_sql},
+        )
+        connection.execute(
+            text(
+                "INSERT INTO policy_sleeve (policy_revision_id, sleeve_key, display_name, sort_order, "
+                "parent_sleeve_key, target_pct, drift_band_pp, is_direct_index_container, "
+                "is_direct_index_sleeve, is_transition_destination, is_cash_sleeve, enabled) VALUES "
+                "('policy-0014', 'us_equities', 'US Equities', 0, NULL, '100', '5', 1, 0, 0, 0, 1), "
+                "('policy-0014', 'direct_indexing', 'Direct Indexing', 0, 'us_equities', '50', '5', 0, 1, 0, 0, 1), "
+                "('policy-0014', 'us_etf', 'US ETF', 1, 'us_equities', '50', '5', 0, 0, 1, 0, 1)"
+            )
+        )
+        connection.execute(
+            text(
+                "INSERT INTO policy_allowed_security (policy_revision_id, sleeve_key, sub_sleeve_key, "
+                "ticker, priority, enabled) VALUES "
+                "('policy-0014', 'us_equities', 'us_etf', 'VTI', 1, 1)"
+            )
+        )
+        connection.execute(
+            text(
+                "INSERT INTO policy_security_override (policy_revision_id, security_id, sleeve_key, sub_sleeve_key) "
+                "VALUES ('policy-0014', 1, 'us_equities', 'direct_indexing')"
+            )
+        )
+        connection.execute(
+            text(
+                "INSERT INTO policy_sector_band (policy_revision_id, sector_key, target_weight_pct, band_pct) "
+                "VALUES ('policy-0014', 'Technology', '100', '10')"
+            )
+        )
+        connection.execute(
+            text(
+                "INSERT INTO optimizer_run (id, policy_revision_id, source_generation, as_of, proposed_trade_date, "
+                "solver_version, status, batch_settings, metrics, warnings, input_fingerprint, frozen_input_bundle) "
+                "VALUES "
+                "('run-frozen-0014', 'policy-0014', 1, :ts, '2026-11-05', 'DEMO', 'COMPLETE', "
+                ":batch, :metrics, '[]', :fingerprint, :bundle), "
+                "('run-fallback-0014', 'policy-0014', 1, :ts, '2026-11-05', 'DEMO', 'COMPLETE', "
+                ":batch, :metrics, '[]', NULL, :fallback_bundle)"
+            ),
+            {
+                "ts": created_sql,
+                "batch": json.dumps({"max_total_orders_per_batch": 2}),
+                "metrics": json.dumps(
+                    {
+                        "estimated_realized_st_usd": "0",
+                        "estimated_realized_lt_usd": "0",
+                        "estimated_tax_benefit_status": "optimizer_unavailable",
+                        "lots_sold_count": 0,
+                        "positions_exited_count": 0,
+                        "orders_count": 0,
+                        "cash_before_usd": "1000",
+                        "cash_after_usd": "1000",
+                    }
+                ),
+                "fingerprint": legacy_fingerprint,
+                "bundle": json.dumps(legacy_bundle),
+                "fallback_bundle": json.dumps({"legacy": True}),
+            },
+        )
+
+    upgrade_database(engine)
+
+    with engine.connect() as connection:
+        assert connection.scalar(text("SELECT version_num FROM alembic_version")) == (
+            "0015_drop_optimizer_policy_columns_and_sector_bands"
+        )
+        assert connection.execute(text("PRAGMA foreign_key_check")).all() == []
+        assert not inspect(connection).has_table("policy_sector_band")
+        assert (
+            connection.execute(
+                text(
+                    "SELECT sql FROM sqlite_master WHERE type = 'index' "
+                    "AND name = 'ix_policy_sector_band_revision'"
+                )
+            ).scalar_one_or_none()
+            is None
+        )
+        policy_cols = {
+            row["name"]
+            for row in connection.execute(text("PRAGMA table_info(policy_revision)")).mappings()
+        }
+        assert {
+            "prefer_etf_buys",
+            "allow_gain_sales",
+            "permit_etf_harvest",
+            "permit_muni_exit",
+            "min_buy_order_notional_usd",
+            "cash_reserve_usd",
+            "estimated_spread_bps",
+            "estimated_fee_per_order_usd",
+            "objective_trading_cost_weight",
+            "objective_turnover_weight",
+        }.isdisjoint(policy_cols)
+        assert connection.scalar(text("SELECT count(*) FROM policy_revision")) == 1
+        assert connection.scalar(text("SELECT count(*) FROM policy_sleeve")) == 3
+        assert connection.scalar(text("SELECT count(*) FROM policy_allowed_security")) == 1
+        assert connection.scalar(text("SELECT count(*) FROM policy_security_override")) == 1
+        assert connection.scalar(text("SELECT count(*) FROM optimizer_run")) == 2
+
+    factory = make_session_factory(engine)
+    with factory() as session:
+        policy = session.get(PolicyRevision, "policy-0014")
+        assert policy is not None
+        assert policy.min_tlh_loss_pct == Decimal("2.5")
+        assert policy.min_tlh_loss_usd == Decimal("75.00")
+        assert policy.gain_budget_usd == Decimal(0)
+        assert policy.max_sector_drift_pp == Decimal("5.5")
+
+        persisted_run = session.get(OptimizerRun, "run-frozen-0014")
+        assert persisted_run is not None
+        rehydrated = financial_inputs_from_provenance(
+            persisted_run.frozen_input_bundle,
+            proposed_trade_date=persisted_run.proposed_trade_date,
+        )
+        assert rehydrated.policy.revision_id == "policy-0014"
+        assert rehydrated.policy.settings.get("max_sector_drift_pp") == Decimal("5.5")
+        assert rehydrated.policy.settings.get("allow_gain_sales") is None
+        assert rehydrated.policy.settings.get("cash_reserve_usd") is None
+    engine.dispose()
+
+    app = create_app(database_url=database_url, broker=FakeBroker(), seed_demo_data=False)
+    with TestClient(app, base_url="http://localhost") as client:
+        for run_id, expected_source in (
+            ("run-frozen-0014", "frozen_input_bundle"),
+            ("run-fallback-0014", "policy_revision"),
+        ):
+            summary = client.get(f"/api/v1/optimizer/runs/{run_id}")
+            assert summary.status_code == 200, summary.text
+            assert summary.json()["frozen_display_context"]["source"] == expected_source
+    app.state.engine.dispose()
+
+    # Verify downgrade 0015 -> 0014 restores the table and columns without FK loss, then re-upgrades cleanly.
+    downgrade_engine = create_database_engine(database_url)
+    backend_root = _backend_root()
+    config = Config(str(backend_root / "alembic.ini"))
+    config.set_main_option("script_location", str(backend_root / "migrations"))
+    with downgrade_engine.begin() as connection:
+        config.attributes["connection"] = connection
+        command.downgrade(config, "0014_policy_metadata_cleanup_and_tlh_sector")
+    with downgrade_engine.connect() as connection:
+        assert connection.execute(text("PRAGMA foreign_key_check")).all() == []
+        assert inspect(connection).has_table("policy_sector_band")
+        restored_cols = {
+            row["name"]
+            for row in connection.execute(text("PRAGMA table_info(policy_revision)")).mappings()
+        }
+        assert {
+            "prefer_etf_buys",
+            "allow_gain_sales",
+            "permit_etf_harvest",
+            "permit_muni_exit",
+            "min_buy_order_notional_usd",
+            "cash_reserve_usd",
+            "estimated_spread_bps",
+            "estimated_fee_per_order_usd",
+            "objective_trading_cost_weight",
+            "objective_turnover_weight",
+        } <= restored_cols
+    upgrade_database(downgrade_engine)
+    with downgrade_engine.connect() as connection:
+        assert connection.scalar(text("SELECT version_num FROM alembic_version")) == (
+            "0015_drop_optimizer_policy_columns_and_sector_bands"
+        )
+        assert not inspect(connection).has_table("policy_sector_band")
+    downgrade_engine.dispose()

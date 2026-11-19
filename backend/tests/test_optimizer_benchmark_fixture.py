@@ -16,11 +16,11 @@ from tests.optimizer_benchmark_fixture import build_optimizer_benchmark_inputs
 def test_optimizer_benchmark_sector_fixture_is_complete_and_assessable() -> None:
     inputs = build_optimizer_benchmark_inputs(seed=17)
     sector_keys = {"technology", "healthcare", "other"}
-    assert sum(
-        (band.target_weight_pct for band in inputs.policy.sector_bands), start=Decimal(0)
-    ) == Decimal(100)
-    assert {band.sector_key for band in inputs.policy.sector_bands} == sector_keys
-    assert all(band.band_pct == Decimal(8) for band in inputs.policy.sector_bands)
+    itot_exposure = aggregate_lookthrough_exposure(inputs, tickers=("ITOT",), dimension="sector")
+    assert itot_exposure.coverage.complete is True
+    assert {row.exposure_key for row in itot_exposure.values} == sector_keys
+    assert sum((row.value_usd for row in itot_exposure.values), start=Decimal(0)) == Decimal(1)
+    assert inputs.policy.settings.get("max_sector_drift_pp") == Decimal(8)
 
     held_and_candidate_tickers = {position.ticker for position in inputs.positions} | {
         "VTI",
@@ -62,7 +62,7 @@ def test_optimizer_benchmark_fixture_is_deterministic_complete_and_full_sized() 
     assert first.source_metadata.lookthrough_complete is True
     assert {row.ticker for row in first.exposures} == {
         position.ticker for position in first.positions
-    } | {"VB", "VXF", "VTI", "VXUS"}
+    } | {"VB", "VXF", "VTI", "VXUS", "ITOT"}
 
     for ticker in {row.ticker for row in first.exposures}:
         for dimension in {row.dimension for row in first.exposures if row.ticker == ticker}:

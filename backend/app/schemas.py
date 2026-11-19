@@ -185,20 +185,6 @@ class SleeveInput(StrictModel):
     enabled: bool = True
 
 
-class SectorBandInput(StrictModel):
-    sector_key: str = Field(min_length=1, max_length=128)
-
-    target_weight_pct: ExactDecimal
-    band_pct: ExactDecimal
-
-    @field_validator("sector_key")
-    @classmethod
-    def sector_key_not_blank(cls, value: str) -> str:
-        if not value.strip():
-            raise ValueError("sector key must not be blank")
-        return value
-
-
 class AllowedSecurityInput(StrictModel):
     ticker: str = Field(min_length=1, max_length=32)
     sleeve_key: str = Field(min_length=1, max_length=64)
@@ -244,52 +230,31 @@ class PolicySettingsInput(StrictModel):
     max_total_orders_per_batch: int = 12
     max_batch_turnover_pct: ExactDecimal = Decimal("5.0")
     max_sector_drift_pp: ExactDecimal | None = None
-    min_buy_order_notional_usd: ExactDecimal = Decimal("500.00")
-    cash_reserve_usd: ExactDecimal = Decimal(0)
-    prefer_etf_buys: bool = True
-    allow_gain_sales: bool = False
-    permit_etf_harvest: bool = False
-    permit_muni_exit: bool = False
     objective_band_weight: ExactDecimal = Decimal("1.0")
     objective_allocation_weight: ExactDecimal = Decimal("1.0")
     objective_tax_weight: ExactDecimal = Decimal("1.0")
-    objective_trading_cost_weight: ExactDecimal | None = None
-    objective_turnover_weight: ExactDecimal | None = None
     objective_cleanup_weight: ExactDecimal = Decimal("1.0")
-    estimated_spread_bps: ExactDecimal | None = None
-    estimated_fee_per_order_usd: ExactDecimal | None = None
 
     @field_validator(
         "objective_band_weight",
         "objective_allocation_weight",
         "objective_tax_weight",
-        "objective_trading_cost_weight",
-        "objective_turnover_weight",
         "objective_cleanup_weight",
-        "estimated_spread_bps",
-        "estimated_fee_per_order_usd",
     )
     @classmethod
-    def nonnegative_objective_parameters(cls, value: Decimal | None) -> Decimal | None:
-        if value is not None and value < 0:
-            raise ValueError("objective weights and estimated costs must be nonnegative")
+    def nonnegative_objective_parameters(cls, value: Decimal) -> Decimal:
+        if value < 0:
+            raise ValueError("objective weights must be nonnegative")
         return value
 
 
 class PolicyDraftInput(StrictModel):
-    sector_bands: list[SectorBandInput] = Field(default_factory=list)
     settings: PolicySettingsInput
     sleeves: list[SleeveInput]
     allowed_securities: list[AllowedSecurityInput] = Field(default_factory=list)
     overrides: list[OverrideInput] = Field(default_factory=list)
     reassignments: dict[str, str] = Field(default_factory=dict)
     source_revision_id: str | None = None
-
-
-class PolicySectorBandResponse(StrictModel):
-    sector_key: str
-    target_weight_pct: str
-    band_pct: str
 
 
 class OptimizerRunInput(StrictModel):
@@ -622,20 +587,10 @@ class PolicySettingsResponse(StrictModel):
     max_total_orders_per_batch: int
     max_batch_turnover_pct: str
     max_sector_drift_pp: str | None
-    min_buy_order_notional_usd: str
-    cash_reserve_usd: str
-    prefer_etf_buys: bool
-    allow_gain_sales: bool
-    permit_etf_harvest: bool
     objective_band_weight: str
     objective_allocation_weight: str
     objective_tax_weight: str
-    objective_trading_cost_weight: str | None
-    objective_turnover_weight: str | None
     objective_cleanup_weight: str
-    estimated_spread_bps: str | None
-    estimated_fee_per_order_usd: str | None
-    permit_muni_exit: bool
 
 
 class PolicySleeveResponse(StrictModel):
@@ -672,7 +627,6 @@ class PolicyValidationErrorResponse(StrictModel):
 
 
 class PolicyRevisionResponse(StrictModel):
-    sector_bands: list[PolicySectorBandResponse] = Field(default_factory=list)
     id: str
     revision_number: int
     status: Literal["DRAFT", "ACTIVE", "SUPERSEDED"]

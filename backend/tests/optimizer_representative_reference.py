@@ -16,9 +16,9 @@ from decimal import ROUND_FLOOR, Decimal
 from time import monotonic
 from typing import Literal
 
-from app.domain.decimal_math import exact_difference, exact_product, exact_sum
+from app.domain.decimal_math import exact_product, exact_sum
 from app.domain.financial_inputs import FinancialInputs, PositionInput, QuoteInput, SecurityInput
-from app.domain.portfolio_accounting import ConsolidatedLeg, LotAllocation
+from app.domain.portfolio_accounting import ConsolidatedLeg, LotAllocation, mark_price_from_quote
 from app.optimizer.validation import (
     CandidateValidation,
     ObjectivePolicy,
@@ -162,14 +162,7 @@ def _quote_mark(quote: QuoteInput, inputs: FinancialInputs, ticker: str) -> Deci
         or quote.as_of > inputs.account.as_of
     ):
         return None
-    if quote.bid_usd is not None and quote.ask_usd is not None:
-        if quote.bid_usd > 0 and quote.ask_usd > 0 and quote.bid_usd <= quote.ask_usd:
-            return (quote.bid_usd + quote.ask_usd) / Decimal(2)
-        return None
-    for value in (quote.last_usd, quote.bid_usd, quote.ask_usd):
-        if value is not None and value > 0:
-            return value
-    return None
+    return mark_price_from_quote(quote)
 
 
 def _blank_pool(
@@ -245,7 +238,6 @@ def _build_pool(inputs: FinancialInputs, deadline: float) -> _PoolBuild:
             position_caps[ticker] = _whole_floor(row.shares) if valid else 0
             portfolio_values.append(row.market_value_usd)
 
-        spread = objective_policy.estimated_spread_bps / Decimal(10000)
         sells: list[_SellOption] = []
         remaining_caps = dict(position_caps)
         for lot in inputs.lots:
@@ -275,9 +267,8 @@ def _build_pool(inputs: FinancialInputs, deadline: float) -> _PoolBuild:
             ):
                 ineligible_count += 1
                 continue
-            mark = _quote_mark(quote, inputs, ticker)
+            price = _quote_mark(quote, inputs, ticker) or Decimal(0)
             quantity = min(_whole_floor(available), remaining_caps[ticker])
-            price = exact_product(mark, Decimal(1) - spread) if mark is not None else Decimal(0)
             if quantity <= 0 or price <= 0:
                 ineligible_count += 1
                 continue
@@ -314,7 +305,6 @@ def _build_pool(inputs: FinancialInputs, deadline: float) -> _PoolBuild:
                     )
                 )
 
-        prefer_etfs = inputs.policy.settings.get("prefer_etf_buys") is True
         buys: list[_BuyOption] = []
         for ticker in allowed_tickers:
             _check_deadline(deadline)
@@ -324,15 +314,14 @@ def _build_pool(inputs: FinancialInputs, deadline: float) -> _PoolBuild:
                 or security is None
                 or security.identity.ticker != ticker
                 or security.tradable is not True
-                or (
-                    prefer_etfs
-                    and security.identity.asset_type.upper() not in {"ETF", "MUTUAL_FUND"}
+                or not (
+                    security.identity.asset_type.upper() in {"ETF", "MUTUAL_FUND"}
+                    or security.identity.is_completion_etf
                 )
                 or buy_capacity is None
             ):
                 continue
-            mark = _quote_mark(quote, inputs, ticker)
-            price = exact_product(mark, Decimal(1) + spread) if mark is not None else Decimal(0)
+            price = _quote_mark(quote, inputs, ticker) or Decimal(0)
             shares = _whole_floor(buy_capacity / price) if price > 0 else 0
             if shares > 0:
                 buys.append(_BuyOption(ticker, shares, price))
@@ -451,7 +440,7 @@ def _candidate_legs(
         _check_deadline(deadline)
         ordered = tuple(sorted(actions, key=lambda row: row[0].lot_id))
         gross = exact_sum(exact_product(Decimal(qty), option.price) for option, qty in ordered)
-        sales.append((exact_difference(gross, policy.estimated_fee_per_order_usd), ticker, ordered))
+        sales.append((gross, ticker, ordered))
     sales.sort(key=lambda row: (-row[0], row[1]))
     sell_ids = tuple(f"sell:{ticker}" for _, ticker, _ in sales)
     legs: list[ConsolidatedLeg] = []
@@ -589,8 +578,7 @@ def _random_basket(
             gross = exact_sum(
                 (gross, exact_product(Decimal(quantity), pool.sells_by_key[key].price))
             )
-        fees = exact_product(policy.estimated_fee_per_order_usd, Decimal(2))
-        funds = exact_difference(exact_sum((pool.settled_buying_power, gross)), fees)
+        funds = exact_sum((pool.settled_buying_power, gross))
         shares = min(buy.max_shares, _whole_floor(funds / buy.price)) if funds > 0 else 0
         return (
             _candidate_legs(pool, policy, sells, {buy.ticker: shares}, deadline) if shares else None

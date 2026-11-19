@@ -195,8 +195,6 @@ def apply_run_batch_limits(
     batch_settings: dict[str, int | str] = {
         **effective,
         "max_batch_turnover_pct": str(settings.get("max_batch_turnover_pct")),
-        "min_buy_order_notional_usd": str(settings.get("min_buy_order_notional_usd")),
-        "cash_reserve_usd": str(settings.get("cash_reserve_usd")),
     }
     return limited_inputs, batch_settings
 

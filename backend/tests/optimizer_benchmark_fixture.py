@@ -22,7 +22,6 @@ from app.domain.financial_inputs import (
     LookThroughExposureInput,
     LotInput,
     PolicyInput,
-    PolicySectorBandInput,
     PolicySettings,
     PositionInput,
     QuoteInput,
@@ -209,28 +208,21 @@ def build_optimizer_benchmark_inputs(
             "target_retained_net_loss_usd": "500",
             "ordinary_income_deduction_limit_usd": "3000",
             "carryforward_loss_discount_factor": "0.85",
+            "min_tlh_loss_pct": "0",
+            "min_tlh_loss_usd": "0",
             "gain_budget_usd": "1800",
             "max_incremental_tax_cost_usd": "600",
             "st_gain_limit_usd": "900",
             "lt_gain_limit_usd": "1600",
             "max_batch_turnover_pct": "0.08",
-            "min_buy_order_notional_usd": "100",
-            "cash_reserve_usd": "2500",
+            "max_sector_drift_pp": "8",
             "objective_band_weight": "1.0",
             "objective_allocation_weight": "0.7",
             "objective_tax_weight": "0.8",
-            "objective_trading_cost_weight": "0.1",
-            "objective_turnover_weight": "0.1",
             "objective_cleanup_weight": "0.3",
-            "estimated_spread_bps": "3",
-            "estimated_fee_per_order_usd": "0",
             "max_sell_tickers_per_batch": 10,
             "max_sell_lots_per_batch": 20,
             "max_total_orders_per_batch": 12,
-            "prefer_etf_buys": True,
-            "allow_gain_sales": True,
-            "permit_etf_harvest": False,
-            "permit_muni_exit": False,
         }
     )
     policy_input = PolicyInput(
@@ -239,11 +231,6 @@ def build_optimizer_benchmark_inputs(
         settings,
         revision_number=1,
         status="active",
-        sector_bands=(
-            PolicySectorBandInput("technology", Decimal(34), Decimal(8)),
-            PolicySectorBandInput("healthcare", Decimal(33), Decimal(8)),
-            PolicySectorBandInput("other", Decimal(33), Decimal(8)),
-        ),
     )
     securities = [
         SecurityInput(SecurityIdentity(ticker, "EQUITY"), i + 1)
@@ -388,6 +375,15 @@ def build_optimizer_benchmark_inputs(
             )
             for index, member in enumerate(members)
         )
+    exposures_list.extend(
+        LookThroughExposureInput("ITOT", dimension, key, weight, "fixture-v1", TRADE_DATE)
+        for dimension, key, weight in (
+            ("sector", "technology", Decimal("0.34")),
+            ("sector", "healthcare", Decimal("0.33")),
+            ("sector", "other", Decimal("0.33")),
+            ("benchmark", "US_TOTAL", Decimal("1.00")),
+        )
+    )
     sector_keys = ("technology", "healthcare", "other")
     exposures_list.extend(
         LookThroughExposureInput(

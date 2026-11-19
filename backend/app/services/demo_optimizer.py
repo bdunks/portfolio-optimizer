@@ -303,9 +303,6 @@ def _add_demo_group(
                 "depends_on_leg_id": sell_leg_id,
                 "quote_as_of": replacement["quote"]["as_of"],
                 "quote_source": replacement["quote"]["source"],
-                "min_buy_order_notional_usd": str(
-                    replacement.get("min_buy_order_notional_usd", "0")
-                ),
             },
         )
     )
@@ -433,8 +430,6 @@ def create_demo_run(
     batch_settings: dict[str, object] = {
         **configured,
         "max_batch_turnover_pct": str(policy.max_batch_turnover_pct),
-        "min_buy_order_notional_usd": str(policy.min_buy_order_notional_usd),
-        "cash_reserve_usd": str(policy.cash_reserve_usd),
     }
     bundle = inputs.to_provenance()
     bundle["batch_settings"] = batch_settings
@@ -845,7 +840,6 @@ def _recalculate_selection(
         .where(RecommendationGroup.run_id == run.id, RecommendationLeg.side == "BUY")
         .distinct()
     ).all()
-    minimum = _decimal(run.batch_settings.get("min_buy_order_notional_usd", "0"))
 
     for buy_leg in all_buy_legs:
         pool = buy_pools.get(buy_leg.id)
@@ -866,13 +860,6 @@ def _recalculate_selection(
                 "Selected sell lots cannot fund at least one whole replacement ETF share",
                 status_code=422,
                 details={"group_ids": group_ids},
-            )
-        if buy_cost < minimum:
-            raise AppError(
-                "selected_basket_infeasible",
-                "The pooled replacement BUY is below the active minimum buy notional",
-                status_code=422,
-                details={"group_ids": group_ids, "minimum_buy_order_notional_usd": str(minimum)},
             )
         buy_leg.shares = buy_shares
         details = dict(buy_leg.details)
@@ -1314,20 +1301,10 @@ _RUN_DISPLAY_POLICY_SETTINGS = (
     "max_total_orders_per_batch",
     "max_batch_turnover_pct",
     "max_sector_drift_pp",
-    "min_buy_order_notional_usd",
-    "cash_reserve_usd",
-    "prefer_etf_buys",
-    "allow_gain_sales",
-    "permit_etf_harvest",
-    "permit_muni_exit",
     "objective_band_weight",
     "objective_allocation_weight",
     "objective_tax_weight",
-    "objective_trading_cost_weight",
-    "objective_turnover_weight",
     "objective_cleanup_weight",
-    "estimated_spread_bps",
-    "estimated_fee_per_order_usd",
 )
 
 _RUN_DISPLAY_SLEEVE_FIELDS = (

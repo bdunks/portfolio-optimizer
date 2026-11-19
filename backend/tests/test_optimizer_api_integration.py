@@ -171,6 +171,8 @@ def _activate_test_policy(client: TestClient) -> str:
         {
             "short_term_tax_rate": "0.30",
             "long_term_tax_rate": "0.15",
+            "min_tlh_loss_pct": "0",
+            "min_tlh_loss_usd": "0",
             "gain_budget_usd": "100",
             "max_incremental_tax_cost_usd": "100",
             "st_gain_limit_usd": "100",
@@ -179,24 +181,17 @@ def _activate_test_policy(client: TestClient) -> str:
             "max_sell_lots_per_batch": 2,
             "max_total_orders_per_batch": 2,
             "max_batch_turnover_pct": "100",
-            "min_buy_order_notional_usd": "0",
-            "cash_reserve_usd": "0",
-            "allow_gain_sales": True,
+            "max_sector_drift_pp": None,
             "objective_band_weight": "0",
             "objective_allocation_weight": "0",
             "objective_tax_weight": "1",
-            "objective_trading_cost_weight": "0",
-            "objective_turnover_weight": "0",
             "objective_cleanup_weight": "0",
-            "estimated_spread_bps": "0",
-            "estimated_fee_per_order_usd": "1",
         }
     )
     draft_response = client.post(
         "/api/v1/policy/drafts",
         json={
             "source_revision_id": active["id"],
-            "sector_bands": [{"sector_key": "TEST", "target_weight_pct": "100", "band_pct": "100"}],
             "settings": settings,
             "sleeves": [
                 {
@@ -311,11 +306,8 @@ def test_real_optimizer_http_pipeline_persists_fee_adjusted_reviewed_lots_and_re
 
         with localcontext() as context:
             context.prec = 100
-            total_sold = old_shares + recent_shares
-            old_fee = Decimal(1) * old_shares / total_sold
-            recent_fee = Decimal(1) - old_fee
-            expected_old_realized = (Decimal(100) - Decimal(110)) * old_shares - old_fee
-            expected_recent_realized = (Decimal(100) - Decimal(95)) * recent_shares - recent_fee
+            expected_old_realized = (Decimal(100) - Decimal(110)) * old_shares
+            expected_recent_realized = (Decimal(100) - Decimal(95)) * recent_shares
             expected_net_realized = expected_old_realized + expected_recent_realized
         assert _to_eight_places(
             _decimal(selected_lots[OLD_LOT_ID]["realized_pl_usd"])
@@ -342,11 +334,9 @@ def test_real_optimizer_http_pipeline_persists_fee_adjusted_reviewed_lots_and_re
 
         sell_notional = _decimal(sell["shares"]) * _decimal(sell["estimated_unit_price_usd"])
         buy_notional = _decimal(buy["shares"]) * _decimal(buy["estimated_unit_price_usd"])
-        expected_cash_after = (
-            _decimal(initial["cash_before_usd"]) + sell_notional - buy_notional - Decimal(2)
-        )
+        expected_cash_after = _decimal(initial["cash_before_usd"]) + sell_notional - buy_notional
         assert _decimal(initial["cash_after_usd"]) == expected_cash_after
-        assert _decimal(initial["optimizer_metrics"]["estimated_trading_cost_usd"]) == Decimal(2)
+        assert _decimal(initial["optimizer_metrics"]["estimated_trading_cost_usd"]) == Decimal(0)
 
         with app.state.session_factory() as session:
             saved_run = session.get(OptimizerRun, run_id)
@@ -369,7 +359,7 @@ def test_real_optimizer_http_pipeline_persists_fee_adjusted_reviewed_lots_and_re
             assert source_metadata["lookthrough_complete"] is True
             policy_provenance = provenance["policy"]
             assert policy_provenance["id"] == policy_revision_id
-            assert policy_provenance["settings"]["estimated_fee_per_order_usd"] == "1"
+            assert policy_provenance["settings"]["gain_budget_usd"] == "100"
             assert policy_provenance["settings"]["short_term_tax_rate"] == "0.3"
             assert {lot["broker_lot_id"] for lot in provenance["lots"]} == {
                 OLD_LOT_ID,
@@ -405,14 +395,13 @@ def test_real_optimizer_http_pipeline_persists_fee_adjusted_reviewed_lots_and_re
         )
         assert all(lot["selected"] for lot in confirmed_sell["selected_lots"])
         assert any(group["selected"] for group in confirmed["groups"])
-        assert _decimal(confirmed["optimizer_metrics"]["estimated_trading_cost_usd"]) == Decimal(2)
+        assert _decimal(confirmed["optimizer_metrics"]["estimated_trading_cost_usd"]) == Decimal(0)
         confirmed_cash = (
             _decimal(confirmed["cash_before_usd"])
             + _decimal(confirmed_sell["shares"])
             * _decimal(confirmed_sell["estimated_unit_price_usd"])
             - _decimal(confirmed_buy["shares"])
             * _decimal(confirmed_buy["estimated_unit_price_usd"])
-            - Decimal(2)
         )
         assert _decimal(confirmed["cash_after_usd"]) == confirmed_cash
         assert {lot["broker_lot_id"] for lot in confirmed_sell["selected_lots"]} == {

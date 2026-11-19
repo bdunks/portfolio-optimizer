@@ -212,7 +212,7 @@ def _shared_replacement_snapshot(aapl_lot_quantities: tuple[int, ...] = (1, 1)) 
     )
 
 
-def _configure_batch_policy(client: TestClient, *, minimum_buy: str) -> None:
+def _configure_batch_policy(client: TestClient) -> None:
     active = client.get("/api/v1/policy").json()["active"]
     payload = {
         "source_revision_id": active["id"],
@@ -224,7 +224,6 @@ def _configure_batch_policy(client: TestClient, *, minimum_buy: str) -> None:
     }
     payload["settings"].update(
         {
-            "min_buy_order_notional_usd": minimum_buy,
             "max_batch_turnover_pct": "100",
             "max_total_orders_per_batch": 3,
         }
@@ -244,7 +243,7 @@ def shared_replacement_app(tmp_path: Path) -> Iterator[tuple[FastAPI, TestClient
         seed_demo_data=True,
     )
     with TestClient(app, base_url="http://localhost") as client:
-        _configure_batch_policy(client, minimum_buy="500")
+        _configure_batch_policy(client)
         yield app, client, database_path
 
 
@@ -647,7 +646,7 @@ def test_demo_selection_reports_full_position_exit_from_shared_evaluator(tmp_pat
         seed_demo_data=True,
     )
     with TestClient(app, base_url="http://localhost") as client:
-        _configure_batch_policy(client, minimum_buy="0")
+        _configure_batch_policy(client)
         run = client.post("/api/v1/optimizer/runs", json=dict[str, object]()).json()
         assert run["positions_exited_count"] == 1
         recs = client.get(f"/api/v1/optimizer/runs/{run['run_id']}/recommendations").json()
@@ -716,7 +715,10 @@ def test_shared_replacement_buy_pools_proceeds_and_counts_consolidated_orders(
 
     deselected = client.post(
         f"/api/v1/optimizer/runs/{run['run_id']}/selection",
-        json={"selected_group_ids": [recs["groups"][0]["group_id"]]},
+        json={
+            "selected_group_ids": [recs["groups"][0]["group_id"]],
+            "selected_sell_lots": {recs["groups"][0]["group_id"]: ["DEMO-AAPL-SHARED-1"]},
+        },
     )
     assert deselected.status_code == 422
     assert deselected.json()["code"] == "selected_basket_infeasible"
@@ -832,7 +834,7 @@ def test_removing_one_sell_lot_resizes_shared_buy_and_keeps_only_funding_depende
     shared_replacement_app: tuple[FastAPI, TestClient, Path],
 ) -> None:
     _, client, _ = shared_replacement_app
-    _configure_batch_policy(client, minimum_buy="300")
+    _configure_batch_policy(client)
     run = client.post("/api/v1/optimizer/runs", json=dict[str, object]()).json()
     recs = client.get(f"/api/v1/optimizer/runs/{run['run_id']}/recommendations").json()
     groups = recs["groups"]
@@ -880,7 +882,7 @@ def test_rejecting_group_preserves_other_groups_existing_sell_lot_subset(
         seed_demo_data=True,
     )
     with TestClient(app, base_url="http://localhost") as client:
-        _configure_batch_policy(client, minimum_buy="0")
+        _configure_batch_policy(client)
         run = client.post("/api/v1/optimizer/runs", json=dict[str, object]()).json()
         recs = client.get(f"/api/v1/optimizer/runs/{run['run_id']}/recommendations").json()
         groups = recs["groups"]
@@ -1383,7 +1385,7 @@ def test_annotation_recalculation_failure_rolls_back_annotations_and_basket(
     shared_replacement_app: tuple[FastAPI, TestClient, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _, client, _ = shared_replacement_app
-    _configure_batch_policy(client, minimum_buy="0")
+    _configure_batch_policy(client)
     run = client.post("/api/v1/optimizer/runs", json=dict[str, object]()).json()
     run_id = run["run_id"]
     recs = client.get(f"/api/v1/optimizer/runs/{run_id}/recommendations").json()

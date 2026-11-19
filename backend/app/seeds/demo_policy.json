@@ -1,9 +1,4 @@
 {
-  "sector_bands": [
-    {"sector_key": "DEMO Technology", "target_weight_pct": "35", "band_pct": "5"},
-    {"sector_key": "DEMO Health Care", "target_weight_pct": "20", "band_pct": "5"},
-    {"sector_key": "DEMO Other", "target_weight_pct": "45", "band_pct": "10"}
-  ],
   "settings": {
     "short_term_tax_rate": null,
     "long_term_tax_rate": null,
@@ -16,7 +11,7 @@
     "carryforward_loss_discount_factor": "0.50",
     "min_tlh_loss_pct": "3.0",
     "min_tlh_loss_usd": "100.00",
-    "gain_budget_usd": null,
+    "gain_budget_usd": "0",
     "max_incremental_tax_cost_usd": null,
     "st_gain_limit_usd": null,
     "lt_gain_limit_usd": null,
@@ -25,20 +20,10 @@
     "max_total_orders_per_batch": 12,
     "max_batch_turnover_pct": "20.0",
     "max_sector_drift_pp": null,
-    "min_buy_order_notional_usd": "0.00",
-    "cash_reserve_usd": "0.00",
-    "prefer_etf_buys": true,
-    "allow_gain_sales": false,
-    "permit_etf_harvest": false,
     "objective_band_weight": "1.0",
     "objective_allocation_weight": "1.0",
     "objective_tax_weight": "1.0",
-    "objective_trading_cost_weight": "1.0",
-    "objective_turnover_weight": "1.0",
-    "objective_cleanup_weight": "1.0",
-    "estimated_spread_bps": "5.0",
-    "estimated_fee_per_order_usd": "1.00",
-    "permit_muni_exit": false
+    "objective_cleanup_weight": "1.0"
   },
   "sleeves": [
     {

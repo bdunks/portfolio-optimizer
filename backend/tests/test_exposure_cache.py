@@ -169,7 +169,7 @@ def test_migration_and_multi_source_refresh_preserve_security_and_record_coverag
     with factory() as session:
         assert (
             session.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
-            == "0014_policy_metadata_cleanup_and_tlh_sector"
+            == "0015_drop_optimizer_policy_columns_and_sector_bands"
         )
         vb = session.scalar(select(Security).where(Security.ticker == "VB"))
         schd = session.scalar(select(Security).where(Security.ticker == "SCHD"))

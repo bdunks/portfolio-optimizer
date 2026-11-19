@@ -17,7 +17,6 @@ from app.db.models import (
     ExposureDimensionCoverage,
     PolicyAllowedSecurity,
     PolicyRevision,
-    PolicySectorBand,
     PolicySecurityOverride,
     PolicySleeve,
     Security,
@@ -42,7 +41,6 @@ from app.domain.financial_inputs import (
     LookThroughExposureInput,
     LotInput,
     PolicyInput,
-    PolicySectorBandInput,
     PolicySettings,
     PositionInput,
     QuoteInput,
@@ -170,19 +168,10 @@ def load_allocation_policy(session: Session, revision_id: str) -> AllocationPoli
 def load_policy_input(session: Session, revision: PolicyRevision) -> PolicyInput:
     allocation = load_allocation_policy(session, revision.id)
     settings = {field: getattr(revision, field) for field in PolicySettingsInput.model_fields}
-    sector_rows = session.scalars(
-        select(PolicySectorBand)
-        .where(PolicySectorBand.policy_revision_id == revision.id)
-        .order_by(PolicySectorBand.sector_key)
-    ).all()
     return PolicyInput(
         revision_id=revision.id,
         allocation=allocation,
         settings=PolicySettings.from_mapping(settings),
-        sector_bands=tuple(
-            PolicySectorBandInput(row.sector_key, row.target_weight_pct, row.band_pct)
-            for row in sector_rows
-        ),
         revision_number=revision.revision_number,
         status=revision.status,
         created_at=revision.created_at,

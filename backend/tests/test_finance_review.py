@@ -230,9 +230,7 @@ def test_high_precision_cash_reserve_still_funds_vb_swap_and_share_floor(tmp_pat
 
     with _open_app(tmp_path, "exact-cash.sqlite3", snapshot) as (_, client):
         payload = _policy_payload(client)
-        payload["settings"]["cash_reserve_usd"] = str(cash)
         payload["settings"]["max_batch_turnover_pct"] = "100"
-        payload["settings"]["min_buy_order_notional_usd"] = "0"
         _activate_policy(client, payload)
         run = client.post("/api/v1/optimizer/runs", json={}).json()
         recs = client.get(f"/api/v1/optimizer/runs/{run['run_id']}/recommendations").json()
@@ -271,7 +269,6 @@ def test_turnover_decisions_use_exact_percent_scaling(
     with _open_app(tmp_path, f"turnover-{expected_groups}.sqlite3", snapshot) as (_, client):
         payload = _policy_payload(client)
         payload["settings"]["max_batch_turnover_pct"] = turnover_pct
-        payload["settings"]["min_buy_order_notional_usd"] = "0"
         _activate_policy(client, payload)
         run = client.post("/api/v1/optimizer/runs", json={}).json()
         recs = client.get(f"/api/v1/optimizer/runs/{run['run_id']}/recommendations").json()

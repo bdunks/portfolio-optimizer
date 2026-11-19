@@ -20,7 +20,6 @@ from app.domain.financial_inputs import (
     LookThroughExposureInput,
     LotInput,
     PolicyInput,
-    PolicySectorBandInput,
     PolicySettings,
     PositionInput,
     QuoteInput,
@@ -37,34 +36,29 @@ TRADE_DATE = date(2026, 11, 13)
 AS_OF = datetime(2026, 11, 13, 16, tzinfo=UTC)
 
 
-def _inputs(*, cash: Decimal = Decimal(100), cash_reserve: Decimal = Decimal(0)) -> FinancialInputs:
+def _inputs(
+    *,
+    cash: Decimal = Decimal(100),
+    max_incremental_tax_cost_usd: Decimal = Decimal(100),
+) -> FinancialInputs:
     settings: dict[str, object] = {
         "short_term_tax_rate": Decimal("0.30"),
         "long_term_tax_rate": Decimal("0.15"),
         "st_loss_carryforward_usd": Decimal(0),
         "lt_loss_carryforward_usd": Decimal(0),
         "gain_budget_usd": Decimal(100),
-        "max_incremental_tax_cost_usd": Decimal(100),
+        "max_incremental_tax_cost_usd": max_incremental_tax_cost_usd,
         "st_gain_limit_usd": Decimal(100),
         "lt_gain_limit_usd": Decimal(100),
         "max_batch_turnover_pct": Decimal(100),
-        "min_buy_order_notional_usd": Decimal(0),
-        "cash_reserve_usd": cash_reserve,
+        "max_sector_drift_pp": Decimal(100),
         "max_sell_tickers_per_batch": 1,
         "max_sell_lots_per_batch": 2,
         "max_total_orders_per_batch": 2,
-        "prefer_etf_buys": True,
-        "allow_gain_sales": False,
-        "permit_etf_harvest": False,
-        "permit_muni_exit": False,
         "objective_band_weight": Decimal(0),
         "objective_allocation_weight": Decimal(0),
         "objective_tax_weight": Decimal(0),
-        "objective_trading_cost_weight": Decimal(0),
-        "objective_turnover_weight": Decimal(0),
         "objective_cleanup_weight": Decimal(1),
-        "estimated_spread_bps": Decimal(0),
-        "estimated_fee_per_order_usd": Decimal(3),
     }
     allocation = AllocationPolicy(
         sleeves=(
@@ -105,7 +99,6 @@ def _inputs(*, cash: Decimal = Decimal(100), cash_reserve: Decimal = Decimal(0))
             allocation,
             PolicySettings.from_mapping(settings),
             status="ACTIVE",
-            sector_bands=(PolicySectorBandInput("technology", Decimal(100), Decimal(100)),),
         ),
         securities=(
             SecurityInput(SecurityIdentity("AAA", "EQUITY"), security_id=1),
@@ -167,6 +160,9 @@ def _inputs(*, cash: Decimal = Decimal(100), cash_reserve: Decimal = Decimal(0))
                 "BBB", "sector", "technology", Decimal(1), "manual_csv", TRADE_DATE
             ),
             LookThroughExposureInput(
+                "ITOT", "sector", "technology", Decimal(1), "manual_csv", TRADE_DATE
+            ),
+            LookThroughExposureInput(
                 "BBB", "security", "US_MARKET", Decimal(1), "manual_csv", TRADE_DATE
             ),
         ),
@@ -213,13 +209,13 @@ def test_tiny_exact_reference_enumerates_no_trade_and_consolidated_multilot_opti
     assert sell.ticker == "AAA"
     assert sell.shares == Decimal(2)
     assert tuple(lot.broker_lot_id for lot in sell.selected_lots) == ("aaa-lot-1", "aaa-lot-2")
-    assert optimum.validation.estimated_trading_cost_usd == Decimal(3)
+    assert optimum.validation.estimated_trading_cost_usd == Decimal(0)
     assert optimum.validation.evaluation is not None
-    assert optimum.validation.evaluation.proposed.cash_usd == Decimal(117)
+    assert optimum.validation.evaluation.proposed.cash_usd == Decimal(120)
     assert result.exact_optimum is optimum
 
 
-def test_exact_reference_orders_sells_by_proceeds_for_intermediate_cash_feasibility() -> None:
+def test_exact_reference_orders_sells_deterministically_by_proceeds() -> None:
     base = _inputs(cash=Decimal(0))
     settings: dict[str, object] = dict(base.policy.settings.values)
     settings.update({"max_sell_tickers_per_batch": 2, "max_total_orders_per_batch": 2})
@@ -274,7 +270,7 @@ def test_exact_reference_orders_sells_by_proceeds_for_intermediate_cash_feasibil
     assert tuple(leg.ticker for leg in optimum.legs) == ("BBB", "AAA")
     assert tuple(leg.sequence for leg in optimum.legs) == (0, 1)
     assert optimum.validation.evaluation is not None
-    assert optimum.validation.evaluation.proposed.cash_usd == Decimal(5)
+    assert optimum.validation.evaluation.proposed.cash_usd == Decimal(11)
     assert optimum.validation.objective_value == Decimal("-0.5")
 
 
@@ -291,7 +287,11 @@ def test_assignment_limit_reports_only_best_observed_not_an_exact_optimum() -> N
 
 
 def test_infeasible_no_trade_incumbent_can_have_a_feasible_reference_basket() -> None:
-    inputs = _inputs(cash=Decimal(0), cash_reserve=Decimal(15))
+    base = _inputs(cash=Decimal(0), max_incremental_tax_cost_usd=Decimal(-1))
+    inputs = replace(
+        base,
+        lots=tuple(replace(lot, adjusted_unit_basis_usd=Decimal(20)) for lot in base.lots),
+    )
     universe = CandidateUniverse(
         sells=(
             SellLotBound("AAA", "aaa-lot-1", 1),
@@ -302,13 +302,13 @@ def test_infeasible_no_trade_incumbent_can_have_a_feasible_reference_basket() ->
 
     assert result.complete
     assert not result.incumbent.feasible
-    assert "cash_reserve_breached_after_fees" in result.incumbent.validation.reasons
+    assert "max_incremental_tax_cost_exceeded" in result.incumbent.validation.reasons
     optimum = result.exact_optimum
     assert optimum is not None
     assert optimum.feasible
     assert optimum.legs[0].shares == Decimal(2)
     assert optimum.validation.evaluation is not None
-    assert optimum.validation.evaluation.proposed.cash_usd == Decimal(17)
+    assert optimum.validation.evaluation.proposed.cash_usd == Decimal(20)
 
 
 def test_deadline_cutoff_is_never_reported_as_complete() -> None:

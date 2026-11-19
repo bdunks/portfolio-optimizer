@@ -21,12 +21,6 @@ from app.main import create_app
 from app.services.financial_input_loader import load_allocation_policy
 
 
-class _SectorBand(TypedDict):
-    sector_key: str
-    target_weight_pct: str
-    band_pct: str
-
-
 class _DraftPayload(TypedDict, total=False):
     source_revision_id: str
     settings: dict[str, object]
@@ -34,7 +28,6 @@ class _DraftPayload(TypedDict, total=False):
     allowed_securities: list[dict[str, object]]
     overrides: list[dict[str, object]]
     reassignments: dict[str, str]
-    sector_bands: list[_SectorBand]
 
 
 @pytest.fixture
@@ -86,24 +79,46 @@ def test_fresh_upgrade_reupgrade_restart_demo_and_no_order_tables(tmp_path: Path
                 is True
             )
             assert "settings" not in columns
-            assert not {"ytd_source", "ytd_as_of", "budget_period"} & columns
+            assert (
+                not {
+                    "ytd_source",
+                    "ytd_as_of",
+                    "budget_period",
+                    "prefer_etf_buys",
+                    "allow_gain_sales",
+                    "permit_etf_harvest",
+                    "permit_muni_exit",
+                    "min_buy_order_notional_usd",
+                    "cash_reserve_usd",
+                    "estimated_spread_bps",
+                    "estimated_fee_per_order_usd",
+                    "objective_trading_cost_weight",
+                    "objective_turnover_weight",
+                }
+                & columns
+            )
             assert {
                 "short_term_tax_rate",
                 "max_sell_lots_per_batch",
-                "allow_gain_sales",
+                "gain_budget_usd",
                 "min_tlh_loss_pct",
                 "min_tlh_loss_usd",
                 "max_sector_drift_pp",
                 "objective_band_weight",
-                "estimated_spread_bps",
+                "objective_allocation_weight",
+                "objective_tax_weight",
+                "objective_cleanup_weight",
             } <= columns
+            assert (
+                client.get("/api/v1/policy").json()["active"]["settings"]["gain_budget_usd"] == "0"
+            )
             allowed_columns = {
                 column["name"]
                 for column in inspect(app.state.engine).get_columns("policy_allowed_security")
             }
             assert not {"replacement_set_id", "exposure_suitability"} & allowed_columns
             tables = set(inspect(app.state.engine).get_table_names())
-            assert not {"order_record", "order_fill"} & tables
+            assert not {"order_record", "order_fill", "policy_sector_band"} & tables
     assert observed_generation == 1
 
 
@@ -123,20 +138,15 @@ def test_policy_settings_are_typed_lossless_and_nested_api_shape_persists(
             "target_retained_net_loss_usd": "1234567890123456789012345678.123456789",
             "min_tlh_loss_pct": "2.2500000000000000000000000001",
             "min_tlh_loss_usd": "125.50",
+            "gain_budget_usd": "250.50",
             "max_sell_tickers_per_batch": 3,
             "max_sell_lots_per_batch": 7,
             "max_total_orders_per_batch": 5,
             "max_sector_drift_pp": "4.5",
-            "prefer_etf_buys": False,
-            "allow_gain_sales": True,
             "objective_band_weight": "1.2500000000000000000000000000001",
             "objective_allocation_weight": "0.50",
             "objective_tax_weight": "0.75",
-            "objective_trading_cost_weight": "1.0",
-            "objective_turnover_weight": "0.5",
             "objective_cleanup_weight": "2.0",
-            "estimated_spread_bps": "5.00",
-            "estimated_fee_per_order_usd": "1.00",
         }
     )
     response = client.post("/api/v1/policy/drafts", json=payload)
@@ -149,15 +159,15 @@ def test_policy_settings_are_typed_lossless_and_nested_api_shape_persists(
     )
     assert revision["settings"]["min_tlh_loss_pct"] == settings["min_tlh_loss_pct"]
     assert revision["settings"]["min_tlh_loss_usd"] == settings["min_tlh_loss_usd"]
+    assert revision["settings"]["gain_budget_usd"] == "250.50"
     assert revision["settings"]["max_sector_drift_pp"] == "4.5"
     assert revision["settings"]["max_sell_lots_per_batch"] == 7
-    assert revision["settings"]["allow_gain_sales"] is True
     assert revision["settings"]["objective_band_weight"] == settings["objective_band_weight"]
     assert (
         revision["settings"]["objective_allocation_weight"]
         == settings["objective_allocation_weight"]
     )
-    assert revision["settings"]["estimated_spread_bps"] == "5.00"
+    assert "sector_bands" not in revision
     with app.state.session_factory() as session:
         persisted = session.get(PolicyRevision, revision["id"])
         assert persisted is not None
@@ -171,17 +181,28 @@ def test_policy_settings_are_typed_lossless_and_nested_api_shape_persists(
         assert persisted.st_loss_carryforward_usd == Decimal(settings["st_loss_carryforward_usd"])
         assert persisted.min_tlh_loss_pct == Decimal(settings["min_tlh_loss_pct"])
         assert persisted.min_tlh_loss_usd == Decimal("125.50")
+        assert persisted.gain_budget_usd == Decimal("250.50")
         assert persisted.max_sector_drift_pp == Decimal("4.5")
         assert persisted.max_sell_lots_per_batch == 7
-        assert persisted.allow_gain_sales is True
         assert persisted.objective_band_weight == Decimal(settings["objective_band_weight"])
         assert persisted.objective_allocation_weight == Decimal("0.50")
-        assert persisted.estimated_spread_bps == Decimal("5.00")
-        assert persisted.estimated_fee_per_order_usd == Decimal("1.00")
-        assert not hasattr(persisted, "settings")
-        assert not hasattr(persisted, "ytd_source")
-        assert not hasattr(persisted, "ytd_as_of")
-        assert not hasattr(persisted, "budget_period")
+        for dropped in (
+            "settings",
+            "ytd_source",
+            "ytd_as_of",
+            "budget_period",
+            "prefer_etf_buys",
+            "allow_gain_sales",
+            "permit_etf_harvest",
+            "permit_muni_exit",
+            "min_buy_order_notional_usd",
+            "cash_reserve_usd",
+            "estimated_spread_bps",
+            "estimated_fee_per_order_usd",
+            "objective_trading_cost_weight",
+            "objective_turnover_weight",
+        ):
+            assert not hasattr(persisted, dropped)
 
     defaults_payload = _draft_payload(client)
     defaults_payload["settings"] = {}
@@ -204,16 +225,21 @@ def test_policy_settings_are_typed_lossless_and_nested_api_shape_persists(
             "objective_cleanup_weight",
         )
     )
-    assert all(
-        defaults[name] is None
-        for name in (
-            "objective_trading_cost_weight",
-            "objective_turnover_weight",
-            "estimated_spread_bps",
-            "estimated_fee_per_order_usd",
-        )
-    )
-    assert not {"ytd_source", "ytd_as_of", "budget_period"} & set(defaults)
+    assert not {
+        "ytd_source",
+        "ytd_as_of",
+        "budget_period",
+        "prefer_etf_buys",
+        "allow_gain_sales",
+        "permit_etf_harvest",
+        "permit_muni_exit",
+        "min_buy_order_notional_usd",
+        "cash_reserve_usd",
+        "estimated_spread_bps",
+        "estimated_fee_per_order_usd",
+        "objective_trading_cost_weight",
+        "objective_turnover_weight",
+    } & set(defaults)
 
 
 def test_negative_and_null_core_objective_parameters_are_rejected(
@@ -571,11 +597,26 @@ def test_legacy_json_policy_migration_preserves_settings(tmp_path: Path) -> None
     upgrade_database(engine)
     with engine.connect() as connection:
         columns = {column["name"] for column in inspect(connection).get_columns("policy_revision")}
-        assert {"settings", "ytd_source", "ytd_as_of", "budget_period"}.isdisjoint(columns)
+        assert {
+            "settings",
+            "ytd_source",
+            "ytd_as_of",
+            "budget_period",
+            "prefer_etf_buys",
+            "allow_gain_sales",
+            "permit_etf_harvest",
+            "permit_muni_exit",
+            "min_buy_order_notional_usd",
+            "cash_reserve_usd",
+            "estimated_spread_bps",
+            "estimated_fee_per_order_usd",
+            "objective_trading_cost_weight",
+            "objective_turnover_weight",
+        }.isdisjoint(columns)
         row = connection.execute(
             text(
                 "SELECT short_term_tax_rate, target_retained_net_loss_usd, max_sell_lots_per_batch, "
-                "allow_gain_sales, min_tlh_loss_pct, min_tlh_loss_usd, max_sector_drift_pp, "
+                "min_tlh_loss_pct, min_tlh_loss_usd, max_sector_drift_pp, "
                 "objective_band_weight, objective_allocation_weight, objective_tax_weight, "
                 "objective_cleanup_weight FROM policy_revision WHERE id = 'legacy'"
             )
@@ -584,7 +625,6 @@ def test_legacy_json_policy_migration_preserves_settings(tmp_path: Path) -> None
             "0.35",
             "1234567890123456789012345678.123456789",
             7,
-            1,
             "3.0",
             "100.00",
             None,

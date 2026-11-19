@@ -391,16 +391,6 @@ class PolicyRevision(Base):
         DecimalText(), nullable=False, default=Decimal("5.0")
     )
     max_sector_drift_pp: Mapped[Decimal | None] = mapped_column(DecimalText(), nullable=True)
-    min_buy_order_notional_usd: Mapped[Decimal] = mapped_column(
-        DecimalText(), nullable=False, default=Decimal("500.00")
-    )
-    cash_reserve_usd: Mapped[Decimal] = mapped_column(
-        DecimalText(), nullable=False, default=Decimal(0)
-    )
-    prefer_etf_buys: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
-    allow_gain_sales: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
-    permit_etf_harvest: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
-    permit_muni_exit: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     objective_band_weight: Mapped[Decimal] = mapped_column(
         DecimalText(), nullable=False, default=Decimal("1.0")
     )
@@ -410,13 +400,9 @@ class PolicyRevision(Base):
     objective_tax_weight: Mapped[Decimal] = mapped_column(
         DecimalText(), nullable=False, default=Decimal("1.0")
     )
-    objective_trading_cost_weight: Mapped[Decimal | None] = mapped_column(DecimalText())
-    objective_turnover_weight: Mapped[Decimal | None] = mapped_column(DecimalText())
     objective_cleanup_weight: Mapped[Decimal] = mapped_column(
         DecimalText(), nullable=False, default=Decimal("1.0")
     )
-    estimated_spread_bps: Mapped[Decimal | None] = mapped_column(DecimalText())
-    estimated_fee_per_order_usd: Mapped[Decimal | None] = mapped_column(DecimalText())
 
 
 class PolicySleeve(Base):
@@ -446,26 +432,6 @@ class PolicySleeve(Base):
     is_transition_destination: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     is_cash_sleeve: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
-
-
-class PolicySectorBand(Base):
-    __tablename__ = "policy_sector_band"
-    __table_args__ = (
-        UniqueConstraint("policy_revision_id", "sector_key", name="uq_policy_sector_band_key"),
-        CheckConstraint(
-            "target_weight_pct NOT LIKE '-%'", name="ck_sector_band_target_nonnegative"
-        ),
-        CheckConstraint("band_pct NOT LIKE '-%'", name="ck_sector_band_band_nonnegative"),
-        Index("ix_policy_sector_band_revision", "policy_revision_id", "sector_key"),
-    )
-
-    id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    policy_revision_id: Mapped[str] = mapped_column(
-        ForeignKey("policy_revision.id", ondelete="CASCADE"), nullable=False
-    )
-    sector_key: Mapped[str] = mapped_column(String(128), nullable=False)
-    target_weight_pct: Mapped[Decimal] = mapped_column(DecimalText(), nullable=False)
-    band_pct: Mapped[Decimal] = mapped_column(DecimalText(), nullable=False)
 
 
 class PolicyAllowedSecurity(Base):

@@ -15,6 +15,7 @@ from app.domain.decimal_math import (
     whole_share_floor,
 )
 from app.domain.financial_inputs import FinancialInputs, LotInput
+from app.domain.portfolio_accounting import mark_price_from_quote
 from app.services.errors import AppError
 
 
@@ -56,15 +57,6 @@ def _candidate_groups(inputs: FinancialInputs, batch: dict[str, object]) -> list
     max_sell_lots = _batch_limit(batch, "max_sell_lots_per_batch")
     max_total_orders = _batch_limit(batch, "max_total_orders_per_batch")
     max_turnover = _decimal(settings.get("max_batch_turnover_pct", Decimal(0)))
-    minimum_buy = _decimal(settings.get("min_buy_order_notional_usd", Decimal(0)))
-    reserve = _decimal(settings.get("cash_reserve_usd", Decimal(0)))
-    cash = inputs.account.cash_usd
-    if cash < reserve:
-        raise AppError(
-            "cash_reserve_unavailable",
-            "Current cash is below the configured reserve",
-            status_code=422,
-        )
 
     candidates: list[dict[str, object]] = []
     for ticker, position in positions.items():
@@ -72,9 +64,11 @@ def _candidate_groups(inputs: FinancialInputs, batch: dict[str, object]) -> list
         if assignment is None:
             continue
         source_quote = quotes.get(ticker)
-        if source_quote is None or source_quote.last_usd is None:
+        if source_quote is None:
             continue
-        source_price = source_quote.last_usd
+        source_price = mark_price_from_quote(source_quote)
+        if source_price is None or source_price <= 0:
+            continue
         source_lots: list[dict[str, object]] = []
         total_loss = Decimal(0)
         for lot in lots_by_ticker.get(ticker, []):
@@ -125,7 +119,6 @@ def _candidate_groups(inputs: FinancialInputs, batch: dict[str, object]) -> list
             security = inputs.security_for(row.ticker)
             if (
                 quote is None
-                or quote.last_usd is None
                 or quote.quality != "good"
                 or quote.sync_generation != inputs.source_generation
                 or security is None
@@ -136,8 +129,8 @@ def _candidate_groups(inputs: FinancialInputs, batch: dict[str, object]) -> list
             if replacement_assignment is None:
                 continue
 
-            price = quote.last_usd
-            if price > 0:
+            price = mark_price_from_quote(quote)
+            if price is not None and price > 0:
                 replacement = {
                     "ticker": row.ticker,
                     "sleeve_key": replacement_assignment.sleeve_key,
@@ -217,7 +210,6 @@ def _candidate_groups(inputs: FinancialInputs, batch: dict[str, object]) -> list
         used_lots += len(source_lots)
         used_turnover = exact_sum((used_turnover, proceeds))
 
-    # The minimum is a BUY-order rule: apply it to the pooled order, never one group at a time.
     pooled: dict[str, tuple[Decimal, Decimal]] = {}
     for row in result:
         replacement_item = row["replacement"]
@@ -229,7 +221,6 @@ def _candidate_groups(inputs: FinancialInputs, batch: dict[str, object]) -> list
         target
         for target, (proceeds, price) in pooled.items()
         if whole_share_floor(proceeds, price) <= 0
-        or exact_product(whole_share_floor(proceeds, price), price) < minimum_buy
     }
     return [
         row

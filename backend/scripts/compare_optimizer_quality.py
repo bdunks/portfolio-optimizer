@@ -25,7 +25,6 @@ from typing import Any
 import cvxpy
 
 from app.domain.decimal_math import exact_sum
-from app.domain.exposure import aggregate_lookthrough_exposure
 from app.domain.financial_inputs import FinancialInputs
 from app.optimizer.core import (
     OPTIMIZER_IMPLEMENTATION_VERSION,
@@ -34,7 +33,12 @@ from app.optimizer.core import (
     optimize_worker,
 )
 from app.optimizer.runtime import ProcessSupervisor
-from app.optimizer.validation import CandidateValidation, validate_candidate
+from app.optimizer.validation import (
+    CandidateValidation,
+    read_itot_sector_targets,
+    read_unit_sector_weights,
+    validate_candidate,
+)
 from tests.optimizer_quality_cases import (
     CASE_FAMILIES,
     SmallQualityCase,
@@ -289,28 +293,26 @@ def _sector_drift_pp(inputs: FinancialInputs, validation: CandidateValidation) -
     evaluation = validation.evaluation
     if evaluation is None:
         return None
+    target_rows, _tolerance, target_errors = read_itot_sector_targets(inputs)
+    if target_errors or target_rows is None:
+        return None
     invested = exact_sum(row.market_value_usd for row in evaluation.proposed.positions)
     if invested <= 0:
         return None
     sector_values: dict[str, list[Decimal]] = defaultdict(list)
     for position in evaluation.proposed.positions:
-        aggregate = aggregate_lookthrough_exposure(
-            inputs, tickers=(position.ticker,), dimension="sector"
-        )
-        if aggregate.coverage.complete is not True:
+        weights, sector_err = read_unit_sector_weights(inputs, position.ticker)
+        if weights is None or sector_err is not None:
             return None
-        unit_total = exact_sum(row.value_usd for row in aggregate.values)
-        if unit_total <= 0:
-            return None
-        for row in aggregate.values:
-            sector_values[row.exposure_key].append(
-                position.market_value_usd * row.value_usd / unit_total
-            )
+        for sector_key, weight in weights:
+            sector_values[sector_key].append(position.market_value_usd * weight)
     values = {key: exact_sum(parts) for key, parts in sector_values.items()}
+    target_by_sector = dict(target_rows)
     drifts: list[Decimal] = []
-    for band in inputs.policy.sector_bands:
-        observed = values.get(band.sector_key, Decimal(0)) / invested * Decimal(100)
-        drifts.append(abs(observed - band.target_weight_pct))
+    for sector_key in sorted(set(target_by_sector) | set(values)):
+        observed = values.get(sector_key, Decimal(0)) / invested * Decimal(100)
+        target = target_by_sector.get(sector_key, Decimal(0)) * Decimal(100)
+        drifts.append(abs(observed - target))
     return max(drifts) if drifts else None
 
 

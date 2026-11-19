@@ -22,6 +22,7 @@ from app.domain.financial_inputs import (
     PolicyInput,
     PolicySettings,
     PositionInput,
+    QuoteInput,
     SecurityInput,
 )
 from app.domain.portfolio_accounting import (
@@ -29,14 +30,13 @@ from app.domain.portfolio_accounting import (
     ConsolidatedLeg,
     LotAllocation,
     evaluate_portfolio,
+    mark_price_from_quote,
 )
 
 _NOW = datetime(2026, 11, 5, 12, tzinfo=UTC)
 
 
-def _inputs(
-    *, transition_destination: bool = True, cash_reserve: Decimal = Decimal(0)
-) -> FinancialInputs:
+def _inputs(*, transition_destination: bool = True) -> FinancialInputs:
     policy = AllocationPolicy(
         sleeves=(
             AllocationSleeve(
@@ -96,7 +96,7 @@ def _inputs(
     policy_input = PolicyInput(
         "policy",
         policy,
-        PolicySettings.from_mapping({"cash_reserve_usd": cash_reserve}),
+        PolicySettings.from_mapping({}),
     )
     positions = (
         PositionInput(
@@ -432,7 +432,6 @@ def test_unassigned_current_state_is_explicitly_display_only() -> None:
     ("field", "expected_code"),
     [
         ("market_value_usd", "invalid_position"),
-        ("cash_reserve_usd", "invalid_cash_reserve"),
         ("cash_usd", "invalid_account_balance"),
         ("settled_buying_power_usd", "invalid_account_balance"),
     ],
@@ -445,8 +444,6 @@ def test_nonfinite_monetary_boundaries_raise_structured_errors(
     if field == "market_value_usd":
         positions = (replace(inputs.positions[0], market_value_usd=amount), *inputs.positions[1:])
         inputs = replace(inputs, positions=positions)
-    elif field == "cash_reserve_usd":
-        inputs = _inputs(cash_reserve=amount)
     elif field == "cash_usd":
         inputs = replace(inputs, account=replace(inputs.account, cash_usd=amount))
     else:
@@ -584,8 +581,8 @@ def test_consolidated_sell_fee_is_allocated_once_and_deterministically_across_te
     assert exact_sum((result.realized_st_usd, result.realized_lt_usd)) == Decimal("149.99")
 
 
-def test_buy_fee_reduces_cash_and_portfolio_value_and_counts_against_reserve() -> None:
-    base = _inputs(cash_reserve=Decimal(20))
+def test_buy_fee_reduces_cash_and_portfolio_value_and_enforces_nonnegative_cash() -> None:
+    base = _inputs()
     inputs = replace(
         base,
         account=replace(
@@ -604,23 +601,40 @@ def test_buy_fee_reduces_cash_and_portfolio_value_and_counts_against_reserve() -
         "NEWBUY"
     ] == Decimal(100)
 
-    reserve_inputs = replace(
-        _inputs(cash_reserve=Decimal(99)),
+    exact_zero_inputs = replace(
+        base,
         account=replace(
             base.account,
-            cash_usd=Decimal(200),
-            settled_buying_power_usd=Decimal(200),
+            cash_usd=Decimal(102),
+            settled_buying_power_usd=Decimal(102),
         ),
     )
-    with pytest.raises(BasketValidationError) as reserve_error:
-        evaluate_portfolio(reserve_inputs, (buy,), estimated_fee_per_order_usd=Decimal(2))
-    assert reserve_error.value.code == "insufficient_cash"
+    zero_cash_result = evaluate_portfolio(
+        exact_zero_inputs, (buy,), estimated_fee_per_order_usd=Decimal(2)
+    )
+    assert zero_cash_result.proposed.cash_usd == Decimal(0)
+
+    negative_cash_inputs = replace(
+        base,
+        account=replace(
+            base.account,
+            cash_usd=Decimal(100),
+            settled_buying_power_usd=Decimal(100),
+        ),
+    )
+    with pytest.raises(BasketValidationError) as cash_error:
+        evaluate_portfolio(negative_cash_inputs, (buy,), estimated_fee_per_order_usd=Decimal(2))
+    assert cash_error.value.code == "insufficient_cash"
 
 
-def test_sell_can_repair_initial_cash_reserve_breach_but_cannot_end_below_reserve() -> None:
-    base = _inputs(cash_reserve=Decimal(20))
+def test_sell_fee_cannot_make_cash_negative_and_ignores_configured_cash_reserve() -> None:
+    base = _inputs()
     inputs = replace(
         base,
+        policy=replace(
+            base.policy,
+            settings=PolicySettings.from_mapping({"cash_reserve_usd": Decimal(500)}),
+        ),
         account=replace(base.account, cash_usd=Decimal(0), settled_buying_power_usd=Decimal(0)),
     )
     sale = ConsolidatedLeg(
@@ -635,14 +649,41 @@ def test_sell_can_repair_initial_cash_reserve_breach_but_cannot_end_below_reserv
     result = evaluate_portfolio(inputs, (sale,), estimated_fee_per_order_usd=Decimal(2))
     assert result.proposed.cash_usd == Decimal(108)
 
-    under_reserve_sale = replace(sale, estimated_unit_price_usd=Decimal(10))
-    with pytest.raises(BasketValidationError) as reserve_error:
-        evaluate_portfolio(inputs, (under_reserve_sale,), estimated_fee_per_order_usd=Decimal(2))
-    assert reserve_error.value.code == "insufficient_cash"
+    under_fee_sale = replace(sale, estimated_unit_price_usd=Decimal(1))
+    with pytest.raises(BasketValidationError) as cash_error:
+        evaluate_portfolio(inputs, (under_fee_sale,), estimated_fee_per_order_usd=Decimal(2))
+    assert cash_error.value.code == "insufficient_cash"
 
     empty = evaluate_portfolio(inputs, estimated_fee_per_order_usd=Decimal(2))
     assert empty.proposed == empty.current
     assert empty.proposed.cash_usd == Decimal(0)
+
+
+def test_mark_price_from_quote_prefers_valid_midpoint_then_last_then_single_sided() -> None:
+    assert mark_price_from_quote(
+        QuoteInput("AAPL", Decimal(99), Decimal(101), Decimal(105), "T", _NOW, "good", 1)
+    ) == Decimal(100)
+    assert mark_price_from_quote(
+        QuoteInput("AAPL", None, None, Decimal(105), "T", _NOW, "good", 1)
+    ) == Decimal(105)
+    assert mark_price_from_quote(
+        QuoteInput("AAPL", Decimal(99), None, None, "T", _NOW, "good", 1)
+    ) == Decimal(99)
+    assert mark_price_from_quote(
+        QuoteInput("AAPL", None, Decimal(101), None, "T", _NOW, "good", 1)
+    ) == Decimal(101)
+    assert (
+        mark_price_from_quote(
+            QuoteInput("AAPL", Decimal(102), Decimal(101), Decimal(100), "T", _NOW, "good", 1)
+        )
+        is None
+    )
+    assert (
+        mark_price_from_quote(
+            QuoteInput("AAPL", Decimal(0), Decimal(101), Decimal(100), "T", _NOW, "good", 1)
+        )
+        is None
+    )
 
 
 def test_zero_fee_and_empty_basket_preserve_legacy_results() -> None:

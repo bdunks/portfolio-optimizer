@@ -2101,13 +2101,6 @@
             "title": "Reassignments",
             "type": "object"
           },
-          "sector_bands": {
-            "items": {
-              "$ref": "#/components/schemas/SectorBandInput"
-            },
-            "title": "Sector Bands",
-            "type": "array"
-          },
           "settings": {
             "$ref": "#/components/schemas/PolicySettingsInput"
           },
@@ -2260,13 +2253,6 @@
             "title": "Revision Number",
             "type": "integer"
           },
-          "sector_bands": {
-            "items": {
-              "$ref": "#/components/schemas/PolicySectorBandResponse"
-            },
-            "title": "Sector Bands",
-            "type": "array"
-          },
           "settings": {
             "$ref": "#/components/schemas/PolicySettingsResponse"
           },
@@ -2301,69 +2287,13 @@
         "title": "PolicyRevisionResponse",
         "type": "object"
       },
-      "PolicySectorBandResponse": {
-        "additionalProperties": false,
-        "properties": {
-          "band_pct": {
-            "title": "Band Pct",
-            "type": "string"
-          },
-          "sector_key": {
-            "title": "Sector Key",
-            "type": "string"
-          },
-          "target_weight_pct": {
-            "title": "Target Weight Pct",
-            "type": "string"
-          }
-        },
-        "required": [
-          "sector_key",
-          "target_weight_pct",
-          "band_pct"
-        ],
-        "title": "PolicySectorBandResponse",
-        "type": "object"
-      },
       "PolicySettingsInput": {
         "additionalProperties": false,
         "properties": {
-          "allow_gain_sales": {
-            "default": false,
-            "title": "Allow Gain Sales",
-            "type": "boolean"
-          },
           "carryforward_loss_discount_factor": {
             "default": "0.50",
             "title": "Carryforward Loss Discount Factor",
             "type": "string"
-          },
-          "cash_reserve_usd": {
-            "default": "0",
-            "title": "Cash Reserve Usd",
-            "type": "string"
-          },
-          "estimated_fee_per_order_usd": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Estimated Fee Per Order Usd"
-          },
-          "estimated_spread_bps": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Estimated Spread Bps"
           },
           "gain_budget_usd": {
             "anyOf": [
@@ -2445,11 +2375,6 @@
             "title": "Max Total Orders Per Batch",
             "type": "integer"
           },
-          "min_buy_order_notional_usd": {
-            "default": "500.00",
-            "title": "Min Buy Order Notional Usd",
-            "type": "string"
-          },
           "min_tlh_loss_pct": {
             "default": "3.0",
             "title": "Min Tlh Loss Pct",
@@ -2480,47 +2405,10 @@
             "title": "Objective Tax Weight",
             "type": "string"
           },
-          "objective_trading_cost_weight": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Objective Trading Cost Weight"
-          },
-          "objective_turnover_weight": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Objective Turnover Weight"
-          },
           "ordinary_income_deduction_limit_usd": {
             "default": "3000",
             "title": "Ordinary Income Deduction Limit Usd",
             "type": "string"
-          },
-          "permit_etf_harvest": {
-            "default": false,
-            "title": "Permit Etf Harvest",
-            "type": "boolean"
-          },
-          "permit_muni_exit": {
-            "default": false,
-            "title": "Permit Muni Exit",
-            "type": "boolean"
-          },
-          "prefer_etf_buys": {
-            "default": true,
-            "title": "Prefer Etf Buys",
-            "type": "boolean"
           },
           "short_term_tax_rate": {
             "anyOf": [
@@ -2571,39 +2459,9 @@
       "PolicySettingsResponse": {
         "additionalProperties": false,
         "properties": {
-          "allow_gain_sales": {
-            "title": "Allow Gain Sales",
-            "type": "boolean"
-          },
           "carryforward_loss_discount_factor": {
             "title": "Carryforward Loss Discount Factor",
             "type": "string"
-          },
-          "cash_reserve_usd": {
-            "title": "Cash Reserve Usd",
-            "type": "string"
-          },
-          "estimated_fee_per_order_usd": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Estimated Fee Per Order Usd"
-          },
-          "estimated_spread_bps": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Estimated Spread Bps"
           },
           "gain_budget_usd": {
             "anyOf": [
@@ -2680,10 +2538,6 @@
             "title": "Max Total Orders Per Batch",
             "type": "integer"
           },
-          "min_buy_order_notional_usd": {
-            "title": "Min Buy Order Notional Usd",
-            "type": "string"
-          },
           "min_tlh_loss_pct": {
             "title": "Min Tlh Loss Pct",
             "type": "string"
@@ -2708,43 +2562,9 @@
             "title": "Objective Tax Weight",
             "type": "string"
           },
-          "objective_trading_cost_weight": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Objective Trading Cost Weight"
-          },
-          "objective_turnover_weight": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Objective Turnover Weight"
-          },
           "ordinary_income_deduction_limit_usd": {
             "title": "Ordinary Income Deduction Limit Usd",
             "type": "string"
-          },
-          "permit_etf_harvest": {
-            "title": "Permit Etf Harvest",
-            "type": "boolean"
-          },
-          "permit_muni_exit": {
-            "title": "Permit Muni Exit",
-            "type": "boolean"
-          },
-          "prefer_etf_buys": {
-            "title": "Prefer Etf Buys",
-            "type": "boolean"
           },
           "short_term_tax_rate": {
             "anyOf": [
@@ -2806,20 +2626,10 @@
           "max_total_orders_per_batch",
           "max_batch_turnover_pct",
           "max_sector_drift_pp",
-          "min_buy_order_notional_usd",
-          "cash_reserve_usd",
-          "prefer_etf_buys",
-          "allow_gain_sales",
-          "permit_etf_harvest",
           "objective_band_weight",
           "objective_allocation_weight",
           "objective_tax_weight",
-          "objective_trading_cost_weight",
-          "objective_turnover_weight",
-          "objective_cleanup_weight",
-          "estimated_spread_bps",
-          "estimated_fee_per_order_usd",
-          "permit_muni_exit"
+          "objective_cleanup_weight"
         ],
         "title": "PolicySettingsResponse",
         "type": "object"
@@ -3691,32 +3501,6 @@
           "is_cash_sleeve"
         ],
         "title": "RunPolicySleeveResponse",
-        "type": "object"
-      },
-      "SectorBandInput": {
-        "additionalProperties": false,
-        "properties": {
-          "band_pct": {
-            "title": "Band Pct",
-            "type": "string"
-          },
-          "sector_key": {
-            "maxLength": 128,
-            "minLength": 1,
-            "title": "Sector Key",
-            "type": "string"
-          },
-          "target_weight_pct": {
-            "title": "Target Weight Pct",
-            "type": "string"
-          }
-        },
-        "required": [
-          "sector_key",
-          "target_weight_pct",
-          "band_pct"
-        ],
-        "title": "SectorBandInput",
         "type": "object"
       },
       "SelectedLotResponse": {

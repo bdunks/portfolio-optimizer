@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import replace
 from decimal import Decimal
 
+from app.domain.allocation import AllocationSleeve
 from app.domain.financial_inputs import FinancialInputs, PolicySettings
 from app.domain.portfolio_accounting import ConsolidatedLeg, LotAllocation
 from app.optimizer.validation import validate_candidate
@@ -17,7 +18,7 @@ def _multi_lot_incumbent(inputs: FinancialInputs) -> tuple[ConsolidatedLeg, ...]
             side="SELL",
             ticker="EQ1",
             shares=Decimal(2),
-            estimated_unit_price_usd=Decimal("9.99"),
+            estimated_unit_price_usd=Decimal(10),
             selected_lots=(
                 LotAllocation("EQ1-L1", Decimal(1)),
                 LotAllocation("EQ1-L2", Decimal(1)),
@@ -44,7 +45,21 @@ def _coupled_sector_inputs() -> FinancialInputs:
         replace(inputs.lots[2], shares=Decimal(3), available_shares=Decimal(3)),
     )
     settings: dict[str, object] = dict(inputs.policy.settings.values)
-    settings["cash_reserve_usd"] = Decimal(4)
+    settings["max_sector_drift_pp"] = Decimal(0)
+    sleeves = tuple(
+        AllocationSleeve(
+            sleeve.key,
+            sleeve.parent_key,
+            sleeve.enabled,
+            direct_index_container=sleeve.direct_index_container,
+            direct_index_sleeve=sleeve.direct_index_sleeve,
+            cash_sleeve=sleeve.cash_sleeve,
+            display_name=sleeve.display_name,
+            target_pct=Decimal(0) if sleeve.cash_sleeve else Decimal(100),
+            drift_band_pp=Decimal(0),
+        )
+        for sleeve in inputs.policy.allocation.sleeves
+    )
     return replace(
         inputs,
         account=replace(
@@ -52,7 +67,11 @@ def _coupled_sector_inputs() -> FinancialInputs:
             cash_usd=Decimal(0),
             settled_buying_power_usd=Decimal(0),
         ),
-        policy=replace(inputs.policy, settings=PolicySettings.from_mapping(settings)),
+        policy=replace(
+            inputs.policy,
+            allocation=replace(inputs.policy.allocation, sleeves=sleeves),
+            settings=PolicySettings.from_mapping(settings),
+        ),
         positions=positions,
         lots=lots,
     )
@@ -73,7 +92,7 @@ def test_reference_consolidates_multiple_lots_and_charges_one_sell_fee() -> None
     assert sell.ticker == "EQ1"
     assert sell.shares == Decimal(2)
     assert tuple(row.broker_lot_id for row in sell.selected_lots) == ("EQ1-L1", "EQ1-L2")
-    assert example.estimated_trading_cost_usd == Decimal("2.02")
+    assert example.estimated_trading_cost_usd == Decimal(0)
 
 
 def test_seeded_search_finds_funded_coupled_trade_when_isolated_legs_fail() -> None:

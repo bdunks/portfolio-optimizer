@@ -11,7 +11,6 @@ from app.db.models import (
     CurrentPosition,
     PolicyAllowedSecurity,
     PolicyRevision,
-    PolicySectorBand,
     PolicySecurityOverride,
     PolicySleeve,
     Security,
@@ -122,21 +121,6 @@ def create_policy_draft(session: Session, payload: PolicyDraftInput) -> PolicyRe
                 status_code=422,
                 details={"source_sleeve_key": source_key, "target_sleeve_key": target_key},
             )
-    sector_keys = [item.sector_key for item in payload.sector_bands]
-    if len(set(sector_keys)) != len(sector_keys):
-        raise AppError("duplicate_sector_band", "Sector keys must be unique", status_code=422)
-    if any(not item.sector_key.strip() for item in payload.sector_bands) or any(
-        not item.target_weight_pct.is_finite()
-        or not item.band_pct.is_finite()
-        or not Decimal(0) <= item.target_weight_pct <= ONE_HUNDRED
-        or not Decimal(0) <= item.band_pct <= ONE_HUNDRED
-        for item in payload.sector_bands
-    ):
-        raise AppError(
-            "invalid_sector_band",
-            "Sector targets and bands must be finite values from 0 to 100",
-            status_code=422,
-        )
 
     # Cache current holdings and their source-policy resolution to enforce explicit reassignment.
     positions = session.scalars(select(CurrentPosition).order_by(CurrentPosition.id)).all()
@@ -168,15 +152,6 @@ def create_policy_draft(session: Session, payload: PolicyDraftInput) -> PolicyRe
     )
     session.add(revision)
     session.flush()
-    for item in payload.sector_bands:
-        session.add(
-            PolicySectorBand(
-                policy_revision_id=revision_id,
-                sector_key=item.sector_key,
-                target_weight_pct=item.target_weight_pct,
-                band_pct=item.band_pct,
-            )
-        )
 
     for item in ordered_sleeves:
         session.add(
@@ -326,34 +301,6 @@ def create_policy_draft(session: Session, payload: PolicyDraftInput) -> PolicyRe
 
 def validate_policy_revision(session: Session, revision: PolicyRevision) -> list[dict[str, str]]:
     errors: list[dict[str, str]] = []
-    sector_bands = session.scalars(
-        select(PolicySectorBand).where(PolicySectorBand.policy_revision_id == revision.id)
-    ).all()
-    sector_keys = [row.sector_key for row in sector_bands]
-    if len(set(sector_keys)) != len(sector_keys):
-        errors.append({"code": "duplicate_sector_band", "message": "Sector keys must be unique"})
-    if sector_bands:
-        if any(
-            not row.sector_key.strip()
-            or not row.target_weight_pct.is_finite()
-            or not row.band_pct.is_finite()
-            or not Decimal(0) <= row.target_weight_pct <= ONE_HUNDRED
-            or not Decimal(0) <= row.band_pct <= ONE_HUNDRED
-            for row in sector_bands
-        ):
-            errors.append(
-                {
-                    "code": "invalid_sector_band",
-                    "message": "Sector targets and bands must be finite values from 0 to 100",
-                }
-            )
-        if exact_sum(row.target_weight_pct for row in sector_bands) != ONE_HUNDRED:
-            errors.append(
-                {
-                    "code": "sector_target_sum",
-                    "message": "Configured sector targets must sum exactly to 100% of invested security exposure",
-                }
-            )
     sleeves = session.scalars(
         select(PolicySleeve).where(PolicySleeve.policy_revision_id == revision.id)
     ).all()
@@ -427,18 +374,37 @@ def validate_policy_revision(session: Session, revision: PolicyRevision) -> list
             )
         retained = revision.target_retained_net_loss_usd
         deduction = revision.ordinary_income_deduction_limit_usd
+        st_carryforward = revision.st_loss_carryforward_usd
+        lt_carryforward = revision.lt_loss_carryforward_usd
         factor = revision.carryforward_loss_discount_factor
         min_tlh_pct = revision.min_tlh_loss_pct
         min_tlh_usd = revision.min_tlh_loss_usd
         turnover = revision.max_batch_turnover_pct
         max_sector_drift = revision.max_sector_drift_pp
-        buy_minimum = revision.min_buy_order_notional_usd
-        cash_reserve = revision.cash_reserve_usd
-        if min(retained, deduction, buy_minimum, cash_reserve) < 0:
+        nonnegative_settings = [
+            retained,
+            deduction,
+            st_carryforward,
+            lt_carryforward,
+            *(
+                value
+                for value in (
+                    revision.gain_budget_usd,
+                    revision.max_incremental_tax_cost_usd,
+                    revision.st_gain_limit_usd,
+                    revision.lt_gain_limit_usd,
+                )
+                if value is not None
+            ),
+        ]
+        if any(not value.is_finite() or value < 0 for value in nonnegative_settings):
             errors.append(
                 {
                     "code": "invalid_nonnegative_setting",
-                    "message": "Loss target, deduction, buy minimum, and cash reserve cannot be negative",
+                    "message": (
+                        "Loss carryforwards, retained loss target, deduction limit, and gain/tax "
+                        "budgets must be finite and nonnegative"
+                    ),
                 }
             )
         if not Decimal(0) <= factor <= Decimal(1):
@@ -627,11 +593,6 @@ def policy_to_dict(session: Session, revision: PolicyRevision) -> dict[str, obje
         .where(PolicySecurityOverride.policy_revision_id == revision.id)
         .order_by(PolicySecurityOverride.security_id)
     ).all()
-    sector_bands = session.scalars(
-        select(PolicySectorBand)
-        .where(PolicySectorBand.policy_revision_id == revision.id)
-        .order_by(PolicySectorBand.sector_key)
-    ).all()
     return {
         "id": revision.id,
         "revision_number": revision.revision_number,
@@ -639,14 +600,6 @@ def policy_to_dict(session: Session, revision: PolicyRevision) -> dict[str, obje
         "created_at": revision.created_at,
         "activated_at": revision.activated_at,
         "settings": _policy_settings(revision),
-        "sector_bands": [
-            {
-                "sector_key": row.sector_key,
-                "target_weight_pct": str(row.target_weight_pct),
-                "band_pct": str(row.band_pct),
-            }
-            for row in sector_bands
-        ],
         "sleeves": [
             {
                 "sleeve_key": s.sleeve_key,

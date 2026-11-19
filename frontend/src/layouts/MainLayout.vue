@@ -23,20 +23,6 @@
         </header>
 
         <div id="main-content" tabindex="-1">
-          <div class="tw:px-4 tw:pt-4">
-            <Alert
-              class="tw:box-border tw:m-0 tw:w-full"
-              role="status"
-              aria-label="Demo-only application notice"
-            >
-              <ShieldAlertIcon aria-hidden="true" />
-              <AlertTitle>DEMO ONLY</AlertTitle>
-              <AlertDescription>
-                All analysis is non-actionable. No broker connection, OAuth, live writes, or
-                trading.
-              </AlertDescription>
-            </Alert>
-          </div>
           <router-view />
         </div>
       </SidebarInset>

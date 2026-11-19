@@ -15,11 +15,6 @@
       </template>
     </WorkspacePageHeader>
 
-    <WorkspaceCapabilityNotice label="INFORMATIONAL REVIEW · NOT ORDER APPROVAL">
-      This read-only view cannot preview, approve, or submit orders. API-proposed shares and sale
-      lots are not current available inventory. DEMO data remains hypothetical and non-actionable.
-    </WorkspaceCapabilityNotice>
-
     <Alert role="status" aria-live="polite" :data-review-state="presentation.state">
       <AlertDescription>{{ stateMessage }}</AlertDescription>
     </Alert>
@@ -197,7 +192,6 @@ import { computed, onMounted } from 'vue';
 import { RouterLink } from 'vue-router';
 import SellLotAttribution from '@/components/SellLotAttribution.vue';
 import RecommendationLegDetails from '@/components/RecommendationLegDetails.vue';
-import WorkspaceCapabilityNotice from '@/components/WorkspaceCapabilityNotice.vue';
 import WorkspaceEmptyState from '@/components/WorkspaceEmptyState.vue';
 import WorkspacePageHeader from '@/components/WorkspacePageHeader.vue';
 import { Alert, AlertDescription } from '@/components/ui/alert';

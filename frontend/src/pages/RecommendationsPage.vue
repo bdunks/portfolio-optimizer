@@ -26,11 +26,6 @@
       </template>
     </WorkspacePageHeader>
 
-    <WorkspaceCapabilityNotice label="DEMO ONLY · non-actionable.">
-      API demo values are hypothetical. No E*TRADE connection, OAuth, order preview, approval, or
-      submission controls exist on this screen.
-    </WorkspaceCapabilityNotice>
-
     <section class="run-controls tw:min-w-0" aria-label="Recommendation run controls">
       <Card class="tw:min-w-0">
         <CardHeader class="tw:gap-1">
@@ -697,7 +692,6 @@ import { RouterLink } from 'vue-router';
 import { useForm } from '@tanstack/vue-form';
 import type { AcceptableValue } from 'reka-ui';
 import ApiActionError from '@/components/ApiActionError.vue';
-import WorkspaceCapabilityNotice from '@/components/WorkspaceCapabilityNotice.vue';
 import WorkspaceEmptyState from '@/components/WorkspaceEmptyState.vue';
 import WorkspacePageHeader from '@/components/WorkspacePageHeader.vue';
 import RecommendationLegDetails from '@/components/RecommendationLegDetails.vue';

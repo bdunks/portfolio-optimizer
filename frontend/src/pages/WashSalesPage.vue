@@ -18,11 +18,6 @@
       </template>
     </WorkspacePageHeader>
 
-    <WorkspaceCapabilityNotice label="DEMO ONLY.">
-      Returned records are not live E*TRADE validation; no broker connection, OAuth, preview, or
-      trade submission is available.
-    </WorkspaceCapabilityNotice>
-
     <ApiActionError
       :error="store.actionState.loadWashSales.error"
       title="Wash-sale data could not be loaded"
@@ -462,7 +457,6 @@ import type {
 } from '@/types/api';
 import ApiActionError from '@/components/ApiActionError.vue';
 import WorkspacePageHeader from '@/components/WorkspacePageHeader.vue';
-import WorkspaceCapabilityNotice from '@/components/WorkspaceCapabilityNotice.vue';
 import WorkspaceTableFrame from '@/components/WorkspaceTableFrame.vue';
 import ResourceFreshnessNotice from '@/components/ResourceFreshnessNotice.vue';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';

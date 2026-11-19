@@ -1,36 +1,12 @@
 // @vitest-environment jsdom
 import { mount } from '@vue/test-utils';
 import { describe, expect, it } from 'vitest';
-import WorkspaceCapabilityNotice from './WorkspaceCapabilityNotice.vue';
 import WorkspaceEmptyState from './WorkspaceEmptyState.vue';
 import WorkspaceFilterPanel from './WorkspaceFilterPanel.vue';
 import WorkspaceTableFrame from './WorkspaceTableFrame.vue';
 import { Table } from './ui/table';
 
 describe('shared workspace presentation', () => {
-  it('renders accessible capability alerts with independent content', () => {
-    const wrapper = mount({
-      components: { WorkspaceCapabilityNotice },
-      template: `
-        <div>
-          <WorkspaceCapabilityNotice label="DEMO ONLY.">No broker connection.</WorkspaceCapabilityNotice>
-          <WorkspaceCapabilityNotice label="Local policy only.">No order submission.</WorkspaceCapabilityNotice>
-        </div>
-      `,
-    });
-
-    const alerts = wrapper.findAll('[data-slot="alert"]');
-    expect(alerts).toHaveLength(2);
-    expect(wrapper.findAll('[role="status"]')).toHaveLength(2);
-    const [capabilityAlert, policyAlert] = alerts;
-    if (!capabilityAlert || !policyAlert) {
-      throw new Error('Expected capability alerts to render');
-    }
-    expect(capabilityAlert.text()).toContain('DEMO ONLY.');
-    expect(capabilityAlert.text()).toContain('No broker connection.');
-    expect(policyAlert.text()).toContain('Local policy only.');
-    expect(policyAlert.text()).toContain('No order submission.');
-  });
 
   it('provides an announced empty state with details and recovery action slots', () => {
     const wrapper = mount(WorkspaceEmptyState, {

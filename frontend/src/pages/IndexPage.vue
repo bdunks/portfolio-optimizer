@@ -95,10 +95,6 @@
         with API sleeve keys until matching policy labels are confirmed.
       </AlertDescription>
     </Alert>
-    <WorkspaceCapabilityNotice label="DEMO analysis only.">
-      Recommendations are non-actionable; no broker calls, OAuth, live writes, or orders are
-      available.
-    </WorkspaceCapabilityNotice>
 
     <section
       class="summary-grid overview-summary-grid tw:grid tw:grid-cols-1 tw:gap-4 tw:sm:grid-cols-2 tw:xl:grid-cols-4"
@@ -797,7 +793,6 @@ import AllocationTargets from '@/components/AllocationTargets.vue';
 import ApiActionError from '@/components/ApiActionError.vue';
 import RunSummary from '@/components/RunSummary.vue';
 import WorkspacePageHeader from '@/components/WorkspacePageHeader.vue';
-import WorkspaceCapabilityNotice from '@/components/WorkspaceCapabilityNotice.vue';
 import { formatPercent, formatUsd } from '@/utils/display-values';
 import USAllocationTransition from '@/components/USAllocationTransition.vue';
 import { useWorkspace } from '@/composables/use-workspace';

@@ -43,13 +43,6 @@
       </template>
     </WorkspacePageHeader>
 
-    <WorkspaceCapabilityNotice label="Local policy only.">
-      This editor makes no broker, OAuth, order-preview, or order submission calls. ST/LT marginal
-      tax rates are displayed and edited as percentages (for example, 25 means 25% and is sent as
-      0.25 on the API); all money, targets, and percentage values are preserved without float
-      rounding.
-    </WorkspaceCapabilityNotice>
-
     <div class="tw:grid tw:gap-2" aria-label="Policy request errors">
       <ApiActionError
         :error="store.actionState.loadPolicy.error"
@@ -488,7 +481,6 @@ import type {
 } from '@/types/api';
 import ApiActionError from '@/components/ApiActionError.vue';
 import WorkspacePageHeader from '@/components/WorkspacePageHeader.vue';
-import WorkspaceCapabilityNotice from '@/components/WorkspaceCapabilityNotice.vue';
 
 import ResourceFreshnessNotice from '@/components/ResourceFreshnessNotice.vue';
 import PolicyHoldingOverridesEditor from '@/components/PolicyHoldingOverridesEditor.vue';

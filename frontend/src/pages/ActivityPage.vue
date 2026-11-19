@@ -17,11 +17,6 @@
       </template>
     </WorkspacePageHeader>
 
-    <WorkspaceCapabilityNotice label="DEMO ONLY.">
-      This local activity view never connects to E*TRADE and contains no order preview or submission
-      controls.
-    </WorkspaceCapabilityNotice>
-
     <div
       v-if="store.actionState.loadActivity.error || store.actionState.openSavedRun.error"
       class="tw:grid tw:min-w-0 tw:gap-2"
@@ -396,7 +391,6 @@ import { useForm } from '@tanstack/vue-form';
 import ApiActionError from '@/components/ApiActionError.vue';
 import RunSummary from '@/components/RunSummary.vue';
 import WorkspacePageHeader from '@/components/WorkspacePageHeader.vue';
-import WorkspaceCapabilityNotice from '@/components/WorkspaceCapabilityNotice.vue';
 import WorkspacePagination from '@/components/WorkspacePagination.vue';
 import ResourceFreshnessNotice from '@/components/ResourceFreshnessNotice.vue';
 import { getPaginationMetadata } from '@/components/workspace-pagination-state';

@@ -23,10 +23,6 @@
       </template>
     </WorkspacePageHeader>
 
-    <WorkspaceCapabilityNotice label="DEMO ONLY.">
-      No broker connection, OAuth, order preview, or trade submission is available.
-    </WorkspaceCapabilityNotice>
-
     <ApiActionError
       :error="store.actionState.loadLots.error"
       title="Tax lots could not be loaded"
@@ -492,7 +488,6 @@ import { computed, onMounted } from 'vue';
 import { useForm } from '@tanstack/vue-form';
 import ApiActionError from '@/components/ApiActionError.vue';
 import ResourceFreshnessNotice from '@/components/ResourceFreshnessNotice.vue';
-import WorkspaceCapabilityNotice from '@/components/WorkspaceCapabilityNotice.vue';
 import WorkspacePageHeader from '@/components/WorkspacePageHeader.vue';
 import WorkspacePagination from '@/components/WorkspacePagination.vue';
 import WorkspaceTableFrame from '@/components/WorkspaceTableFrame.vue';

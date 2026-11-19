@@ -246,7 +246,9 @@
                     }}
                   </template>
                   <template v-if="item.last_attempt_status === 'failure'">
-                    · latest refresh failed{{ item.last_error_summary ? `: ${item.last_error_summary}` : '' }}
+                    · latest refresh failed{{
+                      item.last_error_summary ? `: ${item.last_error_summary}` : ''
+                    }}
                   </template>
                 </li>
               </ul>
@@ -842,13 +844,18 @@ const exposureCache = ref<Awaited<ReturnType<typeof api.getExposureCache>> | nul
 const exposurePending = ref(false);
 const exposureError = ref<string | null>(null);
 const exposureLoadError = ref<string | null>(null);
-
+let exposureReadRevision = 0;
 async function loadExposureCache(): Promise<void> {
+  const revision = exposureReadRevision;
   try {
-    exposureCache.value = await api.getExposureCache();
+    const result = await api.getExposureCache();
+    if (revision !== exposureReadRevision) return;
+    exposureCache.value = result;
     exposureLoadError.value = null;
   } catch (error) {
-    exposureLoadError.value = error instanceof Error ? error.message : 'Look-through cache status could not be loaded.';
+    if (revision !== exposureReadRevision) return;
+    exposureLoadError.value =
+      error instanceof Error ? error.message : 'Look-through cache status could not be loaded.';
   }
 }
 
@@ -857,10 +864,13 @@ async function refreshExposure(): Promise<void> {
   exposurePending.value = true;
   exposureError.value = null;
   try {
+    // Invalidate any mount-time status read so it cannot overwrite this newer refresh result.
+    exposureReadRevision += 1;
     exposureCache.value = await api.refreshExposureCache();
-    await loadExposureCache();
+    exposureLoadError.value = null;
   } catch (error) {
-    exposureError.value = error instanceof Error ? error.message : 'ETF look-through refresh failed.';
+    exposureError.value =
+      error instanceof Error ? error.message : 'ETF look-through refresh failed.';
     await loadExposureCache();
   } finally {
     exposurePending.value = false;

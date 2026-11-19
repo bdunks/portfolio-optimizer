@@ -9,7 +9,7 @@
       eyebrow="Allocation and tax profile"
       title="Allocation Policy"
       title-id="policy-title"
-      subtitle="Configure versioned sleeve targets, replacement-set securities, holding overrides, and every persisted tax and batch setting. Target values remain exact decimal strings."
+      subtitle="Configure versioned sleeve targets, approved replacement ETFs, holding overrides, sector drift, and persisted tax and batch settings. Target values remain exact decimal strings."
     >
       <template #actions>
         <Button
@@ -411,46 +411,17 @@
       does not mean sell immediately. Every order still requires individual user approval.
     </p>
     <PolicySleevesEditor
+      id="replacement-sets"
+      tabindex="-1"
       :draft="editorState.draft"
       :positions="portfolio?.positions ?? null"
       :validation-errors="validationErrors"
       :source-revision-id="sourceRevisionId"
       @update:sleeves="updateSleeves"
+      @update:allowed-securities="updateAllowedSecurities"
       @update:reassignments="updateReassignments"
       @open-replacements="openSleeveReplacements"
     />
-
-    <section
-      class="tw:flex tw:flex-col tw:gap-2 tw:rounded-md tw:border tw:p-4 tw:md:flex-row tw:md:items-center tw:md:justify-between"
-    >
-      <div class="tw:space-y-1">
-        <h2 id="replacement-sets" tabindex="-1" class="tw:m-0! tw:text-base tw:font-semibold">
-          Replacement sets
-        </h2>
-        <p class="tw:m-0! tw:text-sm tw:text-muted-foreground">
-          Open all configured candidates to reach custom, disabled, unassigned, or otherwise
-          unavailable assignments.
-        </p>
-        <p
-          v-if="allowedSecurityErrors.length"
-          role="status"
-          class="tw:m-0! tw:text-sm tw:text-destructive"
-        >
-          {{ allowedSecurityErrors.length }}
-          {{ allowedSecurityErrors.length === 1 ? 'issue' : 'issues' }} in replacement securities —
-          open editor to review inline.
-        </p>
-      </div>
-      <Button
-        type="button"
-        variant="outline"
-        size="sm"
-        data-all-replacement-sets-trigger
-        @click="openAllReplacementSets"
-      >
-        All configured replacement sets
-      </Button>
-    </section>
 
     <Sheet v-model:open="replacementEditorOpen">
       <SheetContent
@@ -462,16 +433,17 @@
           <SheetTitle>
             {{
               replacementContext
-                ? `Replacement sets for ${replacementContext.label}`
-                : 'All configured replacement sets'
+                ? `Replacement ETFs for ${replacementContext.label}`
+                : 'Replacement ETF candidates'
             }}
           </SheetTitle>
           <SheetDescription>
-            Edit the current policy draft's replacement-set securities. Other configured candidates
-            remain unchanged.
+            Edit approved replacement ETF candidates for this sleeve. Candidates assigned to other
+            sleeves remain unchanged.
           </SheetDescription>
         </SheetHeader>
         <PolicyReplacementSetsEditor
+          v-if="replacementContext"
           :draft="editorState.draft"
           :context="replacementContext"
           :validation-errors="validationErrors"
@@ -486,6 +458,13 @@
       :portfolio-loading="store.actionState.loadPortfolio.pending"
       :validation-errors="validationErrors"
       @update:overrides="updateOverrides"
+    />
+
+    <PolicySectorDriftSettings
+      :max-sector-drift-pp="settings.max_sector_drift_pp"
+      :source-revision-id="sourceRevisionId"
+      :validation-errors="validationErrors"
+      @update:max-sector-drift-pp="updateMaxSectorDriftPp"
     />
 
     <PolicyTaxBatchSettings
@@ -513,6 +492,7 @@ import WorkspaceCapabilityNotice from '@/components/WorkspaceCapabilityNotice.vu
 import ResourceFreshnessNotice from '@/components/ResourceFreshnessNotice.vue';
 import PolicyHoldingOverridesEditor from '@/components/PolicyHoldingOverridesEditor.vue';
 import PolicyReplacementSetsEditor from '@/components/PolicyReplacementSetsEditor.vue';
+import PolicySectorDriftSettings from '@/components/PolicySectorDriftSettings.vue';
 import USAllocationTransition from '@/components/USAllocationTransition.vue';
 import PolicyUSTransitionSettings from '@/components/PolicyUSTransitionSettings.vue';
 import PolicySleevesEditor from '@/components/PolicySleevesEditor.vue';
@@ -608,9 +588,6 @@ const dirty = computed(() => editor.dirty);
 const formIssues = computed(() => editor.syntaxIssues);
 const validationErrors = computed(() => editor.validationErrors);
 const validationCurrent = computed(() => editor.validationCurrent);
-const allowedSecurityErrors = computed(() =>
-  validationErrors.value.filter((error) => error.section === 'allowed_securities'),
-);
 const totalValidationIssueCount = computed(
   () => formIssues.value.length + validationErrors.value.length,
 );
@@ -930,12 +907,6 @@ function updateAllowedSecurities(securities: AllowedSecurityInput[]): void {
   editorState.draft.allowedSecurities = securities;
 }
 
-function openAllReplacementSets(event: MouseEvent): void {
-  replacementContext.value = null;
-  replacementTrigger.value = event.currentTarget as HTMLElement;
-  replacementEditorOpen.value = true;
-}
-
 function openSleeveReplacements(sleeveKey: string, trigger: HTMLElement): void {
   const sleeve = sleeves.value.find((item) => item.sleeve_key === sleeveKey);
   if (!sleeve) return;
@@ -978,7 +949,6 @@ function restoreReplacementFocus(event: Event): void {
   event.preventDefault();
   void nextTick(() => {
     if (replacementTrigger.value?.isConnected) replacementTrigger.value.focus();
-    else document.querySelector<HTMLButtonElement>('[data-all-replacement-sets-trigger]')?.focus();
   });
 }
 
@@ -996,6 +966,10 @@ function updateReassignments(
 
 function updateSettings(settings: EditablePolicySettings): void {
   Object.assign(editorState.draft.settings, settings);
+}
+
+function updateMaxSectorDriftPp(value: string | null): void {
+  editorState.draft.settings.max_sector_drift_pp = value;
 }
 
 watch(

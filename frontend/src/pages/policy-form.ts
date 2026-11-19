@@ -14,6 +14,59 @@ export type EditableSleeve = Omit<SleeveInput, 'target_pct' | 'drift_band_pp'> &
   drift_band_pp: string;
 };
 
+export type SleeveRole =
+  | 'standard'
+  | 'direct_index_container'
+  | 'direct_index_sleeve'
+  | 'transition_destination'
+  | 'cash'
+  | 'multiple';
+
+export type EditableSleeveRole = Exclude<SleeveRole, 'multiple'>;
+
+export const SLEEVE_ROLE_OPTIONS: ReadonlyArray<{
+  value: EditableSleeveRole;
+  label: string;
+}> = [
+  { value: 'standard', label: 'Standard' },
+  { value: 'direct_index_container', label: 'US Equities Container' },
+  { value: 'direct_index_sleeve', label: 'Legacy Direct Indexing' },
+  { value: 'transition_destination', label: 'US Transition Destination' },
+  { value: 'cash', label: 'Cash' },
+];
+
+type SleeveRoleFlags = Required<
+  Pick<
+    EditableSleeve,
+    | 'is_direct_index_container'
+    | 'is_direct_index_sleeve'
+    | 'is_transition_destination'
+    | 'is_cash_sleeve'
+  >
+>;
+
+/** Map the four persisted sleeve role booleans to a single UI Sleeve Role value. */
+export function getSleeveRole(sleeve: Partial<SleeveRoleFlags>): SleeveRole {
+  const active: EditableSleeveRole[] = [];
+  if (sleeve.is_direct_index_container === true) active.push('direct_index_container');
+  if (sleeve.is_direct_index_sleeve === true) active.push('direct_index_sleeve');
+  if (sleeve.is_transition_destination === true) active.push('transition_destination');
+  if (sleeve.is_cash_sleeve === true) active.push('cash');
+  if (active.length === 0) return 'standard';
+  if (active.length > 1) return 'multiple';
+  return active[0]!;
+}
+
+/** Normalize all four persisted sleeve role booleans for a single selected Sleeve Role. */
+export function sleeveRoleFlags(role: EditableSleeveRole): SleeveRoleFlags {
+  return {
+    is_direct_index_container: role === 'direct_index_container',
+    is_direct_index_sleeve: role === 'direct_index_sleeve',
+    is_transition_destination: role === 'transition_destination',
+    is_cash_sleeve: role === 'cash',
+  };
+}
+
 type EditorSettingValue<T> =
   Exclude<T, undefined> extends number
     ? string
@@ -371,18 +424,20 @@ export function applyExplicitUSTransitionSettings(
   if (issues.length) return { sleeves: null, issues, ordinaryTwoChild };
 
   const destinationTarget = selection.destinationTarget.trim();
-  const next = sleeves.map((sleeve) => ({
-    ...sleeve,
-    is_direct_index_container: sleeve.sleeve_key === selection.usKey,
-    is_direct_index_sleeve: sleeve.sleeve_key === selection.legacyKey,
-    is_transition_destination: sleeve.sleeve_key === selection.destinationKey,
-    ...(ordinaryTwoChild && sleeve.sleeve_key === selection.destinationKey
-      ? { target_pct: destinationTarget }
-      : {}),
-    ...(ordinaryTwoChild && sleeve.sleeve_key === selection.legacyKey
-      ? { target_pct: complement! }
-      : {}),
-  }));
+  const next = sleeves.map((sleeve) => {
+    const isContainer = sleeve.sleeve_key === selection.usKey;
+    const isLegacy = sleeve.sleeve_key === selection.legacyKey;
+    const isDestination = sleeve.sleeve_key === selection.destinationKey;
+    return {
+      ...sleeve,
+      is_direct_index_container: isContainer,
+      is_direct_index_sleeve: isLegacy,
+      is_transition_destination: isDestination,
+      ...(isContainer || isLegacy || isDestination ? { is_cash_sleeve: false } : {}),
+      ...(ordinaryTwoChild && isDestination ? { target_pct: destinationTarget } : {}),
+      ...(ordinaryTwoChild && isLegacy ? { target_pct: complement! } : {}),
+    };
+  });
   return { sleeves: next, issues: [], ordinaryTwoChild };
 }
 

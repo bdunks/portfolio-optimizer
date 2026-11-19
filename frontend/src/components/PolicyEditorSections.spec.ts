@@ -63,10 +63,11 @@ function expectSleeveTable(wrapper: ReturnType<typeof mount>, caption: string): 
   expect(table.findAll('thead th[scope="col"]').map((header) => header.text().trim())).toEqual([
     'Allocation',
     'Name',
+    'Sleeve Role',
     'Target (% of portfolio / parent)',
     'Drift band (pp)',
     'Enabled',
-    'Replacement sets',
+    'Replacement ETFs',
     'Actions',
   ]);
   const controls = editor.findAll(
@@ -219,8 +220,9 @@ function expectOverrideTable(wrapper: ReturnType<typeof mount>, caption: string)
   const headers = table.findAll('thead th[scope="col"]');
   expect(headers.map((header) => header.text().trim())).toEqual([
     'Ticker',
-    'Current API resolution',
-    'Explicit override',
+    'Destination sleeve',
+    'Sub-sleeve',
+    'Actions',
   ]);
   const controls = table.findAll('button[data-slot="select-trigger"]');
   const controlIds = controls.map((control) => control.attributes('id'));
@@ -229,7 +231,7 @@ function expectOverrideTable(wrapper: ReturnType<typeof mount>, caption: string)
   for (const control of controls) {
     const labelId = control.attributes('aria-labelledby');
     const label = labelId ? wrapper.element.querySelector(`[id="${labelId}"]`) : null;
-    expect(label?.textContent).toMatch(/^\s*Explicit override for \S+\s*$/);
+    expect(label?.textContent).toMatch(/^\s*Destination (sleeve|sub-sleeve) for \S+\s*$/);
   }
   return table.element;
 }
@@ -267,37 +269,83 @@ function replacementInput(wrapper: ReturnType<typeof mount>, labelText: string) 
   return wrapper.get(`[id="${inputId}"]`);
 }
 
-function overrideSelect(wrapper: ReturnType<typeof mount>, ticker: string) {
+function selectByLabel(wrapper: ReturnType<typeof mount>, labelText: string) {
+  const labels = [
+    ...wrapper.element.querySelectorAll('label'),
+    ...document.body.querySelectorAll('label'),
+  ];
+  const label = labels.find(
+    (candidate) => candidate.textContent?.replace(/\s+/g, ' ').trim() === labelText,
+  );
+  if (!label) throw new Error(`Select label not found: ${labelText}`);
+  const labelId = label.id;
+  if (!labelId) throw new Error(`Select label has no ID: ${labelText}`);
+  const select = wrapper
+    .findAllComponents(Select)
+    .find((candidate) =>
+      candidate.find(`[data-slot="select-trigger"][aria-labelledby="${labelId}"]`).exists(),
+    );
+  if (!select) throw new Error(`Select not found for label: ${labelText}`);
+  return select;
+}
+
+async function chooseLabeledSelectOption(
+  wrapper: ReturnType<typeof mount>,
+  labelText: string,
+  optionLabel: string,
+): Promise<void> {
+  const select = selectByLabel(wrapper, labelText);
+  const trigger = select.get('[data-slot="select-trigger"]');
+  if (trigger.attributes('aria-expanded') !== 'true') {
+    await trigger.trigger('click');
+    await nextTick();
+  }
+  const option = select
+    .findAllComponents(SelectItem)
+    .find((item) => item.text().replace(/\s+/g, ' ').trim() === optionLabel);
+  if (!option) throw new Error(`Select option not found for "${labelText}": ${optionLabel}`);
+  select.vm.$emit('update:modelValue', option.props('value'));
+  await nextTick();
+  if (trigger.attributes('aria-expanded') === 'true') {
+    await trigger.trigger('click');
+    await nextTick();
+  }
+}
+
+function overrideRow(wrapper: ReturnType<typeof mount>, ticker: string) {
   const row = wrapper
     .findAll('tbody tr')
-    .find((candidate) => candidate.find('th[scope="row"]').text().trim() === ticker);
+    .find((candidate) => candidate.attributes('data-override-ticker') === ticker);
   if (!row) throw new Error(`Override table row not found: ${ticker}`);
-  const select = row.findComponent(Select);
-  if (!select.exists()) throw new Error(`Override select not found: ${ticker}`);
-  return select;
+  return row;
+}
+
+function overrideSelect(
+  wrapper: ReturnType<typeof mount>,
+  ticker: string,
+  kind: 'sleeve' | 'sub-sleeve' = 'sleeve',
+) {
+  const labelPrefix = kind === 'sleeve' ? 'Destination sleeve for' : 'Destination sub-sleeve for';
+  return selectByLabel(wrapper, `${labelPrefix} ${ticker}`);
 }
 
 async function setOverrideSelectValue(
   wrapper: ReturnType<typeof mount>,
   ticker: string,
-  value: string,
+  optionLabel: string,
+  kind: 'sleeve' | 'sub-sleeve' = 'sleeve',
 ): Promise<void> {
-  overrideSelect(wrapper, ticker).vm.$emit('update:modelValue', value);
-  await nextTick();
+  const labelPrefix = kind === 'sleeve' ? 'Destination sleeve for' : 'Destination sub-sleeve for';
+  await chooseLabeledSelectOption(wrapper, `${labelPrefix} ${ticker}`, optionLabel);
 }
 
 async function openOverrideSelect(
   wrapper: ReturnType<typeof mount>,
   ticker: string,
+  kind: 'sleeve' | 'sub-sleeve' = 'sleeve',
 ): Promise<void> {
-  await overrideSelect(wrapper, ticker).get('[data-slot="select-trigger"]').trigger('click');
+  await overrideSelect(wrapper, ticker, kind).get('[data-slot="select-trigger"]').trigger('click');
   await nextTick();
-}
-
-function findOverrideOption(wrapper: ReturnType<typeof mount>, label: string) {
-  return wrapper
-    .findAllComponents(SelectItem)
-    .find((item) => item.text().replace(/\s+/g, ' ').trim() === label);
 }
 
 describe('purpose-built policy editor sections', () => {
@@ -332,8 +380,7 @@ describe('purpose-built policy editor sections', () => {
     expect(settings.min_tlh_loss_pct).toBe('0.0300000000000000001');
     await field('Minimum TLH loss (USD)').setValue('250.00');
     expect(settings.min_tlh_loss_usd).toBe('250.00');
-    await field('Maximum sector drift tolerance (pp, nullable)').setValue('5.50');
-    expect(settings.max_sector_drift_pp).toBe('5.50');
+    expect(wrapper.find('input[id$="-max-sector-drift-pp"]').exists()).toBe(false);
     expect(wrapper.findAllComponents(Select)).toHaveLength(0);
   });
   it('gives multiple instances distinct accessible section IDs', () => {
@@ -505,6 +552,9 @@ describe('purpose-built policy editor sections', () => {
     expect(wrapper.find('[data-slot="checkbox"][id$="-transition-destination"]').exists()).toBe(
       false,
     );
+    expect(wrapper.find('[data-slot="checkbox"][id$="-cash-sleeve"]').exists()).toBe(false);
+    await closeSleeveSettings();
+
     expect(draft.sleeves.find((item) => item.sleeve_key === 'us')?.is_direct_index_container).toBe(
       true,
     );
@@ -517,13 +567,13 @@ describe('purpose-built policy editor sections', () => {
     expect(
       draft.sleeves.find((item) => item.sleeve_key === 'destination')?.is_transition_destination,
     ).toBe(true);
-    await setSleeveCheckboxValue(wrapper, 'Cash sleeve for Other', true);
+    await chooseLabeledSelectOption(wrapper, 'Sleeve role for Other', 'Cash');
     expect(draft.sleeves.find((item) => item.sleeve_key === 'other')?.is_cash_sleeve).toBe(true);
-    await setSleeveCheckboxValue(wrapper, 'Cash sleeve for Other', false);
+    expect(
+      draft.sleeves.find((item) => item.sleeve_key === 'other')?.is_direct_index_container,
+    ).toBe(false);
+    await chooseLabeledSelectOption(wrapper, 'Sleeve role for Other', 'Standard');
     expect(draft.sleeves.find((item) => item.sleeve_key === 'other')?.is_cash_sleeve).toBe(false);
-    expect(draft.sleeves.find((item) => item.sleeve_key === 'cash')?.is_cash_sleeve).toBe(true);
-
-    await closeSleeveSettings();
     expect(draft.sleeves.find((item) => item.sleeve_key === 'cash')?.is_cash_sleeve).toBe(true);
 
     await chooseSleeveAction(wrapper, 'US equities', 'Delete allocation');
@@ -851,7 +901,7 @@ describe('purpose-built policy editor sections', () => {
     });
     const table = expectReplacementTable(
       wrapper,
-      'Configured replacement-set securities and policy settings',
+      'Configured replacement ETF candidates and policy settings',
     );
     const enabledToggle = wrapper.findAllComponents(Checkbox)[0]!;
     expect(enabledToggle.props('modelValue')).toBe(true);
@@ -876,7 +926,7 @@ describe('purpose-built policy editor sections', () => {
     expect(draft.allowedSecurities.map((item) => item.ticker)).toEqual(['VTI']);
   });
 
-  it('supports explicit sub-sleeve reassignment, default removal, and disabled saved targets', async () => {
+  it('shows active-only overrides, supports Add override picker and manual entry, and repairs invalid targets', async () => {
     const draft = reactive(createEmptyPolicyDraft());
     draft.sleeves = [
       sleeve('us', { display_name: 'US equities' }),
@@ -892,7 +942,11 @@ describe('purpose-built policy editor sections', () => {
     const wrapper = mount(PolicyHoldingOverridesEditor, {
       props: {
         draft,
-        positions: [position('AAPL', 'us', 'direct'), position('AAPL', 'us', 'direct')],
+        positions: [
+          position('AAPL', 'us', 'direct'),
+          position('AAPL', 'us', 'direct'),
+          position('MSFT', 'us', 'direct'),
+        ],
         portfolioAvailable: true,
         portfolioLoading: false,
         'onUpdate:overrides': (next) => {
@@ -900,30 +954,48 @@ describe('purpose-built policy editor sections', () => {
         },
       },
     });
-    const table = expectOverrideTable(
-      wrapper,
-      'Current API sleeve resolutions and explicit overrides by ticker',
-    );
+    expect(wrapper.text()).toContain('Approved replacement ETFs resolve automatically');
+    expect(wrapper.text()).toContain('VB / VXF resolve automatically');
+    const table = expectOverrideTable(wrapper, 'Active explicit holding overrides by ticker');
+    // Only active overrides appear in the table (un-overridden MSFT is excluded from table, available in picker).
     expect(
-      [...table.querySelectorAll('tbody th[scope="row"]')].map((cell) => cell.textContent?.trim()),
+      [...table.querySelectorAll('tbody tr')].map((row) =>
+        row.getAttribute('data-override-ticker'),
+      ),
     ).toEqual(['AAPL', 'OLD', 'GONE']);
-    expect(table.querySelectorAll('tbody tr')).toHaveLength(3);
-    expect(table.querySelector('tbody tr:first-child td')?.textContent).toContain('us → direct');
+    expect(overrideRow(wrapper, 'AAPL').text()).toContain('us → direct');
+
+    // Add un-overridden holding MSFT via picker -> Other.
+    await chooseLabeledSelectOption(wrapper, 'Pick held ticker', 'MSFT (us → direct)');
+    await chooseLabeledSelectOption(wrapper, 'Destination sleeve', 'Other');
+    await wrapper.get('button[id$="-add-button"]').trigger('click');
+    await nextTick();
+    expect(draft.overrides.find((item) => item.ticker === 'MSFT')).toEqual({
+      ticker: 'MSFT',
+      sleeve_key: 'other',
+      sub_sleeve_key: null,
+    });
+
+    // Add manual custom ticker NVDA -> US equities -> Direct index.
+    await wrapper.get('input[id$="-add-ticker"]').setValue(' nvda ');
+    await chooseLabeledSelectOption(wrapper, 'Destination sleeve', 'US equities');
+    await chooseLabeledSelectOption(wrapper, 'Destination sub-sleeve', 'Direct index');
+    await wrapper.get('button[id$="-add-button"]').trigger('click');
+    await nextTick();
+    expect(draft.overrides.find((item) => item.ticker === 'NVDA')).toEqual({
+      ticker: 'NVDA',
+      sleeve_key: 'us',
+      sub_sleeve_key: 'direct',
+    });
 
     await openOverrideSelect(wrapper, 'OLD');
     const disabledAssignment = wrapper
       .findAllComponents(SelectItem)
-      .find((item) => item.text().includes('Current assignment — disabled'));
+      .find((item) => item.text().includes('Current sleeve — disabled'));
     expect(disabledAssignment).toBeDefined();
     expect(disabledAssignment!.props('disabled')).toBe(true);
-    await setOverrideSelectValue(wrapper, 'OLD', 'disabled');
-    expect(draft.overrides[1]).toEqual({
-      ticker: 'OLD',
-      sleeve_key: 'disabled',
-      sub_sleeve_key: null,
-    });
-    await setOverrideSelectValue(wrapper, 'OLD', 'other');
-    expect(draft.overrides[1]).toEqual({
+    await setOverrideSelectValue(wrapper, 'OLD', 'Other');
+    expect(draft.overrides.find((item) => item.ticker === 'OLD')).toEqual({
       ticker: 'OLD',
       sleeve_key: 'other',
       sub_sleeve_key: null,
@@ -932,36 +1004,27 @@ describe('purpose-built policy editor sections', () => {
     await openOverrideSelect(wrapper, 'GONE');
     const missingAssignment = wrapper
       .findAllComponents(SelectItem)
-      .find((item) => item.text().includes('Current assignment — missing target'));
+      .find((item) => item.text().includes('Current sleeve — missing target'));
     expect(missingAssignment).toBeDefined();
     expect(missingAssignment!.props('disabled')).toBe(true);
-    await setOverrideSelectValue(wrapper, 'GONE', 'deleted');
-    expect(draft.overrides[2]).toEqual({
-      ticker: 'GONE',
-      sleeve_key: 'deleted',
-      sub_sleeve_key: null,
-    });
 
-    await openOverrideSelect(wrapper, 'AAPL');
-    const defaultOption = findOverrideOption(wrapper, 'Use default resolution');
-    expect(defaultOption).toBeDefined();
-    const defaultValue = defaultOption!.props('value') as string;
-    await setOverrideSelectValue(wrapper, 'AAPL', 'other');
-    expect(draft.overrides[0]).toEqual({
+    await setOverrideSelectValue(wrapper, 'AAPL', 'Other');
+    expect(draft.overrides.find((item) => item.ticker === 'AAPL')).toEqual({
       ticker: 'AAPL',
       sleeve_key: 'other',
       sub_sleeve_key: null,
     });
-    await setOverrideSelectValue(wrapper, 'AAPL', 'direct');
-    expect(draft.overrides[0]).toEqual({
+    await setOverrideSelectValue(wrapper, 'AAPL', 'US equities');
+    await setOverrideSelectValue(wrapper, 'AAPL', 'Direct index', 'sub-sleeve');
+    expect(draft.overrides.find((item) => item.ticker === 'AAPL')).toEqual({
       ticker: 'AAPL',
       sleeve_key: 'us',
       sub_sleeve_key: 'direct',
     });
-    await setOverrideSelectValue(wrapper, 'AAPL', defaultValue);
-    expect(draft.overrides.map((item) => item.ticker)).toEqual(['OLD', 'GONE']);
-    expect(wrapper.text()).toContain('OLD');
-    expect(wrapper.text()).toContain('GONE');
+
+    await wrapper.get('button[aria-label="Remove override for AAPL"]').trigger('click');
+    await nextTick();
+    expect(draft.overrides.map((item) => item.ticker)).toEqual(['OLD', 'GONE', 'MSFT', 'NVDA']);
     wrapper.unmount();
   });
   it('emits typed section updates without mutating draft props before the parent applies them', async () => {
@@ -1035,7 +1098,11 @@ describe('purpose-built policy editor sections', () => {
 
   it('resets form selections on same and new draft updates with unique row and instance labels', async () => {
     const draft = reactive(createEmptyPolicyDraft());
-    draft.sleeves = [sleeve('us'), sleeve('direct', { parent_sleeve_key: 'us' }), sleeve('other')];
+    draft.sleeves = [
+      sleeve('us', { display_name: 'US equities' }),
+      sleeve('direct', { display_name: 'Direct index', parent_sleeve_key: 'us' }),
+      sleeve('other', { display_name: 'Other' }),
+    ];
     draft.overrides = [{ ticker: 'AAPL', sleeve_key: 'us', sub_sleeve_key: null }];
     const wrapper = mount(PolicyHoldingOverridesEditor, {
       props: {
@@ -1048,27 +1115,33 @@ describe('purpose-built policy editor sections', () => {
         },
       },
     });
-    const initialControl = overrideSelect(wrapper, 'AAPL');
-    expect(initialControl.props('modelValue')).toBe('us');
+    expect(overrideSelect(wrapper, 'AAPL').get('[data-slot="select-trigger"]').text()).toContain(
+      'US equities',
+    );
 
-    await setOverrideSelectValue(wrapper, 'AAPL', 'other');
+    await setOverrideSelectValue(wrapper, 'AAPL', 'Other');
     expect(draft.overrides[0]?.sleeve_key).toBe('other');
-    expect(overrideSelect(wrapper, 'AAPL').props('modelValue')).toBe('other');
-    draft.overrides = [{ ticker: 'AAPL', sleeve_key: 'direct', sub_sleeve_key: null }];
+    expect(overrideSelect(wrapper, 'AAPL').get('[data-slot="select-trigger"]').text()).toContain(
+      'Other',
+    );
+    draft.overrides = [{ ticker: 'AAPL', sleeve_key: 'us', sub_sleeve_key: 'direct' }];
     await nextTick();
-    expect(overrideSelect(wrapper, 'AAPL').props('modelValue')).toBe('direct');
+    expect(
+      overrideSelect(wrapper, 'AAPL', 'sub-sleeve').get('[data-slot="select-trigger"]').text(),
+    ).toContain('Direct index');
 
     const replacementDraft = reactive(createEmptyPolicyDraft());
     replacementDraft.sleeves = [sleeve('us'), sleeve('other')];
     replacementDraft.overrides = [{ ticker: 'MSFT', sleeve_key: 'other', sub_sleeve_key: null }];
     await wrapper.setProps({ draft: replacementDraft, positions: [position('MSFT', 'us')] });
-    expect(overrideSelect(wrapper, 'MSFT').props('modelValue')).toBe('other');
-    const table = expectOverrideTable(
-      wrapper,
-      'Current API sleeve resolutions and explicit overrides by ticker',
+    expect(overrideSelect(wrapper, 'MSFT').get('[data-slot="select-trigger"]').text()).toContain(
+      'other',
     );
+    const table = expectOverrideTable(wrapper, 'Active explicit holding overrides by ticker');
     expect(
-      [...table.querySelectorAll('tbody th[scope="row"]')].map((cell) => cell.textContent?.trim()),
+      [...table.querySelectorAll('tbody tr')].map((row) =>
+        row.getAttribute('data-override-ticker'),
+      ),
     ).toEqual(['MSFT']);
 
     const siblingDraft = reactive(createEmptyPolicyDraft());
@@ -1099,16 +1172,21 @@ describe('purpose-built policy editor sections', () => {
         </div>
       `,
     });
-    const controls = siblings.findAll('button[data-slot="select-trigger"]');
-    expect(controls).toHaveLength(2);
-    expect(new Set(controls.map((control) => control.attributes('id'))).size).toBe(2);
-    const labelIds = controls.map((control) => control.attributes('aria-labelledby'));
-    expect(new Set(labelIds).size).toBe(2);
+    const rowControls = siblings.findAll('table tbody button[data-slot="select-trigger"]');
+    expect(rowControls).toHaveLength(4);
+    expect(new Set(rowControls.map((control) => control.attributes('id'))).size).toBe(4);
+    const labelIds = rowControls.map((control) => control.attributes('aria-labelledby'));
+    expect(new Set(labelIds).size).toBe(4);
     expect(
       labelIds.map((labelId) =>
         siblings.element.querySelector(`[id="${labelId}"]`)?.textContent?.trim(),
       ),
-    ).toEqual(['Explicit override for MSFT', 'Explicit override for GOOG']);
+    ).toEqual([
+      'Destination sleeve for MSFT',
+      'Destination sub-sleeve for MSFT',
+      'Destination sleeve for GOOG',
+      'Destination sub-sleeve for GOOG',
+    ]);
     wrapper.unmount();
     siblings.unmount();
   });
@@ -1137,15 +1215,15 @@ describe('purpose-built policy editor sections', () => {
       },
     });
     expect(unavailable.get('[data-slot="alert"]').text()).toContain(
-      'Current holdings are unavailable. Existing saved overrides remain editable below; no holdings are guessed.',
+      'Current holdings are unavailable. Existing saved overrides remain editable below, and you can still enter a ticker manually.',
     );
     const unavailableTable = expectOverrideTable(
       unavailable,
-      'Current API sleeve resolutions and explicit overrides by ticker',
+      'Active explicit holding overrides by ticker',
     );
     expect(
-      [...unavailableTable.querySelectorAll('tbody th[scope="row"]')].map((cell) =>
-        cell.textContent?.trim(),
+      [...unavailableTable.querySelectorAll('tbody tr')].map((row) =>
+        row.getAttribute('data-override-ticker'),
       ),
     ).toEqual(['SAVED']);
     expect(unavailable.find('button[data-slot="select-trigger"]').exists()).toBe(true);
@@ -1153,19 +1231,16 @@ describe('purpose-built policy editor sections', () => {
     const empty = mount(PolicyHoldingOverridesEditor, {
       props: {
         draft: createEmptyPolicyDraft(),
-        positions: [],
+        positions: [position('AAPL', 'us')],
         portfolioAvailable: true,
         portfolioLoading: false,
       },
     });
-    const emptyTable = expectOverrideTable(
-      empty,
-      'Current API sleeve resolutions and explicit overrides by ticker',
-    );
+    const emptyTable = expectOverrideTable(empty, 'Active explicit holding overrides by ticker');
     expect(emptyTable.querySelector('[data-slot="empty-title"]')?.textContent).toBe(
-      'No current holdings or explicit overrides',
+      'No explicit holding overrides',
     );
-    expect(emptyTable.querySelectorAll('tbody th[scope="row"]')).toHaveLength(0);
+    expect(emptyTable.querySelectorAll('tbody tr[data-override-ticker]')).toHaveLength(0);
     loading.unmount();
     unavailable.unmount();
     empty.unmount();
@@ -1229,6 +1304,11 @@ describe('purpose-built policy editor sections', () => {
     expect(overrideValidation.get('[role="alert"]').text()).toContain(
       'Ticker GONE is not in portfolio holdings.',
     );
+    expect(
+      overrideSelect(overrideValidation, 'AAPL')
+        .get('[data-slot="select-trigger"]')
+        .attributes('aria-invalid'),
+    ).toBe('true');
 
     const errorDraft = reactive(createEmptyPolicyDraft());
     errorDraft.sleeves = [sleeve('parent'), sleeve('child', { parent_sleeve_key: 'parent' })];
@@ -1245,5 +1325,149 @@ describe('purpose-built policy editor sections', () => {
     expect(alert.text()).toBe(
       'Disable or reparent enabled child sleeves before disabling this parent.',
     );
+  });
+
+  it('surfaces conflicting multi-role sleeves and orphaned ETF candidates inline in PolicySleevesEditor', async () => {
+    const draft = reactive(createEmptyPolicyDraft());
+    draft.sleeves = [
+      sleeve('us', {
+        display_name: 'US equities',
+        is_direct_index_container: true,
+        is_cash_sleeve: true,
+      }),
+      sleeve('new', { display_name: 'New destination', parent_sleeve_key: 'us' }),
+      sleeve('intl', { display_name: 'International' }),
+    ];
+    draft.allowedSecurities = [
+      {
+        ticker: 'ORPHAN',
+        sleeve_key: 'missing-parent',
+        sub_sleeve_key: 'missing-child',
+        priority: 0,
+        enabled: true,
+      },
+      {
+        ticker: 'UNASSIGNED',
+        sleeve_key: '',
+        sub_sleeve_key: null,
+        priority: 1,
+        enabled: true,
+      },
+    ];
+    const wrapper = mount(PolicySleevesEditor, {
+      props: {
+        draft,
+        positions: null,
+        validationErrors: [
+          {
+            code: 'invalid_allowed_security',
+            message: 'Allowed ETFs must reference enabled draft sleeves',
+            section: 'allowed_securities',
+            field: 'sleeve_key',
+            sleeve_key: 'us',
+            ticker: 'VTI',
+          },
+        ],
+        sourceRevisionId: null,
+        'onUpdate:sleeves': (next: EditableSleeve[]) => {
+          draft.sleeves = next;
+        },
+        'onUpdate:allowed-securities': (next) => {
+          draft.allowedSecurities = next;
+        },
+      },
+    });
+
+    // Multi-role sleeve shows explicit invalid state & error, and normalizes cleanly when selected.
+    const roleTrigger = selectByLabel(wrapper, 'Sleeve role for US equities').get(
+      '[data-slot="select-trigger"]',
+    );
+    expect(roleTrigger.text()).toContain('Invalid / Multiple roles');
+    expect(roleTrigger.attributes('aria-invalid')).toBe('true');
+    await chooseLabeledSelectOption(
+      wrapper,
+      'Sleeve role for US equities',
+      'US Equities Container',
+    );
+    expect(draft.sleeves[0]).toMatchObject({
+      is_direct_index_container: true,
+      is_direct_index_sleeve: false,
+      is_transition_destination: false,
+      is_cash_sleeve: false,
+    });
+
+    // Row-level allowed_securities error is displayed directly in the sleeve's replacements cell.
+    expect(wrapper.get('tr[data-sleeve-key="us"]').text()).toContain(
+      'VTI: Allowed ETFs must reference enabled draft sleeves',
+    );
+
+    // Orphaned / unassigned ETF candidates appear in inline cleanup panel for reassignment & deletion.
+    const cleanup = wrapper.get('[data-orphaned-etf-cleanup]');
+    expect(cleanup.text()).toContain('ORPHAN');
+    expect(cleanup.text()).toContain('UNASSIGNED');
+
+    await chooseLabeledSelectOption(wrapper, 'Reassign sleeve for ORPHAN', 'US equities');
+    expect(draft.allowedSecurities[0]?.sleeve_key).toBe('us');
+    // Still flagged because sub-sleeve 'missing-child' is not under 'us' yet; reassign sub-sleeve next.
+    await chooseLabeledSelectOption(wrapper, 'Reassign sub-sleeve for ORPHAN', 'New destination');
+    expect(draft.allowedSecurities[0]).toMatchObject({
+      ticker: 'ORPHAN',
+      sleeve_key: 'us',
+      sub_sleeve_key: 'new',
+    });
+
+    await wrapper.get('button[aria-label="Remove orphaned candidate UNASSIGNED"]').trigger('click');
+    await nextTick();
+    expect(draft.allowedSecurities.map((item) => item.ticker)).toEqual(['ORPHAN']);
+    expect(wrapper.find('[data-orphaned-etf-cleanup]').exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it('normalizes untrimmed override tickers consistently and edits/removes duplicate malformed rows by index', async () => {
+    const draft = reactive(createEmptyPolicyDraft());
+    draft.sleeves = [
+      sleeve('us', { display_name: 'US equities' }),
+      sleeve('other', { display_name: 'Other' }),
+    ];
+    draft.overrides = [
+      { ticker: ' AAPL ', sleeve_key: 'us', sub_sleeve_key: null },
+      { ticker: ' AAPL ', sleeve_key: 'other', sub_sleeve_key: null },
+    ];
+    const wrapper = mount(PolicyHoldingOverridesEditor, {
+      props: {
+        draft,
+        positions: [position('AAPL', 'us')],
+        portfolioAvailable: true,
+        portfolioLoading: false,
+        validationErrors: [
+          {
+            code: 'duplicate_override',
+            message: 'Each security can have at most one override',
+            section: 'overrides',
+            field: 'sleeve_key',
+            ticker: 'AAPL',
+          },
+        ],
+        'onUpdate:overrides': (next) => {
+          draft.overrides = next;
+        },
+      },
+    });
+
+    // Untrimmed ' AAPL ' matches 'AAPL' inline rather than leaking to the unmatched alert.
+    expect(wrapper.find('[role="alert"][data-slot="alert"]').exists()).toBe(false);
+    expect(wrapper.text()).toContain('Each security can have at most one override');
+
+    // Duplicate rows keep distinct DOM control IDs and remove/edit operates strictly by row index.
+    const rowTriggers = wrapper.findAll('table tbody button[data-slot="select-trigger"]');
+    expect(rowTriggers).toHaveLength(4);
+    expect(new Set(rowTriggers.map((trigger) => trigger.attributes('id'))).size).toBe(4);
+
+    const removeButtons = wrapper.findAll('button[aria-label^="Remove override for "]');
+    expect(removeButtons).toHaveLength(2);
+    await removeButtons[1]!.trigger('click');
+    await nextTick();
+    expect(draft.overrides).toEqual([{ ticker: ' AAPL ', sleeve_key: 'us', sub_sleeve_key: null }]);
+    wrapper.unmount();
   });
 });

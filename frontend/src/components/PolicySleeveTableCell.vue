@@ -74,6 +74,44 @@
     </Field>
   </FieldGroup>
 
+  <FieldGroup v-else-if="kind === 'role'" class="tw:min-w-[14rem] tw:gap-1">
+    <Field :data-invalid="visibleRoleErrors.length ? 'true' : undefined">
+      <FieldLabel :id="controlId('role-label')" :for="controlId('role')" class="tw:sr-only">
+        {{ `Sleeve role for ${sleeve.display_name || sleeve.sleeve_key}` }}
+      </FieldLabel>
+      <Select :model-value="sleeveRole" @update:model-value="handleRoleSelection">
+        <SelectTrigger
+          :id="controlId('role')"
+          :aria-labelledby="controlId('role-label')"
+          class="tw:w-full"
+          :aria-invalid="visibleRoleErrors.length ? 'true' : undefined"
+          :aria-describedby="visibleRoleErrors.length ? controlId('role-error') : undefined"
+        >
+          <SelectValue placeholder="Choose role">{{ selectedRoleLabel }}</SelectValue>
+        </SelectTrigger>
+        <SelectContent>
+          <SelectGroup>
+            <SelectItem v-if="sleeveRole === 'multiple'" value="multiple" disabled>
+              Invalid / Multiple roles
+            </SelectItem>
+            <SelectItem
+              v-for="option in SLEEVE_ROLE_OPTIONS"
+              :key="option.value"
+              :value="option.value"
+            >
+              {{ option.label }}
+            </SelectItem>
+          </SelectGroup>
+        </SelectContent>
+      </Select>
+      <FieldError
+        v-if="visibleRoleErrors.length"
+        :id="controlId('role-error')"
+        :errors="visibleRoleErrors"
+      />
+    </Field>
+  </FieldGroup>
+
   <FieldGroup v-else-if="kind === 'target'" class="tw:min-w-0 tw:gap-1">
     <Field :data-invalid="targetErrors.length ? 'true' : undefined">
       <FieldLabel :for="controlId('target')" class="tw:sr-only">{{
@@ -207,11 +245,18 @@
       variant="outline"
       size="sm"
       :aria-label="`Edit replacements for ${sleeve.display_name || sleeve.sleeve_key}`"
+      :aria-invalid="replacementErrors.length ? 'true' : undefined"
+      :aria-describedby="replacementErrors.length ? controlId('replacements-error') : undefined"
       :data-replacement-trigger-key="sleeve.sleeve_key"
       @click="emit('open-replacements', sleeve.sleeve_key, $event.currentTarget as HTMLElement)"
     >
       Edit replacements
     </Button>
+    <FieldError
+      v-if="replacementErrors.length"
+      :id="controlId('replacements-error')"
+      :errors="replacementErrors"
+    />
   </div>
   <DropdownMenu v-else>
     <DropdownMenuTrigger as-child>
@@ -272,11 +317,16 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
-import type { EditableSleeve } from '@/pages/policy-form';
+import {
+  getSleeveRole,
+  SLEEVE_ROLE_OPTIONS,
+  type EditableSleeve,
+  type EditableSleeveRole,
+} from '@/pages/policy-form';
 import type { PolicyValidationErrorResponse } from '@/types/api';
 
 export type PolicySleeveColumnKind =
-  'order' | 'name' | 'target' | 'drift' | 'enabled' | 'replacements' | 'actions';
+  'order' | 'name' | 'role' | 'target' | 'drift' | 'enabled' | 'replacements' | 'actions';
 
 export type PolicySleeveSelectOption = { value: string; label: string };
 
@@ -302,30 +352,51 @@ const props = withDefaults(
   },
 );
 
+const sleeveRole = computed(() => getSleeveRole(props.sleeve));
+const selectedRoleLabel = computed(() =>
+  sleeveRole.value === 'multiple'
+    ? 'Invalid / Multiple roles'
+    : (SLEEVE_ROLE_OPTIONS.find((option) => option.value === sleeveRole.value)?.label ?? ''),
+);
 const orderErrors = computed(() =>
   props.validationErrors
     .filter(
       (error) =>
-        error.field === 'sleeve_key' ||
-        error.field === 'parent_sleeve_key' ||
-        error.field === 'role',
+        error.section === 'sleeves' &&
+        (error.field === 'sleeve_key' || error.field === 'parent_sleeve_key'),
     )
     .map((error) => error.message),
 );
+const roleErrors = computed(() =>
+  props.validationErrors
+    .filter((error) => error.section === 'sleeves' && error.field === 'role')
+    .map((error) => error.message),
+);
+const visibleRoleErrors = computed(() => [
+  ...(sleeveRole.value === 'multiple'
+    ? ['Multiple role flags are active; select a single Sleeve Role to normalize.']
+    : []),
+  ...roleErrors.value,
+]);
 const targetErrors = computed(() =>
   props.validationErrors
-    .filter((error) => error.field === 'target_pct')
+    .filter((error) => error.section === 'sleeves' && error.field === 'target_pct')
     .map((error) => error.message),
 );
 const driftErrors = computed(() =>
   props.validationErrors
-    .filter((error) => error.field === 'drift_band_pp')
+    .filter((error) => error.section === 'sleeves' && error.field === 'drift_band_pp')
     .map((error) => error.message),
 );
 const reassignmentErrors = computed(() =>
   props.validationErrors
     .filter((error) => error.section === 'reassignments' || error.field === 'reassignments')
     .map((error) => error.message),
+);
+const replacementErrors = computed(() =>
+  props.validationErrors
+    .filter((error) => error.section === 'allowed_securities')
+    .map((error) => (error.ticker ? `${error.ticker}: ${error.message}` : error.message)),
 );
 
 const emit = defineEmits<{
@@ -334,6 +405,7 @@ const emit = defineEmits<{
     field: 'display_name' | 'target_pct' | 'drift_band_pp',
     value: string,
   ];
+  'edit-role': [sleeveKey: string, role: EditableSleeveRole];
   'edit-enabled': [sleeveKey: string, enabled: boolean];
   'edit-reassignment': [sleeveKey: string, optionValue: string];
   move: [sleeveKey: string, direction: -1 | 1];
@@ -343,6 +415,13 @@ const emit = defineEmits<{
   'open-replacements': [sleeveKey: string, trigger: HTMLElement];
   'toggle-expand': [sleeveKey: string];
 }>();
+
+function handleRoleSelection(value: unknown): void {
+  if (typeof value !== 'string' || value === 'multiple') return;
+  if (SLEEVE_ROLE_OPTIONS.some((option) => option.value === value)) {
+    emit('edit-role', props.sleeve.sleeve_key, value as EditableSleeveRole);
+  }
+}
 
 function controlId(field: string): string {
   return `${props.sectionId}-sleeve-${encodeURIComponent(props.sleeve.sleeve_key)}-${field}`;

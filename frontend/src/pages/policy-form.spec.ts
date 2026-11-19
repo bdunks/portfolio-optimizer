@@ -5,9 +5,12 @@ import {
   createEmptyPolicySettings,
   editableSettingsFromRevision,
   exactHundredComplement,
+  getSleeveRole,
   policyDraftToPayload,
   policySettingsToInput,
   revisionToDraft,
+  SLEEVE_ROLE_OPTIONS,
+  sleeveRoleFlags,
   type EditablePolicySettings,
   type EditableSleeve,
 } from './policy-form';
@@ -233,6 +236,48 @@ describe('explicit US transition settings', () => {
     expect(result.issues).toEqual([]);
     expect(result.ordinaryTwoChild).toBe(false);
     expect(result.sleeves?.map((item) => item.target_pct)).toEqual(['100', '20.0', '30.0', '50.0']);
+  });
+
+  it('maps single Sleeve Role options bi-directionally and detects conflicting multi-flag drafts', () => {
+    expect(SLEEVE_ROLE_OPTIONS.map((option) => option.label)).toEqual([
+      'Standard',
+      'US Equities Container',
+      'Legacy Direct Indexing',
+      'US Transition Destination',
+      'Cash',
+    ]);
+
+    for (const option of SLEEVE_ROLE_OPTIONS) {
+      const flags = sleeveRoleFlags(option.value);
+      expect(getSleeveRole(flags)).toBe(option.value);
+      const trueCount = Object.values(flags).filter(Boolean).length;
+      expect(trueCount).toBe(option.value === 'standard' ? 0 : 1);
+    }
+
+    expect(
+      getSleeveRole({
+        is_direct_index_container: true,
+        is_cash_sleeve: true,
+        is_direct_index_sleeve: false,
+        is_transition_destination: false,
+      }),
+    ).toBe('multiple');
+
+    // Assigning a US transition role normalizes any prior cash role on those sleeves.
+    const conflicting: EditableSleeve[] = [
+      { ...sleeve('us', '100'), is_cash_sleeve: true },
+      sleeve('legacy', '50', 'us'),
+      sleeve('dest', '50', 'us'),
+    ];
+    const transitionResult = applyExplicitUSTransitionSettings(conflicting, {
+      usKey: 'us',
+      legacyKey: 'legacy',
+      destinationKey: 'dest',
+      destinationTarget: '60',
+    });
+    expect(transitionResult.sleeves?.[0]?.is_direct_index_container).toBe(true);
+    expect(transitionResult.sleeves?.[0]?.is_cash_sleeve).toBe(false);
+    expect(getSleeveRole(transitionResult.sleeves![0]!)).toBe('direct_index_container');
   });
 });
 

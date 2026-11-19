@@ -14,6 +14,7 @@ import type {
   USTransitionResponse,
 } from '@/types/api';
 import PolicyPage from './PolicyPage.vue';
+import router from '@/router';
 import { useWorkspaceStore } from '@/stores/workspace-store';
 import { Select } from '@/components/ui/select';
 import { seedCurrentRunForTest } from '@/test-utils/workspace-harness';
@@ -1209,7 +1210,7 @@ describe('PolicyPage', () => {
     window.dispatchEvent(unload);
     expect(unload.defaultPrevented).toBe(true);
   });
-  it('shares one contextual editor with US destination and all-configured draft views', async () => {
+  it('shares one contextual editor with US destination and surfaces orphaned candidates inline', async () => {
     const destination = {
       sleeve_key: 'new',
       display_name: 'Future holdings',
@@ -1320,23 +1321,21 @@ describe('PolicyPage', () => {
     await flushPromises();
     expect(document.activeElement).toBe(destinationTrigger.element);
 
-    const allConfiguredTrigger = wrapper.get('button[data-all-replacement-sets-trigger]');
-    await allConfiguredTrigger.trigger('click');
+    // Standalone "All configured replacement sets" card is removed; orphaned candidates appear inline in SleevesEditor.
+    expect(wrapper.find('button[data-all-replacement-sets-trigger]').exists()).toBe(false);
+    expect(wrapper.text()).not.toContain('All configured replacement sets');
+    expect(wrapper.text()).not.toContain('replacement_set_id');
+    expect(wrapper.text()).not.toContain('exposure_suitability');
+
+    const cleanup = wrapper.get('[data-policy-sleeves-root] [data-orphaned-etf-cleanup]');
+    expect(cleanup.text()).toContain('VEA');
+    expect(cleanup.text()).toContain('custom-parent');
+    await cleanup.get('button[aria-label="Remove orphaned candidate VEA"]').trigger('click');
     await flushPromises();
-    editorRoot = document.body.querySelector<HTMLElement>('[data-policy-replacement-sets-root]');
-    expect(editorRoot).not.toBeNull();
     expect(
-      [...document.body.querySelectorAll<HTMLInputElement>('input[placeholder="Ticker"]')].map(
-        (input) => input.value,
-      ),
-    ).toEqual(['VTI', 'ITOT-EDITED', 'VEA']);
-    const allCloseButton = document.body.querySelector<HTMLButtonElement>(
-      'button[data-slot="sheet-close"]',
-    );
-    if (!allCloseButton) throw new Error('Replacement editor close button was not rendered');
-    allCloseButton.click();
-    await flushPromises();
-    expect(document.activeElement).toBe(allConfiguredTrigger.element);
+      useWorkspaceStore(pinia).policyEditor.state.draft.allowedSecurities.map((s) => s.ticker),
+    ).toEqual(['VTI', 'ITOT-EDITED']);
+    expect(wrapper.find('[data-orphaned-etf-cleanup]').exists()).toBe(false);
     wrapper.unmount();
   });
   it('shows only the confirmed active-policy transition and matching selected current-run effects', async () => {
@@ -1688,9 +1687,13 @@ describe('PolicyPage', () => {
       expect(wrapper.get('[data-policy-sleeves-root]').text()).toContain(
         'Enabled top-level targets must sum to 100%',
       );
-      expect(wrapper.get('[data-policy-tax-settings-root]').text()).toContain(
+      expect(wrapper.get('[data-policy-sector-drift-root]').text()).toContain(
         'Maximum sector drift must be non-negative',
       );
+      expect(wrapper.get('[data-policy-tax-settings-root]').text()).not.toContain(
+        'Maximum sector drift must be non-negative',
+      );
+      expect(wrapper.findAll('input[id$="-max-sector-drift-pp"]')).toHaveLength(1);
       expect(wrapper.get('[data-policy-holding-overrides-root]').text()).toContain(
         'Override sleeve does not exist',
       );
@@ -1807,6 +1810,123 @@ describe('PolicyPage', () => {
         .findAll('button')
         .find((button) => button.text().includes('Activate saved revision'));
       expect((activateButton?.element as HTMLButtonElement | undefined)?.disabled).toBe(true);
+      wrapper.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('synchronizes Sleeve Role dropdown with US transition settings and preserves Sector Drift lossless strings', async () => {
+    const { wrapper, pinia } = await mountTransitionPolicy();
+    const editor = useWorkspaceStore(pinia).policyEditor;
+
+    // Sector drift card shows ITOT explanation, exact decimal value, and single input without duplicate in Tax & Batch Settings.
+    const sectorDriftCard = wrapper.get('[data-policy-sector-drift-root]');
+    expect(sectorDriftCard.text()).toContain('ITOT');
+    expect(wrapper.findAll('input[id$="-max-sector-drift-pp"]')).toHaveLength(1);
+    const driftInput = sectorDriftCard.get('input[id$="-max-sector-drift-pp"]');
+    expect((driftInput.element as HTMLInputElement).value).toBe('5.00');
+    await driftInput.setValue('6.125000000000000001');
+    expect(editor.state.draft.settings.max_sector_drift_pp).toBe('6.125000000000000001');
+
+    // Editing Tax & Batch Settings afterwards preserves max_sector_drift_pp and vice-versa.
+    await taxInputByLabel(wrapper, 'Short-term marginal tax rate').setValue('0.3125');
+    expect(editor.state.draft.settings.short_term_tax_rate).toBe('0.3125');
+    expect(editor.state.draft.settings.max_sector_drift_pp).toBe('6.125000000000000001');
+    await driftInput.setValue('');
+    expect(editor.state.draft.settings.max_sector_drift_pp).toBeNull();
+    expect(editor.state.draft.settings.short_term_tax_rate).toBe('0.3125');
+
+    // Changing Sleeve Role in SleevesEditor immediately updates PolicyUSTransitionSettings.
+    const usRoleLabel = labelForSleeveControl(wrapper, 'Sleeve role for US equity');
+    const usRoleSelect = wrapper
+      .findAllComponents(Select)
+      .find((candidate) =>
+        candidate
+          .find(`[data-slot="select-trigger"][aria-labelledby="${usRoleLabel.attributes('id')}"]`)
+          .exists(),
+      );
+    expect(usRoleSelect).toBeDefined();
+    expect(usRoleSelect!.props('modelValue')).toBe('direct_index_container');
+    usRoleSelect!.vm.$emit('update:modelValue', 'standard');
+    await flushPromises();
+    expect(editor.state.draft.sleeves[0]?.is_direct_index_container).toBe(false);
+    expect(wrapper.get('[data-us-transition-settings-root]').text()).toContain(
+      'No unique US allocation is designated.',
+    );
+
+    usRoleSelect!.vm.$emit('update:modelValue', 'direct_index_container');
+    await flushPromises();
+    expect(editor.state.draft.sleeves[0]?.is_direct_index_container).toBe(true);
+    expect(
+      wrapper
+        .find('[data-us-transition-settings-root] button[data-transition-replacement-trigger="us"]')
+        .exists(),
+    ).toBe(true);
+    wrapper.unmount();
+  });
+
+  it('transfers keyboard focus to #replacement-sets on hash navigation and isolates settings/sector_drift field errors', async () => {
+    vi.useFakeTimers();
+    try {
+      const fetcher = vi.fn<typeof fetch>((input) => {
+        const url = requestAddress(input);
+        if (url.pathname === '/api/v1/policy') {
+          return Promise.resolve(
+            jsonResponse({
+              active: activeRevision,
+              drafts: [],
+              superseded: [],
+              defaults: { settings: policyDefaults },
+            } satisfies PolicyResponse),
+          );
+        }
+        if (url.pathname === '/api/v1/portfolio')
+          return Promise.resolve(jsonResponse(notSyncedPortfolioResponse()));
+        if (url.pathname === '/api/v1/policy/validate') {
+          return Promise.resolve(
+            jsonResponse({
+              valid: false,
+              errors: [
+                {
+                  code: 'invalid_max_sector_drift_pp',
+                  message: 'Max sector drift must be between 0 and 100',
+                  section: 'settings',
+                  field: 'max_sector_drift_pp',
+                },
+              ],
+            } satisfies PolicyValidateResponse),
+          );
+        }
+        return Promise.reject(new Error(`Unhandled local API request: ${url.pathname}`));
+      });
+      vi.stubGlobal('fetch', fetcher);
+
+      const wrapper = mountWithWorkspace(PolicyPage, {
+        attachTo: document.body,
+        global: { plugins: [makePinia()] },
+      });
+      await flushPromises();
+      await vi.advanceTimersByTimeAsync(0);
+      await flushPromises();
+
+      // #replacement-sets hash target is programmatically focusable via router scrollBehavior.
+      const target = document.getElementById('replacement-sets');
+      expect(target).not.toBeNull();
+      expect(target?.getAttribute('tabindex')).toBe('-1');
+      const scrollBehavior = router.options.scrollBehavior;
+      expect(scrollBehavior).toBeTypeOf('function');
+      await scrollBehavior?.({ hash: '#replacement-sets' } as never, {} as never, null);
+      expect(document.activeElement).toBe(target);
+
+      // section: 'settings', field: 'max_sector_drift_pp' renders exclusively in Sector Drift card.
+      const sectorDrift = wrapper.get('[data-policy-sector-drift-root]');
+      const taxBatch = wrapper.get('[data-policy-tax-settings-root]');
+      expect(sectorDrift.text()).toContain('Max sector drift must be between 0 and 100');
+      expect(sectorDrift.get('input[id$="-max-sector-drift-pp"]').attributes('aria-invalid')).toBe(
+        'true',
+      );
+      expect(taxBatch.text()).not.toContain('Max sector drift must be between 0 and 100');
       wrapper.unmount();
     } finally {
       vi.useRealTimers();

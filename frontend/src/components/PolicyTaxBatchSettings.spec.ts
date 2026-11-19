@@ -19,8 +19,9 @@ describe('PolicyTaxBatchSettings form', () => {
 
     const inputs = wrapper.findAll('input[data-slot="input"]');
     const selectors = wrapper.findAll('button[role="combobox"]');
-    expect(inputs).toHaveLength(24);
+    expect(inputs).toHaveLength(23);
     expect(selectors).toHaveLength(0);
+    expect(wrapper.find('input[id$="-max-sector-drift-pp"]').exists()).toBe(false);
     for (const control of inputs) {
       const id = control.attributes('id');
       expect(id).toBeTruthy();
@@ -39,8 +40,6 @@ describe('PolicyTaxBatchSettings form', () => {
     expect(settings.min_tlh_loss_pct).toBe('3.25');
     await field('Minimum TLH loss (USD)').setValue('150.00');
     expect(settings.min_tlh_loss_usd).toBe('150.00');
-    await field('Maximum sector drift tolerance').setValue('4.5');
-    expect(settings.max_sector_drift_pp).toBe('4.5');
     expect(wrapper.text()).toContain('No minimum SELL notional is configured here.');
 
     await field('Band objective weight').setValue('1.25');
@@ -48,7 +47,7 @@ describe('PolicyTaxBatchSettings form', () => {
     wrapper.unmount();
   });
 
-  it('renders inline backend validation errors for settings, sector_drift, and objective_weights', () => {
+  it('renders inline backend validation errors for settings and objective_weights while deferring sector_drift', () => {
     const settings = reactive(createEmptyPolicySettings());
     const errors: PolicyValidationErrorResponse[] = [
       {
@@ -91,13 +90,9 @@ describe('PolicyTaxBatchSettings form', () => {
       'Short-term tax rate must be at least the long-term rate',
     );
 
-    const sectorDrift = wrapper.get('input[id$="-max-sector-drift-pp"]');
-    const sectorDriftError = wrapper.get('[id$="-max-sector-drift-pp-error"]');
-    expect(sectorDrift.attributes('aria-invalid')).toBe('true');
-    expect(sectorDriftError.text()).toContain(
+    expect(wrapper.text()).not.toContain(
       'Maximum sector drift percentage points must be finite and between 0 and 100',
     );
-
     expect(wrapper.text()).toContain('At least one core objective weight must be positive');
     wrapper.unmount();
   });

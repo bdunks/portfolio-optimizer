@@ -188,12 +188,12 @@
           </div>
 
           <div class="tax-settings-group tw:flex tw:flex-col tw:gap-3">
-            <h3 class="tax-group-title tw:m-0">Small-batch and sector drift limits</h3>
+            <h3 class="tax-group-title tw:m-0">Small-batch limits</h3>
             <FieldGroup
               class="tax-fields tw:grid tw:grid-cols-1 tw:gap-4 tw:md:grid-cols-2 tw:xl:grid-cols-3"
             >
               <settingsForm.Field
-                v-for="parameter in batchAndDriftFields"
+                v-for="parameter in batchLimitFields"
                 :key="parameter.name"
                 :name="parameter.name"
               >
@@ -409,7 +409,7 @@ const objectiveParameters: readonly SettingFieldConfig[] = [
   },
 ];
 
-const batchAndDriftFields: readonly SettingFieldConfig[] = [
+const batchLimitFields: readonly SettingFieldConfig[] = [
   {
     name: 'max_sell_tickers_per_batch',
     idSuffix: 'max-sell-tickers',
@@ -434,25 +434,18 @@ const batchAndDriftFields: readonly SettingFieldConfig[] = [
     label: 'Maximum batch turnover (%)',
     inputmode: 'decimal',
   },
-  {
-    name: 'max_sector_drift_pp',
-    idSuffix: 'max-sector-drift-pp',
-    label: 'Maximum sector drift tolerance (pp, nullable)',
-    inputmode: 'decimal',
-    placeholder: 'Leave blank to disable',
-  },
 ];
 
 const renderedFieldNames = new Set<string>([
   ...taxAndCarryforwardFields.map((field) => field.name),
   ...tlhAndBudgetFields.map((field) => field.name),
   ...objectiveParameters.map((field) => field.name),
-  ...batchAndDriftFields.map((field) => field.name),
+  ...batchLimitFields.map((field) => field.name),
 ]);
 
 const settingsSectionErrors = computed(() =>
   props.validationErrors.filter(
-    (error) => error.section === 'settings' || error.section === 'sector_drift',
+    (error) => error.section === 'settings' && error.field !== 'max_sector_drift_pp',
   ),
 );
 const objectiveWeightsSumErrors = computed(() =>
@@ -475,7 +468,7 @@ const formValues = settingsForm.useSelector((state) => state.values);
 
 function sameSettings(left: EditablePolicySettings, right: EditablePolicySettings): boolean {
   return (Object.keys(left) as Array<keyof EditablePolicySettings>).every(
-    (key) => left[key] === right[key],
+    (key) => key === 'max_sector_drift_pp' || left[key] === right[key],
   );
 }
 
@@ -511,7 +504,12 @@ function fieldErrorId(
 watch(
   formValues,
   (settings) => {
-    if (!sameSettings(settings, props.settings)) emit('update:settings', { ...settings });
+    if (!sameSettings(settings, props.settings)) {
+      emit('update:settings', {
+        ...settings,
+        max_sector_drift_pp: props.settings.max_sector_drift_pp,
+      });
+    }
   },
   { deep: true, flush: 'sync' },
 );

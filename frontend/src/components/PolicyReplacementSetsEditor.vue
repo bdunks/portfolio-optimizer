@@ -15,8 +15,8 @@
             <h2 :id="`${sectionId}-title`" class="replacement-editor-title">
               {{
                 props.context
-                  ? `Replacement sets for ${props.context.label}`
-                  : 'All configured replacement sets'
+                  ? `Replacement ETFs for ${props.context.label}`
+                  : 'Replacement ETF candidates'
               }}
             </h2>
             <CardDescription class="replacement-editor-description">
@@ -62,7 +62,7 @@
             class="tw:min-w-[60rem]"
           >
             <TableCaption class="tw:sr-only">
-              Configured replacement-set securities and policy settings
+              Configured replacement ETF candidates and policy settings
             </TableCaption>
             <TableHeader>
               <TableRow v-for="headerGroup in table.getHeaderGroups()" :key="headerGroup.id">
@@ -93,8 +93,8 @@
                       <EmptyHeader>
                         <EmptyTitle>{{
                           props.context
-                            ? `No replacement securities for ${props.context.label}`
-                            : 'No replacement candidates'
+                            ? `No replacement ETFs for ${props.context.label}`
+                            : 'No replacement ETF candidates'
                         }}</EmptyTitle>
                         <EmptyDescription>
                           Nothing is inferred or added automatically. Add a security to configure a
@@ -199,7 +199,22 @@ const enabledTopLevelSleeves = computed(() =>
   enabledSleeves.value.filter((sleeve) => !sleeve.parent_sleeve_key),
 );
 const allowedSecurityErrors = computed(() =>
-  props.validationErrors.filter((error) => error.section === 'allowed_securities'),
+  props.validationErrors.filter((error) => {
+    if (error.section !== 'allowed_securities') return false;
+    if (!props.context) return true;
+    const contextKey = props.context.sleeveKey;
+    if (!error.sleeve_key || error.sleeve_key === contextKey) return true;
+    const errorTicker = (error.ticker ?? '').trim().toUpperCase();
+    return rows.value.some((row) => {
+      const sec = row.security;
+      const inContext = sec.sleeve_key === contextKey || sec.sub_sleeve_key === contextKey;
+      return (
+        inContext &&
+        sec.sleeve_key === error.sleeve_key &&
+        (!errorTicker || sec.ticker.trim().toUpperCase() === errorTicker)
+      );
+    });
+  }),
 );
 
 function enabledChildren(parentKey: string): EditableSleeve[] {

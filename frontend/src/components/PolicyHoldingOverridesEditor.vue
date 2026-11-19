@@ -16,32 +16,24 @@
           Explicit holding overrides
         </CardTitle>
         <CardDescription class="holding-overrides-description">
-          “Use default resolution” removes an override. The API resolves approved ETFs by configured
-          assignment and individual equities plus VB/VXF by the direct-index container unless
-          explicitly overridden; this page does not infer new assignments.
+          Approved replacement ETFs resolve automatically to their configured sleeve and sub-sleeve.
+          Individual US equities and VB / VXF resolve automatically to your US Equities
+          direct-indexing container sleeve. Add an explicit override only when a specific ticker
+          needs to live in a different sleeve.
         </CardDescription>
       </CardHeader>
-      <CardContent class="tw:min-w-0">
-        <Alert
-          v-if="portfolioLoading && !portfolioAvailable"
-          role="status"
-          aria-live="polite"
-          class="tw:mb-4"
-        >
+      <CardContent class="tw:space-y-4 tw:min-w-0">
+        <Alert v-if="portfolioLoading && !portfolioAvailable" role="status" aria-live="polite">
           <AlertDescription>Loading the current single-account holding list…</AlertDescription>
         </Alert>
-        <Alert v-else-if="!portfolioAvailable" role="status" aria-live="polite" class="tw:mb-4">
+        <Alert v-else-if="!portfolioAvailable" role="status" aria-live="polite">
           <AlertDescription>
-            Current holdings are unavailable. Existing saved overrides remain editable below; no
-            holdings are guessed.
+            Current holdings are unavailable. Existing saved overrides remain editable below, and
+            you can still enter a ticker manually.
           </AlertDescription>
         </Alert>
-        <Alert
-          v-if="unmatchedOverrideErrors.length"
-          variant="destructive"
-          role="alert"
-          class="tw:mb-4"
-        >
+
+        <Alert v-if="unmatchedOverrideErrors.length" variant="destructive" role="alert">
           <AlertDescription>
             <ul class="tw:m-0 tw:list-disc tw:space-y-1 tw:pl-5">
               <li
@@ -56,10 +48,150 @@
             </ul>
           </AlertDescription>
         </Alert>
+
+        <section
+          :aria-labelledby="`${sectionId}-add-title`"
+          data-add-override-panel
+          class="tw:space-y-3 tw:rounded-md tw:border tw:p-4"
+        >
+          <h3 :id="`${sectionId}-add-title`" class="tw:m-0! tw:text-sm tw:font-semibold">
+            Add override
+          </h3>
+          <div
+            class="tw:grid tw:gap-3 tw:md:grid-cols-2 tw:xl:grid-cols-[minmax(12rem,1fr)_minmax(10rem,0.8fr)_minmax(12rem,1fr)_minmax(12rem,1fr)_auto] tw:xl:items-end"
+          >
+            <Field>
+              <FieldLabel :id="`${sectionId}-add-holding-label`" :for="`${sectionId}-add-holding`">
+                Pick held ticker
+              </FieldLabel>
+              <Select
+                :model-value="selectedHeldPickerValue"
+                :disabled="unoverriddenPositions.length === 0"
+                @update:model-value="selectHeldTicker(String($event ?? ''))"
+              >
+                <SelectTrigger
+                  :id="`${sectionId}-add-holding`"
+                  :aria-labelledby="`${sectionId}-add-holding-label`"
+                  class="tw:w-full"
+                >
+                  <SelectValue
+                    :placeholder="
+                      unoverriddenPositions.length
+                        ? 'Select a holding'
+                        : 'No un-overridden holdings'
+                    "
+                  />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectGroup>
+                    <SelectItem
+                      v-for="item in addHoldingOptions"
+                      :key="item.value"
+                      :value="item.value"
+                    >
+                      {{ item.label }}
+                    </SelectItem>
+                  </SelectGroup>
+                </SelectContent>
+              </Select>
+            </Field>
+
+            <Field :data-invalid="addError ? 'true' : undefined">
+              <FieldLabel :for="`${sectionId}-add-ticker`">Ticker</FieldLabel>
+              <Input
+                :id="`${sectionId}-add-ticker`"
+                :model-value="addTicker"
+                placeholder="Or enter ticker (e.g. AAPL)"
+                :aria-invalid="addError ? 'true' : undefined"
+                :aria-describedby="addError ? `${sectionId}-add-error` : undefined"
+                @update:model-value="updateAddTicker(String($event ?? ''))"
+              />
+            </Field>
+
+            <Field :data-invalid="addError && !addSleeveKey ? 'true' : undefined">
+              <FieldLabel :id="`${sectionId}-add-sleeve-label`" :for="`${sectionId}-add-sleeve`">
+                Destination sleeve
+              </FieldLabel>
+              <Select
+                :model-value="selectedAddSleeveValue"
+                :disabled="enabledTopLevelSleeves.length === 0"
+                @update:model-value="selectAddSleeve(String($event ?? ''))"
+              >
+                <SelectTrigger
+                  :id="`${sectionId}-add-sleeve`"
+                  :aria-labelledby="`${sectionId}-add-sleeve-label`"
+                  class="tw:w-full"
+                >
+                  <SelectValue placeholder="Choose sleeve" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectGroup>
+                    <SelectItem
+                      v-for="option in addSleeveOptions"
+                      :key="option.value"
+                      :value="option.value"
+                      :disabled="option.disabled ?? false"
+                    >
+                      {{ option.label }}
+                    </SelectItem>
+                  </SelectGroup>
+                </SelectContent>
+              </Select>
+            </Field>
+
+            <Field>
+              <FieldLabel
+                :id="`${sectionId}-add-sub-sleeve-label`"
+                :for="`${sectionId}-add-sub-sleeve`"
+              >
+                Destination sub-sleeve
+              </FieldLabel>
+              <Select
+                :model-value="selectedAddSubSleeveValue"
+                :disabled="!addSleeveKey || addSubSleeveChildren.length === 0"
+                @update:model-value="selectAddSubSleeve(String($event ?? ''))"
+              >
+                <SelectTrigger
+                  :id="`${sectionId}-add-sub-sleeve`"
+                  :aria-labelledby="`${sectionId}-add-sub-sleeve-label`"
+                  class="tw:w-full"
+                >
+                  <SelectValue placeholder="None" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectGroup>
+                    <SelectItem
+                      v-for="option in addSubSleeveOptions"
+                      :key="option.value"
+                      :value="option.value"
+                    >
+                      {{ option.label }}
+                    </SelectItem>
+                  </SelectGroup>
+                </SelectContent>
+              </Select>
+            </Field>
+
+            <div>
+              <Button
+                :id="`${sectionId}-add-button`"
+                type="button"
+                variant="outline"
+                size="sm"
+                @click="addOverride"
+              >
+                <Plus aria-hidden="true" />
+                Add override
+              </Button>
+            </div>
+          </div>
+          <FieldError v-if="addError" :id="`${sectionId}-add-error`" :errors="[addError]" />
+        </section>
+
         <WorkspaceTableFrame label="Holding sleeve overrides">
-          <Table class="tw:min-w-[48rem]">
+          <Table class="tw:min-w-[56rem]">
             <TableCaption class="tw:sr-only">
-              Current API sleeve resolutions and explicit overrides by ticker
+              Active explicit holding overrides by ticker
             </TableCaption>
             <TableHeader>
               <TableRow v-for="headerGroup in table.getHeaderGroups()" :key="headerGroup.id">
@@ -68,109 +200,214 @@
                 </TableHead>
               </TableRow>
             </TableHeader>
-            <selectionForm.Field name="selectedTargets">
-              <template #default="{ field }">
-                <TableBody>
-                  <TableRow v-for="row in tableRows" :key="row.id">
-                    <template v-for="cell in row.getAllCells()" :key="cell.id">
-                      <TableHead
-                        v-if="cell.column.id === 'ticker'"
-                        scope="row"
-                        class="tw:text-left tw:font-medium"
+            <TableBody>
+              <TableRow
+                v-for="row in tableRows"
+                :key="row.original.index"
+                :data-override-ticker="row.original.ticker"
+              >
+                <TableHead scope="row" class="tw:text-left tw:align-top tw:font-medium">
+                  <div class="tw:space-y-1">
+                    <div>{{ row.original.ticker }}</div>
+                    <div class="tw:text-xs tw:font-normal tw:text-muted-foreground">
+                      {{ row.original.statusLabel }}
+                    </div>
+                    <FieldError
+                      v-if="rowTickerErrors(row.original.ticker).length"
+                      :id="rowControlId(row.original.index, row.original.ticker, 'ticker-error')"
+                      :errors="rowTickerErrors(row.original.ticker)"
+                    />
+                  </div>
+                </TableHead>
+
+                <TableCell class="tw:align-top">
+                  <FieldGroup class="tw:min-w-[14rem] tw:gap-1">
+                    <Field
+                      :data-invalid="
+                        rowSleeveErrors(row.original.ticker).length ? 'true' : undefined
+                      "
+                    >
+                      <FieldLabel
+                        :id="rowControlId(row.original.index, row.original.ticker, 'sleeve-label')"
+                        :for="rowControlId(row.original.index, row.original.ticker, 'sleeve')"
+                        class="tw:sr-only"
                       >
-                        <FlexRender :cell="cell" />
-                      </TableHead>
-                      <TableCell v-else-if="cell.column.id === 'currentResolution'">
-                        <FlexRender :cell="cell" />
-                      </TableCell>
-                      <TableCell v-else>
-                        <FieldGroup class="tw:min-w-0 tw:gap-1">
-                          <Field
-                            :data-invalid="
-                              rowOverrideErrors(row.original.ticker).length ? 'true' : undefined
-                            "
-                          >
-                            <FieldLabel
-                              :id="`${sectionId}-override-${row.id}-label`"
-                              :for="`${sectionId}-override-${row.id}`"
-                              class="tw:sr-only"
+                        Destination sleeve for {{ row.original.ticker }}
+                      </FieldLabel>
+                      <Select
+                        :model-value="
+                          selectedChoiceValue(
+                            rowSleeveOptions(row.original.override),
+                            row.original.override.sleeve_key,
+                          )
+                        "
+                        @update:model-value="
+                          updateOverrideParent(
+                            row.original.index,
+                            row.original.override,
+                            String($event ?? ''),
+                          )
+                        "
+                      >
+                        <SelectTrigger
+                          :id="rowControlId(row.original.index, row.original.ticker, 'sleeve')"
+                          :aria-labelledby="
+                            rowControlId(row.original.index, row.original.ticker, 'sleeve-label')
+                          "
+                          class="tw:w-full"
+                          :aria-invalid="
+                            rowSleeveErrors(row.original.ticker).length ? 'true' : undefined
+                          "
+                          :aria-describedby="
+                            rowSleeveErrors(row.original.ticker).length
+                              ? rowControlId(
+                                  row.original.index,
+                                  row.original.ticker,
+                                  'sleeve-error',
+                                )
+                              : undefined
+                          "
+                        >
+                          <SelectValue placeholder="Choose sleeve">{{
+                            selectedChoiceLabel(
+                              rowSleeveOptions(row.original.override),
+                              row.original.override.sleeve_key,
+                            )
+                          }}</SelectValue>
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectGroup>
+                            <SelectItem
+                              v-for="option in rowSleeveOptions(row.original.override)"
+                              :key="option.value"
+                              :value="option.value"
+                              :disabled="option.disabled ?? false"
                             >
-                              Explicit override for {{ row.original.ticker }}
-                            </FieldLabel>
-                            <Select
-                              :model-value="
-                                field.state.value[row.original.ticker] ??
-                                currentSelectionValue(row.original.ticker)
-                              "
-                              @update:model-value="
-                                (value) =>
-                                  updateOverrideSelection(field, row.original.ticker, value)
-                              "
+                              {{ option.label }}
+                            </SelectItem>
+                          </SelectGroup>
+                        </SelectContent>
+                      </Select>
+                      <FieldError
+                        v-if="rowSleeveErrors(row.original.ticker).length"
+                        :id="rowControlId(row.original.index, row.original.ticker, 'sleeve-error')"
+                        :errors="rowSleeveErrors(row.original.ticker)"
+                      />
+                    </Field>
+                  </FieldGroup>
+                </TableCell>
+
+                <TableCell class="tw:align-top">
+                  <FieldGroup class="tw:min-w-[14rem] tw:gap-1">
+                    <Field
+                      :data-invalid="
+                        rowSubSleeveErrors(row.original.ticker).length ? 'true' : undefined
+                      "
+                    >
+                      <FieldLabel
+                        :id="
+                          rowControlId(row.original.index, row.original.ticker, 'sub-sleeve-label')
+                        "
+                        :for="rowControlId(row.original.index, row.original.ticker, 'sub-sleeve')"
+                        class="tw:sr-only"
+                      >
+                        Destination sub-sleeve for {{ row.original.ticker }}
+                      </FieldLabel>
+                      <Select
+                        :model-value="
+                          selectedChoiceValue(
+                            rowSubSleeveOptions(row.original.override),
+                            row.original.override.sub_sleeve_key ?? null,
+                          )
+                        "
+                        :disabled="rowSubSleeveOptions(row.original.override).length <= 1"
+                        @update:model-value="
+                          updateOverrideSubSleeve(
+                            row.original.index,
+                            row.original.override,
+                            String($event ?? ''),
+                          )
+                        "
+                      >
+                        <SelectTrigger
+                          :id="rowControlId(row.original.index, row.original.ticker, 'sub-sleeve')"
+                          :aria-labelledby="
+                            rowControlId(
+                              row.original.index,
+                              row.original.ticker,
+                              'sub-sleeve-label',
+                            )
+                          "
+                          class="tw:w-full"
+                          :aria-invalid="
+                            rowSubSleeveErrors(row.original.ticker).length ? 'true' : undefined
+                          "
+                          :aria-describedby="
+                            rowSubSleeveErrors(row.original.ticker).length
+                              ? rowControlId(
+                                  row.original.index,
+                                  row.original.ticker,
+                                  'sub-sleeve-error',
+                                )
+                              : undefined
+                          "
+                        >
+                          <SelectValue placeholder="None">{{
+                            selectedChoiceLabel(
+                              rowSubSleeveOptions(row.original.override),
+                              row.original.override.sub_sleeve_key ?? null,
+                            )
+                          }}</SelectValue>
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectGroup>
+                            <SelectItem
+                              v-for="option in rowSubSleeveOptions(row.original.override)"
+                              :key="option.value"
+                              :value="option.value"
+                              :disabled="option.disabled ?? false"
                             >
-                              <SelectTrigger
-                                :id="`${sectionId}-override-${row.id}`"
-                                :aria-labelledby="`${sectionId}-override-${row.id}-label`"
-                                class="tw:w-full"
-                                :aria-invalid="
-                                  rowOverrideErrors(row.original.ticker).length ? 'true' : undefined
-                                "
-                                :aria-describedby="
-                                  rowOverrideErrors(row.original.ticker).length
-                                    ? `${sectionId}-override-${row.id}-error`
-                                    : undefined
-                                "
-                              >
-                                <SelectValue />
-                              </SelectTrigger>
-                              <SelectContent>
-                                <SelectGroup>
-                                  <SelectItem :value="defaultTargetValue">
-                                    Use default resolution
-                                  </SelectItem>
-                                  <SelectItem
-                                    v-if="currentOverrideNeedsRepair(row.original.ticker)"
-                                    :value="invalidTargetValue"
-                                    disabled
-                                  >
-                                    {{ currentAssignmentUnavailableLabel(row.original.ticker) }}
-                                  </SelectItem>
-                                  <SelectItem
-                                    v-for="target in overrideOptions"
-                                    :key="target.sleeve_key"
-                                    :value="target.sleeve_key"
-                                  >
-                                    {{ target.display_name || target.sleeve_key }}
-                                  </SelectItem>
-                                </SelectGroup>
-                              </SelectContent>
-                            </Select>
-                            <FieldError
-                              v-if="rowOverrideErrors(row.original.ticker).length"
-                              :id="`${sectionId}-override-${row.id}-error`"
-                              :errors="rowOverrideErrors(row.original.ticker)"
-                            />
-                          </Field>
-                        </FieldGroup>
-                      </TableCell>
-                    </template>
-                  </TableRow>
-                  <TableEmpty
-                    v-if="tableRows.length === 0"
-                    :colspan="3"
-                    class="tw:whitespace-normal"
+                              {{ option.label }}
+                            </SelectItem>
+                          </SelectGroup>
+                        </SelectContent>
+                      </Select>
+                      <FieldError
+                        v-if="rowSubSleeveErrors(row.original.ticker).length"
+                        :id="
+                          rowControlId(row.original.index, row.original.ticker, 'sub-sleeve-error')
+                        "
+                        :errors="rowSubSleeveErrors(row.original.ticker)"
+                      />
+                    </Field>
+                  </FieldGroup>
+                </TableCell>
+
+                <TableCell class="tw:align-top">
+                  <Button
+                    type="button"
+                    variant="destructive"
+                    size="sm"
+                    :aria-label="`Remove override for ${row.original.ticker}`"
+                    @click="removeOverride(row.original.index)"
                   >
-                    <Empty class="tw:gap-2 tw:border-0 tw:p-2">
-                      <EmptyHeader>
-                        <EmptyTitle>No current holdings or explicit overrides</EmptyTitle>
-                        <EmptyDescription>
-                          No current holdings or explicit overrides have been returned.
-                        </EmptyDescription>
-                      </EmptyHeader>
-                    </Empty>
-                  </TableEmpty>
-                </TableBody>
-              </template>
-            </selectionForm.Field>
+                    <Trash2 aria-hidden="true" />
+                    Remove
+                  </Button>
+                </TableCell>
+              </TableRow>
+              <TableEmpty v-if="tableRows.length === 0" :colspan="4" class="tw:whitespace-normal">
+                <Empty class="tw:gap-2 tw:border-0 tw:p-2">
+                  <EmptyHeader>
+                    <EmptyTitle>No explicit holding overrides</EmptyTitle>
+                    <EmptyDescription>
+                      All holdings follow automatic sleeve resolution. Use Add override above only
+                      when a specific ticker needs a custom sleeve assignment.
+                    </EmptyDescription>
+                  </EmptyHeader>
+                </Empty>
+              </TableEmpty>
+            </TableBody>
           </Table>
         </WorkspaceTableFrame>
       </CardContent>
@@ -179,15 +416,16 @@
 </template>
 
 <script setup lang="ts">
-import { useForm } from '@tanstack/vue-form';
 import { FlexRender, tableFeatures, useTable } from '@tanstack/vue-table';
 import type { ColumnDef } from '@tanstack/vue-table';
-import { computed, shallowRef, useId, watch } from 'vue';
-import { z } from 'zod';
+import { Plus, Trash2 } from '@lucide/vue';
+import { computed, ref, shallowRef, useId, watch } from 'vue';
 import { Alert, AlertDescription } from '@/components/ui/alert';
+import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from '@/components/ui/empty';
 import { Field, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field';
+import { Input } from '@/components/ui/input';
 import {
   Select,
   SelectContent,
@@ -208,7 +446,7 @@ import {
 } from '@/components/ui/table';
 import WorkspaceTableFrame from '@/components/WorkspaceTableFrame.vue';
 import type { OverrideInput, PolicyValidationErrorResponse, PositionResponse } from '@/types/api';
-import type { EditablePolicyDraft } from '@/pages/policy-form';
+import type { EditablePolicyDraft, EditableSleeve } from '@/pages/policy-form';
 
 const props = withDefaults(
   defineProps<{
@@ -229,6 +467,7 @@ const emit = defineEmits<{
 const sectionId = useId();
 const overrides = computed(() => props.draft.overrides);
 const sleeves = computed(() => props.draft.sleeves);
+
 const enabledSleeves = computed(() => {
   const seen = new Set<string>();
   return sleeves.value.filter((sleeve) => {
@@ -237,193 +476,390 @@ const enabledSleeves = computed(() => {
     return true;
   });
 });
-const overrideOptions = computed(() => enabledSleeves.value);
-const defaultTargetValue = computed(() =>
-  uniqueSentinel(
-    'default',
-    sleeves.value.map((sleeve) => sleeve.sleeve_key),
-  ),
-);
-const invalidTargetValue = computed(() =>
-  uniqueSentinel('unavailable', [
-    ...sleeves.value.map((sleeve) => sleeve.sleeve_key),
-    defaultTargetValue.value,
-  ]),
+
+const enabledTopLevelSleeves = computed(() =>
+  enabledSleeves.value.filter((sleeve) => !sleeve.parent_sleeve_key),
 );
 
-type OverrideHolding = { ticker: string; currentLabel: string };
-const overrideHoldings = computed<OverrideHolding[]>(() => {
-  const holdings = new Map<string, OverrideHolding>();
+function enabledChildren(parentKey: string): EditableSleeve[] {
+  return enabledSleeves.value.filter((sleeve) => sleeve.parent_sleeve_key === parentKey);
+}
+
+type SelectChoice = {
+  value: string;
+  label: string;
+  domainValue: string | null;
+  disabled?: boolean;
+};
+
+function optionToken(kind: string, domainValue: string | null): string {
+  return `${sectionId}-${kind}-${domainValue === null ? 'none' : `value-${encodeURIComponent(domainValue)}`}`;
+}
+
+function positionResolutionLabel(position: PositionResponse): string {
+  return position.sub_sleeve_key
+    ? `${position.sleeve_key} → ${position.sub_sleeve_key}`
+    : (position.sleeve_key ?? 'Unresolved');
+}
+
+const positionsByUpperTicker = computed(() => {
+  const map = new Map<string, PositionResponse>();
   for (const position of props.positions ?? []) {
-    if (holdings.has(position.ticker)) continue;
-    holdings.set(position.ticker, {
-      ticker: position.ticker,
-      currentLabel: position.sub_sleeve_key
-        ? `${position.sleeve_key} → ${position.sub_sleeve_key}`
-        : (position.sleeve_key ?? 'No API sleeve resolution'),
-    });
+    const key = position.ticker.toUpperCase();
+    if (!map.has(key)) map.set(key, position);
   }
-  for (const override of overrides.value) {
-    if (!holdings.has(override.ticker)) {
-      holdings.set(override.ticker, {
-        ticker: override.ticker,
-        currentLabel: 'Override returned by policy API; holding not in current portfolio response',
-      });
-    }
-  }
-  return [...holdings.values()];
+  return map;
 });
-const overrideValidationErrors = computed(() =>
-  props.validationErrors.filter((error) => error.section === 'overrides'),
-);
-const renderedTickers = computed(
-  () => new Set(overrideHoldings.value.map((holding) => holding.ticker.toUpperCase())),
-);
-const unmatchedOverrideErrors = computed(() =>
-  overrideValidationErrors.value.filter(
-    (error) => !error.ticker || !renderedTickers.value.has(error.ticker.toUpperCase()),
-  ),
+
+const overriddenUpperTickers = computed(
+  () => new Set(overrides.value.map((override) => override.ticker.trim().toUpperCase())),
 );
 
-function rowOverrideErrors(ticker: string): string[] {
-  const normalized = ticker.toUpperCase();
-  return overrideValidationErrors.value
-    .filter((error) => (error.ticker ?? '').toUpperCase() === normalized)
-    .map((error) => error.message);
-}
+const unoverriddenPositions = computed(() => {
+  const items: PositionResponse[] = [];
+  for (const [upperTicker, position] of positionsByUpperTicker.value.entries()) {
+    if (!overriddenUpperTickers.value.has(upperTicker)) items.push(position);
+  }
+  return items;
+});
 
-function uniqueSentinel(purpose: string, reservedValues: readonly string[]): string {
-  const base = `__portfolio_optimizer_policy_holding_override_${purpose}__`;
-  const reserved = new Set(reservedValues);
-  let candidate = base;
-  let suffix = 0;
-  while (reserved.has(candidate)) candidate = `${base}${++suffix}`;
-  return candidate;
-}
+const addTicker = ref('');
+const addSleeveKey = ref('');
+const addSubSleeveKey = ref<string | null>(null);
+const addError = ref('');
 
-function currentOverride(ticker: string): OverrideInput | undefined {
-  return overrides.value.find((override) => override.ticker === ticker);
-}
+const addHoldingOptions = computed<SelectChoice[]>(() =>
+  unoverriddenPositions.value.map((position) => ({
+    value: optionToken('add-holding', position.ticker),
+    domainValue: position.ticker,
+    label: `${position.ticker} (${positionResolutionLabel(position)})`,
+  })),
+);
 
-function currentTargetKey(ticker: string): string | null {
-  const override = currentOverride(ticker);
-  return override ? (override.sub_sleeve_key ?? override.sleeve_key) : null;
-}
-
-function currentSelectionValue(ticker: string): string {
-  const override = currentOverride(ticker);
-  if (!override) return defaultTargetValue.value;
-  const targetKey = currentTargetKey(ticker);
-  return enabledSleeves.value.some((sleeve) => sleeve.sleeve_key === targetKey)
-    ? (targetKey ?? invalidTargetValue.value)
-    : invalidTargetValue.value;
-}
-
-function currentOverrideNeedsRepair(ticker: string): boolean {
-  const override = currentOverride(ticker);
-  return (
-    !!override &&
-    !enabledSleeves.value.some((sleeve) => sleeve.sleeve_key === currentTargetKey(ticker))
+const selectedHeldPickerValue = computed(() => {
+  const normalized = addTicker.value.trim().toUpperCase();
+  const match = unoverriddenPositions.value.find(
+    (position) => position.ticker.toUpperCase() === normalized,
   );
-}
-
-function currentAssignmentUnavailableLabel(ticker: string): string {
-  const override = currentOverride(ticker);
-  if (!override) return 'Current assignment unavailable; choose a valid target or remove';
-  const targetKey = currentTargetKey(ticker);
-  const targetExists = sleeves.value.some((sleeve) => sleeve.sleeve_key === targetKey);
-  const assignment = override.sub_sleeve_key
-    ? `${override.sleeve_key} → ${override.sub_sleeve_key}`
-    : override.sleeve_key;
-  return `Current assignment — ${targetExists ? 'disabled' : 'missing target'} (${assignment}); choose a valid target or remove`;
-}
-
-const overrideSelectionSchema = z.object({
-  selectedTargets: z.record(z.string(), z.string()),
+  return match ? optionToken('add-holding', match.ticker) : null;
 });
-type OverrideSelectionValues = z.infer<typeof overrideSelectionSchema>;
-function selectionValuesFromDraft(): OverrideSelectionValues {
-  return {
-    selectedTargets: Object.fromEntries(
-      overrideHoldings.value.map((holding) => [
-        holding.ticker,
-        currentSelectionValue(holding.ticker),
-      ]),
-    ),
-  };
-}
-const selectionForm = useForm({
-  defaultValues: selectionValuesFromDraft(),
-  validators: { onChange: overrideSelectionSchema },
-});
+
+const addSleeveOptions = computed<SelectChoice[]>(() => [
+  {
+    value: optionToken('add-sleeve', ''),
+    domainValue: '',
+    label: 'Choose sleeve',
+    disabled: true,
+  },
+  ...enabledTopLevelSleeves.value.map((sleeve) => ({
+    value: optionToken('add-sleeve', sleeve.sleeve_key),
+    domainValue: sleeve.sleeve_key,
+    label: sleeve.display_name || sleeve.sleeve_key,
+  })),
+]);
+
+const selectedAddSleeveValue = computed(() =>
+  addSleeveKey.value
+    ? optionToken('add-sleeve', addSleeveKey.value)
+    : optionToken('add-sleeve', ''),
+);
+
+const addSubSleeveChildren = computed(() =>
+  addSleeveKey.value ? enabledChildren(addSleeveKey.value) : [],
+);
+
+const addSubSleeveOptions = computed<SelectChoice[]>(() => [
+  {
+    value: optionToken('add-sub', null),
+    domainValue: null,
+    label: 'None (parent sleeve)',
+  },
+  ...addSubSleeveChildren.value.map((sleeve) => ({
+    value: optionToken('add-sub', sleeve.sleeve_key),
+    domainValue: sleeve.sleeve_key,
+    label: sleeve.display_name || sleeve.sleeve_key,
+  })),
+]);
+
+const selectedAddSubSleeveValue = computed(() => optionToken('add-sub', addSubSleeveKey.value));
+
 watch(
-  [() => props.draft.sleeves, () => props.draft.overrides, () => props.positions],
-  () => selectionForm.reset(selectionValuesFromDraft()),
+  () => props.draft.sleeves,
+  () => {
+    if (
+      addSleeveKey.value &&
+      !enabledTopLevelSleeves.value.some((sleeve) => sleeve.sleeve_key === addSleeveKey.value)
+    ) {
+      addSleeveKey.value = '';
+      addSubSleeveKey.value = null;
+    } else if (
+      addSubSleeveKey.value &&
+      !addSubSleeveChildren.value.some((child) => child.sleeve_key === addSubSleeveKey.value)
+    ) {
+      addSubSleeveKey.value = null;
+    }
+  },
   { deep: true, flush: 'sync' },
 );
 
-type SelectionField = {
-  state: { value: Record<string, string> };
-  handleChange: (value: Record<string, string>) => void;
-};
-function updateOverrideSelection(field: SelectionField, ticker: string, value: unknown): void {
-  if (typeof value !== 'string') return;
-  field.handleChange({ ...field.state.value, [ticker]: value });
-  setOverrideTarget(ticker, value);
+function selectHeldTicker(token: string): void {
+  const match = addHoldingOptions.value.find((option) => option.value === token);
+  if (!match || !match.domainValue) return;
+  addTicker.value = match.domainValue;
+  addError.value = '';
 }
 
-function setOverrideTarget(ticker: string, targetKey: string): void {
-  if (targetKey === defaultTargetValue.value) {
-    const next = overrides.value.filter((override) => override.ticker !== ticker);
-    if (next.length !== overrides.value.length)
-      emit(
-        'update:overrides',
-        next.map((item) => ({ ...item })),
-      );
+function updateAddTicker(value: string): void {
+  addTicker.value = value;
+  addError.value = '';
+}
+
+function selectAddSleeve(token: string): void {
+  const match = addSleeveOptions.value.find((option) => option.value === token && !option.disabled);
+  if (!match || typeof match.domainValue !== 'string') return;
+  addSleeveKey.value = match.domainValue;
+  if (
+    addSubSleeveKey.value &&
+    !enabledChildren(match.domainValue).some((child) => child.sleeve_key === addSubSleeveKey.value)
+  ) {
+    addSubSleeveKey.value = null;
+  }
+  addError.value = '';
+}
+
+function selectAddSubSleeve(token: string): void {
+  const match = addSubSleeveOptions.value.find((option) => option.value === token);
+  if (!match) return;
+  addSubSleeveKey.value = match.domainValue;
+}
+
+function addOverride(): void {
+  const ticker = addTicker.value.trim().toUpperCase();
+  if (!ticker) {
+    addError.value = 'Enter or select a ticker.';
     return;
   }
-  if (targetKey === invalidTargetValue.value) return;
-  const target = enabledSleeves.value.find((sleeve) => sleeve.sleeve_key === targetKey);
-  if (!target) return;
-  const nextOverride: OverrideInput = target.parent_sleeve_key
-    ? { ticker, sleeve_key: target.parent_sleeve_key, sub_sleeve_key: target.sleeve_key }
-    : { ticker, sleeve_key: target.sleeve_key, sub_sleeve_key: null };
-  const next: OverrideInput[] = [];
-  let replaced = false;
-  for (const existing of overrides.value) {
-    if (existing.ticker !== ticker) {
-      next.push({ ...existing });
-    } else if (!replaced) {
-      next.push(nextOverride);
-      replaced = true;
-    }
+  if (overriddenUpperTickers.value.has(ticker)) {
+    addError.value = `${ticker} already has an explicit override.`;
+    return;
   }
-  if (!replaced) next.push(nextOverride);
+  if (
+    !addSleeveKey.value ||
+    !enabledTopLevelSleeves.value.some((sleeve) => sleeve.sleeve_key === addSleeveKey.value)
+  ) {
+    addError.value = 'Choose an enabled destination sleeve.';
+    return;
+  }
+  const subSleeveKey =
+    addSubSleeveKey.value &&
+    addSubSleeveChildren.value.some((child) => child.sleeve_key === addSubSleeveKey.value)
+      ? addSubSleeveKey.value
+      : null;
+
+  const next = [
+    ...overrides.value.map((item) => ({ ...item })),
+    {
+      ticker,
+      sleeve_key: addSleeveKey.value,
+      sub_sleeve_key: subSleeveKey,
+    },
+  ];
+  emit('update:overrides', next);
+  addTicker.value = '';
+  addSleeveKey.value = '';
+  addSubSleeveKey.value = null;
+  addError.value = '';
+}
+
+type ActiveOverrideRow = {
+  index: number;
+  ticker: string;
+  statusLabel: string;
+  override: OverrideInput;
+};
+
+const activeOverrideRows = computed<ActiveOverrideRow[]>(() =>
+  overrides.value.map((override, index) => {
+    const held = positionsByUpperTicker.value.get(override.ticker.trim().toUpperCase());
+    const statusLabel = held
+      ? `Held · current API: ${positionResolutionLabel(held)}`
+      : props.portfolioAvailable
+        ? 'Not in current holdings'
+        : 'Saved override';
+    return {
+      index,
+      ticker: override.ticker,
+      statusLabel,
+      override,
+    };
+  }),
+);
+
+const overrideValidationErrors = computed(() =>
+  props.validationErrors.filter((error) => error.section === 'overrides'),
+);
+
+const unmatchedOverrideErrors = computed(() =>
+  overrideValidationErrors.value.filter((error) => {
+    const normalized = (error.ticker ?? '').trim().toUpperCase();
+    return !normalized || !overriddenUpperTickers.value.has(normalized);
+  }),
+);
+
+function rowOverrideErrors(ticker: string): PolicyValidationErrorResponse[] {
+  const normalized = ticker.trim().toUpperCase();
+  if (!normalized) return [];
+  return overrideValidationErrors.value.filter(
+    (error) => (error.ticker ?? '').trim().toUpperCase() === normalized,
+  );
+}
+
+function rowTickerErrors(ticker: string): string[] {
+  return rowOverrideErrors(ticker)
+    .filter((error) => error.field === 'ticker')
+    .map((error) => error.message);
+}
+
+function rowSleeveErrors(ticker: string): string[] {
+  return rowOverrideErrors(ticker)
+    .filter((error) => error.field !== 'ticker' && error.field !== 'sub_sleeve_key')
+    .map((error) => error.message);
+}
+
+function rowSubSleeveErrors(ticker: string): string[] {
+  return rowOverrideErrors(ticker)
+    .filter((error) => error.field === 'sub_sleeve_key')
+    .map((error) => error.message);
+}
+
+function rowControlId(index: number, ticker: string, suffix: string): string {
+  return `${sectionId}-override-${index}-${encodeURIComponent(ticker.trim() || 'blank')}-${suffix}`;
+}
+
+function rowSleeveOptions(override: OverrideInput): SelectChoice[] {
+  const options: SelectChoice[] = enabledTopLevelSleeves.value.map((sleeve) => ({
+    value: optionToken('row-sleeve', sleeve.sleeve_key),
+    domainValue: sleeve.sleeve_key,
+    label: sleeve.display_name || sleeve.sleeve_key,
+  }));
+  if (!options.some((option) => option.domainValue === override.sleeve_key)) {
+    const saved = sleeves.value.find((sleeve) => sleeve.sleeve_key === override.sleeve_key);
+    const status = !saved
+      ? 'missing target'
+      : saved.enabled === false
+        ? 'disabled'
+        : 'not a top-level sleeve';
+    options.unshift({
+      value: optionToken('row-sleeve', override.sleeve_key),
+      domainValue: override.sleeve_key,
+      label: `Current sleeve — ${status} (${saved?.display_name || override.sleeve_key})`,
+      disabled: true,
+    });
+  }
+  return options;
+}
+
+function rowSubSleeveOptions(override: OverrideInput): SelectChoice[] {
+  const options: SelectChoice[] = [
+    {
+      value: optionToken('row-sub', null),
+      domainValue: null,
+      label: 'None (parent sleeve)',
+    },
+    ...enabledChildren(override.sleeve_key).map((sleeve) => ({
+      value: optionToken('row-sub', sleeve.sleeve_key),
+      domainValue: sleeve.sleeve_key,
+      label: sleeve.display_name || sleeve.sleeve_key,
+    })),
+  ];
+  const currentSub = override.sub_sleeve_key ?? null;
+  if (currentSub !== null && !options.some((option) => option.domainValue === currentSub)) {
+    const saved = sleeves.value.find((sleeve) => sleeve.sleeve_key === currentSub);
+    const status = !currentSub
+      ? 'empty value'
+      : !saved
+        ? 'missing target'
+        : saved.enabled === false
+          ? 'disabled'
+          : 'not under selected sleeve';
+    options.push({
+      value: optionToken('row-sub', currentSub),
+      domainValue: currentSub,
+      label: `Current sub-sleeve — ${status} (${saved?.display_name || currentSub})`,
+      disabled: true,
+    });
+  }
+  return options;
+}
+
+function selectedChoiceValue(options: readonly SelectChoice[], domainValue: string | null): string {
+  return (
+    options.find((option) => option.domainValue === domainValue)?.value ?? options[0]?.value ?? ''
+  );
+}
+
+function selectedChoiceLabel(options: readonly SelectChoice[], domainValue: string | null): string {
+  return options.find((option) => option.domainValue === domainValue)?.label ?? '';
+}
+
+function replaceOverride(index: number, nextOverride: OverrideInput): void {
+  const next = overrides.value.map((existing, currentIndex) =>
+    currentIndex === index ? nextOverride : { ...existing },
+  );
+  emit('update:overrides', next);
+}
+
+function updateOverrideParent(index: number, override: OverrideInput, token: string): void {
+  const choice = rowSleeveOptions(override).find(
+    (option) => option.value === token && !option.disabled,
+  );
+  if (!choice || typeof choice.domainValue !== 'string') return;
+  const nextParent = choice.domainValue;
+  const subIsValidChild =
+    override.sub_sleeve_key != null &&
+    enabledChildren(nextParent).some((child) => child.sleeve_key === override.sub_sleeve_key);
+  replaceOverride(index, {
+    ticker: override.ticker,
+    sleeve_key: nextParent,
+    sub_sleeve_key: subIsValidChild ? (override.sub_sleeve_key ?? null) : null,
+  });
+}
+
+function updateOverrideSubSleeve(index: number, override: OverrideInput, token: string): void {
+  const choice = rowSubSleeveOptions(override).find(
+    (option) => option.value === token && !option.disabled,
+  );
+  if (!choice) return;
+  replaceOverride(index, {
+    ticker: override.ticker,
+    sleeve_key: override.sleeve_key,
+    sub_sleeve_key: choice.domainValue,
+  });
+}
+
+function removeOverride(index: number): void {
+  const next = overrides.value
+    .filter((_, currentIndex) => currentIndex !== index)
+    .map((override) => ({ ...override }));
   emit('update:overrides', next);
 }
 
 const overrideTableFeatures = tableFeatures({});
-const columns: Array<ColumnDef<typeof overrideTableFeatures, OverrideHolding>> = [
-  {
-    id: 'ticker',
-    accessorKey: 'ticker',
-    header: 'Ticker',
-  },
-  {
-    id: 'currentResolution',
-    accessorKey: 'currentLabel',
-    header: 'Current API resolution',
-  },
-  {
-    id: 'explicitOverride',
-    accessorFn: () => '',
-    header: 'Explicit override',
-  },
+const columns: Array<ColumnDef<typeof overrideTableFeatures, ActiveOverrideRow>> = [
+  { id: 'ticker', accessorKey: 'ticker', header: 'Ticker' },
+  { id: 'sleeve', accessorFn: (row) => row.override.sleeve_key, header: 'Destination sleeve' },
+  { id: 'subSleeve', accessorFn: (row) => row.override.sub_sleeve_key, header: 'Sub-sleeve' },
+  { id: 'actions', accessorFn: () => '', header: 'Actions' },
 ];
-const tableData = shallowRef(overrideHoldings.value);
-const table = useTable({ features: overrideTableFeatures, columns, data: tableData });
+const tableData = shallowRef(activeOverrideRows.value);
+const table = useTable({
+  features: overrideTableFeatures,
+  columns,
+  data: tableData,
+  getRowId: (row: ActiveOverrideRow) => String(row.index),
+});
 watch(
-  overrideHoldings,
+  activeOverrideRows,
   (rows) => {
     tableData.value = rows;
     table.setOptions((previous) => ({ ...previous, data: rows }));

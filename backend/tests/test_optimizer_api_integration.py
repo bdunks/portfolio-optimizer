@@ -231,10 +231,8 @@ def _activate_test_policy(client: TestClient) -> str:
                     "ticker": "VTI",
                     "sleeve_key": "equity",
                     "sub_sleeve_key": None,
-                    "replacement_set_id": "integration-us-market",
                     "priority": 1,
                     "enabled": True,
-                    "exposure_suitability": "Deterministic integration fixture",
                 }
             ],
             "overrides": [],

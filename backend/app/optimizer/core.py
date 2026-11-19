@@ -142,7 +142,6 @@ class _BuyCandidate:
     execution_price: Decimal
     assignment_path: tuple[str, ...]
     priority: int
-    replacement_set_id: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -471,15 +470,14 @@ def _configured_limits(
     return sell_ticker_limit, sell_lot_limit, order_limit, turnover_pct, buy_minimum, cash_reserve
 
 
-def _enabled_allowed(inputs: FinancialInputs) -> dict[str, tuple[int, str]]:
-    result: dict[str, tuple[int, str]] = {}
+def _enabled_allowed(inputs: FinancialInputs) -> dict[str, int]:
+    result: dict[str, int] = {}
     for row in inputs.policy.allocation.allowed_securities:
         if not row.enabled:
             continue
         ticker = row.ticker.upper()
-        candidate = (row.priority, row.replacement_set_id)
-        if ticker not in result or candidate[0] < result[ticker][0]:
-            result[ticker] = candidate
+        if ticker not in result or row.priority < result[ticker]:
+            result[ticker] = row.priority
     return result
 
 
@@ -962,9 +960,7 @@ def _screen(
     enabled_allowed = _enabled_allowed(inputs)
     buy_candidates: list[_BuyCandidate] = []
     exposure_buy_cache: dict[str, bool] = {}
-    for ticker, (priority, replacement_set) in sorted(
-        enabled_allowed.items(), key=lambda item: (item[1][0], item[0])
-    ):
+    for ticker, priority in sorted(enabled_allowed.items(), key=lambda item: (item[1], item[0])):
         if time.monotonic() >= deadline:
             warnings.append("deadline_during_buy_screening")
             break
@@ -1038,9 +1034,7 @@ def _screen(
                 for reason in assessment.reasons
             )
             continue
-        buy_candidates.append(
-            _BuyCandidate(ticker, max_shares, mark, buy_price, path, priority, replacement_set)
-        )
+        buy_candidates.append(_BuyCandidate(ticker, max_shares, mark, buy_price, path, priority))
     # Reserve a BUY order only when a fundable replacement repairs a hard boundary that an
     # actual screened sale would worsen. Keep this replacement with the reduced sale set so
     # later global BUY truncation cannot discard the witness for reserving its order slot.

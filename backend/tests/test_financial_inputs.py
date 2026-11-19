@@ -447,6 +447,16 @@ def test_460_security_2500_lot_loads_are_bulk_and_round_trip_immutable_inputs(
         assert Decimal(frozen_settings["estimated_fee_per_order_usd"]) == Decimal("1.00")
         restored_settings = dict(restored.policy.settings.values)
         assert restored_settings["objective_band_weight"] == Decimal("1.0")
+        assert restored_settings["min_tlh_loss_pct"] == Decimal("3.0")
+        assert restored_settings["min_tlh_loss_usd"] == Decimal("100.00")
+        assert restored_settings["max_sector_drift_pp"] is None
+        frozen_allowed = cast(
+            list[dict[str, object]], frozen_policy_provenance["allowed_securities"]
+        )
+        assert all(
+            "replacement_set_id" not in row and "exposure_suitability" not in row
+            for row in frozen_allowed
+        )
         assert isinstance(frozen_sleeves, list)
         assert any(
             row.get("is_transition_destination") is True
@@ -511,3 +521,22 @@ def test_460_security_2500_lot_loads_are_bulk_and_round_trip_immutable_inputs(
                 malformed_exposure_bundle,
                 proposed_trade_date=DEMO_PROPOSED_TRADE_DATE,
             )
+
+        legacy_metadata_bundle = inputs.to_provenance()
+        legacy_meta_policy = cast(dict[str, object], legacy_metadata_bundle["policy"])
+        legacy_meta_settings = cast(dict[str, object], legacy_meta_policy["settings"])
+        legacy_meta_settings.update(
+            {
+                "ytd_source": "manual adjustment",
+                "ytd_as_of": "2026-11-05",
+                "budget_period": "calendar_year",
+            }
+        )
+        for row in cast(list[dict[str, object]], legacy_meta_policy["allowed_securities"]):
+            row["replacement_set_id"] = "legacy-set"
+            row["exposure_suitability"] = "legacy suitability note"
+        rehydrated_legacy = financial_inputs_from_provenance(
+            legacy_metadata_bundle,
+            proposed_trade_date=DEMO_PROPOSED_TRADE_DATE,
+        )
+        assert rehydrated_legacy == inputs

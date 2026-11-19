@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
-from datetime import UTC, date, datetime
+from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import TypedDict
@@ -86,13 +86,22 @@ def test_fresh_upgrade_reupgrade_restart_demo_and_no_order_tables(tmp_path: Path
                 is True
             )
             assert "settings" not in columns
+            assert not {"ytd_source", "ytd_as_of", "budget_period"} & columns
             assert {
                 "short_term_tax_rate",
                 "max_sell_lots_per_batch",
                 "allow_gain_sales",
+                "min_tlh_loss_pct",
+                "min_tlh_loss_usd",
+                "max_sector_drift_pp",
                 "objective_band_weight",
                 "estimated_spread_bps",
             } <= columns
+            allowed_columns = {
+                column["name"]
+                for column in inspect(app.state.engine).get_columns("policy_allowed_security")
+            }
+            assert not {"replacement_set_id", "exposure_suitability"} & allowed_columns
             tables = set(inspect(app.state.engine).get_table_names())
             assert not {"order_record", "order_fill"} & tables
     assert observed_generation == 1
@@ -111,16 +120,17 @@ def test_policy_settings_are_typed_lossless_and_nested_api_shape_persists(
             "long_term_tax_rate": "0.15500000000000000000000000000001",
             "st_loss_carryforward_usd": "123.123456789012345678901234567890123",
             "ytd_realized_st_usd": "42.5",
-            "ytd_source": "manual adjustment",
-            "ytd_as_of": "2026-11-05",
             "target_retained_net_loss_usd": "1234567890123456789012345678.123456789",
+            "min_tlh_loss_pct": "2.2500000000000000000000000001",
+            "min_tlh_loss_usd": "125.50",
             "max_sell_tickers_per_batch": 3,
             "max_sell_lots_per_batch": 7,
             "max_total_orders_per_batch": 5,
+            "max_sector_drift_pp": "4.5",
             "prefer_etf_buys": False,
             "allow_gain_sales": True,
             "objective_band_weight": "1.2500000000000000000000000000001",
-            "objective_allocation_weight": None,
+            "objective_allocation_weight": "0.50",
             "objective_tax_weight": "0.75",
             "objective_trading_cost_weight": "1.0",
             "objective_turnover_weight": "0.5",
@@ -137,29 +147,41 @@ def test_policy_settings_are_typed_lossless_and_nested_api_shape_persists(
         revision["settings"]["target_retained_net_loss_usd"]
         == settings["target_retained_net_loss_usd"]
     )
+    assert revision["settings"]["min_tlh_loss_pct"] == settings["min_tlh_loss_pct"]
+    assert revision["settings"]["min_tlh_loss_usd"] == settings["min_tlh_loss_usd"]
+    assert revision["settings"]["max_sector_drift_pp"] == "4.5"
     assert revision["settings"]["max_sell_lots_per_batch"] == 7
     assert revision["settings"]["allow_gain_sales"] is True
     assert revision["settings"]["objective_band_weight"] == settings["objective_band_weight"]
-    assert revision["settings"]["objective_allocation_weight"] is None
+    assert (
+        revision["settings"]["objective_allocation_weight"]
+        == settings["objective_allocation_weight"]
+    )
     assert revision["settings"]["estimated_spread_bps"] == "5.00"
     with app.state.session_factory() as session:
         persisted = session.get(PolicyRevision, revision["id"])
         assert persisted is not None
         assert isinstance(settings["target_retained_net_loss_usd"], str)
         assert isinstance(settings["st_loss_carryforward_usd"], str)
+        assert isinstance(settings["min_tlh_loss_pct"], str)
         assert isinstance(settings["objective_band_weight"], str)
         assert persisted.target_retained_net_loss_usd == Decimal(
             settings["target_retained_net_loss_usd"]
         )
         assert persisted.st_loss_carryforward_usd == Decimal(settings["st_loss_carryforward_usd"])
-        assert persisted.ytd_as_of == date(2026, 11, 5)
+        assert persisted.min_tlh_loss_pct == Decimal(settings["min_tlh_loss_pct"])
+        assert persisted.min_tlh_loss_usd == Decimal("125.50")
+        assert persisted.max_sector_drift_pp == Decimal("4.5")
         assert persisted.max_sell_lots_per_batch == 7
         assert persisted.allow_gain_sales is True
         assert persisted.objective_band_weight == Decimal(settings["objective_band_weight"])
-        assert persisted.objective_allocation_weight is None
+        assert persisted.objective_allocation_weight == Decimal("0.50")
         assert persisted.estimated_spread_bps == Decimal("5.00")
         assert persisted.estimated_fee_per_order_usd == Decimal("1.00")
         assert not hasattr(persisted, "settings")
+        assert not hasattr(persisted, "ytd_source")
+        assert not hasattr(persisted, "ytd_as_of")
+        assert not hasattr(persisted, "budget_period")
 
     defaults_payload = _draft_payload(client)
     defaults_payload["settings"] = {}
@@ -167,25 +189,34 @@ def test_policy_settings_are_typed_lossless_and_nested_api_shape_persists(
     assert defaults_response.status_code == 201, defaults_response.text
     defaults = defaults_response.json()["settings"]
     assert defaults["target_retained_net_loss_usd"] == "3000"
+    assert defaults["min_tlh_loss_pct"] == "3.0"
+    assert defaults["min_tlh_loss_usd"] == "100.00"
+    assert defaults["max_sector_drift_pp"] is None
     assert defaults["max_sell_tickers_per_batch"] == 10
     assert defaults["max_sell_lots_per_batch"] == 20
     assert defaults["max_total_orders_per_batch"] == 12
     assert all(
-        defaults[name] is None
+        defaults[name] == "1.0"
         for name in (
             "objective_band_weight",
             "objective_allocation_weight",
             "objective_tax_weight",
+            "objective_cleanup_weight",
+        )
+    )
+    assert all(
+        defaults[name] is None
+        for name in (
             "objective_trading_cost_weight",
             "objective_turnover_weight",
-            "objective_cleanup_weight",
             "estimated_spread_bps",
             "estimated_fee_per_order_usd",
         )
     )
+    assert not {"ytd_source", "ytd_as_of", "budget_period"} & set(defaults)
 
 
-def test_negative_objective_parameters_are_rejected(
+def test_negative_and_null_core_objective_parameters_are_rejected(
     seeded_client: tuple[FastAPI, TestClient],
 ) -> None:
     _, client = seeded_client
@@ -193,6 +224,83 @@ def test_negative_objective_parameters_are_rejected(
     payload["settings"]["objective_tax_weight"] = "-0.01"
     response = client.post("/api/v1/policy/drafts", json=payload)
     assert response.status_code == 422
+
+    for weight_name in (
+        "objective_band_weight",
+        "objective_allocation_weight",
+        "objective_tax_weight",
+        "objective_cleanup_weight",
+    ):
+        null_payload = _draft_payload(client)
+        null_payload["settings"][weight_name] = None
+        null_response = client.post("/api/v1/policy/drafts", json=null_payload)
+        assert null_response.status_code == 422
+
+
+def test_policy_tlh_sector_objective_sum_and_ytd_validation(
+    seeded_client: tuple[FastAPI, TestClient],
+) -> None:
+    app, client = seeded_client
+    from app.services.policy import validate_policy_revision
+
+    # Nonzero YTD realized values activate cleanly without legacy YTD provenance fields.
+    ytd_payload = _draft_payload(client)
+    ytd_payload["settings"]["ytd_realized_st_usd"] = "250.00"
+    ytd_payload["settings"]["ytd_realized_lt_usd"] = "-100.00"
+    ytd_payload["settings"]["min_tlh_loss_pct"] = "0"
+    ytd_payload["settings"]["min_tlh_loss_usd"] = "0"
+    ytd_payload["settings"]["max_sector_drift_pp"] = "0"
+    ytd_payload["settings"]["objective_band_weight"] = "0"
+    ytd_payload["settings"]["objective_allocation_weight"] = "0"
+    ytd_payload["settings"]["objective_tax_weight"] = "1"
+    ytd_payload["settings"]["objective_cleanup_weight"] = "0"
+    ytd_draft = client.post("/api/v1/policy/drafts", json=ytd_payload)
+    assert ytd_draft.status_code == 201, ytd_draft.text
+    assert ytd_draft.json()["activation_errors"] == []
+    assert client.post(f"/api/v1/policy/{ytd_draft.json()['id']}/activate").status_code == 200
+
+    for overrides, expected_code in (
+        ({"min_tlh_loss_pct": "-0.01"}, "invalid_min_tlh_loss_pct"),
+        ({"min_tlh_loss_pct": "100.01"}, "invalid_min_tlh_loss_pct"),
+        ({"min_tlh_loss_usd": "-0.01"}, "invalid_min_tlh_loss_usd"),
+        ({"max_sector_drift_pp": "-0.01"}, "invalid_max_sector_drift_pp"),
+        ({"max_sector_drift_pp": "100.01"}, "invalid_max_sector_drift_pp"),
+        (
+            {
+                "objective_band_weight": "0",
+                "objective_allocation_weight": "0",
+                "objective_tax_weight": "0",
+                "objective_cleanup_weight": "0",
+            },
+            "invalid_objective_weight_sum",
+        ),
+    ):
+        bad_payload = _draft_payload(client)
+        bad_payload["settings"].update(overrides)
+        bad_draft = client.post("/api/v1/policy/drafts", json=bad_payload)
+        assert bad_draft.status_code == 201, bad_draft.text
+        assert any(err["code"] == expected_code for err in bad_draft.json()["activation_errors"]), (
+            overrides,
+            bad_draft.json(),
+        )
+        blocked = client.post(f"/api/v1/policy/{bad_draft.json()['id']}/activate")
+        assert blocked.status_code == 422
+        assert blocked.json()["code"] == "policy_invalid"
+
+    with app.state.session_factory() as session:
+        revision = session.query(PolicyRevision).filter_by(status="ACTIVE").one()
+        session.expunge(revision)
+        revision.min_tlh_loss_pct = Decimal("NaN")
+        revision.min_tlh_loss_usd = Decimal("Infinity")
+        revision.max_sector_drift_pp = Decimal("-Infinity")
+        revision.objective_band_weight = Decimal("NaN")
+        nan_codes = {err["code"] for err in validate_policy_revision(session, revision)}
+        assert {
+            "invalid_min_tlh_loss_pct",
+            "invalid_min_tlh_loss_usd",
+            "invalid_max_sector_drift_pp",
+            "invalid_objective_weight",
+        } <= nan_codes
 
 
 def test_exact_top_and_nested_sums_beyond_default_decimal_precision_activate(
@@ -463,11 +571,13 @@ def test_legacy_json_policy_migration_preserves_settings(tmp_path: Path) -> None
     upgrade_database(engine)
     with engine.connect() as connection:
         columns = {column["name"] for column in inspect(connection).get_columns("policy_revision")}
-        assert "settings" not in columns
+        assert {"settings", "ytd_source", "ytd_as_of", "budget_period"}.isdisjoint(columns)
         row = connection.execute(
             text(
                 "SELECT short_term_tax_rate, target_retained_net_loss_usd, max_sell_lots_per_batch, "
-                "allow_gain_sales, ytd_as_of FROM policy_revision WHERE id = 'legacy'"
+                "allow_gain_sales, min_tlh_loss_pct, min_tlh_loss_usd, max_sector_drift_pp, "
+                "objective_band_weight, objective_allocation_weight, objective_tax_weight, "
+                "objective_cleanup_weight FROM policy_revision WHERE id = 'legacy'"
             )
         ).one()
         assert row == (
@@ -475,7 +585,13 @@ def test_legacy_json_policy_migration_preserves_settings(tmp_path: Path) -> None
             "1234567890123456789012345678.123456789",
             7,
             1,
-            "2026-11-05",
+            "3.0",
+            "100.00",
+            None,
+            "1.0",
+            "1.0",
+            "1.0",
+            "1.0",
         )
     engine.dispose()
 

@@ -17,6 +17,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    func,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 from sqlalchemy.types import TypeDecorator
@@ -364,8 +365,6 @@ class PolicyRevision(Base):
     ytd_realized_lt_usd: Mapped[Decimal] = mapped_column(
         DecimalText(), nullable=False, default=Decimal(0)
     )
-    ytd_source: Mapped[str | None] = mapped_column(String(80))
-    ytd_as_of: Mapped[date | None] = mapped_column(Date)
     target_retained_net_loss_usd: Mapped[Decimal] = mapped_column(
         DecimalText(), nullable=False, default=Decimal(3000)
     )
@@ -375,17 +374,23 @@ class PolicyRevision(Base):
     carryforward_loss_discount_factor: Mapped[Decimal] = mapped_column(
         DecimalText(), nullable=False, default=Decimal("0.50")
     )
+    min_tlh_loss_pct: Mapped[Decimal] = mapped_column(
+        DecimalText(), nullable=False, default=Decimal("3.0")
+    )
+    min_tlh_loss_usd: Mapped[Decimal] = mapped_column(
+        DecimalText(), nullable=False, default=Decimal("100.00")
+    )
     gain_budget_usd: Mapped[Decimal | None] = mapped_column(DecimalText())
     max_incremental_tax_cost_usd: Mapped[Decimal | None] = mapped_column(DecimalText())
     st_gain_limit_usd: Mapped[Decimal | None] = mapped_column(DecimalText())
     lt_gain_limit_usd: Mapped[Decimal | None] = mapped_column(DecimalText())
-    budget_period: Mapped[str] = mapped_column(String(32), nullable=False, default="calendar_year")
     max_sell_tickers_per_batch: Mapped[int] = mapped_column(Integer, nullable=False, default=10)
     max_sell_lots_per_batch: Mapped[int] = mapped_column(Integer, nullable=False, default=20)
     max_total_orders_per_batch: Mapped[int] = mapped_column(Integer, nullable=False, default=12)
     max_batch_turnover_pct: Mapped[Decimal] = mapped_column(
         DecimalText(), nullable=False, default=Decimal("5.0")
     )
+    max_sector_drift_pp: Mapped[Decimal | None] = mapped_column(DecimalText(), nullable=True)
     min_buy_order_notional_usd: Mapped[Decimal] = mapped_column(
         DecimalText(), nullable=False, default=Decimal("500.00")
     )
@@ -396,12 +401,20 @@ class PolicyRevision(Base):
     allow_gain_sales: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     permit_etf_harvest: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     permit_muni_exit: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
-    objective_band_weight: Mapped[Decimal | None] = mapped_column(DecimalText())
-    objective_allocation_weight: Mapped[Decimal | None] = mapped_column(DecimalText())
-    objective_tax_weight: Mapped[Decimal | None] = mapped_column(DecimalText())
+    objective_band_weight: Mapped[Decimal] = mapped_column(
+        DecimalText(), nullable=False, default=Decimal("1.0")
+    )
+    objective_allocation_weight: Mapped[Decimal] = mapped_column(
+        DecimalText(), nullable=False, default=Decimal("1.0")
+    )
+    objective_tax_weight: Mapped[Decimal] = mapped_column(
+        DecimalText(), nullable=False, default=Decimal("1.0")
+    )
     objective_trading_cost_weight: Mapped[Decimal | None] = mapped_column(DecimalText())
     objective_turnover_weight: Mapped[Decimal | None] = mapped_column(DecimalText())
-    objective_cleanup_weight: Mapped[Decimal | None] = mapped_column(DecimalText())
+    objective_cleanup_weight: Mapped[Decimal] = mapped_column(
+        DecimalText(), nullable=False, default=Decimal("1.0")
+    )
     estimated_spread_bps: Mapped[Decimal | None] = mapped_column(DecimalText())
     estimated_fee_per_order_usd: Mapped[Decimal | None] = mapped_column(DecimalText())
 
@@ -457,6 +470,15 @@ class PolicySectorBand(Base):
 
 class PolicyAllowedSecurity(Base):
     __tablename__ = "policy_allowed_security"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    policy_revision_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    sleeve_key: Mapped[str] = mapped_column(String(64), nullable=False)
+    sub_sleeve_key: Mapped[str | None] = mapped_column(String(64))
+    ticker: Mapped[str] = mapped_column(String(32), nullable=False)
+    priority: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+
     __table_args__ = (
         ForeignKeyConstraint(
             ["policy_revision_id", "sleeve_key"],
@@ -464,21 +486,16 @@ class PolicyAllowedSecurity(Base):
             name="fk_allowed_security_sleeve",
         ),
         ForeignKeyConstraint(["ticker"], ["security.ticker"], name="fk_allowed_security_ticker"),
-        UniqueConstraint(
-            "policy_revision_id", "ticker", "replacement_set_id", name="uq_allowed_security_set"
-        ),
         Index("ix_allowed_security_policy_sleeve", "policy_revision_id", "sleeve_key"),
+        Index(
+            "uq_allowed_security_sleeve_ticker",
+            "policy_revision_id",
+            "sleeve_key",
+            func.coalesce(sub_sleeve_key, ""),
+            "ticker",
+            unique=True,
+        ),
     )
-
-    id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    policy_revision_id: Mapped[str] = mapped_column(String(36), nullable=False)
-    sleeve_key: Mapped[str] = mapped_column(String(64), nullable=False)
-    sub_sleeve_key: Mapped[str | None] = mapped_column(String(64))
-    ticker: Mapped[str] = mapped_column(String(32), nullable=False)
-    replacement_set_id: Mapped[str] = mapped_column(String(64), nullable=False, default="default")
-    priority: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
-    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
-    exposure_suitability: Mapped[str | None] = mapped_column(String(200))
 
 
 class PolicySecurityOverride(Base):

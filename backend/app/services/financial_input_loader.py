@@ -153,8 +153,6 @@ def load_allocation_policy(session: Session, revision_id: str) -> AllocationPoli
                 sub_sleeve_key=row.sub_sleeve_key,
                 priority=row.priority,
                 enabled=row.enabled,
-                replacement_set_id=row.replacement_set_id,
-                exposure_suitability=row.exposure_suitability,
             )
             for row in allowed
         ),

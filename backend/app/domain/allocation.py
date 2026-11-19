@@ -29,8 +29,6 @@ class AllowedSecurity:
     sub_sleeve_key: str | None
     priority: int
     enabled: bool
-    replacement_set_id: str = "default"
-    exposure_suitability: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

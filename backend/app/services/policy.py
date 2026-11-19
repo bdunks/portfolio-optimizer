@@ -98,11 +98,14 @@ def create_policy_draft(session: Session, payload: PolicyDraftInput) -> PolicyRe
         inserted_keys.update(sleeve.sleeve_key for sleeve in ready)
         pending_sleeves = [sleeve for sleeve in pending_sleeves if sleeve not in ready]
 
-    allowed_keys = [(item.ticker, item.replacement_set_id) for item in payload.allowed_securities]
+    allowed_keys = [
+        (item.sleeve_key, item.sub_sleeve_key or "", item.ticker)
+        for item in payload.allowed_securities
+    ]
     if len(set(allowed_keys)) != len(allowed_keys):
         raise AppError(
             "duplicate_allowed_security",
-            "ETF candidate entries must be unique within each set",
+            "ETF candidate entries must be unique per sleeve and ticker",
             status_code=422,
         )
     override_tickers = [item.ticker for item in payload.overrides]
@@ -238,10 +241,8 @@ def create_policy_draft(session: Session, payload: PolicyDraftInput) -> PolicyRe
                 sleeve_key=item.sleeve_key,
                 sub_sleeve_key=item.sub_sleeve_key,
                 ticker=item.ticker,
-                replacement_set_id=item.replacement_set_id,
                 priority=item.priority,
                 enabled=item.enabled,
-                exposure_suitability=item.exposure_suitability,
             )
         )
 
@@ -427,7 +428,10 @@ def validate_policy_revision(session: Session, revision: PolicyRevision) -> list
         retained = revision.target_retained_net_loss_usd
         deduction = revision.ordinary_income_deduction_limit_usd
         factor = revision.carryforward_loss_discount_factor
+        min_tlh_pct = revision.min_tlh_loss_pct
+        min_tlh_usd = revision.min_tlh_loss_usd
         turnover = revision.max_batch_turnover_pct
+        max_sector_drift = revision.max_sector_drift_pp
         buy_minimum = revision.min_buy_order_notional_usd
         cash_reserve = revision.cash_reserve_usd
         if min(retained, deduction, buy_minimum, cash_reserve) < 0:
@@ -444,6 +448,29 @@ def validate_policy_revision(session: Session, revision: PolicyRevision) -> list
                     "message": "Carryforward discount factor must be between 0 and 1",
                 }
             )
+        if not min_tlh_pct.is_finite() or not Decimal(0) <= min_tlh_pct <= ONE_HUNDRED:
+            errors.append(
+                {
+                    "code": "invalid_min_tlh_loss_pct",
+                    "message": "Minimum TLH loss percent must be finite and between 0 and 100",
+                }
+            )
+        if not min_tlh_usd.is_finite() or min_tlh_usd < 0:
+            errors.append(
+                {
+                    "code": "invalid_min_tlh_loss_usd",
+                    "message": "Minimum TLH loss USD must be finite and nonnegative",
+                }
+            )
+        if max_sector_drift is not None and (
+            not max_sector_drift.is_finite() or not Decimal(0) <= max_sector_drift <= ONE_HUNDRED
+        ):
+            errors.append(
+                {
+                    "code": "invalid_max_sector_drift_pp",
+                    "message": "Maximum sector drift percentage points must be finite and between 0 and 100",
+                }
+            )
         if not Decimal(0) <= turnover <= Decimal(100):
             errors.append(
                 {
@@ -458,14 +485,24 @@ def validate_policy_revision(session: Session, revision: PolicyRevision) -> list
         ):
             if getattr(revision, key) <= 0:
                 errors.append({"code": "invalid_batch_limit", "message": f"{key} must be positive"})
-        has_ytd_values = revision.ytd_realized_st_usd != 0 or revision.ytd_realized_lt_usd != 0
-        if (
-            has_ytd_values or revision.ytd_source is not None or revision.ytd_as_of is not None
-        ) and not (revision.ytd_source and revision.ytd_as_of):
+        core_weights = (
+            revision.objective_band_weight,
+            revision.objective_allocation_weight,
+            revision.objective_tax_weight,
+            revision.objective_cleanup_weight,
+        )
+        if any(not weight.is_finite() or weight < 0 for weight in core_weights):
             errors.append(
                 {
-                    "code": "incomplete_ytd_provenance",
-                    "message": "YTD realized amounts require both a source and as-of date",
+                    "code": "invalid_objective_weight",
+                    "message": "Core objective weights must be finite and nonnegative",
+                }
+            )
+        elif exact_sum(core_weights) <= 0:
+            errors.append(
+                {
+                    "code": "invalid_objective_weight_sum",
+                    "message": "At least one core objective weight must be positive",
                 }
             )
     except ArithmeticError, ValueError, TypeError:
@@ -631,10 +668,8 @@ def policy_to_dict(session: Session, revision: PolicyRevision) -> dict[str, obje
                 "ticker": a.ticker,
                 "sleeve_key": a.sleeve_key,
                 "sub_sleeve_key": a.sub_sleeve_key,
-                "replacement_set_id": a.replacement_set_id,
                 "priority": a.priority,
                 "enabled": a.enabled,
-                "exposure_suitability": a.exposure_suitability,
             }
             for a in allowed
         ],

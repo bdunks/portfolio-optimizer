@@ -166,10 +166,8 @@ class EtradeReadOnlyBroker:
                     ticker=row.ticker,
                     sleeve_key=row.sleeve_key,
                     sub_sleeve_key=row.sub_sleeve_key,
-                    replacement_set_id=row.replacement_set_id,
                     priority=row.priority,
                     enabled=row.enabled,
-                    exposure_suitability=row.exposure_suitability,
                 )
                 for row in allowed_rows
             )

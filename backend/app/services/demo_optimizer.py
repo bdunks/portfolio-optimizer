@@ -1300,20 +1300,20 @@ _RUN_DISPLAY_POLICY_SETTINGS = (
     "lt_loss_carryforward_usd",
     "ytd_realized_st_usd",
     "ytd_realized_lt_usd",
-    "ytd_source",
-    "ytd_as_of",
     "target_retained_net_loss_usd",
     "ordinary_income_deduction_limit_usd",
     "carryforward_loss_discount_factor",
+    "min_tlh_loss_pct",
+    "min_tlh_loss_usd",
     "gain_budget_usd",
     "max_incremental_tax_cost_usd",
     "st_gain_limit_usd",
     "lt_gain_limit_usd",
-    "budget_period",
     "max_sell_tickers_per_batch",
     "max_sell_lots_per_batch",
     "max_total_orders_per_batch",
     "max_batch_turnover_pct",
+    "max_sector_drift_pp",
     "min_buy_order_notional_usd",
     "cash_reserve_usd",
     "prefer_etf_buys",
@@ -1347,10 +1347,8 @@ _RUN_DISPLAY_ALLOWED_FIELDS = (
     "ticker",
     "sleeve_key",
     "sub_sleeve_key",
-    "replacement_set_id",
     "priority",
     "enabled",
-    "exposure_suitability",
 )
 _RUN_DISPLAY_OVERRIDE_FIELDS = ("ticker", "sleeve_key", "sub_sleeve_key")
 
@@ -1444,7 +1442,7 @@ def _policy_revision_run_display_context(
         .where(PolicyAllowedSecurity.policy_revision_id == revision.id)
         .order_by(
             PolicyAllowedSecurity.sleeve_key,
-            PolicyAllowedSecurity.replacement_set_id,
+            PolicyAllowedSecurity.sub_sleeve_key,
             PolicyAllowedSecurity.priority,
             PolicyAllowedSecurity.ticker,
         )
@@ -1494,10 +1492,8 @@ def _policy_revision_run_display_context(
                 "ticker": row.ticker,
                 "sleeve_key": row.sleeve_key,
                 "sub_sleeve_key": row.sub_sleeve_key,
-                "replacement_set_id": row.replacement_set_id,
                 "priority": row.priority,
                 "enabled": row.enabled,
-                "exposure_suitability": row.exposure_suitability,
             }
             for row in allowed_securities
         ],

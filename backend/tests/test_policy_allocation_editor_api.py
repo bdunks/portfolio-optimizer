@@ -74,18 +74,13 @@ def test_allocation_editor_draft_round_trip_preserves_configuration_and_roles(
     assert exact_sum((Decimal(legacy_target), Decimal(new_target))) == Decimal(100)
 
     candidates = {row["ticker"]: row for row in payload["allowed_securities"]}
-    candidates["VTI"].update(
-        {"replacement_set_id": "us-replacements-v2", "priority": 4, "enabled": True}
-    )
-    candidates["ITOT"].update(
-        {"replacement_set_id": "us-replacements-v2", "priority": 8, "enabled": False}
-    )
+    candidates["VTI"].update({"priority": 4, "enabled": True})
+    candidates["ITOT"].update({"priority": 8, "enabled": False})
     payload["allowed_securities"].append(
         {
             "ticker": "SCHB",
             "sleeve_key": "international",
             "sub_sleeve_key": None,
-            "replacement_set_id": "custom-international-shortlist",
             "priority": 6,
             "enabled": False,
         }
@@ -136,17 +131,15 @@ def test_allocation_editor_draft_round_trip_preserves_configuration_and_roles(
         "us_etf",
     ]
     assert {
-        (row["ticker"], row["replacement_set_id"]): (
-            row["sleeve_key"],
-            row["sub_sleeve_key"],
+        (row["sleeve_key"], row["sub_sleeve_key"], row["ticker"]): (
             row["priority"],
             row["enabled"],
         )
         for row in saved["allowed_securities"]
     } == {
-        ("VTI", "us-replacements-v2"): ("us_equities", "us_etf", 4, True),
-        ("ITOT", "us-replacements-v2"): ("us_equities", "us_etf", 8, False),
-        ("SCHB", "custom-international-shortlist"): ("international", None, 6, False),
+        ("us_equities", "us_etf", "VTI"): (4, True),
+        ("us_equities", "us_etf", "ITOT"): (8, False),
+        ("international", None, "SCHB"): (6, False),
     }
     assert saved["overrides"] == [
         {"ticker": "AAPL", "sleeve_key": "us_equities", "sub_sleeve_key": "direct_indexing"}
@@ -173,3 +166,32 @@ def test_allocation_editor_draft_round_trip_preserves_configuration_and_roles(
         row["ticker"]: (row["sleeve_key"], row["sub_sleeve_key"]) for row in after_lots
     }
     assert before_assignments == after_assignments
+
+
+def test_allowed_security_uniqueness_matches_coalesced_sleeve_and_ticker(
+    seeded_client: tuple[FastAPI, TestClient],
+) -> None:
+    _, client = seeded_client
+    duplicate_null_empty = _draft_payload(client)
+    duplicate_null_empty["allowed_securities"] = [
+        {"ticker": "VXUS", "sleeve_key": "international", "sub_sleeve_key": None, "priority": 0},
+        {"ticker": "VXUS", "sleeve_key": "international", "sub_sleeve_key": "", "priority": 1},
+    ]
+    rejected = client.post("/api/v1/policy/drafts", json=duplicate_null_empty)
+    assert rejected.status_code == 422
+    assert rejected.json()["code"] == "duplicate_allowed_security"
+
+    distinct_sub_sleeves = _draft_payload(client)
+    distinct_sub_sleeves["allowed_securities"] = [
+        {"ticker": "VTI", "sleeve_key": "us_equities", "sub_sleeve_key": None, "priority": 1},
+        {
+            "ticker": "VTI",
+            "sleeve_key": "us_equities",
+            "sub_sleeve_key": "us_etf",
+            "priority": 2,
+        },
+        {"ticker": "VTI", "sleeve_key": "international", "sub_sleeve_key": None, "priority": 3},
+    ]
+    created = client.post("/api/v1/policy/drafts", json=distinct_sub_sleeves)
+    assert created.status_code == 201, created.text
+    assert len(created.json()["allowed_securities"]) == 3

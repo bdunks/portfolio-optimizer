@@ -101,10 +101,8 @@ def _inputs_for_case(family: str, seed: int) -> FinancialInputs:
     allocation = AllocationPolicy(
         sleeves=sleeves,
         allowed_securities=(
-            AllowedSecurity(
-                "ETF_A", "equity", "growth" if nested else None, 0, True, "replacement"
-            ),
-            AllowedSecurity("ETF_B", "equity", "value" if nested else None, 1, True, "replacement"),
+            AllowedSecurity("ETF_A", "equity", "growth" if nested else None, 0, True),
+            AllowedSecurity("ETF_B", "equity", "value" if nested else None, 1, True),
         ),
         overrides=(),
     )
@@ -122,7 +120,6 @@ def _inputs_for_case(family: str, seed: int) -> FinancialInputs:
             "lt_loss_carryforward_usd": Decimal(0),
             "ytd_realized_st_usd": ytd_st,
             "ytd_realized_lt_usd": ytd_lt,
-            "ytd_as_of": TRADE_DATE.isoformat(),
             "target_retained_net_loss_usd": Decimal(0),
             "ordinary_income_deduction_limit_usd": Decimal(3000),
             "carryforward_loss_discount_factor": Decimal("0.85"),

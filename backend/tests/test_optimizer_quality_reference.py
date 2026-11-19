@@ -81,8 +81,8 @@ def _inputs(*, cash: Decimal = Decimal(100), cash_reserve: Decimal = Decimal(0))
             ),
         ),
         allowed_securities=(
-            AllowedSecurity("AAA", "equity", None, 0, True, "replacement"),
-            AllowedSecurity("BBB", "equity", None, 1, True, "replacement"),
+            AllowedSecurity("AAA", "equity", None, 0, True),
+            AllowedSecurity("BBB", "equity", None, 1, True),
         ),
         overrides=(),
     )

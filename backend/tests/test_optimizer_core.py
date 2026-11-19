@@ -110,7 +110,7 @@ def _inputs(*, objective_settings: bool = True) -> FinancialInputs:
                 drift_band_pp=Decimal(10),
             ),
         ),
-        allowed_securities=(AllowedSecurity("NEWETF", "equity", None, 0, True, "replacement"),),
+        allowed_securities=(AllowedSecurity("NEWETF", "equity", None, 0, True),),
         overrides=(),
     )
     return FinancialInputs(
@@ -296,7 +296,7 @@ def _buy_only_components_case() -> tuple[
         inputs.policy.allocation,
         allowed_securities=(
             *inputs.policy.allocation.allowed_securities,
-            AllowedSecurity("OTHERETF", "equity", None, 0, True, "replacement"),
+            AllowedSecurity("OTHERETF", "equity", None, 0, True),
         ),
     )
     inputs = replace(
@@ -1302,8 +1302,8 @@ def test_worker_fills_buy_slot_after_filtering_wash_blocked_priority_candidate(
     allocation = replace(
         inputs.policy.allocation,
         allowed_securities=(
-            AllowedSecurity("NEWETF", "equity", None, 0, True, "replacement"),
-            AllowedSecurity("ALTETF", "equity", None, 1, True, "replacement"),
+            AllowedSecurity("NEWETF", "equity", None, 0, True),
+            AllowedSecurity("ALTETF", "equity", None, 1, True),
         ),
     )
     blocked_loss = TransactionInput(
@@ -1505,8 +1505,8 @@ def test_total_order_budget_keeps_fundable_replacement_ahead_of_unrelated_priori
             ),
         ),
         allowed_securities=(
-            AllowedSecurity("OTHERETF", "unrelated", None, 0, True, "unrelated"),
-            AllowedSecurity("NEWETF", "equity", None, 1, True, "replacement"),
+            AllowedSecurity("OTHERETF", "unrelated", None, 0, True),
+            AllowedSecurity("NEWETF", "equity", None, 1, True),
         ),
     )
     inputs = replace(
@@ -1562,7 +1562,7 @@ def test_order_budget_recognizes_replacement_in_sibling_child_of_violated_parent
             ),
             AllocationSleeve("etf", "us", True, target_pct=Decimal(50), drift_band_pp=Decimal(50)),
         ),
-        allowed_securities=(AllowedSecurity("NEWETF", "us", "etf", 0, True, "replacement"),),
+        allowed_securities=(AllowedSecurity("NEWETF", "us", "etf", 0, True),),
     )
     inputs = replace(
         inputs,
@@ -1642,9 +1642,7 @@ def test_replacement_reservation_rejects_buy_that_worsens_sibling_upper_bound(
                 "old", "destination", True, target_pct=Decimal(100), drift_band_pp=Decimal(100)
             ),
         ),
-        allowed_securities=(
-            AllowedSecurity("NEWETF", "equity", "destination", 0, True, "replacement"),
-        ),
+        allowed_securities=(AllowedSecurity("NEWETF", "equity", "destination", 0, True),),
     )
     inputs = replace(
         inputs,
@@ -1699,7 +1697,7 @@ def test_replacement_reservation_respects_joint_turnover_budget(
             AllocationSleeve("A", "equity", True, target_pct=Decimal(50), drift_band_pp=Decimal(0)),
             AllocationSleeve("B", "equity", True, target_pct=Decimal(50), drift_band_pp=Decimal(0)),
         ),
-        allowed_securities=(AllowedSecurity("NEWETF", "equity", "A", 0, True, "replacement"),),
+        allowed_securities=(AllowedSecurity("NEWETF", "equity", "A", 0, True),),
     )
     inputs = replace(
         inputs,

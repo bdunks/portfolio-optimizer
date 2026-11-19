@@ -203,10 +203,8 @@ class AllowedSecurityInput(StrictModel):
     ticker: str = Field(min_length=1, max_length=32)
     sleeve_key: str = Field(min_length=1, max_length=64)
     sub_sleeve_key: str | None = None
-    replacement_set_id: str = "default"
     priority: int = 0
     enabled: bool = True
-    exposure_suitability: str | None = None
 
     @field_validator("ticker")
     @classmethod
@@ -232,32 +230,32 @@ class PolicySettingsInput(StrictModel):
     lt_loss_carryforward_usd: ExactDecimal = Decimal(0)
     ytd_realized_st_usd: ExactDecimal = Decimal(0)
     ytd_realized_lt_usd: ExactDecimal = Decimal(0)
-    ytd_source: str | None = None
-    ytd_as_of: date | None = None
     target_retained_net_loss_usd: ExactDecimal = Decimal(3000)
     ordinary_income_deduction_limit_usd: ExactDecimal = Decimal(3000)
     carryforward_loss_discount_factor: ExactDecimal = Decimal("0.50")
+    min_tlh_loss_pct: ExactDecimal = Decimal("3.0")
+    min_tlh_loss_usd: ExactDecimal = Decimal("100.00")
     gain_budget_usd: ExactDecimal | None = None
     max_incremental_tax_cost_usd: ExactDecimal | None = None
     st_gain_limit_usd: ExactDecimal | None = None
     lt_gain_limit_usd: ExactDecimal | None = None
-    budget_period: str = "calendar_year"
     max_sell_tickers_per_batch: int = 10
     max_sell_lots_per_batch: int = 20
     max_total_orders_per_batch: int = 12
     max_batch_turnover_pct: ExactDecimal = Decimal("5.0")
+    max_sector_drift_pp: ExactDecimal | None = None
     min_buy_order_notional_usd: ExactDecimal = Decimal("500.00")
     cash_reserve_usd: ExactDecimal = Decimal(0)
     prefer_etf_buys: bool = True
     allow_gain_sales: bool = False
     permit_etf_harvest: bool = False
     permit_muni_exit: bool = False
-    objective_band_weight: ExactDecimal | None = None
-    objective_allocation_weight: ExactDecimal | None = None
-    objective_tax_weight: ExactDecimal | None = None
+    objective_band_weight: ExactDecimal = Decimal("1.0")
+    objective_allocation_weight: ExactDecimal = Decimal("1.0")
+    objective_tax_weight: ExactDecimal = Decimal("1.0")
     objective_trading_cost_weight: ExactDecimal | None = None
     objective_turnover_weight: ExactDecimal | None = None
-    objective_cleanup_weight: ExactDecimal | None = None
+    objective_cleanup_weight: ExactDecimal = Decimal("1.0")
     estimated_spread_bps: ExactDecimal | None = None
     estimated_fee_per_order_usd: ExactDecimal | None = None
 
@@ -610,31 +608,31 @@ class PolicySettingsResponse(StrictModel):
     lt_loss_carryforward_usd: str
     ytd_realized_st_usd: str
     ytd_realized_lt_usd: str
-    ytd_source: str | None
-    ytd_as_of: date | None
     target_retained_net_loss_usd: str
     ordinary_income_deduction_limit_usd: str
     carryforward_loss_discount_factor: str
+    min_tlh_loss_pct: str
+    min_tlh_loss_usd: str
     gain_budget_usd: str | None
     max_incremental_tax_cost_usd: str | None
     st_gain_limit_usd: str | None
     lt_gain_limit_usd: str | None
-    budget_period: str
     max_sell_tickers_per_batch: int
     max_sell_lots_per_batch: int
     max_total_orders_per_batch: int
     max_batch_turnover_pct: str
+    max_sector_drift_pp: str | None
     min_buy_order_notional_usd: str
     cash_reserve_usd: str
     prefer_etf_buys: bool
     allow_gain_sales: bool
     permit_etf_harvest: bool
-    objective_band_weight: str | None
-    objective_allocation_weight: str | None
-    objective_tax_weight: str | None
+    objective_band_weight: str
+    objective_allocation_weight: str
+    objective_tax_weight: str
     objective_trading_cost_weight: str | None
     objective_turnover_weight: str | None
-    objective_cleanup_weight: str | None
+    objective_cleanup_weight: str
     estimated_spread_bps: str | None
     estimated_fee_per_order_usd: str | None
     permit_muni_exit: bool
@@ -658,10 +656,8 @@ class AllowedSecurityResponse(StrictModel):
     ticker: str
     sleeve_key: str
     sub_sleeve_key: str | None
-    replacement_set_id: str
     priority: int
     enabled: bool
-    exposure_suitability: str | None
 
 
 class PolicyOverrideResponse(StrictModel):
@@ -792,10 +788,8 @@ class RunPolicyAllowedSecurityResponse(StrictModel):
     ticker: str
     sleeve_key: str
     sub_sleeve_key: str | None
-    replacement_set_id: str
     priority: int
     enabled: bool
-    exposure_suitability: str | None
 
 
 class RunPolicyOverrideResponse(StrictModel):

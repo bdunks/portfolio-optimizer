@@ -161,26 +161,10 @@
             "title": "Enabled",
             "type": "boolean"
           },
-          "exposure_suitability": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Exposure Suitability"
-          },
           "priority": {
             "default": 0,
             "title": "Priority",
             "type": "integer"
-          },
-          "replacement_set_id": {
-            "default": "default",
-            "title": "Replacement Set Id",
-            "type": "string"
           },
           "sleeve_key": {
             "maxLength": 64,
@@ -220,24 +204,9 @@
             "title": "Enabled",
             "type": "boolean"
           },
-          "exposure_suitability": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Exposure Suitability"
-          },
           "priority": {
             "title": "Priority",
             "type": "integer"
-          },
-          "replacement_set_id": {
-            "title": "Replacement Set Id",
-            "type": "string"
           },
           "sleeve_key": {
             "title": "Sleeve Key",
@@ -263,10 +232,8 @@
           "ticker",
           "sleeve_key",
           "sub_sleeve_key",
-          "replacement_set_id",
           "priority",
-          "enabled",
-          "exposure_suitability"
+          "enabled"
         ],
         "title": "AllowedSecurityResponse",
         "type": "object"
@@ -2366,11 +2333,6 @@
             "title": "Allow Gain Sales",
             "type": "boolean"
           },
-          "budget_period": {
-            "default": "calendar_year",
-            "title": "Budget Period",
-            "type": "string"
-          },
           "carryforward_loss_discount_factor": {
             "default": "0.50",
             "title": "Carryforward Loss Discount Factor",
@@ -2457,6 +2419,17 @@
             ],
             "title": "Max Incremental Tax Cost Usd"
           },
+          "max_sector_drift_pp": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Sector Drift Pp"
+          },
           "max_sell_lots_per_batch": {
             "default": 20,
             "title": "Max Sell Lots Per Batch",
@@ -2477,49 +2450,35 @@
             "title": "Min Buy Order Notional Usd",
             "type": "string"
           },
+          "min_tlh_loss_pct": {
+            "default": "3.0",
+            "title": "Min Tlh Loss Pct",
+            "type": "string"
+          },
+          "min_tlh_loss_usd": {
+            "default": "100.00",
+            "title": "Min Tlh Loss Usd",
+            "type": "string"
+          },
           "objective_allocation_weight": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Objective Allocation Weight"
+            "default": "1.0",
+            "title": "Objective Allocation Weight",
+            "type": "string"
           },
           "objective_band_weight": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Objective Band Weight"
+            "default": "1.0",
+            "title": "Objective Band Weight",
+            "type": "string"
           },
           "objective_cleanup_weight": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Objective Cleanup Weight"
+            "default": "1.0",
+            "title": "Objective Cleanup Weight",
+            "type": "string"
           },
           "objective_tax_weight": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Objective Tax Weight"
+            "default": "1.0",
+            "title": "Objective Tax Weight",
+            "type": "string"
           },
           "objective_trading_cost_weight": {
             "anyOf": [
@@ -2595,18 +2554,6 @@
             "title": "Target Retained Net Loss Usd",
             "type": "string"
           },
-          "ytd_as_of": {
-            "anyOf": [
-              {
-                "format": "date",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Ytd As Of"
-          },
           "ytd_realized_lt_usd": {
             "default": "0",
             "title": "Ytd Realized Lt Usd",
@@ -2616,17 +2563,6 @@
             "default": "0",
             "title": "Ytd Realized St Usd",
             "type": "string"
-          },
-          "ytd_source": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Ytd Source"
           }
         },
         "title": "PolicySettingsInput",
@@ -2638,10 +2574,6 @@
           "allow_gain_sales": {
             "title": "Allow Gain Sales",
             "type": "boolean"
-          },
-          "budget_period": {
-            "title": "Budget Period",
-            "type": "string"
           },
           "carryforward_loss_discount_factor": {
             "title": "Carryforward Loss Discount Factor",
@@ -2725,6 +2657,17 @@
             ],
             "title": "Max Incremental Tax Cost Usd"
           },
+          "max_sector_drift_pp": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Sector Drift Pp"
+          },
           "max_sell_lots_per_batch": {
             "title": "Max Sell Lots Per Batch",
             "type": "integer"
@@ -2741,49 +2684,29 @@
             "title": "Min Buy Order Notional Usd",
             "type": "string"
           },
+          "min_tlh_loss_pct": {
+            "title": "Min Tlh Loss Pct",
+            "type": "string"
+          },
+          "min_tlh_loss_usd": {
+            "title": "Min Tlh Loss Usd",
+            "type": "string"
+          },
           "objective_allocation_weight": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Objective Allocation Weight"
+            "title": "Objective Allocation Weight",
+            "type": "string"
           },
           "objective_band_weight": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Objective Band Weight"
+            "title": "Objective Band Weight",
+            "type": "string"
           },
           "objective_cleanup_weight": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Objective Cleanup Weight"
+            "title": "Objective Cleanup Weight",
+            "type": "string"
           },
           "objective_tax_weight": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Objective Tax Weight"
+            "title": "Objective Tax Weight",
+            "type": "string"
           },
           "objective_trading_cost_weight": {
             "anyOf": [
@@ -2853,18 +2776,6 @@
             "title": "Target Retained Net Loss Usd",
             "type": "string"
           },
-          "ytd_as_of": {
-            "anyOf": [
-              {
-                "format": "date",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Ytd As Of"
-          },
           "ytd_realized_lt_usd": {
             "title": "Ytd Realized Lt Usd",
             "type": "string"
@@ -2872,17 +2783,6 @@
           "ytd_realized_st_usd": {
             "title": "Ytd Realized St Usd",
             "type": "string"
-          },
-          "ytd_source": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Ytd Source"
           }
         },
         "required": [
@@ -2892,20 +2792,20 @@
           "lt_loss_carryforward_usd",
           "ytd_realized_st_usd",
           "ytd_realized_lt_usd",
-          "ytd_source",
-          "ytd_as_of",
           "target_retained_net_loss_usd",
           "ordinary_income_deduction_limit_usd",
           "carryforward_loss_discount_factor",
+          "min_tlh_loss_pct",
+          "min_tlh_loss_usd",
           "gain_budget_usd",
           "max_incremental_tax_cost_usd",
           "st_gain_limit_usd",
           "lt_gain_limit_usd",
-          "budget_period",
           "max_sell_tickers_per_batch",
           "max_sell_lots_per_batch",
           "max_total_orders_per_batch",
           "max_batch_turnover_pct",
+          "max_sector_drift_pp",
           "min_buy_order_notional_usd",
           "cash_reserve_usd",
           "prefer_etf_buys",
@@ -3643,24 +3543,9 @@
             "title": "Enabled",
             "type": "boolean"
           },
-          "exposure_suitability": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Exposure Suitability"
-          },
           "priority": {
             "title": "Priority",
             "type": "integer"
-          },
-          "replacement_set_id": {
-            "title": "Replacement Set Id",
-            "type": "string"
           },
           "sleeve_key": {
             "title": "Sleeve Key",
@@ -3686,10 +3571,8 @@
           "ticker",
           "sleeve_key",
           "sub_sleeve_key",
-          "replacement_set_id",
           "priority",
-          "enabled",
-          "exposure_suitability"
+          "enabled"
         ],
         "title": "RunPolicyAllowedSecurityResponse",
         "type": "object"

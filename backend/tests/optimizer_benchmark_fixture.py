@@ -92,7 +92,7 @@ def _apply_benchmark_scenario(inputs: FinancialInputs, scenario: str) -> Financi
             else sleeve
             for sleeve in inputs.policy.allocation.sleeves
         ),
-        allowed_securities=(AllowedSecurity("VTI", "direct", "value", 0, True, "us_total"),),
+        allowed_securities=(AllowedSecurity("VTI", "direct", "value", 0, True),),
     )
     transactions = inputs.transactions
     if scenario == "recent_loss":
@@ -193,8 +193,8 @@ def build_optimizer_benchmark_inputs(
             ),
         ),
         allowed_securities=tuple(
-            [AllowedSecurity("VTI", "us", "direct", i, True, "us_total") for i in range(1)]
-            + [AllowedSecurity("VXUS", "intl", None, 0, True, "intl_total")]
+            [AllowedSecurity("VTI", "us", "direct", i, True) for i in range(1)]
+            + [AllowedSecurity("VXUS", "intl", None, 0, True)]
         ),
         overrides=(),
     )
@@ -206,7 +206,6 @@ def build_optimizer_benchmark_inputs(
             "lt_loss_carryforward_usd": "800",
             "ytd_realized_st_usd": "2400",
             "ytd_realized_lt_usd": "-900",
-            "ytd_as_of": TRADE_DATE.isoformat(),
             "target_retained_net_loss_usd": "500",
             "ordinary_income_deduction_limit_usd": "3000",
             "carryforward_loss_discount_factor": "0.85",

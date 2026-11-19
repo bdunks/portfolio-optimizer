@@ -380,7 +380,7 @@ def _seed_policy(
     *,
     status: str,
     revision_id: str,
-    candidates: Sequence[tuple[str, bool, str]],
+    candidates: Sequence[tuple[str, bool, str | None]],
 ) -> None:
     with factory.begin() as session:
         session.add(
@@ -402,19 +402,31 @@ def _seed_policy(
             )
         )
         session.flush()
+        session.add(
+            PolicySleeve(
+                policy_revision_id=revision_id,
+                sleeve_key="sub-sleeve",
+                parent_sleeve_key="replacement-sleeve",
+                display_name="Sub sleeve",
+                sort_order=1,
+                target_pct=Decimal(100),
+                drift_band_pp=Decimal(0),
+            )
+        )
+        session.flush()
         seen_tickers = set(session.scalars(select(Security.ticker)).all())
         for ticker, _, _ in candidates:
             if ticker not in seen_tickers:
                 session.add(Security(ticker=ticker, asset_type="ETF"))
                 seen_tickers.add(ticker)
         session.flush()
-        for ticker, enabled, replacement_set_id in candidates:
+        for ticker, enabled, sub_sleeve_key in candidates:
             session.add(
                 PolicyAllowedSecurity(
                     policy_revision_id=revision_id,
                     sleeve_key="replacement-sleeve",
+                    sub_sleeve_key=sub_sleeve_key,
                     ticker=ticker,
-                    replacement_set_id=replacement_set_id,
                     priority=0,
                     enabled=enabled,
                 )
@@ -448,17 +460,17 @@ def test_composes_exact_complete_snapshot_and_provenance_with_bound_account_and_
             status="ACTIVE",
             revision_id="active-policy",
             candidates=(
-                ("IVV", True, "primary"),
-                ("VTI", True, "primary"),
-                ("VTI", True, "secondary"),
-                ("SPY", False, "disabled"),
+                ("IVV", True, None),
+                ("VTI", True, None),
+                ("VTI", True, "sub-sleeve"),
+                ("SPY", False, None),
             ),
         )
         _seed_policy(
             factory,
             status="SUPERSEDED",
             revision_id="old-policy",
-            candidates=(("VOO", True, "old"),),
+            candidates=(("VOO", True, None),),
         )
 
         def assert_session_closed(_: requests.PreparedRequest) -> None:

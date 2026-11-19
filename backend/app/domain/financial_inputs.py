@@ -30,11 +30,14 @@ _DECIMAL_SETTINGS = frozenset(
         "target_retained_net_loss_usd",
         "ordinary_income_deduction_limit_usd",
         "carryforward_loss_discount_factor",
+        "min_tlh_loss_pct",
+        "min_tlh_loss_usd",
         "gain_budget_usd",
         "max_incremental_tax_cost_usd",
         "st_gain_limit_usd",
         "lt_gain_limit_usd",
         "max_batch_turnover_pct",
+        "max_sector_drift_pp",
         "min_buy_order_notional_usd",
         "cash_reserve_usd",
         "objective_band_weight",
@@ -53,7 +56,7 @@ _INT_SETTINGS = frozenset(
 _BOOL_SETTINGS = frozenset(
     {"prefer_etf_buys", "allow_gain_sales", "permit_etf_harvest", "permit_muni_exit"}
 )
-_DATE_SETTINGS = frozenset({"ytd_as_of"})
+_LEGACY_IGNORED_SETTINGS = frozenset({"ytd_source", "ytd_as_of", "budget_period"})
 
 
 def _parse_date(value: object) -> date:
@@ -104,6 +107,8 @@ class PolicySettings:
     def from_mapping(cls, values: dict[str, object]) -> PolicySettings:
         parsed: list[tuple[str, SettingValue]] = []
         for key, value in sorted(values.items()):
+            if key in _LEGACY_IGNORED_SETTINGS:
+                continue
             if key in _DECIMAL_SETTINGS:
                 parsed_value: SettingValue = _decimal(value)
             elif key in _INT_SETTINGS:
@@ -112,8 +117,6 @@ class PolicySettings:
                 if not isinstance(value, bool):
                     raise ValueError(f"policy setting {key} must be a boolean")
                 parsed_value = value
-            elif key in _DATE_SETTINGS:
-                parsed_value = _parse_date(value) if value is not None else None
             elif value is None or isinstance(value, str):
                 parsed_value = value
             else:
@@ -192,10 +195,8 @@ class PolicyInput:
                     "ticker": row.ticker,
                     "sleeve_key": row.sleeve_key,
                     "sub_sleeve_key": row.sub_sleeve_key,
-                    "replacement_set_id": row.replacement_set_id,
                     "priority": row.priority,
                     "enabled": row.enabled,
-                    "exposure_suitability": row.exposure_suitability,
                 }
                 for row in self.allocation.allowed_securities
             ],
@@ -612,12 +613,6 @@ def financial_inputs_from_provenance(
             else None,
             priority=int(row.get("priority", 0)),
             enabled=bool(row.get("enabled", False)),
-            replacement_set_id=str(row.get("replacement_set_id", "default")),
-            exposure_suitability=(
-                str(row["exposure_suitability"])
-                if row.get("exposure_suitability") is not None
-                else None
-            ),
         )
         for row in allowed_data
         if isinstance(row, dict)

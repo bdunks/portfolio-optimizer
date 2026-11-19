@@ -93,6 +93,7 @@ from app.services.exposure_cache import (
     refresh_exposure_cache,
 )
 from app.services.financial_input_loader import load_allocation_policy, load_financial_inputs
+from app.services.ishares_market_data import ITOT_URL, IsharesFundConfig
 from app.services.lot_cache import (
     PortfolioWithLotsReader,
     get_lot_cache_status,
@@ -256,6 +257,7 @@ def create_app(
     exposure_vanguard_client: httpx.Client | None = None,
     exposure_ishares_client: httpx.Client | None = None,
     exposure_clock: Callable[[], datetime] | None = None,
+    enable_itot_refresh: bool = False,
 ) -> FastAPI:
     """Create an isolated app with optional test OAuth service and explicit transport injection."""
     db_url = database_url or os.getenv("PORTFOLIO_DATABASE_URL", "sqlite:///data/portfolio.sqlite3")
@@ -269,6 +271,16 @@ def create_app(
     optimizer_supervisor = ProcessSupervisor(max_workers=2)
     validation_executor = BoundedValidationExecutor(max_workers=2)
 
+    owned_ishares_client = False
+    if enable_itot_refresh:
+        if not exposure_sources:
+            exposure_sources = (IsharesFundConfig("ITOT", ITOT_URL),)
+        if exposure_ishares_client is None and any(
+            isinstance(source, IsharesFundConfig) for source in exposure_sources
+        ):
+            exposure_ishares_client = httpx.Client(timeout=10.0, follow_redirects=False)
+            owned_ishares_client = True
+
     @asynccontextmanager
     async def lifespan(application: FastAPI) -> AsyncGenerator[None]:
         try:
@@ -281,6 +293,8 @@ def create_app(
             await optimizer_supervisor.aclose()
             if etrade_oauth is not None:
                 etrade_oauth.close()
+            if owned_ishares_client and exposure_ishares_client is not None:
+                exposure_ishares_client.close()
             if owned_engine:
                 db_engine.dispose()
 
@@ -1130,4 +1144,10 @@ def _sync_status(state: SyncState | None) -> dict[str, Any]:
     }
 
 
-app = create_app(seed_demo_data=os.getenv("PORTFOLIO_DEMO_SEED") == "1")
+def _standard_app(*, exposure_clock: Callable[[], datetime] | None = None) -> FastAPI:
+    return create_app(
+        seed_demo_data=os.getenv("PORTFOLIO_DEMO_SEED") == "1",
+        exposure_clock=exposure_clock,
+        enable_itot_refresh=os.getenv("PORTFOLIO_ENABLE_ITOT_REFRESH") == "1",
+    )
+app = _standard_app()

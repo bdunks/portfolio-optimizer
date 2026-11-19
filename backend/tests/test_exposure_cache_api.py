@@ -4,6 +4,7 @@ from datetime import date
 from pathlib import Path
 
 import httpx
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
@@ -179,6 +180,56 @@ def test_exposure_cache_api_persists_reads_and_preserves_success(
     transport_client.close()
     application.state.engine.dispose()
     restarted.state.engine.dispose()
+
+
+def test_standard_startup_opt_in_is_manual_and_itot_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app import main
+
+    monkeypatch.setenv("PORTFOLIO_DATABASE_URL", f"sqlite:///{tmp_path / 'standard.sqlite3'}")
+    monkeypatch.setenv("PORTFOLIO_DEMO_SEED", "1")
+    monkeypatch.delenv("PORTFOLIO_ENABLE_ITOT_REFRESH", raising=False)
+    unconfigured = main._standard_app(exposure_clock=lambda: FETCHED_AT)
+    with TestClient(unconfigured, base_url="http://localhost:8000") as client:
+        assert client.get("/api/v1/market-data/exposures/cache").json() == []
+        assert client.get("/api/v1/portfolio").json()["demo"] is True
+    unconfigured.state.engine.dispose()
+
+    body = (ROOT / "fixtures/ishares/itot_excerpt.csv").read_bytes()
+    requests: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(str(request.url))
+        return httpx.Response(200, content=body, request=request)
+
+    original_client = httpx.Client
+    client_options: list[tuple[float, bool]] = []
+
+    def fake_client(*, timeout: float, follow_redirects: bool) -> httpx.Client:
+        client_options.append((timeout, follow_redirects))
+        return original_client(
+            transport=httpx.MockTransport(handler),
+            timeout=timeout,
+            follow_redirects=follow_redirects,
+        )
+
+    monkeypatch.setattr(main.httpx, "Client", fake_client)
+    monkeypatch.setenv("PORTFOLIO_ENABLE_ITOT_REFRESH", "1")
+    enabled = main._standard_app(exposure_clock=lambda: FETCHED_AT)
+    assert len(client_options) == 1
+    assert client_options[0] == (10.0, False)
+    with TestClient(enabled, base_url="http://localhost:8000") as client:
+        assert requests == []  # Startup is not a fetch.
+        status = client.get("/api/v1/market-data/exposures/cache")
+        assert status.status_code == 200
+        assert status.json()[0]["ticker"] == "ITOT"
+        assert requests == []  # GET remains a persisted-cache read.
+        refreshed = client.post("/api/v1/market-data/exposures/refresh")
+        assert refreshed.status_code == 200, refreshed.text
+        assert refreshed.json()[0]["as_of_date"] == "2026-11-17"
+        assert requests == [ITOT_URL]
+    enabled.state.engine.dispose()
 
 
 def test_exposure_cache_api_is_unavailable_without_sources(tmp_path: Path) -> None:

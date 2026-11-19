@@ -1563,23 +1563,10 @@ describe('PolicyPage', () => {
     wrapper.unmount();
   });
 
-  it('summarizes edited policy limits and approval behavior without presenting draft weights as current', async () => {
+  it('surfaces approval behavior without presenting draft weights as current', async () => {
     const { wrapper, pinia } = await mountTransitionPolicy();
-    const overview = wrapper.get('[aria-labelledby="policy-overview-title"]');
-    expect(overview.text()).toContain(
-      'Enabled allocation count includes top-level and nested sleeves',
-    );
-    expect(overview.text()).toContain('3 of 3 (top-level and nested)');
-    expect(overview.text()).toContain('2.2500, 0.0000 percentage points by allocation');
-    expect(overview.text()).toContain('Not configured');
-    const budget = useWorkspaceStore(pinia).policyEditor.state.draft.settings;
-    budget.gain_budget_usd = '';
+    useWorkspaceStore(pinia).policyEditor.state.draft.settings.gain_budget_usd = '0';
     await flushPromises();
-    expect(overview.text()).toContain('Not configured USD');
-    budget.gain_budget_usd = '0';
-    await flushPromises();
-    expect(overview.text()).toContain('0 USD');
-    expect(overview.text()).toContain('10 / 20 / 12');
     expect(wrapper.get('[data-policy-tax-settings-root]').text()).toContain(
       'individual user approval',
     );

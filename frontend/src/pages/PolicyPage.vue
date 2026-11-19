@@ -136,55 +136,6 @@
 
     <ResourceFreshnessNotice :resources="['portfolio', 'policy']" />
 
-    <section class="policy-overview" aria-labelledby="policy-overview-title">
-      <Card>
-        <CardHeader>
-          <h2 id="policy-overview-title" class="tw:m-0! tw:text-lg tw:font-semibold">
-            Policy at a glance
-          </h2>
-          <p class="tw:m-0! tw:max-w-prose tw:text-sm tw:text-muted-foreground">
-            Values below describe the edited form; they become active only after saving and
-            activating this exact revision. Enabled allocation count includes top-level and nested
-            sleeves.
-          </p>
-        </CardHeader>
-        <CardContent class="tw:grid tw:gap-4">
-          <dl class="tw:grid tw:grid-cols-1 tw:gap-3 tw:sm:grid-cols-2 tw:lg:grid-cols-4">
-            <div>
-              <dt class="tw:font-medium">Enabled allocations</dt>
-              <dd>{{ enabledAllocationCount }} of {{ sleeves.length }} (top-level and nested)</dd>
-            </div>
-            <div>
-              <dt class="tw:font-medium">Configured drift bands</dt>
-              <dd>{{ driftBandSummary }}</dd>
-            </div>
-            <div>
-              <dt class="tw:font-medium">Incremental realized-gain budget</dt>
-              <dd>
-                {{ settings.gain_budget_usd?.trim() ? settings.gain_budget_usd : 'Not configured' }}
-                USD
-              </dd>
-            </div>
-            <div>
-              <dt class="tw:font-medium">Maximum per-batch SELL tickers / lots / total orders</dt>
-              <dd>
-                {{ settings.max_sell_tickers_per_batch }} / {{ settings.max_sell_lots_per_batch }} /
-                {{ settings.max_total_orders_per_batch }}
-              </dd>
-            </div>
-          </dl>
-          <p v-if="activePolicy" class="tw:m-0! tw:text-sm">
-            Active policy: revision {{ activePolicy.revision_number }} ({{ activePolicy.id }}).
-            {{
-              editorMatchesActivePolicy
-                ? 'The edited form matches this active revision.'
-                : 'Active values differ from or are not confirmed for this edited form.'
-            }}
-          </p>
-          <p v-else class="tw:m-0! tw:text-sm">No active policy revision is confirmed.</p>
-        </CardContent>
-      </Card>
-    </section>
     <section class="revision-panel" aria-labelledby="revision-title">
       <Card>
         <CardHeader
@@ -549,22 +500,6 @@ const editorState = editor.state;
 const settings = editorState.draft.settings;
 const sleeves = computed(() => editorState.draft.sleeves);
 
-const enabledAllocationCount = computed(
-  () => sleeves.value.filter((sleeve) => sleeve.enabled !== false).length,
-);
-const driftBandSummary = computed(() => {
-  const bands = [
-    ...new Set(
-      sleeves.value
-        .filter((sleeve) => sleeve.enabled !== false)
-        .map((sleeve) => sleeve.drift_band_pp),
-    ),
-  ];
-  if (!bands.length) return 'No enabled allocations';
-  return bands.length === 1
-    ? `${bands[0]} percentage points per enabled allocation`
-    : `${bands.join(', ')} percentage points by allocation (no single global band)`;
-});
 const replacementEditorOpen = ref(false);
 const replacementContext = ref<ReplacementSetsContext | null>(null);
 const replacementTrigger = ref<HTMLElement | null>(null);

@@ -22,10 +22,6 @@ test('tax and batch settings remain accessible and responsive', async ({
   });
   await expect(page.getByRole('heading', { name: 'Allocation Policy', exact: true })).toBeVisible();
 
-  const overview = page.locator('[aria-labelledby="policy-overview-title"]');
-  await expect(overview).toContainText('Enabled allocations');
-  await expect(overview).toContainText('Configured drift bands');
-  await expect(overview).toContainText('Maximum per-batch SELL tickers / lots / total orders');
   await expect(page.locator('[aria-labelledby="current-allocation-title"]')).toBeVisible();
   const taxSettings = page.locator('[data-policy-tax-settings-root]');
   await expect(taxSettings).toBeVisible();

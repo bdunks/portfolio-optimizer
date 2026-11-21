@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
-from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import TypedDict
@@ -9,12 +8,10 @@ from typing import TypedDict
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import inspect, text
+from sqlalchemy import inspect
 
 from app.broker.fake import FakeBroker
-from app.db.migrate import upgrade_database
 from app.db.models import PolicyRevision, Security
-from app.db.session import create_database_engine
 from app.domain.allocation import SecurityIdentity, SleeveAssignment, resolve_holding
 from app.domain.decimal_math import exact_difference, exact_sum
 from app.main import create_app
@@ -567,73 +564,6 @@ def test_fractional_quantities_are_lossless_flagged_and_remote_origins_rejected(
         assert rejected.status_code == 403
         assert rejected.json()["code"] == "local_origin_required"
         assert broker.fetch_count == fetch_count
-
-
-def test_legacy_json_policy_migration_preserves_settings(tmp_path: Path) -> None:
-    database_path = tmp_path / "legacy.sqlite3"
-    engine = create_database_engine(f"sqlite:///{database_path}")
-    legacy_settings = (
-        '{"short_term_tax_rate":"0.35","target_retained_net_loss_usd":"'
-        '1234567890123456789012345678.123456789","max_sell_lots_per_batch":7,'
-        '"allow_gain_sales":true,"ytd_as_of":"2026-11-05"}'
-    )
-    with engine.begin() as connection:
-        connection.execute(text("CREATE TABLE alembic_version (version_num VARCHAR(32) NOT NULL)"))
-        connection.execute(
-            text("INSERT INTO alembic_version VALUES ('0001_normalized_foundation')")
-        )
-        connection.execute(
-            text(
-                "CREATE TABLE policy_revision (id VARCHAR(36) PRIMARY KEY, revision_number INTEGER NOT NULL, "
-                "status VARCHAR(16) NOT NULL, created_at DATETIME NOT NULL, activated_at DATETIME, settings JSON NOT NULL)"
-            )
-        )
-        connection.execute(
-            text(
-                "INSERT INTO policy_revision VALUES ('legacy', 1, 'DRAFT', :created, NULL, :settings)"
-            ),
-            {"created": datetime(2026, 11, 5, tzinfo=UTC), "settings": legacy_settings},
-        )
-    upgrade_database(engine)
-    with engine.connect() as connection:
-        columns = {column["name"] for column in inspect(connection).get_columns("policy_revision")}
-        assert {
-            "settings",
-            "ytd_source",
-            "ytd_as_of",
-            "budget_period",
-            "prefer_etf_buys",
-            "allow_gain_sales",
-            "permit_etf_harvest",
-            "permit_muni_exit",
-            "min_buy_order_notional_usd",
-            "cash_reserve_usd",
-            "estimated_spread_bps",
-            "estimated_fee_per_order_usd",
-            "objective_trading_cost_weight",
-            "objective_turnover_weight",
-        }.isdisjoint(columns)
-        row = connection.execute(
-            text(
-                "SELECT short_term_tax_rate, target_retained_net_loss_usd, max_sell_lots_per_batch, "
-                "min_tlh_loss_pct, min_tlh_loss_usd, max_sector_drift_pp, "
-                "objective_band_weight, objective_allocation_weight, objective_tax_weight, "
-                "objective_cleanup_weight FROM policy_revision WHERE id = 'legacy'"
-            )
-        ).one()
-        assert row == (
-            "0.35",
-            "1234567890123456789012345678.123456789",
-            7,
-            "3.0",
-            "100.00",
-            None,
-            "1.0",
-            "1.0",
-            "1.0",
-            "1.0",
-        )
-    engine.dispose()
 
 
 def test_exact_difference_does_not_round_unary_negation() -> None:

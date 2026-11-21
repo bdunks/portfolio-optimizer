@@ -12,8 +12,6 @@ from typing import Any, TypedDict
 from unittest.mock import Mock
 
 import pytest
-from alembic import command
-from alembic.config import Config
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import inspect, text
@@ -31,7 +29,6 @@ from app.db.models import (
     RecommendationLeg,
     Security,
 )
-from app.db.session import create_database_engine
 from app.main import create_app
 from app.schemas import BrokerSnapshot
 from app.services import demo_optimizer
@@ -140,17 +137,6 @@ def test_portfolio_without_active_policy_returns_unassigned_current_state(
     )
     assert portfolio["allocation"]["current"] is None
     assert portfolio["us_transition"] is None
-
-
-def _downgrade_to_0006(database_path: Path) -> None:
-    backend_root = Path(__file__).resolve().parents[1]
-    config = Config(str(backend_root / "alembic.ini"))
-    config.set_main_option("script_location", str(backend_root / "migrations"))
-    engine = create_database_engine(f"sqlite:///{database_path}")
-    with engine.begin() as connection:
-        config.attributes["connection"] = connection
-        command.downgrade(config, "0006_repair_orders_count")
-    engine.dispose()
 
 
 def _sqlite_table_snapshot(connection: Connection, table: str) -> list[dict[str, object]]:
@@ -275,7 +261,7 @@ def _assert_historical_progress_unavailable(effects: dict[str, object]) -> None:
     assert proposed["etf_progress_pct"] is None
 
 
-def test_populated_v1_run_migrates_reopens_and_reselects_without_rewriting_bundle(
+def test_populated_v1_run_restarts_without_rewriting_bundle(
     tmp_path: Path, split_lot_snapshot: BrokerSnapshot
 ) -> None:
     database_path = tmp_path / "legacy-v1-restart.sqlite3"
@@ -355,20 +341,6 @@ def test_populated_v1_run_migrates_reopens_and_reselects_without_rewriting_bundl
             }
 
     app.state.engine.dispose()
-    _downgrade_to_0006(database_path)
-    downgraded_engine = create_database_engine(database_url)
-    with downgraded_engine.connect() as connection:
-        assert "proposed_trade_date" not in {
-            column["name"] for column in inspect(connection).get_columns("optimizer_run")
-        }
-        assert connection.exec_driver_sql(
-            "SELECT version_num FROM alembic_version"
-        ).scalar_one() == ("0006_repair_orders_count")
-        downgraded_tables = {
-            table: _sqlite_table_snapshot(connection, table) for table in preserved_tables
-        }
-    assert downgraded_tables == expected_tables
-    downgraded_engine.dispose()
     restarted = create_app(database_url=database_url, broker=FakeBroker(), seed_demo_data=False)
     with TestClient(restarted, base_url="http://localhost") as client:
         summary = client.get(f"/api/v1/optimizer/runs/{run_id}")

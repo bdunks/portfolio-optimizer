@@ -273,3 +273,25 @@ The future bounded Pass 2 worker must receive immutable inputs and a deadline, t
 - **Preserved invariants:** Exact IRS ST/LT tax netting $T(S, L)$ (decision A), single-account scope, exact-100% top/nested policy target sums, small-batch execution limits, no minimum sell notional blocking small-lot cleanup, 10-second computation deadline (decision C), independent `Decimal` validation (decision H), backward-safe SQLite migration and immutable historical `optimizer_run` provenance, and individual per-order approval (decision D).
 - **Authority/rationale:** Owner-approved dispositions from `t-0119` (Allocation Policy tab review) and `t-0120`; functional §§2.2, 2.3, 4, 4.1, 6 and technical §§4.2, 6.1–6.3, 8, 9, 11 updated in lockstep. Eliminates redundant flags, manual sector-target maintenance, synthetic fee/spread noise and duplicated frontend/backend validation.
 - **Affected contracts/tests:** Sequenced implementation tasks `t-0121` (schema/metadata cleanup and new fields), `t-0123` (optimizer market-value pricing, TLH thresholds, ITOT sector drift and column/table drop), `t-0122` (stateless validation & canonical defaults API), and `t-0124`–`t-0126` (frontend policy UX simplification); Alembic migrations, OpenAPI/generated TypeScript contracts, backend policy/optimizer/accounting tests and frontend policy component/page tests.
+
+
+### U1. Singleton policy simplification — accepted
+
+- **ID:** U1 / M012-POLICY-02. **Status:** Accepted.
+- **Decision/authority:** Owner-approved t-0137 and dependent tasks. Use singleton `policy.id=1`, atomic complete saves, GET 200 with null policy and backend-owned unsaved defaults before first save, immutable run snapshots, flat sleeves with `us_etf_target_pct` (`0–100`, DI complement `100 - us_etf_target_pct`), and ordered replacement lists. VB/VXF are reserved for DI; conflicting entries are field errors.
+- **Supersession:** Replaces [G’s descendant transition model](#g-us-transition-destination-sleeve--owner-clarification) and the [U / M012-POLICY-01](#u-allocation-policy-simplification) provisions for revisions/activation, separate validation/defaults endpoints, hierarchical roles and nested sums, enabled flags, holding overrides/reassignment, editable tax constants, separate ST/LT gain limits, batch turnover cap, sector cap, and the old editor/drawers. Preserve unaffected market pricing, gain gating, TLH, exact netting and individual approval. See U2 for migration and U3 for DEMO.
+- **Affected contracts/tests:** [Functional §§2 and 4](01_functional_specification.md#2-configurable-allocation-and-tax-policy), [technical §§4](02_technical_specification.md#4-relational-persistence-model) and [8–9](02_technical_specification.md#8-backend-api-contracts-json-over-localhost), and future policy model/API/UX tests.
+
+### U2. Fresh baseline migration — accepted
+
+- **ID:** U2 / M012-MIGRATION-01. **Status:** Accepted.
+- **Decision:** The end state uses one fresh `0001_initial_schema.py` baseline replacing the 15 pre-alpha migrations. Baseline first matches current ORM; later approved tasks edit it in place. No legacy in-place chain is specified.
+- **Authority/limits:** Owner-approved t-0137 and dependent briefs. This is prospective implementation direction, not an instruction to alter runtime in documentation task t-0137.
+- **Affected contracts/tests:** [Technical §§4](02_technical_specification.md#4-relational-persistence-model) and [10](02_technical_specification.md#10-local-security-persistence-and-operations), and future migration/bootstrap tests. This pre-alpha reset replaces U’s backward-safe migration requirement for the baseline change only; preserve unrelated normalized core tables.
+
+### U3. DEMO retirement — accepted
+
+- **ID:** U3 / M012-DEMO-01. **Status:** Accepted.
+- **Decision:** Retire user-facing no-credentials DEMO behavior and `demo_policy.json` seeding. Deterministic fake broker fixtures remain solely for automated tests; they are not a product mode.
+- **Authority/limits:** Owner-approved t-0137 and dependent briefs. Supersedes only the product DEMO requirements in [B](#b-phase-1-endpoint-scope--approved), [D1](#d-offline-acceptance-and-live-read-connection--owner-directed), and the DEMO-specific run behavior in [F](#f-proposed-trade-date-assumptions--approved-for-t-0058). This also supersedes [T1’s](#t-explicit-look-through-cache-refresh) DEMO availability requirement only; its opt-in cache refresh contract is unchanged. D1's separate live-read authorization and prohibition on live writes remain unchanged; no external broker contract change.
+- **Affected contracts/tests:** AGENTS.md and the functional/technical future policy contract; update future tests to distinguish test fakes from product behavior.

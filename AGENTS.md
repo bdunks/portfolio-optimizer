@@ -6,7 +6,7 @@ Local, single-user, **single-account** tax-aware decision-support app for a sing
 
 - Never implement unattended trading, multi-account routing, or multi-year projection workflows.
 - Live broker writes/order placement remain disabled without explicit owner release authorization (see Decision `D1` in `docs/decisions.md`).
-- Keep credentials backend-only, bind locally (`127.0.0.1`), and keep no-credentials DEMO mode functional.
+- Keep credentials backend-only and bind locally (`127.0.0.1`). Deterministic fake broker fixtures are maintained for automated tests only; there is no user-facing DEMO mode.
 - Never commit or include `backend/.env`, `backend/data/`, real E*TRADE tokens, account IDs, or live account payloads in source, fixtures, or reports.
 
 ## Repo layout & verification

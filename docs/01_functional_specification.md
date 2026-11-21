@@ -17,54 +17,25 @@ On demand, use the current portfolio in a **single managed E*TRADE brokerage acc
 
 ## 2. Configurable allocation and tax policy
 
-Asset-class **sleeves are data**, not hard-coded: users can add, rename, reorder, disable or delete them in a draft (after reassigning holdings), including a cash sleeve. Each holding in the managed account resolves to **exactly one policy sleeve** for allocation calculations:
-- Approved ETFs resolve to their configured sleeve (`policy_allowed_security`), unless overridden.
-- All individual US equities and designated mid/small-cap completion ETFs (`VB`, `VXF`) resolve by default to the sleeve designated as the **direct-indexing container** (`US equities — total market` -> `direct_indexing` sub-sleeve), without requiring per-ticker manual assignment across ~450 stocks.
-- Explicit user overrides (`policy_security_override`) are supported when splitting, reassigning or deleting sleeves.
-- Economic exposures (country, sector, style, size, factors) can overlap across sleeves; compute policy sleeve weights and economic exposures separately. Policy targets and replacement sets are saved as versioned, persistent configuration.
+Allocation Policy is one complete policy saved atomically with **Save Policy**. A saved policy is replaced as a whole; there are no drafts, revisions, activation, manual override, holding reassignment, or policy auto-seeding. Defaults are supplied by the backend, remain unsaved on first use, and do not overwrite saved state. A failed validation or save preserves the prior saved policy. Runs retain an immutable snapshot of the policy used.
 
-| Illustrative sleeve | Current example | Target example | Allowed ETF candidates |
-|---|---:|---:|---|
-| US equities — total market | 45% | 45% | VTI, ITOT |
-| Dividend growth | 23% | **24%** | VIG, DGRO, SCHD |
-| Foreign developed equities | 17% | 17% | VEA, SCHF |
-| Emerging-market equities | 14% | 14% | VWO, IEMG |
-| Municipal bonds | 1% | 0% | VTEB, MUB |
-| **Total** | **100%** | **100%** | |
+Sleeves are flat, editable, reorderable, and removable. Each has a stable key, name, order, target, drift band, and ordered replacement ETF list. Targets are exact decimal percentage points from 0 through 100 and all sleeve targets, including explicit cash, must sum to exactly 100%. The US sleeve has `us_etf_target_pct` from 0–100 (default 100); its direct-indexing target is the complement, `100 - us_etf_target_pct`. Show current holdings, proposed-basket exposure, and policy target separately; transition is gradual and must not force liquidation to reach target.
 
-**Exact policy rule:** top-level targets must equal **100% exactly**, using decimal arithmetic. Every nested sleeve allocation must likewise total exactly 100% within its parent. There is **no tolerance, implicit cash sleeve or silent normalization**. Invalid drafts may be saved, but cannot be activated or used for optimization. Target bands are configurable separately from target-sum validity, with units shown in **percentage points**.
+Resolve holdings first by configured ETF membership in ordered candidate lists. When no candidate matches, individual US equities and `VB`/`VXF` fall back to DI. Reject `VB` and `VXF` as replacement-list entries because they are reserved for DI. Surface unresolved noncash holdings as errors; do not provide override or reassignment controls. Cash resolution remains explicit and separate.
 
-### 2.1 US total-market transition
+Tax & Batch Settings contain exactly these 12 fields: `short_term_tax_rate`, `long_term_tax_rate`, `st_loss_carryforward_usd`, `lt_loss_carryforward_usd`, `ytd_realized_st_usd`, `ytd_realized_lt_usd`, `target_retained_net_loss_usd`, `gain_budget_usd`, `max_incremental_tax_cost_usd`, `max_sell_tickers_per_batch`, `max_sell_lots_per_batch`, and `max_total_orders_per_batch`. A collapsed Advanced Optimizer Settings group contains exactly six fields: `min_tlh_loss_pct`, `min_tlh_loss_usd`, and four `objective_*_weight` parameters. No other policy tunables, including sector or turnover caps, are exposed. Rates are exact decimal fractions; money uses USD decimals; counts are integers. Missing tax rates make estimated dollar tax benefit unavailable. The $3,000 ordinary deduction limit and 0.50 carryforward discount are fixed model assumptions, not editable settings. Tax netting and wash-sale semantics remain unchanged.
 
-The illustrative US total-market sleeve is 45% of total portfolio value, with this internal structure:
+### 2.1 US allocation
 
-| Child of US sleeve | Example current, within sleeve | Example target, within sleeve | Assets |
-|---|---:|---:|---|
-| New / transition destination | 0% | 100% | VTI, ITOT (illustrative candidates only) |
-| Direct indexing | 100% | 0% | Individual equities approximating S&P 500 plus VB/VXF completion |
+The US ETF target and DI complement are percentages **within the US sleeve**; the US sleeve’s strategic target is a percentage of the whole portfolio. Measure transition progress as the value of approved ETFs assigned to the US sleeve divided by total US sleeve value. If that sleeve has no value, show the mix as unavailable. Label the denominator in current, proposed-basket, and configured target views.
 
-The illustrative direct-index mix was ~95% individual stocks and ~5% VB/VXF. **Actual lots, weights and values always come from E*TRADE.** Measure the combined sleeve against a total-US-market benchmark comparable to VTI/ITOT, rather than S&P 500 alone. Account for VB/VXF overlap when evaluating actual size/sector exposure.
+### 2.2 Tax, batching, and optimizer settings
 
-Display all three structures side-by-side in the UI: **current**, **post-selected-trades (proposed basket)**, and **configured policy target**, labeling whether percentages mean *of whole portfolio* or *within US sleeve*. Transition progress = value assigned to the explicitly designated New / transition-destination sub-sleeve and all its descendants ÷ total US-sleeve value, irrespective of underlying ticker or asset type. The designation must be an enabled strict descendant of the unique US direct-indexing container and must not overlap its legacy direct-indexing branch. If no destination is designated, progress is explicitly unavailable; never infer one from ETF membership, names, or sibling exclusion. Consolidation is a preference, **not** a liquidation deadline.
-
-### 2.2 Editable tax, batching and trading settings
-
-The Allocation Policy screen includes a persistent **Tax & Batch Settings** panel with:
-
-- Configurable marginal **short-term** and **long-term** capital-gains tax rates (including applicable federal/state/NIIT assumptions; edited and displayed as percentages in the UI and stored as exact decimal fractions).
-- Short- and long-term capital-loss **carryforwards** and **YTD realized ST/LT gains/losses** (editable tax-profile inputs so amounts are not double-counted).
-- Configurable **target retained net capital loss** (`target_retained_net_loss_usd`, e.g., `$3,000` for IRC §1211(b) ordinary-income deduction, or a higher/lower target for future carryforward), **ordinary-income deduction limit** (`ordinary_income_deduction_limit_usd`, default `$3,000`), and **carryforward loss discount factor** (`carryforward_loss_discount_factor`, default `0.50`) so the solver stops harvesting once the user's desired retained loss target is met.
-- **TLH materiality thresholds:** `min_tlh_loss_pct` (minimum unrealized loss as a percentage of lot market value, default `3.0%`, `0` disables) and `min_tlh_loss_usd` (minimum unrealized loss in USD, default `$100.00`, `0` disables). These gate tax-loss harvesting screening to filter trivial loss lots without blocking tax-efficient direct-indexing-to-ETF small-lot cleanup (within `gain_budget_usd`) or out-of-band sleeve rebalancing.
-- **Incremental realized-gain budget (`gain_budget_usd`)** solely governs appreciated-gain sales (`0` = no appreciated-gain sales; `> 0` = dollar cap; `null` = uncapped), alongside maximum incremental estimated tax cost (`max_incremental_tax_cost_usd`) and optional separate ST/LT gain limits (`st_gain_limit_usd`, `lt_gain_limit_usd`) for the current tax year.
-- **Small-batch execution limits** to prevent massive 1,000-lot liquidation runs and keep manual per-order review practical: `max_sell_tickers_per_batch` (default `10`), `max_sell_lots_per_batch` (default `20`), `max_total_orders_per_batch` (default `12`), and `max_batch_turnover_pct` (default `5.0%`).
-- **Position and lot simplification:** Do **not** impose a minimum sell notional that blocks shedding small legacy lots (such as small historical DRIP lots) or exiting small positions; reward lot-count and position-count reduction so small lots can be cleaned up and consolidated into replacement ETF buys.
-- Per-sleeve drift bands (enforced as non-worsening hard bounds plus soft slack penalty so starting out-of-band never causes infeasibility), optional global sector drift tolerance (`max_sector_drift_pp`, ± percentage points relative to cached ITOT look-through sector targets; `null` disables), and the 4 core non-null optimizer objective weights (`objective_band_weight`, `objective_allocation_weight`, `objective_tax_weight`, `objective_cleanup_weight`). Trades are priced at market value (quote midpoint or `last`) with no synthetic spread haircut and `$0` order fee.
-
-All policy/tax/batch inputs survive restarts and are associated with policy revisions. Distinguish **realized gains/losses** from **estimated incremental tax liability/benefit**. Missing tax-rate inputs make dollar tax-benefit estimates unavailable, not zero and not guessed.
+Present the 12 Tax & Batch fields and six retained optimizer fields described above. Keep advanced settings collapsed by default. Do not expose removed tunables.
 
 ### 2.3 Approved ETF sets
 
-Users may add, remove, reorder, enable/disable and prioritize ETF candidates directly within each sleeve (pairs or triplets). Replacement ETF buys are always the default reinvestment behavior; ETF harvesting and exiting a `0%`-target sleeve (such as municipal bonds) are controlled through sleeve targets and enabled replacement ETF candidates without separate special-case toggle flags. **By user policy assumption**, approved distinct replacement members were chosen not to be substantially identical; this does **not** permit buying the **same** ticker during its wash-sale window. An allowed security may still be rejected for portfolio constraints.
+Each sleeve has a compact editor for its ordered replacement ETF candidates: add, remove, and reorder entries. Lists replace atomically and contain distinct eligible tickers; reject `VB` and `VXF`. Display a wash-sale warning when a candidate is restricted; existing wash-sale and portfolio constraints determine eligibility.
 
 ## 3. Wash-sale scope (single managed account, DRIP disabled)
 
@@ -72,21 +43,21 @@ Users may add, remove, reorder, enable/disable and prioritize ETF candidates dir
 - Honor E*TRADE-reported (GainsKeeper) adjusted cost basis and tacked acquisition dates on all existing open tax lots as authoritative.
 - **30-calendar-day lookback rule (aligned to E*TRADE):** Before proposing a **loss** sale of security $X$, inspect acquisitions (BUYs) of security $X$ in the managed account during the preceding **30 calendar days** (`trade_date - 30 days`) and in the proposed basket. If any acquisition of $X$ occurred in the prior 30 calendar days, **block all loss sales of $X$** unless 100% of shares of $X$ acquired in the prior 30 days are also sold in full in the same trade group (leaving no retained replacement lot onto which disallowed basis would attach).
 - **30-calendar-day forward restriction:** After an executed loss sale of security $X$ (or when a loss sale of $X$ is included in the proposed basket), enforce and display a **30-calendar-day no-buy restriction** (`loss_sale_date` through `loss_sale_date + 30 calendar days`, eligible on day `+31`) for security $X$. Show the trigger trade and next eligible purchase date; revalidate the full basket before any order.
-- Different approved replacement tickers are assumed non-substantially-identical to each other. No general similarity classifier or identity graph is required.
+- Treat distinct approved replacement tickers as not substantially identical only under the user’s configured modeling assumption. Inclusion in a replacement list is not a wash-sale safe harbor. No general similarity classifier or identity graph is required.
 - Assume no relevant substantially identical transactions in other or spouse accounts **outside the managed E*TRADE account**. No multi-account or outside-account import workflow is required. **Incomplete required E*TRADE history** for the managed account blocks affected recommendations, never silently passes them.
 
 ## 4. Application screens
 
 | Screen | Required behavior |
 |---|---|
-| **Overview** | Current as-of/sync/coverage status; KPIs for tax benefit, realized ST/LT, post-trade risk, position/lot count and transition-destination progress; hierarchical US transition (**current**, **proposed basket**, and **target**); current/target/post-trade allocation breakdown; Run Optimizer / Review Trades; show cached ETF look-through status and an explicit refresh action beside Allocation Targets, with observed coverage and source holdings date. Refresh only on user click (never during broker sync or page load); saved recommendations and targets remain unchanged, and a new optimizer run uses refreshed cache data. |
-| **Recommendations** | Priority-ranked, expandable small-batch trade groups with exact sell lots and linked buys; filter/sort by sleeve, action, tax term, expected benefit, warnings and group type; choose a group subset (with automatic re-solve of consolidated replacement ETF buys), review group dependencies and current-vs-proposed effects. |
-| **Tax Lots** | Server-driven account-wide search/filter/sort/group and pagination for security → lot rows; show broker lot ID, acquired date, remaining/available shares, adjusted basis, price, unrealized dollar/% P/L, ST/LT, cleanup, sleeve and restriction flags. Stage the complete desired lot-ID set against the observed source generation and explicitly submit it for backend validation/re-solving; an empty set clears only when explicitly applied. Do not merge a delta or create a run implicitly. Keep requested intent, backend-applied basket selection and order approval distinct. |
-| **Allocation Policy** | Full sleeve CRUD (`+ Add Sleeve`, rename, reorder, disable, delete with holding reassignment), single Sleeve Role selector, exact-100% targets, drift bands, per-sleeve approved ETF pair/triplet candidates, active-only holding overrides with an "Add override" picker, optional ITOT-derived `max_sector_drift_pp`, persistent Tax & Batch Settings (percentage tax rates, retained TLH targets, TLH materiality thresholds, gain/tax budgets, small-batch limits, collapsed advanced tax/optimizer drawers), canonical defaults for new drafts, and real-time backend validation shown in a top summary banner and inline next to offending fields/sleeves. |
+| **Overview** | Current as-of/sync/coverage status; KPIs for tax benefit, realized ST/LT, post-trade risk, position/lot count and gradual US transition progress; current, proposed-basket, and target allocations; Run Optimizer / Review Trades; cached ETF look-through status and explicit user-triggered refresh with coverage and source date. Refresh never runs on sync or page load; saved recommendations and targets remain unchanged, and a new optimizer run uses refreshed cache data. |
+| **Recommendations** | Priority-ranked, expandable small-batch trade groups with exact sell lots and linked buys; filter/sort by sleeve, action, tax term, expected benefit, warnings and group type; choose a group subset with automatic re-solve of consolidated replacement ETF buys; review dependencies and current-vs-proposed effects. |
+| **Tax Lots** | Server-driven account-wide search/filter/sort/group and pagination for security → lot rows; show broker lot ID, acquired date, remaining/available shares, adjusted basis, price, unrealized dollar/% P/L, ST/LT, cleanup, sleeve and restriction flags. Explicitly submit the complete desired lot-ID set against the observed generation; only an explicitly applied empty set clears it. Never merge deltas or create runs implicitly. Keep intent, confirmed selection and approval distinct. |
+| **Allocation Policy** | Flat editable/reorderable/removable sleeves, explicit cash, ordered replacement candidates and the US ETF/DI complement; exact 100% validation; 12 Tax & Batch fields and six advanced fields. Compact add/remove/reorder ETF editor with wash-sale warnings. Single atomic Save Policy; invalid save preserves saved state. No drafts, activation, override, reassignment, or extra tunables. |
 | **Wash Sales** | Managed-account E*TRADE acquisition/loss history and current security-specific restrictions, conflicting transactions, affected lots and do-not-buy-through dates in a filterable list/calendar. |
-| **Activity** | Reopen past optimizer runs and see their frozen assumptions; policy change, sync, recommendation selection, approval, order/fill and reconciliation events with timestamps and errors. |
+| **Activity** | Reopen past optimizer runs and see frozen assumptions; policy change, sync, recommendation selection, approval, order/fill and reconciliation events with timestamps and errors. |
 
-The HTML mockup supplies visual guidance; all live values come from the API or are explicitly marked **DEMO**. Wide desktop is primary, with usable tablet layouts, keyboard navigation and meaningful empty/error states.
+The HTML mockup supplies layout guidance only. All live values come from the API; there is no user-facing DEMO mode or auto-seeding. Wide desktop is primary, with usable tablet layouts, keyboard navigation and meaningful empty/error states.
 
 ### 4.1 Recommendation detail, batching and review
 
@@ -109,9 +80,9 @@ The UI allows toggling **trade groups** (and individual sell lots within a group
 ## 6. Point-in-time workflow
 
 1. **Sync** the managed E*TRADE account's holdings, lots, cash and relevant recent transactions, plus prices and cached Vanguard/iShares ETF look-through exposure data. Validate pagination, freshness and completeness; preserve broker-reported basis adjustments.
-2. **Validate** active policy sums, holding-to-sleeve resolution, usable quotes, lot availability, target/ETF eligibility, required acquisition history, account cash and restrictions.
+2. **Validate** saved policy sums, holding-to-sleeve resolution, usable quotes, lot availability, target/ETF eligibility, required acquisition history, account cash and restrictions.
 3. **Generate and rank candidates:** harvestable individual-stock and ETF lots (screened by `min_tlh_loss_pct` and `min_tlh_loss_usd`), small-lot / full-position cleanup candidates, acceptable-gain exits (governed by `gain_budget_usd`), replacement ETF buys, and sleeve-drift / `0%`-target sleeve exits.
-4. **Optimize small batch jointly:** select the top candidate batch within configured batch limits (`max_sell_tickers_per_batch`, `max_sell_lots_per_batch`, `max_total_orders_per_batch`) and solve for exact lot-sale and replacement-buy quantities subject to IRS tax netting, retained TLH target, allocation (with non-worsening drift slack), tracking/exposure, account cash, wash and turnover constraints.
+4. **Optimize small batch jointly:** select the top candidate batch within configured batch limits (`max_sell_tickers_per_batch`, `max_sell_lots_per_batch`, `max_total_orders_per_batch`) and solve for exact lot-sale and replacement-buy quantities subject to IRS tax netting, retained TLH target, allocation with non-worsening drift slack, tracking/exposure, account cash, and wash-sale constraints.
 5. **Integerize and independently validate:** whole-share sells/buys with explicit lots, exact `Decimal` tax netting and cash accounting, and hard risk constraints; return ranked explanatory groups or a no-trade/infeasible outcome.
 6. **Review:** save run, inspect impact, select/reject a subset (re-solving replacement buys as needed) and revalidate, without executing anything.
 7. **Optional final-phase submission:** approve specific orders one at a time, reconcile results, sync and refresh remaining recommendations for the next batch.
@@ -120,18 +91,17 @@ The UI allows toggling **trade groups** (and individual sell lots within a group
 
 | Condition | Required behavior |
 |---|---|
-| Targets do not sum to exactly 100% | Save invalid draft with visible error; block activation and actionable optimizer run |
-| Incomplete/malformed E*TRADE sync or stale/unknown quote | Do not publish partial state as complete; block affected candidate(s), report coverage and freshness |
-| Missing acquired date, available quantity, or adjusted basis | Block actionable lot sale; show source/data-quality reason |
-| Same-security wash conflict or missing required E*TRADE acquisition history | Block affected harvest, show conflicting transaction/restriction |
-| Lot-intent source generation changes or a requested set is rejected | Clear stale staged intent when the observed generation changes; show a rejection without changing the backend-confirmed basket. Require explicit application of an empty set to clear it. |
-| Deselecting sell lots/groups in a batch | Re-solve consolidated replacement ETF buy legs and reject incomplete/infeasible selected baskets |
-| Insufficient settled funds, shares, or hard risk limits | Repair/re-optimize or refuse; never suggest infeasible executable orders |
-| No attractive trades | Show **No beneficial trades identified**, with reason |
-| Stale preview, changed order terms or partial fill | Require new exact approval and revalidation before dependent submission |
-| Demo mode | Label all numbers hypothetical; never route live orders |
+| Invalid policy targets or unresolved holdings | Reject Save Policy with visible field errors; preserve the previously saved policy. Block affected recommendations for unresolved noncash holdings. |
+| Incomplete/malformed E*TRADE sync or stale/unknown quote | Do not publish partial state as complete; block affected candidates and report coverage and freshness. |
+| Missing acquired date, available quantity, or adjusted basis | Block actionable lot sale; show source/data-quality reason. |
+| Same-security wash conflict or missing required E*TRADE acquisition history | Block affected harvest and show conflicting transaction/restriction. |
+| Lot-intent source generation changes or a requested set is rejected | Clear stale staged intent when generation changes; show rejection without changing backend-confirmed basket. |
+| Deselecting sell lots/groups in a batch | Re-solve consolidated replacement ETF buy legs and reject incomplete/infeasible selected baskets. |
+| Insufficient settled funds, shares, or hard risk limits | Repair/re-optimize or refuse; never suggest infeasible executable orders. |
+| No attractive trades | Show **No beneficial trades identified**, with reason. |
+| Stale preview, changed order terms or partial fill | Require new exact approval and revalidation before dependent submission. |
 
-**Acceptance tests:** dynamic sleeves (including explicit cash and holding reassignment on delete), nested target sums exactly 100%, edited ETF pairs/triplets, 3-state US transition views (current / proposed basket / target), 460-security/2,500-lot fixture, small-batch constraints (capping tickers/lots/orders per run while allowing small-lot cleanup), exact IRS ST/LT netting with configurable retained TLH target, single-account E*TRADE wash restrictions, full-lot accounting, ranking and subset re-solve, valid whole shares/cash, no-trade result, exports, saved-run reopening, per-order approval and partial-fill reconciliation. Actual broker data always overrides illustrative examples.
+**Acceptance tests:** flat sleeves including explicit cash with exact 100% validation and atomic save preservation; US ETF/DI complement and current/proposed/target views with gradual non-forced transition; ordered candidates, DI fallback, and surfaced unresolved holdings; compact candidate editing and wash-sale warnings; exactly 12 Tax & Batch and six advanced settings; 460-security/2,500-lot fixture; small-batch constraints; exact IRS ST/LT netting; single-account wash restrictions; full-lot accounting, subset re-solve, valid whole shares/cash, no-trade result, exports, saved-run reopening, and per-order approval/partial-fill reconciliation. Deterministic fake broker fixtures are for automated tests only. Actual broker data overrides illustrative examples.
 
 ## 8. References
 

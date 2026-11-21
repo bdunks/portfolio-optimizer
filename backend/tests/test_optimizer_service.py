@@ -292,7 +292,6 @@ def _service_inputs(
 def test_batch_overrides_are_immutable_tightenings() -> None:
     inputs = _batch_inputs()
     request = optimizer_service.OptimizerRunInput(
-        mode="real_optimizer",
         max_sell_tickers_per_batch=3,
         max_sell_lots_per_batch=None,
         max_total_orders_per_batch=4,
@@ -311,9 +310,7 @@ def test_batch_overrides_are_immutable_tightenings() -> None:
 
 def test_batch_override_cannot_widen_active_policy() -> None:
     inputs = _batch_inputs()
-    request = optimizer_service.OptimizerRunInput(
-        mode="real_optimizer", max_sell_tickers_per_batch=6
-    )
+    request = optimizer_service.OptimizerRunInput(max_sell_tickers_per_batch=6)
 
     with pytest.raises(AppError, match="tighten but cannot widen") as error:
         optimizer_service.apply_run_batch_limits(inputs, request)
@@ -736,7 +733,7 @@ def _create_sqlite_optimizer_run(
                 metrics={"basket_revision": 0, "basket_marker": "initial"},
                 warnings=[],
                 input_fingerprint="service-fingerprint",
-                frozen_input_bundle={"mode": "real_optimizer"},
+                frozen_input_bundle={},
             )
         )
         session.flush()
@@ -816,7 +813,7 @@ def _create_sqlite_subset_optimizer_run(
                 },
                 warnings=[],
                 input_fingerprint="service-fingerprint",
-                frozen_input_bundle={"mode": "real_optimizer"},
+                frozen_input_bundle={},
             )
         )
         session.flush()
@@ -893,7 +890,7 @@ def _patch_real_run_dependencies(
             "max_sell_lots_per_batch": 1,
             "max_total_orders_per_batch": 1,
         },
-        frozen_input_bundle={"mode": "real_optimizer"},
+        frozen_input_bundle={},
         input_fingerprint="service-fingerprint",
         policy_revision_id=_POLICY_ID,
         source_generation=prepared_inputs.source_generation,
@@ -1664,7 +1661,7 @@ def test_published_financial_metrics_use_owner_validation_and_survive_summary_re
     prepared = optimizer_service.PreparedOptimizerRun(
         inputs=prepared_inputs,
         batch_settings={},
-        frozen_input_bundle={"mode": "real_optimizer", "source_checksum": "test"},
+        frozen_input_bundle={"source_checksum": "test"},
         input_fingerprint="test-fingerprint",
         policy_revision_id=_SUBSET_POLICY_ID if subset else _POLICY_ID,
         source_generation=prepared_inputs.source_generation,
@@ -1723,7 +1720,6 @@ async def test_create_run_persists_native_fee_adjusted_multilot_basket(
     )
     frozen_bundle = inputs.to_provenance()
     frozen_bundle["batch_settings"] = batch_settings
-    frozen_bundle["mode"] = "real_optimizer"
     input_fingerprint = optimizer_service._fingerprint_bundle(frozen_bundle)
     frozen_bundle["input_fingerprint"] = input_fingerprint
     prepared = optimizer_service.PreparedOptimizerRun(
@@ -1783,7 +1779,7 @@ async def test_create_run_persists_native_fee_adjusted_multilot_basket(
         with session_factory() as session:
             run = await optimizer_service.create_production_run(
                 session,
-                optimizer_service.OptimizerRunInput(mode="real_optimizer"),
+                optimizer_service.OptimizerRunInput(),
                 supervisor,
                 validation_executor,
                 correlation_id="fee-safety-native-run",
@@ -1933,7 +1929,7 @@ def _assert_initial_timeout_persisted(
         assert run.metrics["optimizer_status"] == "deadline_exceeded"
         assert run.metrics["orders_count"] == 0
         assert run.metrics["basket_revision"] == 0
-        assert run.frozen_input_bundle == {"mode": "real_optimizer"}
+        assert run.frozen_input_bundle == {}
         assert run.input_fingerprint == "service-fingerprint"
         assert (
             session.scalar(
@@ -1965,7 +1961,7 @@ async def _create_test_real_run(
 ) -> OptimizerRun:
     return await optimizer_service.create_production_run(
         session,
-        optimizer_service.OptimizerRunInput(mode="real_optimizer"),
+        optimizer_service.OptimizerRunInput(),
         supervisor,
         validation_executor,
         correlation_id="terminal-status-test",

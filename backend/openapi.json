@@ -812,10 +812,6 @@
             ],
             "title": "Cash After Usd"
           },
-          "demo": {
-            "title": "Demo",
-            "type": "boolean"
-          },
           "portfolio_effects": {
             "anyOf": [
               {
@@ -881,7 +877,6 @@
           }
         },
         "required": [
-          "demo",
           "wash_status",
           "selected_sell_lots_count",
           "sell_proceeds_usd",
@@ -1357,10 +1352,6 @@
             "title": "As Of",
             "type": "string"
           },
-          "demo": {
-            "title": "Demo",
-            "type": "boolean"
-          },
           "frozen_display_context": {
             "$ref": "#/components/schemas/FrozenRunDisplayContextResponse"
           },
@@ -1374,15 +1365,6 @@
               }
             ],
             "title": "Input Fingerprint"
-          },
-          "mode": {
-            "default": "recommendations_only",
-            "enum": [
-              "recommendations_only",
-              "real_optimizer"
-            ],
-            "title": "Mode",
-            "type": "string"
           },
           "optimizer_metrics": {
             "additionalProperties": {
@@ -1445,7 +1427,6 @@
           "as_of",
           "proposed_trade_date",
           "solver_version",
-          "demo",
           "actionable",
           "input_fingerprint",
           "source_checksum",
@@ -1460,7 +1441,7 @@
         "description": "Generation-bound desired sell-lot basket; this is not order approval.",
         "properties": {
           "broker_lot_ids": {
-            "description": "Complete desired SELL-lot set for the confirmed DEMO basket; an empty list clears it.",
+            "description": "Complete desired SELL-lot set for the saved optimizer basket; an empty list clears it.",
             "items": {
               "type": "string"
             },
@@ -1542,10 +1523,6 @@
             ],
             "title": "Constraints Satisfied"
           },
-          "demo": {
-            "title": "Demo",
-            "type": "boolean"
-          },
           "estimated_realized_lt_usd": {
             "title": "Estimated Realized Lt Usd",
             "type": "string"
@@ -1593,14 +1570,6 @@
           "lots_sold_count": {
             "title": "Lots Sold Count",
             "type": "integer"
-          },
-          "mode": {
-            "enum": [
-              "recommendations_only",
-              "real_optimizer"
-            ],
-            "title": "Mode",
-            "type": "string"
           },
           "no_trade_reason": {
             "anyOf": [
@@ -1695,12 +1664,10 @@
         "required": [
           "run_id",
           "status",
-          "mode",
           "policy_revision_id",
           "source_generation",
           "as_of",
           "solver_version",
-          "demo",
           "actionable",
           "input_fingerprint",
           "source_checksum",
@@ -1764,15 +1731,6 @@
               }
             ],
             "title": "Max Total Orders Per Batch"
-          },
-          "mode": {
-            "default": "recommendations_only",
-            "enum": [
-              "recommendations_only",
-              "real_optimizer"
-            ],
-            "title": "Mode",
-            "type": "string"
           },
           "proposed_trade_date": {
             "anyOf": [
@@ -1843,10 +1801,6 @@
             ],
             "title": "Constraints Satisfied"
           },
-          "demo": {
-            "title": "Demo",
-            "type": "boolean"
-          },
           "estimated_realized_lt_usd": {
             "title": "Estimated Realized Lt Usd",
             "type": "string"
@@ -1887,14 +1841,6 @@
           "lots_sold_count": {
             "title": "Lots Sold Count",
             "type": "integer"
-          },
-          "mode": {
-            "enum": [
-              "recommendations_only",
-              "real_optimizer"
-            ],
-            "title": "Mode",
-            "type": "string"
           },
           "no_trade_reason": {
             "anyOf": [
@@ -1989,12 +1935,10 @@
         "required": [
           "run_id",
           "status",
-          "mode",
           "policy_revision_id",
           "source_generation",
           "as_of",
           "solver_version",
-          "demo",
           "actionable",
           "input_fingerprint",
           "source_checksum",
@@ -2893,10 +2837,6 @@
             "title": "Coverage",
             "type": "object"
           },
-          "demo": {
-            "title": "Demo",
-            "type": "boolean"
-          },
           "portfolio_total_usd": {
             "title": "Portfolio Total Usd",
             "type": "string"
@@ -2923,7 +2863,6 @@
         },
         "required": [
           "status",
-          "demo",
           "account",
           "as_of",
           "cash_usd",
@@ -2983,10 +2922,6 @@
             "title": "Coverage",
             "type": "object"
           },
-          "demo": {
-            "title": "Demo",
-            "type": "boolean"
-          },
           "portfolio_total_usd": {
             "title": "Portfolio Total Usd",
             "type": "string"
@@ -3042,7 +2977,6 @@
         },
         "required": [
           "status",
-          "demo",
           "source",
           "account",
           "as_of",
@@ -3720,10 +3654,6 @@
           "coverage": {
             "$ref": "#/components/schemas/CoverageResponse"
           },
-          "demo": {
-            "title": "Demo",
-            "type": "boolean"
-          },
           "generation": {
             "title": "Generation",
             "type": "integer"
@@ -3739,8 +3669,7 @@
           "status",
           "as_of",
           "coverage",
-          "account",
-          "demo"
+          "account"
         ],
         "title": "SyncResponseDTO",
         "type": "object"
@@ -4100,11 +4029,6 @@
             "title": "Current Restrictions",
             "type": "array"
           },
-          "demo": {
-            "const": true,
-            "title": "Demo",
-            "type": "boolean"
-          },
           "history": {
             "items": {
               "$ref": "#/components/schemas/WashTransactionResponse"
@@ -4132,7 +4056,6 @@
           }
         },
         "required": [
-          "demo",
           "source",
           "history",
           "acquisitions",
@@ -5583,7 +5506,7 @@
     },
     "/api/v1/optimizer/runs/{run_id}/lot-review-intent": {
       "post": {
-        "description": "Atomically replace the confirmed DEMO or real optimizer basket with the requested broker lots. The source generation must match; requests are rejected without mutation when unsupported or infeasible. This request does not approve or place orders.",
+        "description": "Atomically replace the real optimizer basket with the requested broker lots. The source generation must match; requests are rejected without mutation when unsupported or infeasible. This request does not approve or place orders.",
         "operationId": "optimizer_run_lot_review_intent_api_v1_optimizer_runs__run_id__lot_review_intent_post",
         "parameters": [
           {

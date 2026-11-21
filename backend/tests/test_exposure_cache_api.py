@@ -193,7 +193,7 @@ def test_standard_startup_opt_in_is_manual_and_itot_only(
     unconfigured = main._standard_app(exposure_clock=lambda: FETCHED_AT)
     with TestClient(unconfigured, base_url="http://localhost:8000") as client:
         assert client.get("/api/v1/market-data/exposures/cache").json() == []
-        assert client.get("/api/v1/portfolio").json()["demo"] is True
+        assert "demo" not in client.get("/api/v1/portfolio").json()
     unconfigured.state.engine.dispose()
 
     body = (ROOT / "fixtures/ishares/itot_excerpt.csv").read_bytes()

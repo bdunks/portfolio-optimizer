@@ -8,8 +8,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app.broker.fake import FakeBroker
-from app.main import create_app
-from tests.test_support import AppFactory, PolicyPayloadBuilder, draft_payload
+from tests.test_support import AppFactory, PolicyPayloadBuilder, create_app, draft_payload
 
 
 @pytest.fixture

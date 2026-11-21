@@ -202,14 +202,16 @@ def test_unseeded_and_seeded_response_dtos_validate(
         HealthResponse.model_validate(client.get("/health").json())
         EtradeAuthStatusResponse.model_validate(client.get("/api/v1/auth/etrade/status").json())
         sync = client.post("/api/v1/portfolio/sync")
-        assert SyncResponseDTO.model_validate(sync.json()).demo is True
+        assert "demo" not in sync.json()
+        SyncResponseDTO.model_validate(sync.json())
         ready = PortfolioReadyResponse.model_validate(client.get("/api/v1/portfolio").json())
         assert ready.active_policy_revision_id is None
     unseeded.state.engine.dispose()
 
     _, client = seeded_client
-    portfolio = PortfolioReadyResponse.model_validate(client.get("/api/v1/portfolio").json())
-    assert portfolio.demo is True
+    portfolio_payload = client.get("/api/v1/portfolio").json()
+    PortfolioReadyResponse.model_validate(portfolio_payload)
+    assert "demo" not in portfolio_payload
     LotPageResponse.model_validate(client.get("/api/v1/lots").json())
     PolicyResponse.model_validate(client.get("/api/v1/policy").json())
     WashSalesResponse.model_validate(client.get("/api/v1/wash-sales").json())
@@ -219,7 +221,7 @@ def test_unseeded_and_seeded_response_dtos_validate(
     run_payload = run_response.json()
     assert run_payload["actionable"] is False
     run = OptimizerRecommendationsResponse.model_validate(run_payload)
-    assert run.demo is True
+    assert "demo" not in run_payload
     recommendations = client.get(f"/api/v1/optimizer/runs/{run.run_id}/recommendations").json()
     typed_recommendations = OptimizerRecommendationsResponse.model_validate(recommendations)
     leg_ids = [leg.leg_id for leg in typed_recommendations.consolidated_legs]
@@ -262,7 +264,7 @@ def test_exact_decimal_openapi_input_and_runtime_float_rejection() -> None:
     )
     with pytest.raises(ValidationError, match="exact strings or integers"):
         PolicySettingsInput(target_retained_net_loss_usd=12.5)
-    assert OptimizerRunInput.model_validate(dict[str, object]()).mode == "recommendations_only"
+    assert OptimizerRunInput.model_validate(dict[str, object]()).proposed_trade_date is None
 
 
 def test_errors_are_consistently_serialized_and_future_routes_fail_closed(

@@ -139,7 +139,7 @@ def test_explicit_refresh_uses_fake_etrade_adapter_and_survives_restart(
         prior_run_response = client.post("/api/v1/optimizer/runs", json={})
         assert prior_run_response.status_code == 201, prior_run_response.text
         prior_run = prior_run_response.json()
-        assert prior_run["demo"] is True
+        assert "demo" not in prior_run
 
         refreshed = client.post("/api/v1/lots/refresh")
         assert refreshed.status_code == 200, refreshed.text

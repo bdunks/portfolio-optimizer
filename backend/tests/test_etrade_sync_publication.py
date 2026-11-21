@@ -322,7 +322,7 @@ def test_composed_sync_publishes_exact_generation_readback_and_restart(
             assert first_sync.json()["generation"] == 1
             portfolio = client.get("/api/v1/portfolio").json()
             assert portfolio["status"] == "ready"
-            assert portfolio["demo"] is False
+            assert "demo" not in portfolio
             assert portfolio["cash_usd"] == "1234.567890123456789"
             assert portfolio["settled_buying_power_usd"] == "987.654321098765432"
             assert datetime.fromisoformat(portfolio["as_of"]) == datetime(

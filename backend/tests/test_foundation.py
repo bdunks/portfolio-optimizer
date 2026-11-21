@@ -45,7 +45,7 @@ def test_fresh_upgrade_reupgrade_restart_demo_and_no_order_tables(
             assert client.get("/health").json()["schema_ready"] is True
             portfolio = client.get("/api/v1/portfolio").json()
             assert portfolio["status"] == "ready"
-            assert portfolio["demo"] is True
+            assert "demo" not in portfolio
             observed_generation = portfolio["sync"]["generation"]
             assert client.get("/api/v1/lots").json()["total"] == 2
             assert client.get("/api/v1/policy").json()["active"]["status"] == "ACTIVE"

@@ -1,6 +1,6 @@
 # Backend foundation (Phase 1A)
 
-This backend is local-only and currently uses a deterministic, read-only `FakeBroker`. It has no E*TRADE HTTP/OAuth integration, order preview, order submission, or live trading path. Fake holdings and policy seed data are explicitly labeled `DEMO`; they are not account data or investment guidance.
+This backend is local-only and runs against the explicitly configured read-only broker adapter. Deterministic `FakeBroker` snapshots are test fixtures only, not a user-facing DEMO mode. Live order preview/submission and unattended trading remain disabled.
 
 ## Dependency compatibility
 
@@ -17,7 +17,7 @@ uv run uvicorn app.main:app --host 127.0.0.1 --port 8000
 
 The application also applies pending Alembic migrations at startup. Migrations are additive and never reset the database. The default SQLite database is `backend/data/portfolio.sqlite3` (created with private directory/file permissions and excluded from Git). Existing database contents are retained. The Alembic CLI uses `PORTFOLIO_DATABASE_URL` when set, otherwise the URL in `alembic.ini`. To use an isolated database or broker fixture in tests, call `app.main:create_app(database_url="sqlite:///...", broker=FakeBroker(...))`.
 
-The app starts without credentials. `POST /api/v1/portfolio/sync` explicitly fetches and atomically publishes the offline demo snapshot. Policy and portfolio data are not seeded automatically. To opt into the packaged hypothetical seed policy and initial fake portfolio, set `PORTFOLIO_DEMO_SEED=1`; the seed policy lives in `app/seeds/demo_policy.json` and is labeled `DEMO`.
+The production application starts without broker credentials or any account/policy seed data. Portfolio sync is available only when a read-only broker adapter is explicitly configured; a fresh database remains empty until the owner syncs an account and configures a policy. Automated tests use deterministic fixtures through `tests.test_support:create_app`.
 
 
 ## E*TRADE credential file and loading

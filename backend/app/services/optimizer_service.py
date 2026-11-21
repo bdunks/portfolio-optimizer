@@ -7,13 +7,15 @@ both pass within the ProcessSupervisor's shared deadline.
 
 from __future__ import annotations
 
+import csv
 import hashlib
 import importlib
+import io
 import json
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Literal, TypeGuard, cast
 from uuid import UUID, uuid4, uuid5
@@ -29,7 +31,9 @@ from sqlalchemy.orm import Session
 from app.db.models import (
     Account,
     ActivityEvent,
+    BrokerTransaction,
     OptimizerRun,
+    PolicyRevision,
     RecommendationGroup,
     RecommendationGroupLeg,
     RecommendationLeg,
@@ -58,12 +62,131 @@ from app.optimizer.runtime import (
 )
 from app.schemas import (
     OptimizerLotReviewIntentInput,
+    OptimizerRecommendationsResponse,
     OptimizerRunInput,
     OptimizerSelectionInput,
     RecommendationAnnotationInput,
 )
-from app.services.demo_optimizer import _active_policy, _frozen_input, _run_display_context
 from app.services.errors import AppError
+from app.services.financial_input_loader import load_financial_inputs
+from app.services.lot_cache import get_lot_cache_status
+from app.services.policy import validate_policy_revision
+
+
+def _active_policy(session: Session) -> PolicyRevision:
+    policy = session.scalar(select(PolicyRevision).where(PolicyRevision.status == "ACTIVE"))
+    if policy is None:
+        raise AppError(
+            "active_policy_required",
+            "An active policy is required to create optimizer recommendations",
+            status_code=409,
+        )
+    errors = validate_policy_revision(session, policy)
+    if errors:
+        raise AppError(
+            "policy_invalid",
+            "The active policy is invalid; no recommendations were created",
+            status_code=422,
+            details=errors,
+        )
+    return policy
+
+
+def _frozen_input(
+    session: Session,
+    account: Account,
+    sync_state: SyncState,
+    policy: PolicyRevision,
+    proposed_trade_date: date,
+) -> FinancialInputs:
+    if not sync_state.complete or sync_state.current_generation < 1:
+        raise AppError(
+            "current_state_unavailable",
+            "A complete current portfolio sync is required",
+            status_code=409,
+        )
+    required = ("positions", "lots", "transactions", "balances", "quotes")
+    missing = [key for key in required if not sync_state.coverage.get(key, False)]
+    if missing:
+        raise AppError(
+            "current_state_incomplete",
+            "Current portfolio data is incomplete; no recommendations were created",
+            status_code=422,
+            details={"incomplete_sections": missing},
+        )
+    lot_status = get_lot_cache_status(session)
+    if not lot_status.quantity_coverage_complete:
+        raise AppError(
+            "incomplete_lots",
+            "Current tax-lot quantities do not cover the synced positions",
+            status_code=422,
+        )
+    if (
+        not account.cash_usd.is_finite()
+        or not account.settled_buying_power_usd.is_finite()
+        or account.cash_usd < 0
+        or account.settled_buying_power_usd < 0
+    ):
+        raise AppError(
+            "invalid_current_balance",
+            "Current account balances must be finite and nonnegative",
+            status_code=422,
+        )
+    inputs = load_financial_inputs(session, account, sync_state, policy, proposed_trade_date)
+    provenance = inputs.to_provenance()
+    provenance.pop("source_checksum", None)
+    return replace(inputs, source_checksum=_fingerprint_bundle(provenance))
+
+
+def _run_display_context(run: OptimizerRun, session: Session | None = None) -> dict[str, object]:
+    policy = run.frozen_input_bundle.get("policy")
+    if isinstance(policy, dict) and policy.get("id") == run.policy_revision_id:
+        settings = policy.get("settings")
+        sleeves = policy.get("sleeves")
+        allowed = policy.get("allowed_securities")
+        overrides = policy.get("overrides")
+        revision_number = policy.get("revision_number")
+        if (
+            isinstance(settings, dict)
+            and isinstance(sleeves, list)
+            and isinstance(allowed, list)
+            and isinstance(overrides, list)
+            and isinstance(revision_number, int)
+        ):
+            return {
+                "available": True,
+                "source": "frozen_input_bundle",
+                "policy_revision_id": run.policy_revision_id,
+                "revision_number": revision_number,
+                "created_at": policy.get("created_at"),
+                "activated_at": policy.get("activated_at"),
+                "sleeves": sleeves,
+                "settings": settings,
+                "allowed_securities": allowed,
+                "overrides": overrides,
+                "unavailable_reason": None,
+            }
+    return {
+        "available": False,
+        "source": None,
+        "policy_revision_id": run.policy_revision_id,
+        "revision_number": None,
+        "created_at": None,
+        "activated_at": None,
+        "sleeves": None,
+        "settings": None,
+        "allowed_securities": None,
+        "overrides": None,
+        "unavailable_reason": "Frozen policy display provenance is unavailable",
+    }
+
+
+def get_run(session: Session, run_id: str) -> OptimizerRun:
+    run = session.get(OptimizerRun, run_id)
+    if run is None:
+        raise AppError("run_not_found", "Optimizer run was not found", status_code=404)
+    return run
+
 
 _BATCH_LIMIT_KEYS = (
     "max_sell_tickers_per_batch",
@@ -220,16 +343,14 @@ def prepare_optimizer_run(
             status_code=409,
         )
     policy = _active_policy(session)
-    trade_date = proposed_trade_date or resolve_proposed_trade_date(
-        request.proposed_trade_date, demo=False
-    )
+    trade_date = proposed_trade_date or resolve_proposed_trade_date(request.proposed_trade_date)
     source_inputs = _frozen_input(session, account, sync_state, policy, trade_date)
     optimizer_inputs, effective_batch = apply_run_batch_limits(
         source_inputs, batch_limits if batch_limits is not None else request
     )
     bundle = optimizer_inputs.to_provenance()
     bundle["batch_settings"] = effective_batch
-    bundle["mode"] = "real_optimizer"
+
     fingerprint = _fingerprint_bundle(bundle)
     bundle["input_fingerprint"] = fingerprint
     return PreparedOptimizerRun(
@@ -254,7 +375,6 @@ def assert_optimizer_run_current(
     # apply_run_batch_limits validated these fixed keys as positive integers before freezing.
     limits = cast(dict[str, int], {key: prepared.batch_settings[key] for key in _BATCH_LIMIT_KEYS})
     request = OptimizerRunInput(
-        mode="real_optimizer",
         proposed_trade_date=prepared.proposed_trade_date,
         **limits,
     )
@@ -280,7 +400,7 @@ def assert_optimizer_run_current(
 
 
 def _core_contract() -> tuple[type[Any], Callable[..., object], Callable[..., object]]:
-    """Load worker and validator lazily so deterministic DEMO does not require the core."""
+    """Load the production worker and validator only when creating a run."""
     core = importlib.import_module("app.optimizer.core")
     validation_module = importlib.import_module("app.optimizer.validation")
     return core.OptimizerRequest, core.optimize_worker, validation_module.validate_candidate
@@ -1284,7 +1404,6 @@ def _persist_candidate(
             "validated" if group_sells and outcome.validation is not None else "not_applicable"
         )
         impact: dict[str, object] = {
-            "demo": False,
             "wash_status": wash_status,
             "selected_sell_lots_count": len(selected_lots),
             "sell_proceeds_usd": str(proceeds),
@@ -1571,13 +1690,7 @@ def _run_state(
     session: Session, run_id: str
 ) -> tuple[OptimizerRun, _RunState, dict[str, dict[str, object]]]:
     run = _fresh_run(session, run_id)
-    if run.solver_version == "DEMO" or run.frozen_input_bundle.get("mode") != "real_optimizer":
-        raise AppError(
-            "real_optimizer_operation_required",
-            "This operation is not available for deterministic DEMO recommendations",
-            status_code=409,
-            details={"basket_unchanged": True},
-        )
+
     if run.status not in {"COMPLETE", "INFEASIBLE"}:
         raise AppError(
             "optimizer_run_not_editable",
@@ -1587,16 +1700,29 @@ def _run_state(
     raw_settings = run.batch_settings if isinstance(run.batch_settings, dict) else {}
     limits = {key: raw_settings.get(key) for key in _BATCH_LIMIT_KEYS}
     request = OptimizerRunInput(
-        mode="real_optimizer",
         proposed_trade_date=run.proposed_trade_date,
         **limits,
     )
-    prepared = prepare_optimizer_run(
-        session,
-        request,
-        proposed_trade_date=run.proposed_trade_date,
-        batch_limits=raw_settings,
-    )
+    try:
+        prepared = prepare_optimizer_run(
+            session,
+            request,
+            proposed_trade_date=run.proposed_trade_date,
+            batch_limits=raw_settings,
+        )
+    except AppError as error:
+        if error.code in {
+            "current_state_unavailable",
+            "current_state_incomplete",
+            "incomplete_lots",
+        }:
+            raise AppError(
+                "stale_run_source",
+                "The saved optimizer run no longer matches a complete current portfolio source",
+                status_code=409,
+                details={"basket_unchanged": True},
+            ) from error
+        raise
     if (
         prepared.input_fingerprint != run.input_fingerprint
         or prepared.source_generation != run.source_generation
@@ -2168,13 +2294,11 @@ def real_run_summary(run: OptimizerRun, session: Session) -> dict[str, object]:
     return {
         "run_id": run.id,
         "status": status,
-        "mode": "real_optimizer",
         "policy_revision_id": run.policy_revision_id,
         "source_generation": run.source_generation,
         "as_of": run.as_of,
         "solver_version": run.solver_version or "unknown",
         "proposed_trade_date": run.proposed_trade_date,
-        "demo": False,
         "actionable": False,
         "input_fingerprint": run.input_fingerprint,
         "source_checksum": run.frozen_input_bundle.get("source_checksum"),
@@ -2231,7 +2355,6 @@ def real_run_recommendations(session: Session, run: OptimizerRun) -> dict[str, o
                 "impact": {
                     key: group.impact.get(key)
                     for key in (
-                        "demo",
                         "wash_status",
                         "selected_sell_lots_count",
                         "sell_proceeds_usd",
@@ -2306,3 +2429,269 @@ def real_run_recommendations(session: Session, run: OptimizerRun) -> dict[str, o
 
 def real_run_export_response(session: Session, run: OptimizerRun) -> dict[str, object]:
     return real_run_recommendations(session, run)
+
+
+def export_run(session: Session, run: OptimizerRun, file_format: str) -> tuple[str, str]:
+    response = OptimizerRecommendationsResponse.model_validate(
+        real_run_export_response(session, run)
+    ).model_dump(mode="json")
+    metadata = {
+        key: response[key]
+        for key in (
+            "run_id",
+            "policy_revision_id",
+            "source_generation",
+            "as_of",
+            "proposed_trade_date",
+            "solver_version",
+            "actionable",
+            "input_fingerprint",
+            "source_checksum",
+            "warnings",
+            "frozen_display_context",
+            "optimizer_metrics",
+        )
+    }
+    if file_format == "json":
+        return "application/json", json.dumps(
+            {"metadata": metadata, "run": response}, default=str, sort_keys=True
+        )
+    if file_format != "csv":
+        raise AppError(
+            "invalid_export_format", "Export format must be json or csv", status_code=422
+        )
+    output = io.StringIO(newline="")
+    fields = [
+        "run_id",
+        "record_type",
+        "policy_revision_id",
+        "source_generation",
+        "as_of",
+        "proposed_trade_date",
+        "solver_version",
+        "input_fingerprint",
+        "source_checksum",
+        "orders_count",
+        "lots_sold_count",
+        "positions_exited_count",
+        "estimated_realized_st_usd",
+        "estimated_realized_lt_usd",
+        "cash_before_usd",
+        "cash_after_usd",
+        "portfolio_effects_json",
+        "frozen_display_context_json",
+        "actionable",
+        "group_id",
+        "group_ids",
+        "rank",
+        "selected",
+        "rejected",
+        "note",
+        "leg_id",
+        "side",
+        "ticker",
+        "shares",
+        "estimated_notional_usd",
+        "dependencies",
+        "estimated_unit_price_usd",
+        "broker_lot_id",
+        "lot_shares",
+        "lot_selected",
+        "acquired_date",
+        "adjusted_basis_usd",
+        "st_lt",
+        "realized_pl_usd",
+        "net_st_realized_usd",
+        "net_lt_realized_usd",
+        "estimated_tax_benefit_usd",
+        "estimated_tax_benefit_status",
+        "warnings",
+        "optimizer_metrics_json",
+    ]
+    writer = csv.DictWriter(output, fieldnames=fields)
+    writer.writeheader()
+    writer.writerow(
+        {
+            **{key: metadata.get(key) for key in fields if key in metadata},
+            "record_type": "metadata",
+            "warnings": ";".join(cast(list[str], metadata["warnings"])),
+            "estimated_tax_benefit_status": response["estimated_tax_benefit_status"],
+            "optimizer_metrics_json": json.dumps(
+                response["optimizer_metrics"], sort_keys=True, separators=(",", ":"), default=str
+            ),
+            "orders_count": response["orders_count"],
+            "lots_sold_count": response["lots_sold_count"],
+            "positions_exited_count": response["positions_exited_count"],
+            "estimated_realized_st_usd": response["estimated_realized_st_usd"],
+            "estimated_realized_lt_usd": response["estimated_realized_lt_usd"],
+            "estimated_tax_benefit_usd": response["estimated_tax_benefit_usd"],
+            "cash_before_usd": response["cash_before_usd"],
+            "cash_after_usd": response["cash_after_usd"],
+            "frozen_display_context_json": json.dumps(
+                response["frozen_display_context"],
+                sort_keys=True,
+                separators=(",", ":"),
+                default=str,
+            ),
+            "portfolio_effects_json": json.dumps(
+                response["portfolio_effects"], sort_keys=True, separators=(",", ":"), default=str
+            ),
+        }
+    )
+    export_groups = cast(list[dict[str, object]], response["groups"])
+    export_legs = cast(list[dict[str, object]], response["consolidated_legs"])
+    groups_by_id = {group["group_id"]: group for group in export_groups}
+    for leg in export_legs:
+        group_ids = cast(list[str], leg["group_ids"])
+        linked_groups = [groups_by_id[group_id] for group_id in group_ids]
+        lot_rows = (
+            cast(list[dict[str, object]], leg["selected_lots"]) if leg["side"] == "SELL" else [None]
+        )
+        for lot in lot_rows:
+            writer.writerow(
+                {
+                    **{key: metadata.get(key) for key in fields if key in metadata},
+                    "estimated_tax_benefit_usd": "",
+                    "estimated_tax_benefit_status": response["estimated_tax_benefit_status"],
+                    "group_id": ";".join(group_ids),
+                    "group_ids": json.dumps(leg["group_ids"], separators=(",", ":")),
+                    "rank": ";".join(str(group["rank"]) for group in linked_groups),
+                    "selected": leg["selected"],
+                    "rejected": any(group["rejected"] for group in linked_groups)
+                    if leg["side"] == "SELL"
+                    else "",
+                    "note": ";".join(
+                        cast(str | None, group["note"]) or "" for group in linked_groups
+                    ),
+                    "leg_id": leg["leg_id"],
+                    "side": leg["side"],
+                    "ticker": leg["ticker"],
+                    "shares": leg["shares"],
+                    "estimated_notional_usd": leg["estimated_notional_usd"],
+                    "dependencies": json.dumps(leg["dependencies"], separators=(",", ":")),
+                    "estimated_unit_price_usd": leg["estimated_unit_price_usd"],
+                    "broker_lot_id": lot["broker_lot_id"] if lot else "",
+                    "lot_shares": lot["shares"] if lot else "",
+                    "lot_selected": lot["selected"] if lot else "",
+                    "acquired_date": lot["acquired_date"] if lot else "",
+                    "adjusted_basis_usd": lot["adjusted_basis_usd"] if lot else "",
+                    "st_lt": lot["st_lt"] if lot else "",
+                    "realized_pl_usd": lot["realized_pl_usd"] if lot else "",
+                    "net_st_realized_usd": leg["net_st_realized_usd"],
+                    "net_lt_realized_usd": leg["net_lt_realized_usd"],
+                    "warnings": ";".join(
+                        dict.fromkeys(
+                            warning
+                            for group in linked_groups
+                            for warning in cast(list[str], group["warnings"])
+                        )
+                    ),
+                }
+            )
+    return "text/csv; charset=utf-8", output.getvalue()
+
+
+def wash_sales(session: Session) -> dict[str, object]:
+    account = session.get(Account, 1)
+    if account is None:
+        raise AppError(
+            "account_required", "A synced brokerage account is required", status_code=409
+        )
+    transactions = session.scalars(
+        select(BrokerTransaction)
+        .where(BrokerTransaction.account_id == account.id)
+        .order_by(BrokerTransaction.trade_date.desc(), BrokerTransaction.transaction_time.desc())
+    ).all()
+    history: list[dict[str, object]] = []
+    securities = {row.id: row for row in session.scalars(select(Security)).all()}
+    acquisitions: list[dict[str, object]] = []
+    for transaction in transactions:
+        security = securities.get(transaction.security_id)
+        row: dict[str, object] = {
+            "broker_transaction_key": transaction.broker_transaction_key,
+            "ticker": security.ticker if security else None,
+            "transaction_kind": transaction.transaction_kind,
+            "trade_date": transaction.trade_date.isoformat(),
+            "transaction_time": transaction.transaction_time.isoformat(),
+            "shares": str(transaction.shares),
+            "source": transaction.source,
+            "is_acquisition": transaction.is_acquisition,
+        }
+        history.append(row)
+        if transaction.is_acquisition and transaction.transaction_kind == "BUY":
+            acquisitions.append(
+                {
+                    **row,
+                    "lookback_window_end_date": (
+                        transaction.trade_date + timedelta(days=30)
+                    ).isoformat(),
+                }
+            )
+
+    proposed: list[dict[str, object]] = []
+    state = session.get(SyncState, 1)
+    active = session.scalar(select(PolicyRevision).where(PolicyRevision.status == "ACTIVE"))
+    if state is not None and state.complete and active is not None:
+        latest_run = None
+        run_events = session.scalars(
+            select(ActivityEvent)
+            .where(ActivityEvent.event_type == "optimizer_run")
+            .order_by(ActivityEvent.created_at.desc())
+        ).all()
+        for event in run_events:
+            candidate = session.get(OptimizerRun, event.details.get("run_id"))
+            if (
+                candidate is not None
+                and candidate.source_generation == state.current_generation
+                and candidate.policy_revision_id == active.id
+            ):
+                latest_run = candidate
+                break
+        if latest_run is not None:
+            groups = session.scalars(
+                select(RecommendationGroup).where(
+                    RecommendationGroup.run_id == latest_run.id,
+                    RecommendationGroup.selected.is_(True),
+                )
+            ).all()
+            for group in groups:
+                sell_legs = session.scalars(
+                    select(RecommendationLeg).where(
+                        RecommendationLeg.group_id == group.id,
+                        RecommendationLeg.side == "SELL",
+                    )
+                ).all()
+                for leg in sell_legs:
+                    if exact_sum((leg.net_st_realized_usd, leg.net_lt_realized_usd)) >= 0:
+                        continue
+                    security = session.get(Security, leg.security_id)
+                    if security is None:
+                        continue
+                    loss_date = latest_run.proposed_trade_date
+                    if loss_date is None:
+                        continue
+                    proposed.append(
+                        {
+                            "run_id": latest_run.id,
+                            "ticker": security.ticker,
+                            "trigger": "proposed_loss_sale",
+                            "loss_sale_date": loss_date.isoformat(),
+                            "source": "Optimizer recommendation; not an executed trade",
+                            "next_eligible_purchase_date": (
+                                loss_date + timedelta(days=31)
+                            ).isoformat(),
+                            "validation": "not_live_validated",
+                        }
+                    )
+    return {
+        "source": account.source,
+        "history": history,
+        "acquisitions": acquisitions,
+        "current_restrictions": [],
+        "proposed_restrictions": proposed,
+        "warnings": [
+            "Transaction history is derived from the last completed account sync",
+            "historical realized-loss lot attribution is unavailable, so current restrictions are not inferred",
+            "full 30-day basket wash-sale validation is deferred to Phase 2",
+        ],
+    }

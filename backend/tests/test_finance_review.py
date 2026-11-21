@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Generator
 from contextlib import contextmanager
+from datetime import date
 from decimal import Decimal, localcontext
 from pathlib import Path
 from typing import Any
@@ -12,15 +13,30 @@ from fastapi.testclient import TestClient
 
 from app.broker.fake import FakeBroker
 from app.domain.decimal_math import exact_percent_product, whole_share_floor
-from app.main import create_app
-from app.schemas import BrokerSnapshot
+from app.schemas import BrokerSnapshot, ExposureInput
+from tests.test_support import create_app
 
 
 def _policy_payload(client: TestClient) -> dict[str, Any]:
     active = client.get("/api/v1/policy").json()["active"]
+    settings = dict(active["settings"])
+    settings.update(
+        {
+            "short_term_tax_rate": "0.30",
+            "long_term_tax_rate": "0.15",
+            "min_tlh_loss_pct": "0",
+            "min_tlh_loss_usd": "0",
+            "gain_budget_usd": "100",
+            "max_incremental_tax_cost_usd": "100",
+            "st_gain_limit_usd": "100",
+            "lt_gain_limit_usd": "100",
+            "max_batch_turnover_pct": "100",
+            "max_sector_drift_pp": None,
+        }
+    )
     return {
         "source_revision_id": active["id"],
-        "settings": active["settings"],
+        "settings": settings,
         "sleeves": active["sleeves"],
         "allowed_securities": active["allowed_securities"],
         "overrides": active["overrides"],
@@ -36,13 +52,43 @@ def _activate_policy(client: TestClient, payload: dict[str, Any]) -> str:
     return draft.json()["id"]
 
 
+def _optimizer_ready_snapshot(snapshot: BrokerSnapshot) -> BrokerSnapshot:
+    """Supply deterministic look-through for the ETF replacements in the test policy."""
+    as_of_date = snapshot.as_of.date()
+    exposures = list(snapshot.exposures)
+    for ticker in ("VTI", "ITOT"):
+        for dimension, exposure_key in (("security", "US_MARKET"), ("sector", "TEST")):
+            exposures.append(
+                ExposureInput(
+                    ticker=ticker,
+                    dimension=dimension,
+                    exposure_key=exposure_key,
+                    weight=Decimal(1),
+                    provider="manual_csv",
+                    as_of_date=as_of_date,
+                )
+            )
+    return snapshot.model_copy(
+        update={
+            "coverage": snapshot.coverage.model_copy(
+                update={
+                    "lookthrough": True,
+                    "transaction_history_start_date": date(2025, 1, 1),
+                    "transaction_history_end_date": as_of_date,
+                }
+            ),
+            "exposures": exposures,
+        }
+    )
+
+
 @contextmanager
 def _open_app(
     tmp_path: Path, name: str, snapshot: BrokerSnapshot | None = None
 ) -> Generator[tuple[FastAPI, TestClient]]:
     app = create_app(
         database_url=f"sqlite:///{tmp_path / name}",
-        broker=FakeBroker(snapshot),
+        broker=FakeBroker(_optimizer_ready_snapshot(snapshot or FakeBroker.demo_snapshot())),
         seed_demo_data=True,
     )
     with TestClient(app, base_url="http://localhost") as client:
@@ -55,7 +101,7 @@ def test_cash_sleeve_preserves_explicit_holdings_and_cash_delta(tmp_path: Path) 
         payload["overrides"] = [{"ticker": "AAPL", "sleeve_key": "cash"}]
         _activate_policy(client, payload)
 
-        run = client.post("/api/v1/optimizer/runs", json={}).json()
+        run = client.post("/api/v1/optimizer/runs", json={"proposed_trade_date": date(2026, 11, 5).isoformat()}).json()
         recs = client.get(f"/api/v1/optimizer/runs/{run['run_id']}/recommendations").json()
         assert [leg["ticker"] for leg in recs["consolidated_legs"] if leg["side"] == "SELL"] == [
             "VB"
@@ -94,7 +140,7 @@ def test_replacement_override_controls_buy_assignment_and_effects(tmp_path: Path
         payload["overrides"] = [{"ticker": "VTI", "sleeve_key": "international"}]
         _activate_policy(client, payload)
 
-        run = client.post("/api/v1/optimizer/runs", json={}).json()
+        run = client.post("/api/v1/optimizer/runs", json={"proposed_trade_date": date(2026, 11, 5).isoformat()}).json()
         recs = client.get(f"/api/v1/optimizer/runs/{run['run_id']}/recommendations").json()
         assert len(recs["groups"]) == 1
         legs = {leg["leg_id"]: leg for leg in recs["consolidated_legs"]}
@@ -166,7 +212,7 @@ def test_nested_holding_cash_and_trade_rollup_and_reassignment(tmp_path: Path) -
         aapl_lot = client.get("/api/v1/lots?ticker=AAPL").json()["items"][0]
         assert (aapl_lot["sleeve_key"], aapl_lot["sub_sleeve_key"]) == ("direct_indexing", "stocks")
 
-        run = client.post("/api/v1/optimizer/runs", json={}).json()
+        run = client.post("/api/v1/optimizer/runs", json={"proposed_trade_date": date(2026, 11, 5).isoformat()}).json()
         recs = client.get(f"/api/v1/optimizer/runs/{run['run_id']}/recommendations").json()
         aapl_group = next(group for group in recs["groups"] if "AAPL" in group["rationale"])
         no_trade = client.post(
@@ -232,7 +278,7 @@ def test_high_precision_cash_reserve_still_funds_vb_swap_and_share_floor(tmp_pat
         payload = _policy_payload(client)
         payload["settings"]["max_batch_turnover_pct"] = "100"
         _activate_policy(client, payload)
-        run = client.post("/api/v1/optimizer/runs", json={}).json()
+        run = client.post("/api/v1/optimizer/runs", json={"proposed_trade_date": date(2026, 11, 5).isoformat()}).json()
         recs = client.get(f"/api/v1/optimizer/runs/{run['run_id']}/recommendations").json()
         assert len(recs["groups"]) == 1
         buy = next(leg for leg in recs["consolidated_legs"] if leg["side"] == "BUY")
@@ -270,7 +316,7 @@ def test_turnover_decisions_use_exact_percent_scaling(
         payload = _policy_payload(client)
         payload["settings"]["max_batch_turnover_pct"] = turnover_pct
         _activate_policy(client, payload)
-        run = client.post("/api/v1/optimizer/runs", json={}).json()
+        run = client.post("/api/v1/optimizer/runs", json={"proposed_trade_date": date(2026, 11, 5).isoformat()}).json()
         recs = client.get(f"/api/v1/optimizer/runs/{run['run_id']}/recommendations").json()
         assert len(recs["groups"]) == expected_groups
 

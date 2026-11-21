@@ -246,7 +246,6 @@ class PolicyDraftInput(StrictModel):
 
 
 class OptimizerRunInput(StrictModel):
-    mode: Literal["recommendations_only", "real_optimizer"] = "recommendations_only"
     proposed_trade_date: date | None = None
     max_sell_tickers_per_batch: int | None = Field(default=None, gt=0)
     max_sell_lots_per_batch: int | None = Field(default=None, gt=0)
@@ -283,7 +282,7 @@ class OptimizerLotReviewIntentInput(StrictModel):
     )
     broker_lot_ids: list[StrictStr] = Field(
         max_length=500,
-        description="Complete desired SELL-lot set for the confirmed DEMO basket; an empty list clears it.",
+        description="Complete desired SELL-lot set for the saved optimizer basket; an empty list clears it.",
     )
 
     @field_validator("broker_lot_ids")
@@ -368,7 +367,6 @@ class SyncResponseDTO(StrictModel):
     as_of: datetime
     coverage: CoverageResponse
     account: str
-    demo: bool
 
 
 class PositionResponse(StrictModel):
@@ -438,7 +436,7 @@ class PortfolioAccountResponse(StrictModel):
 
 class PortfolioNotSyncedResponse(StrictModel):
     status: Literal["not_synced"]
-    demo: bool
+
     account: None
     as_of: None
     cash_usd: str
@@ -452,7 +450,7 @@ class PortfolioNotSyncedResponse(StrictModel):
 
 class PortfolioReadyResponse(StrictModel):
     status: Literal["ready"]
-    demo: bool
+
     source: str
     account: PortfolioAccountResponse
     as_of: datetime
@@ -679,7 +677,6 @@ class PortfolioEffectsResponse(StrictModel):
 
 
 class GroupImpactResponse(StrictModel):
-    demo: bool
     wash_status: str
     selected_sell_lots_count: int
     sell_proceeds_usd: str
@@ -781,13 +778,13 @@ class FrozenRunDisplayContextResponse(StrictModel):
 class OptimizerRunResponse(StrictModel):
     run_id: str
     status: str
-    mode: Literal["recommendations_only", "real_optimizer"]
+
     policy_revision_id: str
     source_generation: int
     as_of: datetime
     solver_version: str
     proposed_trade_date: date | None = None
-    demo: bool
+
     actionable: Literal[False]
     input_fingerprint: str | None
     source_checksum: str | None
@@ -841,7 +838,6 @@ class WashRestrictionResponse(StrictModel):
 
 
 class WashSalesResponse(StrictModel):
-    demo: Literal[True]
     source: str
     history: list[WashTransactionResponse]
     acquisitions: list[WashAcquisitionResponse]
@@ -881,8 +877,7 @@ class OptimizerExportMetadataResponse(StrictModel):
     as_of: datetime
     proposed_trade_date: date | None
     solver_version: str
-    demo: bool
-    mode: Literal["recommendations_only", "real_optimizer"] = "recommendations_only"
+
     actionable: Literal[False]
     input_fingerprint: str | None
     source_checksum: str | None

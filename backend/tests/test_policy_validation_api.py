@@ -23,7 +23,6 @@ from app.db.models import (
     PolicySleeve,
     Security,
 )
-from app.main import create_app
 from app.schemas import (
     PolicyDefaultsResponse,
     PolicyResponse,
@@ -33,6 +32,7 @@ from app.schemas import (
 )
 from app.services.policy import validate_policy_revision
 from tests.test_foundation import _draft_payload
+from tests.test_support import create_app
 
 EXPECTED_CANONICAL_DEFAULTS: dict[str, object] = {
     "short_term_tax_rate": None,

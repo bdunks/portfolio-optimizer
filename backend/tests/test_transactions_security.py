@@ -26,9 +26,9 @@ from app.db.models import (
     SyncState,
 )
 from app.db.session import create_database_engine, make_session_factory
-from app.main import create_app
 from app.schemas import BrokerSnapshot
 from app.services.sync import sync_portfolio
+from tests.test_support import create_app
 
 
 def _snapshot_with_values(cash: str, aapl_value: str) -> BrokerSnapshot:

@@ -18,8 +18,8 @@ from requests.adapters import BaseAdapter
 
 from app.broker.etrade_oauth import EtradeOAuthService
 from app.broker.fake import FakeBroker
-from app.main import create_app
 from app.services.errors import AppError
+from tests.test_support import create_app
 
 
 class FixedClock:
@@ -225,7 +225,7 @@ def test_auth_api_flow_signing_status_demo_and_memory_only(
         assert polled["last_activity_at"] == verified.json()["last_activity_at"]
         assert polled["renewal_due"] is False
         demo = client.get("/api/v1/portfolio").json()
-        assert demo["demo"] is True
+        assert "demo" not in demo
         assert demo["account"]["display_name"] == "DEMO — Hypothetical Account"
         assert broker.fetch_count == fetch_count
 

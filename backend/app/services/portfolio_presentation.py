@@ -1,4 +1,4 @@
-"""Adapt shared account evaluations to the existing portfolio and demo response shapes."""
+"""Adapt shared account evaluations to portfolio response shapes."""
 
 from __future__ import annotations
 

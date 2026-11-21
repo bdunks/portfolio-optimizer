@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 import os
 from collections import Counter
 from collections.abc import AsyncGenerator, Callable, Generator
@@ -8,7 +7,6 @@ from contextlib import asynccontextmanager
 from dataclasses import asdict
 from datetime import UTC, datetime
 from decimal import ROUND_DOWN, Decimal
-from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlsplit
 from uuid import UUID, uuid4
@@ -20,12 +18,11 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy import func, select, text
 from sqlalchemy.engine import Engine
-from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.orm import Session
 from starlette.middleware.base import RequestResponseEndpoint
 from starlette.responses import Response
 
 from app.broker.etrade_oauth import EtradeOAuthService
-from app.broker.fake import FakeBroker
 from app.broker.protocol import ReadOnlyBroker
 from app.db.migrate import upgrade_database
 from app.db.models import (
@@ -76,17 +73,6 @@ from app.schemas import (
     SyncResponseDTO,
     WashSalesResponse,
 )
-from app.services.demo_optimizer import (
-    annotate_group,
-    apply_lot_review_intent,
-    apply_selection,
-    create_demo_run,
-    export_run,
-    get_run,
-    run_recommendations,
-    run_summary,
-    wash_sales,
-)
 from app.services.errors import AppError
 from app.services.exposure_cache import (
     ExposureCacheTickerStatus,
@@ -107,8 +93,11 @@ from app.services.optimizer_service import (
     apply_real_lot_review_intent,
     apply_real_selection,
     create_production_run,
+    export_run,
+    get_run,
     real_run_recommendations,
     real_run_summary,
+    wash_sales,
 )
 from app.services.policy import (
     activate_policy,
@@ -229,30 +218,11 @@ def _exposure_cache_response(status: ExposureCacheTickerStatus) -> ExposureCache
     return ExposureCacheTickerResponse.model_validate(value)
 
 
-def _demo_seed(factory: sessionmaker[Session], broker: ReadOnlyBroker) -> None:
-    with factory() as session:
-        has_policy = session.scalar(select(PolicyRevision.id).limit(1)) is not None
-        has_account = session.get(Account, 1) is not None
-    if has_account and has_policy:
-        return
-    if not has_account:
-        sync_portfolio(factory, broker, correlation_id="demo-seed")
-    seed_path = Path(__file__).resolve().parent / "seeds" / "demo_policy.json"
-    payload = PolicyDraftInput.model_validate(json.loads(seed_path.read_text(encoding="utf-8")))
-    with factory.begin() as session:
-        revision = create_policy_draft(session, payload)
-        activated, errors = activate_policy(session, revision.id)
-        if errors:
-            raise RuntimeError(f"Packaged demo policy failed validation: {errors}")
-        activated.status = "ACTIVE"
-
-
 def create_app(
     database_url: str | None = None,
     broker: ReadOnlyBroker | None = None,
     *,
     engine: Engine | None = None,
-    seed_demo_data: bool = False,
     publication_hook: Callable[[], None] | None = None,
     allowed_origins: list[str] | None = None,
     etrade_oauth: EtradeOAuthService | None = None,
@@ -269,9 +239,7 @@ def create_app(
     owned_engine = engine is None
     db_engine = engine or create_database_engine(db_url)
     sessions = make_session_factory(db_engine)
-    broker_source = broker or FakeBroker()
-    if seed_demo_data and getattr(broker_source, "mode", "") != "fake":
-        raise ValueError("demo seed data is only available with FakeBroker")
+    broker_source = broker
     optimizer_supervisor = ProcessSupervisor(max_workers=2)
     validation_executor = BoundedValidationExecutor(max_workers=2)
 
@@ -289,8 +257,6 @@ def create_app(
     async def lifespan(application: FastAPI) -> AsyncGenerator[None]:
         try:
             upgrade_database(db_engine)
-            if seed_demo_data:
-                _demo_seed(sessions, broker_source)
             yield
         finally:
             await validation_executor.aclose()
@@ -413,6 +379,13 @@ def create_app(
         "/api/v1/portfolio/sync", response_model=SyncResponseDTO, responses=API_ERROR_RESPONSES
     )
     def sync_endpoint(request: Request) -> dict[str, Any]:
+        if broker_source is None:
+            raise AppError(
+                "broker_unavailable",
+                "Portfolio sync is unavailable unless a read-only broker adapter is configured",
+                status_code=503,
+                details={"available": False},
+            )
         return sync_portfolio(
             sessions,
             broker_source,
@@ -429,7 +402,6 @@ def create_app(
         if account is None:
             return {
                 "status": "not_synced",
-                "demo": broker_source.mode == "fake",
                 "account": None,
                 "as_of": None,
                 "cash_usd": "0",
@@ -444,9 +416,7 @@ def create_app(
         active_policy = session.scalar(
             select(PolicyRevision).where(PolicyRevision.status == "ACTIVE")
         )
-        proposed_trade_date = resolve_proposed_trade_date(
-            None, demo=account.source.upper() in {"DEMO", "FAKE"}
-        )
+        proposed_trade_date = resolve_proposed_trade_date(None)
         inputs = load_financial_inputs(
             session,
             account,
@@ -497,7 +467,6 @@ def create_app(
             us_transition = presentation["us_transition"]
         return {
             "status": "ready",
-            "demo": account.source.upper() in {"DEMO", "FAKE"},
             "source": account.source,
             "account": {
                 "display_name": account.display_name,
@@ -643,10 +612,9 @@ def create_app(
         active = session.scalar(select(PolicyRevision).where(PolicyRevision.status == "ACTIVE"))
         securities = {s.id: s for s in session.scalars(select(Security)).all()}
         quotes = {q.security_id: q for q in session.scalars(select(CurrentQuote)).all()}
-        account = session.get(Account, 1)
+
         proposed_trade_date = resolve_proposed_trade_date(
             None,
-            demo=bool(account and account.source.upper() in {"DEMO", "FAKE"}),
         )
         allocation_policy = load_allocation_policy(session, active.id) if active else None
         assignments = {
@@ -893,23 +861,14 @@ def create_app(
         request: Request,
         session: Session = session_dependency,
     ) -> dict[str, Any]:
-        if payload.mode == "real_optimizer":
-            run = await create_production_run(
-                session,
-                payload,
-                request.app.state.optimizer_supervisor,
-                request.app.state.optimizer_validation_executor,
-                correlation_id=request.state.correlation_id,
-            )
-            return real_run_recommendations(session, get_run(session, run.id))
-        with session.begin():
-            run = create_demo_run(
-                session,
-                payload,
-                broker_mode=request.app.state.broker_mode,
-                correlation_id=request.state.correlation_id,
-            )
-            return run_recommendations(session, run)
+        run = await create_production_run(
+            session,
+            payload,
+            request.app.state.optimizer_supervisor,
+            request.app.state.optimizer_validation_executor,
+            correlation_id=request.state.correlation_id,
+        )
+        return real_run_recommendations(session, get_run(session, run.id))
 
     @application.get(
         "/api/v1/optimizer/runs/{run_id}",
@@ -918,8 +877,6 @@ def create_app(
     )
     def optimizer_run_detail(run_id: str, session: Session = session_dependency) -> dict[str, Any]:
         run = get_run(session, run_id)
-        if run.frozen_input_bundle.get("mode") != "real_optimizer":
-            return run_summary(run, session=session)
         return real_run_summary(run, session)
 
     @application.get(
@@ -930,10 +887,7 @@ def create_app(
     def optimizer_run_recommendations(
         run_id: str, session: Session = session_dependency
     ) -> dict[str, Any]:
-        run = get_run(session, run_id)
-        if run.frozen_input_bundle.get("mode") != "real_optimizer":
-            return run_recommendations(session, run)
-        return real_run_recommendations(session, run)
+        return real_run_recommendations(session, get_run(session, run_id))
 
     @application.post(
         "/api/v1/optimizer/runs/{run_id}/selection",
@@ -946,15 +900,6 @@ def create_app(
         request: Request,
         session: Session = session_dependency,
     ) -> dict[str, Any]:
-        with session.begin():
-            run = get_run(session, run_id)
-            is_demo = run.frozen_input_bundle.get("mode") != "real_optimizer"
-        if is_demo:
-            with session.begin():
-                run = apply_selection(
-                    session, run_id, payload, correlation_id=request.state.correlation_id
-                )
-                return run_recommendations(session, run)
         run = await apply_real_selection(
             session,
             run_id,
@@ -970,7 +915,7 @@ def create_app(
         response_model=OptimizerRecommendationsResponse,
         responses=API_ERROR_RESPONSES,
         description=(
-            "Atomically replace the confirmed DEMO or real optimizer basket with the requested broker lots. "
+            "Atomically replace the real optimizer basket with the requested broker lots. "
             "The source generation must match; requests are rejected without mutation when unsupported "
             "or infeasible. This request does not approve or place orders."
         ),
@@ -981,18 +926,6 @@ def create_app(
         request: Request,
         session: Session = session_dependency,
     ) -> dict[str, Any]:
-        with session.begin():
-            run = get_run(session, run_id)
-            is_demo = run.frozen_input_bundle.get("mode") != "real_optimizer"
-        if is_demo:
-            with session.begin():
-                run = apply_lot_review_intent(
-                    session,
-                    run_id,
-                    payload,
-                    correlation_id=request.state.correlation_id,
-                )
-                return run_recommendations(session, run)
         run = await apply_real_lot_review_intent(
             session,
             run_id,
@@ -1015,19 +948,6 @@ def create_app(
         request: Request,
         session: Session = session_dependency,
     ) -> dict[str, Any]:
-        with session.begin():
-            run = get_run(session, run_id)
-            is_demo = run.frozen_input_bundle.get("mode") != "real_optimizer"
-        if is_demo:
-            with session.begin():
-                run = annotate_group(
-                    session,
-                    run_id,
-                    group_id,
-                    payload,
-                    correlation_id=request.state.correlation_id,
-                )
-                return run_recommendations(session, run)
         run = await annotate_real_group(
             session,
             run_id,
@@ -1171,7 +1091,6 @@ def _sync_status(state: SyncState | None) -> dict[str, Any]:
 
 def _standard_app(*, exposure_clock: Callable[[], datetime] | None = None) -> FastAPI:
     return create_app(
-        seed_demo_data=os.getenv("PORTFOLIO_DEMO_SEED") == "1",
         exposure_clock=exposure_clock,
         enable_itot_refresh=os.getenv("PORTFOLIO_ENABLE_ITOT_REFRESH") == "1",
     )

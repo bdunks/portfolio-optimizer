@@ -19,11 +19,11 @@ from app.db.models import (
 )
 from app.domain.decimal_math import exact_sum
 from app.domain.portfolio_accounting import ConsolidatedLeg, LotAllocation
-from app.main import create_app
 from app.optimizer.validation import validate_candidate
 from app.schemas import BrokerSnapshot, ExposureInput
 from app.services.financial_input_loader import load_financial_inputs
 from tests.test_foundation import _draft_payload
+from tests.test_support import create_app
 
 pytest_plugins = ("test_foundation",)
 
@@ -386,7 +386,7 @@ def test_max_sector_drift_pp_null_disables_and_non_null_enforces_cached_itot_end
         _activate_sector_policy(client, max_sector_drift_pp=None)
         disabled_run = client.post(
             "/api/v1/optimizer/runs",
-            json={"mode": "real_optimizer", "proposed_trade_date": TRADE_DATE.isoformat()},
+            json={"proposed_trade_date": TRADE_DATE.isoformat()},
         )
         assert disabled_run.status_code == 201, disabled_run.text
         assert disabled_run.json()["status"] == "complete"
@@ -400,7 +400,7 @@ def test_max_sector_drift_pp_null_disables_and_non_null_enforces_cached_itot_end
         _activate_sector_policy(client, max_sector_drift_pp="5")
         missing_itot_run = client.post(
             "/api/v1/optimizer/runs",
-            json={"mode": "real_optimizer", "proposed_trade_date": TRADE_DATE.isoformat()},
+            json={"proposed_trade_date": TRADE_DATE.isoformat()},
         )
         assert missing_itot_run.status_code == 201, missing_itot_run.text
         missing_body = missing_itot_run.json()
@@ -469,7 +469,7 @@ def test_max_sector_drift_pp_null_disables_and_non_null_enforces_cached_itot_end
 
         enforced_run = client.post(
             "/api/v1/optimizer/runs",
-            json={"mode": "real_optimizer", "proposed_trade_date": TRADE_DATE.isoformat()},
+            json={"proposed_trade_date": TRADE_DATE.isoformat()},
         )
         assert enforced_run.status_code == 201, enforced_run.text
         enforced_body = enforced_run.json()

@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+import csv
+import io
+import json
 import os
 import time
 from collections.abc import Callable
@@ -12,16 +15,23 @@ from typing import TypeVar
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import select
 
 from app.broker.fake import FakeBroker
-from app.db.models import OptimizerRun, RecommendationGroup, RecommendationLeg
-from app.main import create_app
+from app.db.models import (
+    Account,
+    OptimizerRun,
+    PolicyRevision,
+    RecommendationGroup,
+    RecommendationLeg,
+)
 from app.optimizer.core import OptimizerRequest
 from app.optimizer.runtime import ProcessSupervisor, WorkerResult
 from app.optimizer.validation import validate_candidate
 from app.schemas import BrokerSnapshot, ExposureInput
 from app.services import optimizer_service
 from app.services.optimizer_service import BoundedValidationExecutor
+from tests.test_support import create_app
 
 TRADE_DATE = date(2026, 11, 15)
 SOURCE_AS_OF = datetime(2026, 11, 15, 20, 0, tzinfo=UTC)
@@ -265,14 +275,14 @@ def test_real_optimizer_http_pipeline_persists_fee_adjusted_reviewed_lots_and_re
 
         create_response = client.post(
             "/api/v1/optimizer/runs",
-            json={"mode": "real_optimizer", "proposed_trade_date": TRADE_DATE.isoformat()},
+            json={"proposed_trade_date": TRADE_DATE.isoformat()},
         )
         assert create_response.status_code == 201, create_response.text
         initial = create_response.json()
         run_id = initial["run_id"]
         assert initial["status"] == "complete", initial["optimizer_metrics"]
-        assert initial["mode"] == "real_optimizer"
-        assert initial["demo"] is False
+
+        assert "demo" not in initial
         assert initial["solver_version"] != "DEMO"
         assert initial["proposed_trade_date"] == TRADE_DATE.isoformat()
         assert initial["policy_revision_id"] == policy_revision_id
@@ -347,7 +357,7 @@ def test_real_optimizer_http_pipeline_persists_fee_adjusted_reviewed_lots_and_re
             assert saved_run.as_of == SOURCE_AS_OF
             assert saved_run.proposed_trade_date == TRADE_DATE
             provenance = saved_run.frozen_input_bundle
-            assert provenance["mode"] == "real_optimizer"
+            assert "mode" not in provenance
             assert provenance["proposed_trade_date"] == TRADE_DATE.isoformat()
             assert provenance["input_fingerprint"] == saved_run.input_fingerprint
             assert provenance["source_generation"] == saved_run.source_generation
@@ -373,6 +383,15 @@ def test_real_optimizer_http_pipeline_persists_fee_adjusted_reviewed_lots_and_re
         assert summary_response.json()["input_fingerprint"] == initial["input_fingerprint"]
         assert recommendations_response.json()["consolidated_legs"] == legs
 
+        empty_response = client.post(
+            f"/api/v1/optimizer/runs/{run_id}/selection",
+            json={"selected_group_ids": [], "selected_sell_lots": {}},
+        )
+        assert empty_response.status_code == 200, empty_response.text
+        empty_basket = empty_response.json()
+        assert not any(group["selected"] for group in empty_basket["groups"])
+        assert all(leg["shares"] == "0" for leg in empty_basket["consolidated_legs"])
+        assert client.get(f"/api/v1/optimizer/runs/{run_id}/recommendations").json() == empty_basket
         intent_response = client.post(
             f"/api/v1/optimizer/runs/{run_id}/lot-review-intent",
             json={
@@ -412,6 +431,88 @@ def test_real_optimizer_http_pipeline_persists_fee_adjusted_reviewed_lots_and_re
         confirmed_recommendations = client.get(f"/api/v1/optimizer/runs/{run_id}/recommendations")
         assert confirmed_recommendations.status_code == 200, confirmed_recommendations.text
         assert confirmed_recommendations.json() == confirmed
+
+        json_export = client.get(f"/api/v1/optimizer/runs/{run_id}/export?format=json")
+        assert json_export.status_code == 200, json_export.text
+        exported_document = json_export.json()
+        assert set(exported_document) == {"metadata", "run"}
+        assert exported_document["metadata"]["run_id"] == run_id
+        assert "mode" not in exported_document["metadata"]
+        assert "demo" not in exported_document["metadata"]
+        assert exported_document["run"]["groups"] == confirmed["groups"]
+        assert exported_document["run"]["consolidated_legs"] == confirmed["consolidated_legs"]
+        assert set(exported_document["metadata"]) == {
+            "run_id",
+            "policy_revision_id",
+            "source_generation",
+            "as_of",
+            "proposed_trade_date",
+            "solver_version",
+            "actionable",
+            "input_fingerprint",
+            "source_checksum",
+            "warnings",
+            "frozen_display_context",
+            "optimizer_metrics",
+        }
+
+        csv_export = client.get(f"/api/v1/optimizer/runs/{run_id}/export?format=csv")
+        assert csv_export.status_code == 200, csv_export.text
+        csv_rows = list(csv.DictReader(io.StringIO(csv_export.text)))
+        assert csv_rows
+        assert "mode" not in csv_rows[0]
+        assert "demo" not in csv_rows[0]
+        metadata_row = csv_rows[0]
+        assert metadata_row["record_type"] == "metadata"
+        assert metadata_row["proposed_trade_date"] == confirmed["proposed_trade_date"]
+        for field in (
+            "orders_count",
+            "lots_sold_count",
+            "positions_exited_count",
+            "estimated_realized_st_usd",
+            "estimated_realized_lt_usd",
+            "cash_before_usd",
+            "cash_after_usd",
+        ):
+            assert metadata_row[field] == str(confirmed[field])
+        assert metadata_row["portfolio_effects_json"] == json.dumps(
+            confirmed["portfolio_effects"], sort_keys=True, separators=(",", ":")
+        )
+        assert (
+            json.loads(metadata_row["frozen_display_context_json"])
+            == confirmed["frozen_display_context"]
+        )
+        json_legs = {leg["leg_id"]: leg for leg in confirmed["consolidated_legs"]}
+        csv_leg_ids = {row["leg_id"] for row in csv_rows[1:] if row["leg_id"]}
+        assert csv_leg_ids == set(json_legs)
+        assert len(json_legs) == confirmed["orders_count"]
+        for leg_id, leg in json_legs.items():
+            leg_rows = [row for row in csv_rows[1:] if row["leg_id"] == leg_id]
+            assert {row["shares"] for row in leg_rows} == {leg["shares"]}
+            assert {row["estimated_notional_usd"] for row in leg_rows} == {
+                leg["estimated_notional_usd"]
+            }
+            assert {tuple(json.loads(row["dependencies"])) for row in leg_rows} == {
+                tuple(leg["dependencies"])
+            }
+            assert {tuple(json.loads(row["group_ids"])) for row in leg_rows} == {
+                tuple(leg["group_ids"])
+            }
+            if leg["side"] == "SELL":
+                csv_lots = {row["broker_lot_id"]: row for row in leg_rows if row["broker_lot_id"]}
+                expected_lots = {lot["broker_lot_id"]: lot for lot in leg["selected_lots"]}
+                assert set(csv_lots) == set(expected_lots)
+                for lot_id, lot in expected_lots.items():
+                    assert csv_lots[lot_id]["lot_shares"] == lot["shares"]
+                    assert csv_lots[lot_id]["acquired_date"] == lot["acquired_date"]
+                    assert csv_lots[lot_id]["adjusted_basis_usd"] == lot["adjusted_basis_usd"]
+                    assert csv_lots[lot_id]["st_lt"] == lot["st_lt"]
+                    assert csv_lots[lot_id]["realized_pl_usd"] == lot["realized_pl_usd"]
+                    assert csv_lots[lot_id]["lot_selected"] == str(lot["selected"])
+        assert {row["broker_lot_id"] for row in csv_rows if row["broker_lot_id"]} == {
+            OLD_LOT_ID,
+            RECENT_LOT_ID,
+        }
         assert broker.fetch_count == 1
         assert not hasattr(broker, "preview_order")
         assert not hasattr(broker, "submit_approved_order")
@@ -432,6 +533,29 @@ def test_real_optimizer_http_pipeline_persists_fee_adjusted_reviewed_lots_and_re
         assert reopened_summary.json()["input_fingerprint"] == initial["input_fingerprint"]
         assert reopened_summary.json()["proposed_trade_date"] == TRADE_DATE.isoformat()
         assert reopened_app.state.broker.fetch_count == 0
+
+
+def test_empty_production_database_does_not_seed_fake_portfolio_or_policy(tmp_path: Path) -> None:
+    app = create_app(database_url=f"sqlite:///{tmp_path / 'empty-production.sqlite3'}")
+    try:
+        with TestClient(app, base_url="http://localhost") as client:
+            health = client.get("/health")
+            assert health.status_code == 200
+            portfolio = client.get("/api/v1/portfolio")
+            assert portfolio.status_code == 200
+            assert portfolio.json()["status"] == "not_synced"
+            assert "demo" not in portfolio.json()
+            policy = client.get("/api/v1/policy")
+            assert policy.status_code == 200
+            assert policy.json()["active"] is None
+            failed_run = client.post("/api/v1/optimizer/runs", json={})
+            assert failed_run.status_code == 409
+            assert failed_run.json()["code"] == "account_not_found"
+        with app.state.session_factory() as session:
+            assert session.get(Account, 1) is None
+            assert session.scalar(select(PolicyRevision.id).limit(1)) is None
+    finally:
+        app.state.engine.dispose()
 
 
 def test_real_optimizer_http_hang_persists_timeout_and_reaps_spawned_worker(
@@ -491,7 +615,7 @@ def test_real_optimizer_http_hang_persists_timeout_and_reaps_spawned_worker(
     monkeypatch.setattr(ProcessSupervisor, "_stop_and_reap", staticmethod(record_reap))
 
     with TestClient(app, base_url="http://localhost") as client:
-        response = client.post("/api/v1/optimizer/runs", json={"mode": "real_optimizer"})
+        response = client.post("/api/v1/optimizer/runs", json={})
         assert response.status_code == 504, response.text
         body = response.json()
         assert body["code"] == "optimizer_timeout"

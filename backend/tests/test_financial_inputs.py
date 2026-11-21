@@ -32,15 +32,16 @@ from app.domain.allocation import (
 from app.domain.financial_inputs import FinancialInputs, financial_inputs_from_provenance
 from app.domain.portfolio_accounting import evaluate_portfolio
 from app.domain.trade_dates import (
-    DEMO_PROPOSED_TRADE_DATE,
     classify_holding_period,
     current_eastern_trade_date,
     resolve_proposed_trade_date,
 )
-from app.main import create_app
 from app.schemas import BrokerSnapshot
 from app.services.financial_input_loader import load_financial_inputs
 from tests.query_test_support import count_selects
+from tests.test_support import create_app
+
+TEST_TRADE_DATE = date(2026, 11, 5)
 
 
 def _allocation_policy() -> AllocationPolicy:
@@ -126,17 +127,12 @@ def test_default_equity_and_vb_vxf_routing_uses_only_direct_legacy_child() -> No
 
 
 def test_trade_date_defaults_timezone_anniversary_and_leap_day() -> None:
-    assert (
-        resolve_proposed_trade_date(None, demo=True)
-        == DEMO_PROPOSED_TRADE_DATE
-        == date(2026, 11, 5)
+    assert resolve_proposed_trade_date(None, now=datetime(2026, 11, 6, 0, 30, tzinfo=UTC)) == date(
+        2026, 11, 5
     )
-    assert resolve_proposed_trade_date(date(2024, 2, 29), demo=True) == date(2024, 2, 29)
+    assert resolve_proposed_trade_date(date(2024, 2, 29)) == date(2024, 2, 29)
     assert current_eastern_trade_date(datetime(2026, 11, 6, 0, 30, tzinfo=UTC)) == date(2026, 11, 5)
     assert current_eastern_trade_date(datetime(2026, 11, 7, 17, tzinfo=UTC)) == date(2026, 11, 7)
-    assert resolve_proposed_trade_date(
-        None, demo=False, now=datetime(2026, 11, 6, 0, 30, tzinfo=UTC)
-    ) == date(2026, 11, 5)
     assert classify_holding_period(date(2025, 11, 5), date(2026, 11, 5)) == "ST"
     assert classify_holding_period(date(2025, 11, 5), date(2026, 11, 6)) == "LT"
     assert classify_holding_period(date(2024, 2, 29), date(2025, 2, 28)) == "ST"
@@ -299,7 +295,7 @@ def test_460_security_2500_lot_loads_are_bulk_and_round_trip_immutable_inputs(
                 **state.coverage,
                 "transactions": True,
                 "transaction_history_start_date": "2026-10-01",
-                "transaction_history_end_date": DEMO_PROPOSED_TRADE_DATE.isoformat(),
+                "transaction_history_end_date": TEST_TRADE_DATE.isoformat(),
                 "lookthrough": True,
             }
             session.add(
@@ -339,9 +335,7 @@ def test_460_security_2500_lot_loads_are_bulk_and_round_trip_immutable_inputs(
                 assert account is not None
                 assert state is not None
                 assert policy is not None
-                return load_financial_inputs(
-                    session, account, state, policy, DEMO_PROPOSED_TRADE_DATE
-                )
+                return load_financial_inputs(session, account, state, policy, TEST_TRADE_DATE)
 
         def load_without_transactions() -> FinancialInputs:
             with app.state.session_factory() as session:
@@ -358,7 +352,7 @@ def test_460_security_2500_lot_loads_are_bulk_and_round_trip_immutable_inputs(
                     account,
                     state,
                     policy,
-                    DEMO_PROPOSED_TRADE_DATE,
+                    TEST_TRADE_DATE,
                     include_transactions=False,
                 )
 
@@ -378,7 +372,7 @@ def test_460_security_2500_lot_loads_are_bulk_and_round_trip_immutable_inputs(
         assert inputs.transactions[0].realized_pl_usd == Decimal(-5)
         assert inputs.source_metadata.transaction_history_complete is True
         assert inputs.source_metadata.transaction_history_start_date == date(2026, 10, 1)
-        assert inputs.source_metadata.transaction_history_end_date == DEMO_PROPOSED_TRADE_DATE
+        assert inputs.source_metadata.transaction_history_end_date == TEST_TRADE_DATE
         assert inputs.source_metadata.lookthrough_complete is True
         resolved, resolver_selects = count_selects(
             app.state.engine,
@@ -395,7 +389,7 @@ def test_460_security_2500_lot_loads_are_bulk_and_round_trip_immutable_inputs(
         assert accounting_selects == 0
         assert accounting.current == accounting.proposed
         restored = financial_inputs_from_provenance(
-            inputs.to_provenance(), proposed_trade_date=DEMO_PROPOSED_TRADE_DATE
+            inputs.to_provenance(), proposed_trade_date=TEST_TRADE_DATE
         )
         assert restored == inputs
         frozen_policy_provenance = cast(dict[str, object], inputs.to_provenance()["policy"])
@@ -428,42 +422,17 @@ def test_460_security_2500_lot_loads_are_bulk_and_round_trip_immutable_inputs(
         assert isinstance(restored.account.cash_usd, Decimal)
         assert isinstance(restored.positions[0].as_of, datetime)
         assert isinstance(restored.lots[0].acquired_date, date)
+        assert inputs.to_provenance()["schema"] == "optimizer-run-input-v1"
         legacy_bundle = inputs.to_provenance()
-        legacy_policy = legacy_bundle["policy"]
-        assert isinstance(legacy_policy, dict)
-        legacy_sleeves = legacy_policy["sleeves"]
-        assert isinstance(legacy_sleeves, list)
-        for row in legacy_sleeves:
-            assert isinstance(row, dict)
-            row.pop("is_transition_destination", None)
-        legacy_bundle.pop("exposures")
-        legacy_bundle.pop("source_metadata")
         legacy_bundle["schema"] = "demo-run-input-v1"
         legacy_bundle.pop("proposed_trade_date")
-        legacy_bundle.pop("securities")
-        legacy_lots = legacy_bundle["lots"]
-        assert isinstance(legacy_lots, list)
-        for legacy_lot in legacy_lots:
-            assert isinstance(legacy_lot, dict)
-            legacy_lot.pop("sync_generation")
-        legacy_transactions = legacy_bundle["transactions"]
-        assert isinstance(legacy_transactions, list)
-        for legacy_transaction in legacy_transactions:
-            assert isinstance(legacy_transaction, dict)
-            legacy_transaction.pop("realized_pl_usd", None)
-        legacy_restored = financial_inputs_from_provenance(
-            legacy_bundle, proposed_trade_date=DEMO_PROPOSED_TRADE_DATE
-        )
-        assert len(legacy_restored.lots) == 2500
-        assert {lot.sync_generation for lot in legacy_restored.lots} == {inputs.source_generation}
-        assert all("sync_generation" not in legacy_lot for legacy_lot in legacy_lots)
-        assert legacy_restored.exposures == ()
-        assert legacy_restored.source_metadata.transaction_history_complete is None
-        assert legacy_restored.source_metadata.lookthrough_complete is None
-        assert all(
-            not sleeve.transition_destination
-            for sleeve in legacy_restored.policy.allocation.sleeves
-        )
+        legacy_lots = cast(list[dict[str, object]], legacy_bundle["lots"])
+        legacy_lots[0].pop("sync_generation")
+        with pytest.raises(TypeError, match="frozen lot has no sync_generation"):
+            financial_inputs_from_provenance(
+                legacy_bundle,
+                proposed_trade_date=TEST_TRADE_DATE,
+            )
         current_bundle_missing_lot_generation = inputs.to_provenance()
         cast(list[dict[str, object]], current_bundle_missing_lot_generation["lots"])[0].pop(
             "sync_generation"
@@ -471,7 +440,7 @@ def test_460_security_2500_lot_loads_are_bulk_and_round_trip_immutable_inputs(
         with pytest.raises(TypeError, match="frozen lot has no sync_generation"):
             financial_inputs_from_provenance(
                 current_bundle_missing_lot_generation,
-                proposed_trade_date=DEMO_PROPOSED_TRADE_DATE,
+                proposed_trade_date=TEST_TRADE_DATE,
             )
 
         malformed_exposure_bundle = inputs.to_provenance()
@@ -481,7 +450,7 @@ def test_460_security_2500_lot_loads_are_bulk_and_round_trip_immutable_inputs(
         with pytest.raises(TypeError, match="frozen exposure data is malformed"):
             financial_inputs_from_provenance(
                 malformed_exposure_bundle,
-                proposed_trade_date=DEMO_PROPOSED_TRADE_DATE,
+                proposed_trade_date=TEST_TRADE_DATE,
             )
 
         legacy_metadata_bundle = inputs.to_provenance()
@@ -512,6 +481,6 @@ def test_460_security_2500_lot_loads_are_bulk_and_round_trip_immutable_inputs(
             row["exposure_suitability"] = "legacy suitability note"
         rehydrated_legacy = financial_inputs_from_provenance(
             legacy_metadata_bundle,
-            proposed_trade_date=DEMO_PROPOSED_TRADE_DATE,
+            proposed_trade_date=TEST_TRADE_DATE,
         )
         assert rehydrated_legacy == inputs

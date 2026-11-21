@@ -37,9 +37,7 @@ from app.db.models import (
     SyncState,
 )
 from app.db.session import create_database_engine, make_session_factory
-from app.main import create_app
 from app.schemas import BrokerSnapshot, LotInput, PositionInput
-from app.services.demo_optimizer import _active_policy, _frozen_input
 from app.services.errors import AppError
 from app.services.financial_input_loader import load_financial_inputs
 from app.services.lot_cache import (
@@ -47,7 +45,9 @@ from app.services.lot_cache import (
     get_lot_cache_status,
     refresh_portfolio_lots,
 )
+from app.services.optimizer_service import _active_policy, _frozen_input
 from app.services.sync import sync_portfolio
+from tests.test_support import create_app
 
 _ACCOUNT_KEY = "DEMO-ONLY-ACCOUNT"
 _AS_OF = datetime(2026, 11, 20, 14, 30, tzinfo=UTC)

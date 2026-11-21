@@ -33,7 +33,7 @@ from app.db.models import (
     UTCDateTime,
 )
 from app.db.session import create_database_engine, make_session_factory
-from app.main import create_app
+from tests.test_support import create_app
 
 
 def test_alembic_cli_uses_private_protected_engine_and_environment_url(tmp_path: Path) -> None:

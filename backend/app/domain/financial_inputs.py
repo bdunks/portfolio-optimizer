@@ -86,11 +86,9 @@ def _parse_datetime(value: object) -> datetime:
     return result
 
 
-def _lot_sync_generation(row: dict[str, object], bundle: dict[str, object]) -> int:
+def _lot_sync_generation(row: dict[str, object]) -> int:
     if "sync_generation" in row:
         return int(cast(SupportsInt | str, row["sync_generation"]))
-    if bundle.get("schema") == "demo-run-input-v1":
-        return int(cast(SupportsInt | str, bundle["source_generation"]))
     raise TypeError("frozen lot has no sync_generation")
 
 
@@ -397,7 +395,7 @@ class FinancialInputs:
 
     def to_provenance(self) -> dict[str, object]:
         provenance: dict[str, object] = {
-            "schema": "demo-run-input-v2",
+            "schema": "optimizer-run-input-v1",
             "account": {
                 "local_account_id": self.account.local_account_id,
                 "account_key_fingerprint": self.account.account_key_fingerprint,
@@ -751,7 +749,7 @@ def financial_inputs_from_provenance(
             as_of=_parse_datetime(row["as_of"]),
             fractional_cleanup_unsupported=bool(row.get("fractional_cleanup_unsupported", False)),
             quality_flags=tuple(str(flag) for flag in row.get("quality_flags", [])),
-            sync_generation=_lot_sync_generation(row, bundle),
+            sync_generation=_lot_sync_generation(row),
         )
         for row in raw_lots
         if isinstance(row, dict)
@@ -780,15 +778,8 @@ def financial_inputs_from_provenance(
         trade_date = _parse_date(trade_date_raw)
         if proposed_trade_date is not None and proposed_trade_date != trade_date:
             raise ValueError("persisted and frozen proposed trade dates do not match")
-    elif bundle.get("schema") == "demo-run-input-v1" and proposed_trade_date is not None:
-        legacy_as_of = account_data.get("as_of")
-        if not isinstance(legacy_as_of, str):
-            raise TypeError("legacy frozen run has no date provenance")
-        trade_date = _parse_datetime(legacy_as_of).date()
-        if proposed_trade_date != trade_date:
-            raise ValueError("legacy persisted date does not match its frozen account date")
     else:
-        raise ValueError("frozen run has no proposed trade date provenance")
+        raise TypeError("frozen run has no proposed trade date provenance")
     account = AccountInput(
         local_account_id=int(account_data.get("local_account_id", 1)),
         account_key_fingerprint=str(account_data["account_key_fingerprint"]),

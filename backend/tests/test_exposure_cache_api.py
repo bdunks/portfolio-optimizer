@@ -9,13 +9,13 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 
 from app.db.models import Account, PolicyRevision, Security, SecurityExposure, SyncState
-from app.main import create_app
 from app.schemas import ExposureCacheTickerResponse
 from app.services.exposure_cache import LocalCsvExposureConfig
 from app.services.financial_input_loader import load_financial_inputs
 from app.services.ishares_market_data import ITOT_URL, IsharesFundConfig
 from app.services.market_data import VANGUARD_BASE_URL, VanguardFundConfig
 from tests.test_exposure_cache import FETCHED_AT
+from tests.test_support import create_app
 
 ROOT = Path(__file__).resolve().parent
 VANGUARD_URL = f"{VANGUARD_BASE_URL}/0970/holdings/latest"
@@ -193,7 +193,7 @@ def test_standard_startup_opt_in_is_manual_and_itot_only(
     unconfigured = main._standard_app(exposure_clock=lambda: FETCHED_AT)
     with TestClient(unconfigured, base_url="http://localhost:8000") as client:
         assert client.get("/api/v1/market-data/exposures/cache").json() == []
-        assert client.get("/api/v1/portfolio").json()["demo"] is True
+        assert "demo" not in client.get("/api/v1/portfolio").json()
     unconfigured.state.engine.dispose()
 
     body = (ROOT / "fixtures/ishares/itot_excerpt.csv").read_bytes()

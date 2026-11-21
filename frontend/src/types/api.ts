@@ -128,7 +128,6 @@ export type FrozenRunDisplayContextResponse = {
 };
 
 export type GroupImpactResponse = {
-  "demo": boolean;
   "wash_status": string;
   "selected_sell_lots_count": number;
   "sell_proceeds_usd": string;
@@ -211,8 +210,6 @@ export type OptimizerExportMetadataResponse = {
   "as_of": string;
   "proposed_trade_date": string | null;
   "solver_version": string;
-  "demo": boolean;
-  "mode"?: "recommendations_only" | "real_optimizer";
   "actionable": false;
   "input_fingerprint": string | null;
   "source_checksum": string | null;
@@ -229,13 +226,11 @@ export type OptimizerLotReviewIntentInput = {
 export type OptimizerRecommendationsResponse = {
   "run_id": string;
   "status": string;
-  "mode": "recommendations_only" | "real_optimizer";
   "policy_revision_id": string;
   "source_generation": number;
   "as_of": string;
   "solver_version": string;
   "proposed_trade_date"?: string | null;
-  "demo": boolean;
   "actionable": false;
   "input_fingerprint": string | null;
   "source_checksum": string | null;
@@ -261,7 +256,6 @@ export type OptimizerRecommendationsResponse = {
 };
 
 export type OptimizerRunInput = {
-  "mode"?: "recommendations_only" | "real_optimizer";
   "proposed_trade_date"?: string | null;
   "max_sell_tickers_per_batch"?: number | null;
   "max_sell_lots_per_batch"?: number | null;
@@ -271,13 +265,11 @@ export type OptimizerRunInput = {
 export type OptimizerRunResponse = {
   "run_id": string;
   "status": string;
-  "mode": "recommendations_only" | "real_optimizer";
   "policy_revision_id": string;
   "source_generation": number;
   "as_of": string;
   "solver_version": string;
   "proposed_trade_date"?: string | null;
-  "demo": boolean;
   "actionable": false;
   "input_fingerprint": string | null;
   "source_checksum": string | null;
@@ -445,7 +437,6 @@ export type PortfolioEffectsResponse = {
 
 export type PortfolioNotSyncedResponse = {
   "status": "not_synced";
-  "demo": boolean;
   "account": null;
   "as_of": null;
   "cash_usd": string;
@@ -459,7 +450,6 @@ export type PortfolioNotSyncedResponse = {
 
 export type PortfolioReadyResponse = {
   "status": "ready";
-  "demo": boolean;
   "source": string;
   "account": PortfolioAccountResponse;
   "as_of": string;
@@ -587,7 +577,6 @@ export type SyncResponseDTO = {
   "as_of": string;
   "coverage": CoverageResponse;
   "account": string;
-  "demo": boolean;
 };
 
 export type SyncStatusResponse = {
@@ -654,7 +643,6 @@ export type WashRestrictionResponse = {
 };
 
 export type WashSalesResponse = {
-  "demo": true;
   "source": string;
   "history": Array<WashTransactionResponse>;
   "acquisitions": Array<WashAcquisitionResponse>;

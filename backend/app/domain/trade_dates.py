@@ -4,7 +4,6 @@ from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
 EASTERN_TIME = ZoneInfo("America/New_York")
-DEMO_PROPOSED_TRADE_DATE = date(2026, 11, 5)
 
 
 def current_eastern_trade_date(now: datetime | None = None) -> date:
@@ -15,13 +14,11 @@ def current_eastern_trade_date(now: datetime | None = None) -> date:
     return instant.astimezone(EASTERN_TIME).date()
 
 
-def resolve_proposed_trade_date(
-    explicit_date: date | None, *, demo: bool, now: datetime | None = None
-) -> date:
-    """Use an explicit date when supplied, otherwise apply the mode's approved default."""
+def resolve_proposed_trade_date(explicit_date: date | None, *, now: datetime | None = None) -> date:
+    """Use an explicit date when supplied; otherwise use today's Eastern calendar date."""
     if explicit_date is not None:
         return explicit_date
-    return DEMO_PROPOSED_TRADE_DATE if demo else current_eastern_trade_date(now)
+    return current_eastern_trade_date(now)
 
 
 def classify_holding_period(acquired_date: date, proposed_trade_date: date) -> str:

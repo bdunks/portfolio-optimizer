@@ -26,7 +26,6 @@ from app.db.models import (
     SyncState,
 )
 from app.db.session import create_database_engine, make_session_factory
-from app.main import create_app
 from app.schemas import BrokerSnapshot
 from app.services.broker_snapshot import EtradeReadOnlyBroker
 from app.services.financial_input_loader import load_financial_inputs
@@ -47,6 +46,7 @@ from tests.test_etrade_snapshot import (
     _quote,
     _transaction,
 )
+from tests.test_support import create_app
 
 
 def _successful_cycle(
@@ -319,7 +319,7 @@ def test_composed_sync_publishes_exact_generation_readback_and_restart(tmp_path:
             assert first_sync.json()["generation"] == 1
             portfolio = client.get("/api/v1/portfolio").json()
             assert portfolio["status"] == "ready"
-            assert portfolio["demo"] is False
+            assert "demo" not in portfolio
             assert portfolio["cash_usd"] == "1234.567890123456789"
             assert portfolio["settled_buying_power_usd"] == "987.654321098765432"
             assert datetime.fromisoformat(portfolio["as_of"]) == datetime(

@@ -15,7 +15,6 @@ from app.broker.etrade_oauth import EtradeOAuthService
 from app.broker.etrade_read import EtradeReadAdapter
 from app.broker.fake import FakeBroker
 from app.db.models import CurrentPosition, CurrentQuote, CurrentTaxLot, Security
-from app.main import create_app
 from app.schemas import LotCacheStatusResponse, LotPageResponse
 from tests.test_etrade_read import (
     FakePacingClock,
@@ -33,6 +32,7 @@ from tests.test_etrade_read import (
 from tests.test_etrade_read import (
     _adapter as make_etrade_adapter,
 )
+from tests.test_support import create_app
 
 _READ_AS_OF = datetime(2026, 11, 5, 16, 0, tzinfo=UTC)
 _ACCOUNT_KEY = "DEMO-ONLY-ACCOUNT"
@@ -139,7 +139,7 @@ def test_explicit_refresh_uses_fake_etrade_adapter_and_survives_restart(tmp_path
         prior_run_response = client.post("/api/v1/optimizer/runs", json={})
         assert prior_run_response.status_code == 201, prior_run_response.text
         prior_run = prior_run_response.json()
-        assert prior_run["demo"] is True
+        assert "demo" not in prior_run
 
         refreshed = client.post("/api/v1/lots/refresh")
         assert refreshed.status_code == 200, refreshed.text

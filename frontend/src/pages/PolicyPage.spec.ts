@@ -768,7 +768,8 @@ describe('PolicyPage', () => {
         wrapper
           .findAll('button')
           .find((button) => button.text().includes('Activate saved revision'))?.element as
-          HTMLButtonElement | undefined
+          | HTMLButtonElement
+          | undefined
       )?.disabled,
     ).toBe(true);
     await wrapper.find('button.primary-button').trigger('click');

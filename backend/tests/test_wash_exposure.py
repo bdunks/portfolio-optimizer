@@ -36,10 +36,6 @@ TRADE_DATE = date(2026, 11, 13)
 NOW = datetime(2026, 11, 13, 16, 0, tzinfo=UTC)
 
 
-
-
-
-
 def _lot(
     lot_id: str,
     *,

@@ -326,7 +326,14 @@ import {
 import type { PolicyValidationErrorResponse } from '@/types/api';
 
 export type PolicySleeveColumnKind =
-  'order' | 'name' | 'role' | 'target' | 'drift' | 'enabled' | 'replacements' | 'actions';
+  | 'order'
+  | 'name'
+  | 'role'
+  | 'target'
+  | 'drift'
+  | 'enabled'
+  | 'replacements'
+  | 'actions';
 
 export type PolicySleeveSelectOption = { value: string; label: string };
 

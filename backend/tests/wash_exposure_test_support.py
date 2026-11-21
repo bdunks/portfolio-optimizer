@@ -20,6 +20,8 @@ from app.domain.financial_inputs import (
 
 TRADE_DATE = date(2026, 11, 13)
 NOW = datetime(2026, 11, 13, 16, 0, tzinfo=UTC)
+
+
 def _metadata(
     *,
     history_complete: bool | None = True,
@@ -33,6 +35,7 @@ def _metadata(
         transaction_history_end_date=history_end,
         lookthrough_complete=lookthrough_complete,
     )
+
 
 def _inputs(
     *,
@@ -81,7 +84,6 @@ def _inputs(
         source_metadata=metadata if metadata is not None else _metadata(),
         exposure_cache=exposure_cache,
     )
-
 
 
 inputs = _inputs

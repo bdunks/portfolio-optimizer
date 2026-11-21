@@ -33,8 +33,6 @@ from tests.test_support import PolicyPayloadBuilder
 EXPECTED_ERROR_KEYS = {"code", "message", "section", "field", "sleeve_key", "ticker"}
 
 
-
-
 def _validate(client: TestClient, payload: dict[str, Any]) -> dict[str, Any]:
     response = client.post("/api/v1/policy/validate", json=payload)
     assert response.status_code == 200, response.text

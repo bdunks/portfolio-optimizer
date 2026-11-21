@@ -46,7 +46,7 @@ npm run lint:check
 npm run build
 ```
 
-`npm run test:integration` mounts the frontend against an isolated local FastAPI demo process and temporary SQLite database. It requires the existing backend `uv` environment and does not use E*TRADE credentials or the default database.
+`npm run test:integration` mounts the frontend against an isolated local FastAPI demo process and temporary SQLite database. It requires the existing backend `uv` environment and does not use E\*TRADE credentials or the default database.
 
 ### Real-browser workflow checks
 

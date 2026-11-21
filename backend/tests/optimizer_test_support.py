@@ -30,6 +30,8 @@ from app.optimizer.validation import CandidateValidation, validate_candidate
 
 TRADE_DATE = date(2026, 11, 13)
 NOW = datetime(2026, 11, 13, 16, 0, tzinfo=UTC)
+
+
 def _inputs(*, objective_settings: bool = True) -> FinancialInputs:
     settings: dict[str, Decimal | bool | int | None] = {
         "short_term_tax_rate": Decimal("0.30"),
@@ -137,6 +139,8 @@ def _inputs(*, objective_settings: bool = True) -> FinancialInputs:
             lookthrough_complete=True,
         ),
     )
+
+
 def _shared_funding_case() -> tuple[
     FinancialInputs,
     CandidateValidation,
@@ -241,6 +245,8 @@ def _shared_funding_case() -> tuple[
         ),
     )
     return inputs, baseline, screen, legs
+
+
 def _wash_clearance_inputs(
     *,
     recent_shares: Decimal = Decimal(1),
@@ -327,7 +333,6 @@ def _fee_safety_inputs() -> FinancialInputs:
         for lot in inputs.lots
     )
     return replace(inputs, lots=lots)
-
 
 
 inputs = _inputs

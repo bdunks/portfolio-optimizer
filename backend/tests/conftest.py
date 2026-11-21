@@ -42,4 +42,3 @@ def seeded_client(app_factory: AppFactory, tmp_path: Path) -> Iterator[tuple[Fas
 @pytest.fixture
 def policy_payload_builder() -> PolicyPayloadBuilder:
     return draft_payload
-

@@ -69,10 +69,6 @@ TRADE_DATE = date(2026, 11, 13)
 NOW = datetime(2026, 11, 13, 16, 0, tzinfo=UTC)
 
 
-
-
-
-
 def _buy_only_components_case() -> tuple[
     FinancialInputs, CandidateValidation, core_module._Screen, tuple[ConsolidatedLeg, ...]
 ]:
@@ -2162,8 +2158,6 @@ def test_worker_does_not_select_sector_band_violating_replacement(
     assert result.status == "ready"
     assert not any(leg.side == "BUY" and leg.ticker == "NEWETF" for leg in result.legs)
     assert validate_candidate(inputs, result.legs).accepted
-
-
 
 
 def test_worker_sells_full_recent_wash_clearance_quantity(

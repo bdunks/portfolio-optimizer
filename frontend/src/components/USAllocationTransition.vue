@@ -169,7 +169,13 @@ import type { USTransitionResponse } from '@/types/api';
 
 type SnapshotStatus = 'confirmed' | 'saved' | 'pending' | 'stale' | 'unverified' | 'unavailable';
 type BasketStatus =
-  'confirmed' | 'saved' | 'no-selection' | 'pending' | 'stale' | 'unverified' | 'unavailable';
+  | 'confirmed'
+  | 'saved'
+  | 'no-selection'
+  | 'pending'
+  | 'stale'
+  | 'unverified'
+  | 'unavailable';
 type TransitionRoleIdentity = {
   containerKey: string | null;
   legacyKey: string | null;

@@ -7,7 +7,6 @@ import WorkspaceTableFrame from './WorkspaceTableFrame.vue';
 import { Table } from './ui/table';
 
 describe('shared workspace presentation', () => {
-
   it('provides an announced empty state with details and recovery action slots', () => {
     const wrapper = mount(WorkspaceEmptyState, {
       props: { title: 'No activity page loaded' },

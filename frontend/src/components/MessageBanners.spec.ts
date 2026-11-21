@@ -9,7 +9,6 @@ import { getTestQueryClient, mountWithWorkspace } from '@/test-utils/workspace-m
 beforeEach(() => setActivePinia(createPinia()));
 
 describe('shared message notices', () => {
-
   it('shows only selected stale-resource notices as polite alerts', async () => {
     const wrapper = mountWithWorkspace(ResourceFreshnessNotice, {
       props: { resources: ['activity'] },

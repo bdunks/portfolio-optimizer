@@ -313,7 +313,9 @@ def test_transition_destination_policy_is_explicit_and_unconfigured_progress_is_
 )
 def test_invalid_transition_destination_designations_are_rejected(
     seeded_client: tuple[FastAPI, TestClient],
-    policy_payload_builder: PolicyPayloadBuilder, destination_keys: tuple[str, ...], expected_code: str
+    policy_payload_builder: PolicyPayloadBuilder,
+    destination_keys: tuple[str, ...],
+    expected_code: str,
 ) -> None:
     _, client = seeded_client
     payload = policy_payload_builder(client)
@@ -331,7 +333,8 @@ def test_invalid_transition_destination_designations_are_rejected(
 @pytest.mark.parametrize("remove_sleeve", [False, True])
 def test_held_sleeve_disable_or_delete_requires_explicit_reassignment(
     seeded_client: tuple[FastAPI, TestClient],
-    policy_payload_builder: PolicyPayloadBuilder, remove_sleeve: bool
+    policy_payload_builder: PolicyPayloadBuilder,
+    remove_sleeve: bool,
 ) -> None:
     _, client = seeded_client
     payload = policy_payload_builder(client)
@@ -549,6 +552,7 @@ def test_replacement_override_controls_buy_assignment_and_effects(
         assert proposed["us_equities"] < current["us_equities"]
         assert proposed["international"] > current["international"]
 
+
 @pytest.mark.parametrize(
     ("turnover_pct", "expected_groups"),
     [
@@ -602,7 +606,8 @@ def test_offset_timestamps_survive_sync_restart_and_frozen_run(
             "lots": [lot.model_copy(update={"as_of": supplied}) for lot in original.lots],
             "quotes": [quote.model_copy(update={"as_of": supplied}) for quote in original.quotes],
             "transactions": [
-                txn.model_copy(update={"transaction_time": supplied}) for txn in original.transactions
+                txn.model_copy(update={"transaction_time": supplied})
+                for txn in original.transactions
             ],
         }
     )

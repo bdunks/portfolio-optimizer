@@ -145,6 +145,9 @@ def test_alembic_cli_uses_private_protected_engine_and_environment_url(tmp_path:
         with engine.connect() as connection:
             assert connection.scalar(text("PRAGMA journal_mode")).lower() == "wal"
             assert connection.scalar(text("PRAGMA busy_timeout")) == 5000
-            assert connection.scalar(text('SELECT version_num FROM alembic_version')) == '0001_initial_schema'
+            assert (
+                connection.scalar(text("SELECT version_num FROM alembic_version"))
+                == "0001_initial_schema"
+            )
     finally:
         engine.dispose()

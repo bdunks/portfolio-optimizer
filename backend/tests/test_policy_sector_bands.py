@@ -294,8 +294,6 @@ def _seed_cached_itot_sectors(app: FastAPI) -> None:
         )
 
 
-
-
 @pytest.mark.parametrize("valid_pp", [None, "0", "4.25", "100"])
 def test_max_sector_drift_pp_valid_values_persist_and_activate(
     seeded_client: tuple[FastAPI, TestClient],
@@ -371,8 +369,6 @@ def test_max_sector_drift_pp_null_disables_and_non_null_enforces_cached_itot_end
         seed_demo_data=True,
     )
     with TestClient(app, base_url="http://localhost") as client:
-
-
         # Null disables sector drift checks even when ITOT sector exposure is absent.
         _activate_sector_policy(client, max_sector_drift_pp=None)
         disabled_run = client.post(

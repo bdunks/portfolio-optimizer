@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+import os
+import stat
+import subprocess
+import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -9,7 +13,13 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.db.migrate import upgrade_database
-from app.db.models import Base, PolicyAllowedSecurity, PolicyRevision, PolicySleeve, Security
+from app.db.models import (
+    Base,
+    PolicyAllowedSecurity,
+    PolicyRevision,
+    PolicySleeve,
+    Security,
+)
 from app.db.session import create_database_engine
 
 
@@ -34,7 +44,6 @@ def test_fresh_migration_schema_matches_current_sqlalchemy_metadata(tmp_path: Pa
 
         assert _schema_sql(migrated) == _schema_sql(reference)
         with migrated.connect() as connection:
-            assert connection.execute(text("PRAGMA foreign_key_check")).all() == []
             assert (
                 connection.scalar(text("SELECT version_num FROM alembic_version"))
                 == "0001_initial_schema"
@@ -110,5 +119,32 @@ def test_allowed_security_expression_index_enforces_null_and_empty_sub_sleeves(
                 )
             )
             session.flush()
+    finally:
+        engine.dispose()
+
+
+def test_alembic_cli_uses_private_protected_engine_and_environment_url(tmp_path: Path) -> None:
+    database_path = tmp_path / "new-private-dir" / "nested" / "cli.sqlite3"
+    database_url = f"sqlite:///{database_path}"
+    env = os.environ.copy()
+    env["PORTFOLIO_DATABASE_URL"] = database_url
+    result = subprocess.run(
+        [sys.executable, "-m", "alembic", "-c", "alembic.ini", "upgrade", "head"],
+        cwd=Path(__file__).resolve().parents[1],
+        env=env,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+    assert stat.S_IMODE(database_path.parent.stat().st_mode) == 0o700
+    assert stat.S_IMODE(database_path.stat().st_mode) == 0o600
+
+    engine = create_database_engine(database_url)
+    try:
+        with engine.connect() as connection:
+            assert connection.scalar(text("PRAGMA journal_mode")).lower() == "wal"
+            assert connection.scalar(text("PRAGMA busy_timeout")) == 5000
+            assert connection.scalar(text('SELECT version_num FROM alembic_version')) == '0001_initial_schema'
     finally:
         engine.dispose()

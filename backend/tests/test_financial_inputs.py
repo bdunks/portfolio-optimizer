@@ -37,10 +37,10 @@ from app.domain.trade_dates import (
     current_eastern_trade_date,
     resolve_proposed_trade_date,
 )
-from app.main import create_app
 from app.schemas import BrokerSnapshot
 from app.services.financial_input_loader import load_financial_inputs
 from tests.query_test_support import count_selects
+from tests.test_support import AppFactory
 
 
 def _allocation_policy() -> AllocationPolicy:
@@ -203,9 +203,9 @@ def _large_snapshot() -> BrokerSnapshot:
 
 
 def test_460_security_2500_lot_loads_are_bulk_and_round_trip_immutable_inputs(
-    tmp_path: Path,
+    app_factory: AppFactory, tmp_path: Path
 ) -> None:
-    app = create_app(
+    app = app_factory(
         database_url=f"sqlite:///{tmp_path / 'bulk-inputs.sqlite3'}",
         broker=FakeBroker(_large_snapshot()),
         seed_demo_data=True,

@@ -15,13 +15,13 @@ from fastapi.testclient import TestClient
 
 from app.broker.fake import FakeBroker
 from app.db.models import OptimizerRun, RecommendationGroup, RecommendationLeg
-from app.main import create_app
 from app.optimizer.core import OptimizerRequest
 from app.optimizer.runtime import ProcessSupervisor, WorkerResult
 from app.optimizer.validation import validate_candidate
 from app.schemas import BrokerSnapshot, ExposureInput
 from app.services import optimizer_service
 from app.services.optimizer_service import BoundedValidationExecutor
+from tests.test_support import AppFactory
 
 TRADE_DATE = date(2026, 11, 15)
 SOURCE_AS_OF = datetime(2026, 11, 15, 20, 0, tzinfo=UTC)
@@ -250,13 +250,13 @@ def _to_eight_places(value: Decimal) -> Decimal:
 
 
 def test_real_optimizer_http_pipeline_persists_fee_adjusted_reviewed_lots_and_reopens(
-    tmp_path: Path,
+    app_factory: AppFactory, tmp_path: Path
 ) -> None:
     database_path = tmp_path / "native-api-integration.sqlite3"
     database_url = f"sqlite:///{database_path}"
     snapshot = _fee_adjusted_snapshot()
     broker = FakeBroker(snapshot)
-    app = create_app(database_url=database_url, broker=broker, seed_demo_data=True)
+    app = app_factory(database_url=database_url, broker=broker, seed_demo_data=True)
 
     with TestClient(app, base_url="http://localhost") as client:
         assert isinstance(app.state.optimizer_supervisor, ProcessSupervisor)
@@ -416,7 +416,7 @@ def test_real_optimizer_http_pipeline_persists_fee_adjusted_reviewed_lots_and_re
         assert not hasattr(broker, "preview_order")
         assert not hasattr(broker, "submit_approved_order")
 
-    reopened_app = create_app(
+    reopened_app = app_factory(
         database_url=database_url, broker=FakeBroker(snapshot), seed_demo_data=False
     )
     with TestClient(reopened_app, base_url="http://localhost") as reopened_client:
@@ -435,13 +435,13 @@ def test_real_optimizer_http_pipeline_persists_fee_adjusted_reviewed_lots_and_re
 
 
 def test_real_optimizer_http_hang_persists_timeout_and_reaps_spawned_worker(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    app_factory: AppFactory, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     database_path = tmp_path / "forced-hang.sqlite3"
     marker_path = tmp_path / "worker-started"
     monkeypatch.setenv("OPTIMIZER_TEST_HANG_MARKER", str(marker_path))
     broker = FakeBroker(FakeBroker.demo_snapshot())
-    app = create_app(database_url=f"sqlite:///{database_path}", broker=broker, seed_demo_data=True)
+    app = app_factory(database_url=f"sqlite:///{database_path}", broker=broker, seed_demo_data=True)
     supervisor = app.state.optimizer_supervisor
     assert isinstance(supervisor, ProcessSupervisor)
 

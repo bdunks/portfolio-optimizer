@@ -41,7 +41,7 @@ from app.schemas import (
 )
 from app.services import optimizer_service
 from app.services.errors import AppError
-from tests.test_optimizer_core import _shared_funding_case
+from tests.optimizer_test_support import shared_funding_case as _shared_funding_case
 
 
 class _PriorityMetric(TypedDict):

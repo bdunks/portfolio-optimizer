@@ -245,11 +245,57 @@ def test_empty_basket_is_current_state_and_nested_destination_progress_uses_all_
     assert result.transition is not None
     assert result.transition.destination_sleeve_key == "destination"
     assert result.transition.current.etf_progress_pct == Decimal("22.08")
-
     targets = {row.sleeve_key: row for row in result.allocation.target.sleeves}
     assert targets["us"].target_whole_portfolio_pct == Decimal(60)
     assert targets["destination"].target_whole_portfolio_pct == Decimal(15)
     assert targets["destination_nested"].target_whole_portfolio_pct == Decimal(15)
+
+
+def test_nested_cash_rollup_preserves_parent_holdings_and_trade_cash_delta() -> None:
+    base = _inputs()
+    cash_parent = AllocationSleeve(
+        "cash_parent", None, True, target_pct=Decimal(10), drift_band_pp=Decimal(2)
+    )
+    cash_leaf = AllocationSleeve(
+        "cash",
+        "cash_parent",
+        True,
+        cash_sleeve=True,
+        target_pct=Decimal(100),
+        drift_band_pp=Decimal(2),
+    )
+    allocation = replace(
+        base.policy.allocation,
+        sleeves=(
+            *(sleeve for sleeve in base.policy.allocation.sleeves if sleeve.key != "cash"),
+            cash_parent,
+            cash_leaf,
+        ),
+    )
+    inputs = replace(
+        base,
+        policy=replace(base.policy, allocation=allocation),
+        positions=tuple(
+            replace(position, assignment=SleeveAssignment("cash_parent", "cash"))
+            if position.ticker == "NEST"
+            else position
+            for position in base.positions
+        ),
+    )
+
+    current = evaluate_portfolio(inputs)
+    current_values = dict(current.current.sleeve_values_usd)
+    assert current_values["cash_parent"] == Decimal(140)
+    assert current_values["cash"] == Decimal(140)
+
+    result = evaluate_portfolio(inputs, (_sell(),))
+    proposed_values = dict(result.proposed.sleeve_values_usd)
+    assert result.proposed.cash_usd == Decimal(430)
+    assert proposed_values["cash_parent"] == Decimal(470)
+    assert proposed_values["cash"] == Decimal(470)
+    proposed_positions = {position.ticker: position for position in result.proposed.positions}
+    assert proposed_positions["NEST"].market_value_usd == Decimal(40)
+    assert proposed_positions["NEST"].assignment == SleeveAssignment("cash_parent", "cash")
 
 
 def test_consolidated_lots_funding_cash_and_proposed_transition_are_recomputed_exactly() -> None:

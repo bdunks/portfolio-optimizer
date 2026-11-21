@@ -19,7 +19,8 @@ from app.services.market_data import (
     VanguardMarketDataError,
     fetch_vanguard_exposures,
 )
-from tests.test_wash_exposure import _inputs, _metadata
+from tests.wash_exposure_test_support import inputs as _inputs
+from tests.wash_exposure_test_support import metadata as _metadata
 
 FIXTURES = Path(__file__).parent / "fixtures" / "vanguard"
 BASE_URL = "https://advisors.vanguard.com/investments/products/api/funds"

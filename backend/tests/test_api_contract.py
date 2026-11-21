@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import subprocess
 import sys
-from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -12,7 +11,6 @@ from pydantic import TypeAdapter, ValidationError
 
 from app.broker.fake import FakeBroker
 from app.main import app as default_app
-from app.main import create_app
 from app.schemas import (
     ActivityPageResponse,
     EtradeAuthStatusResponse,
@@ -32,17 +30,7 @@ from app.schemas import (
     SyncResponseDTO,
     WashSalesResponse,
 )
-
-
-@pytest.fixture
-def seeded_contract_client(tmp_path: Path) -> Iterator[tuple[FastAPI, TestClient]]:
-    application = create_app(
-        database_url=f"sqlite:///{tmp_path / 'contract.sqlite3'}",
-        broker=FakeBroker(),
-        seed_demo_data=True,
-    )
-    with TestClient(application, base_url="http://localhost") as client:
-        yield application, client
+from tests.test_support import AppFactory
 
 
 def _response_schema(response: dict[str, object]) -> dict[str, object]:
@@ -196,9 +184,9 @@ def test_lot_response_preserves_the_exact_broker_lot_id() -> None:
 
 
 def test_unseeded_and_seeded_response_dtos_validate(
-    tmp_path: Path, seeded_contract_client: tuple[FastAPI, TestClient]
+    app_factory: AppFactory, tmp_path: Path, seeded_client: tuple[FastAPI, TestClient]
 ) -> None:
-    unseeded = create_app(
+    unseeded = app_factory(
         database_url=f"sqlite:///{tmp_path / 'unseeded.sqlite3'}", broker=FakeBroker()
     )
     with TestClient(unseeded, base_url="http://localhost") as client:
@@ -219,7 +207,7 @@ def test_unseeded_and_seeded_response_dtos_validate(
         assert ready.active_policy_revision_id is None
     unseeded.state.engine.dispose()
 
-    _, client = seeded_contract_client
+    _, client = seeded_client
     portfolio = PortfolioReadyResponse.model_validate(client.get("/api/v1/portfolio").json())
     assert portfolio.demo is True
     LotPageResponse.model_validate(client.get("/api/v1/lots").json())
@@ -278,9 +266,9 @@ def test_exact_decimal_openapi_input_and_runtime_float_rejection() -> None:
 
 
 def test_errors_are_consistently_serialized_and_future_routes_fail_closed(
-    seeded_contract_client: tuple[FastAPI, TestClient],
+    seeded_client: tuple[FastAPI, TestClient],
 ) -> None:
-    _, client = seeded_contract_client
+    _, client = seeded_client
     invalid = client.post("/api/v1/optimizer/runs", json={"mode": "not-a-mode"})
     assert invalid.status_code == 422
     assert set(invalid.json()) == {"code", "message", "details", "correlation_id"}

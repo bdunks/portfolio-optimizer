@@ -26,27 +26,27 @@ from app.db.models import (
     SyncState,
 )
 from app.db.session import create_database_engine, make_session_factory
-from app.main import create_app
 from app.schemas import BrokerSnapshot
 from app.services.broker_snapshot import EtradeReadOnlyBroker
 from app.services.financial_input_loader import load_financial_inputs
-from tests.test_etrade_snapshot import (
+from tests.etrade_snapshot_support import (
     ACCOUNT_ID,
     ACCOUNT_KEY,
     HISTORY_END,
     HISTORY_START,
     NOW,
     StubTransport,
-    _account,
-    _adapter,
-    _composer,
-    _epoch_seconds,
-    _http_responses,
-    _lot,
-    _position,
-    _quote,
-    _transaction,
 )
+from tests.etrade_snapshot_support import account as _account
+from tests.etrade_snapshot_support import adapter as _adapter
+from tests.etrade_snapshot_support import composer as _composer
+from tests.etrade_snapshot_support import epoch_seconds as _epoch_seconds
+from tests.etrade_snapshot_support import http_responses as _http_responses
+from tests.etrade_snapshot_support import lot as _lot
+from tests.etrade_snapshot_support import position as _position
+from tests.etrade_snapshot_support import quote as _quote
+from tests.etrade_snapshot_support import transaction as _transaction
+from tests.test_support import AppFactory
 
 
 def _successful_cycle(
@@ -135,6 +135,7 @@ class _MutableSnapshotBroker:
 
 
 def _publication_app(
+    app_factory: AppFactory,
     tmp_path: Path,
     responses: Sequence[requests.Response | Exception],
     *,
@@ -154,7 +155,7 @@ def _publication_app(
     factory = make_session_factory(engine)
     adapter, transport = _adapter(responses, before_send=assert_no_open_database_connection)
     broker = _MutableSnapshotBroker(_composer(adapter, factory))
-    app = create_app(engine=engine, broker=broker)
+    app = app_factory(engine=engine, broker=broker)
     return app, engine, factory, transport, broker
 
 
@@ -308,9 +309,11 @@ def _arm_post_flush_failure(engine: Engine) -> tuple[Callable[..., None], set[st
     return fail_after_tax_lot_insert, observed
 
 
-def test_composed_sync_publishes_exact_generation_readback_and_restart(tmp_path: Path) -> None:
+def test_composed_sync_publishes_exact_generation_readback_and_restart(
+    app_factory: AppFactory, tmp_path: Path
+) -> None:
     cycle = _successful_cycle()
-    app, engine, factory, transport, _ = _publication_app(tmp_path, [*cycle, *cycle])
+    app, engine, factory, transport, _ = _publication_app(app_factory, tmp_path, [*cycle, *cycle])
     database_url = f"sqlite:///{tmp_path / 'etrade-sync.sqlite3'}"
     try:
         with TestClient(app, base_url="http://localhost:8000") as client:
@@ -436,7 +439,7 @@ def test_composed_sync_publishes_exact_generation_readback_and_restart(tmp_path:
 
         engine.dispose()
         restarted_engine = create_database_engine(database_url)
-        restarted_app = create_app(engine=restarted_engine, broker=FakeBroker())
+        restarted_app = app_factory(engine=restarted_engine, broker=FakeBroker())
         try:
             with TestClient(restarted_app, base_url="http://localhost:8000") as restarted_client:
                 restarted_portfolio = restarted_client.get("/api/v1/portfolio").json()
@@ -463,14 +466,16 @@ def test_composed_sync_publishes_exact_generation_readback_and_restart(tmp_path:
         engine.dispose()
 
 
-def test_empty_composed_portfolio_publishes_complete_first_binding(tmp_path: Path) -> None:
+def test_empty_composed_portfolio_publishes_complete_first_binding(
+    app_factory: AppFactory, tmp_path: Path
+) -> None:
     responses = _http_responses(
         position_rows=(),
         lot_rows=(),
         transaction_rows=(),
         include_quote_response=False,
     )
-    app, engine, factory, transport, _ = _publication_app(tmp_path, responses)
+    app, engine, factory, transport, _ = _publication_app(app_factory, tmp_path, responses)
     try:
         with TestClient(app, base_url="http://localhost:8000") as client:
             result = client.post("/api/v1/portfolio/sync")
@@ -515,10 +520,10 @@ def test_empty_composed_portfolio_publishes_complete_first_binding(tmp_path: Pat
     ],
 )
 def test_failed_composed_publication_retains_all_prior_financial_rows(
-    tmp_path: Path, kind: str, expected_code: str
+    app_factory: AppFactory, tmp_path: Path, kind: str, expected_code: str
 ) -> None:
     responses = [*_successful_cycle(), *_failure_cycle(kind)]
-    app, engine, factory, _, broker = _publication_app(tmp_path, responses)
+    app, engine, factory, _, broker = _publication_app(app_factory, tmp_path, responses)
     try:
         with TestClient(app, base_url="http://localhost:8000") as client:
             successful = client.post("/api/v1/portfolio/sync")
@@ -544,9 +549,11 @@ def test_failed_composed_publication_retains_all_prior_financial_rows(
         engine.dispose()
 
 
-def test_first_account_binding_waits_for_a_successful_post_flush_commit(tmp_path: Path) -> None:
+def test_first_account_binding_waits_for_a_successful_post_flush_commit(
+    app_factory: AppFactory, tmp_path: Path
+) -> None:
     cycle = _successful_cycle()
-    app, engine, factory, _, _ = _publication_app(tmp_path, [*cycle, *cycle])
+    app, engine, factory, _, _ = _publication_app(app_factory, tmp_path, [*cycle, *cycle])
     listener, observed = _arm_post_flush_failure(engine)
     try:
         with TestClient(app, base_url="http://localhost:8000") as client:
@@ -584,7 +591,7 @@ def test_first_account_binding_waits_for_a_successful_post_flush_commit(tmp_path
 
 
 def test_post_flush_failure_rolls_back_complete_generation_and_reports_failure(
-    tmp_path: Path,
+    app_factory: AppFactory, tmp_path: Path
 ) -> None:
     initial = _successful_cycle()
     changed_position = _position()
@@ -595,7 +602,7 @@ def test_post_flush_failure_rolls_back_complete_generation_and_reports_failure(
         position_rows=(changed_position,),
         lot_rows=(_lot(total_cost=Decimal("255.87")),),
     )
-    app, engine, factory, _, _ = _publication_app(tmp_path, [*initial, *update])
+    app, engine, factory, _, _ = _publication_app(app_factory, tmp_path, [*initial, *update])
     try:
         with TestClient(app, base_url="http://localhost:8000") as client:
             first = client.post("/api/v1/portfolio/sync")

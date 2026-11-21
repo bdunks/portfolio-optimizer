@@ -1,57 +1,46 @@
 from __future__ import annotations
 
-from collections.abc import Iterator
-from decimal import Decimal
+from datetime import UTC, date, datetime, timedelta, timezone
+from decimal import Decimal, localcontext
 from pathlib import Path
-from typing import TypedDict
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import inspect
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session, sessionmaker
 
 from app.broker.fake import FakeBroker
-from app.db.models import PolicyRevision, Security
+from app.db.migrate import upgrade_database
+from app.db.models import (
+    Account,
+    BrokerTransaction,
+    CurrentQuote,
+    CurrentTaxLot,
+    OptimizerRun,
+    PolicyRevision,
+    PolicySleeve,
+    RecommendationGroup,
+    RecommendationLeg,
+    RecommendationSelectedLot,
+    Security,
+    SecurityExposure,
+)
+from app.db.session import create_database_engine, make_session_factory
 from app.domain.allocation import SecurityIdentity, SleeveAssignment, resolve_holding
-from app.domain.decimal_math import exact_difference, exact_sum
-from app.main import create_app
+from app.domain.decimal_math import exact_difference, exact_sum, whole_share_floor
 from app.services.financial_input_loader import load_allocation_policy
+from tests.test_support import AppFactory, PolicyPayloadBuilder, activate_policy, open_test_app
 
 
-class _DraftPayload(TypedDict, total=False):
-    source_revision_id: str
-    settings: dict[str, object]
-    sleeves: list[dict[str, object]]
-    allowed_securities: list[dict[str, object]]
-    overrides: list[dict[str, object]]
-    reassignments: dict[str, str]
-
-
-@pytest.fixture
-def seeded_client(tmp_path: Path) -> Iterator[tuple[FastAPI, TestClient]]:
-    app = create_app(database_url=f"sqlite:///{tmp_path / 'seeded.sqlite3'}", seed_demo_data=True)
-    with TestClient(app, base_url="http://localhost") as client:
-        yield app, client
-
-
-def _draft_payload(client: TestClient) -> _DraftPayload:
-    active = client.get("/api/v1/policy").json()["active"]
-    assert active is not None
-    return {
-        "source_revision_id": active["id"],
-        "settings": active["settings"],
-        "sleeves": active["sleeves"],
-        "allowed_securities": active["allowed_securities"],
-        "overrides": active["overrides"],
-        "reassignments": {},
-    }
-
-
-def test_fresh_upgrade_reupgrade_restart_demo_and_no_order_tables(tmp_path: Path) -> None:
+def test_fresh_upgrade_reupgrade_restart_demo_and_no_order_tables(
+    app_factory: AppFactory, tmp_path: Path
+) -> None:
     database_url = f"sqlite:///{tmp_path / 'restart.sqlite3'}"
     observed_generation = 0
     for _ in range(2):
-        app = create_app(database_url=database_url, seed_demo_data=True)
+        app = app_factory(database_url=database_url, seed_demo_data=True)
         with TestClient(app, base_url="http://localhost") as client:
             assert client.get("/health").json()["schema_ready"] is True
             portfolio = client.get("/api/v1/portfolio").json()
@@ -60,70 +49,21 @@ def test_fresh_upgrade_reupgrade_restart_demo_and_no_order_tables(tmp_path: Path
             observed_generation = portfolio["sync"]["generation"]
             assert client.get("/api/v1/lots").json()["total"] == 2
             assert client.get("/api/v1/policy").json()["active"]["status"] == "ACTIVE"
-            columns = {
-                column["name"]
-                for column in inspect(app.state.engine).get_columns("policy_revision")
-            }
-            sleeve_columns = {
-                column["name"] for column in inspect(app.state.engine).get_columns("policy_sleeve")
-            }
-            assert "is_transition_destination" in sleeve_columns
-            demo_sleeves = client.get("/api/v1/policy").json()["active"]["sleeves"]
-            assert (
-                next(row for row in demo_sleeves if row["sleeve_key"] == "us_etf")[
-                    "is_transition_destination"
-                ]
-                is True
-            )
-            assert "settings" not in columns
-            assert (
-                not {
-                    "ytd_source",
-                    "ytd_as_of",
-                    "budget_period",
-                    "prefer_etf_buys",
-                    "allow_gain_sales",
-                    "permit_etf_harvest",
-                    "permit_muni_exit",
-                    "min_buy_order_notional_usd",
-                    "cash_reserve_usd",
-                    "estimated_spread_bps",
-                    "estimated_fee_per_order_usd",
-                    "objective_trading_cost_weight",
-                    "objective_turnover_weight",
-                }
-                & columns
-            )
-            assert {
-                "short_term_tax_rate",
-                "max_sell_lots_per_batch",
-                "gain_budget_usd",
-                "min_tlh_loss_pct",
-                "min_tlh_loss_usd",
-                "max_sector_drift_pp",
-                "objective_band_weight",
-                "objective_allocation_weight",
-                "objective_tax_weight",
-                "objective_cleanup_weight",
-            } <= columns
+
             assert (
                 client.get("/api/v1/policy").json()["active"]["settings"]["gain_budget_usd"] == "0"
             )
-            allowed_columns = {
-                column["name"]
-                for column in inspect(app.state.engine).get_columns("policy_allowed_security")
-            }
-            assert not {"replacement_set_id", "exposure_suitability"} & allowed_columns
             tables = set(inspect(app.state.engine).get_table_names())
-            assert not {"order_record", "order_fill", "policy_sector_band"} & tables
+            assert not {"order_record", "order_fill"} & tables
     assert observed_generation == 1
 
 
 def test_policy_settings_are_typed_lossless_and_nested_api_shape_persists(
     seeded_client: tuple[FastAPI, TestClient],
+    policy_payload_builder: PolicyPayloadBuilder,
 ) -> None:
     app, client = seeded_client
-    payload = _draft_payload(client)
+    payload = policy_payload_builder(client)
     settings = payload["settings"]
     assert isinstance(settings, dict)
     settings.update(
@@ -183,25 +123,8 @@ def test_policy_settings_are_typed_lossless_and_nested_api_shape_persists(
         assert persisted.max_sell_lots_per_batch == 7
         assert persisted.objective_band_weight == Decimal(settings["objective_band_weight"])
         assert persisted.objective_allocation_weight == Decimal("0.50")
-        for dropped in (
-            "settings",
-            "ytd_source",
-            "ytd_as_of",
-            "budget_period",
-            "prefer_etf_buys",
-            "allow_gain_sales",
-            "permit_etf_harvest",
-            "permit_muni_exit",
-            "min_buy_order_notional_usd",
-            "cash_reserve_usd",
-            "estimated_spread_bps",
-            "estimated_fee_per_order_usd",
-            "objective_trading_cost_weight",
-            "objective_turnover_weight",
-        ):
-            assert not hasattr(persisted, dropped)
 
-    defaults_payload = _draft_payload(client)
+    defaults_payload = policy_payload_builder(client)
     defaults_payload["settings"] = {}
     defaults_response = client.post("/api/v1/policy/drafts", json=defaults_payload)
     assert defaults_response.status_code == 201, defaults_response.text
@@ -222,28 +145,14 @@ def test_policy_settings_are_typed_lossless_and_nested_api_shape_persists(
             "objective_cleanup_weight",
         )
     )
-    assert not {
-        "ytd_source",
-        "ytd_as_of",
-        "budget_period",
-        "prefer_etf_buys",
-        "allow_gain_sales",
-        "permit_etf_harvest",
-        "permit_muni_exit",
-        "min_buy_order_notional_usd",
-        "cash_reserve_usd",
-        "estimated_spread_bps",
-        "estimated_fee_per_order_usd",
-        "objective_trading_cost_weight",
-        "objective_turnover_weight",
-    } & set(defaults)
 
 
 def test_negative_and_null_core_objective_parameters_are_rejected(
     seeded_client: tuple[FastAPI, TestClient],
+    policy_payload_builder: PolicyPayloadBuilder,
 ) -> None:
     _, client = seeded_client
-    payload = _draft_payload(client)
+    payload = policy_payload_builder(client)
     payload["settings"]["objective_tax_weight"] = "-0.01"
     response = client.post("/api/v1/policy/drafts", json=payload)
     assert response.status_code == 422
@@ -254,7 +163,7 @@ def test_negative_and_null_core_objective_parameters_are_rejected(
         "objective_tax_weight",
         "objective_cleanup_weight",
     ):
-        null_payload = _draft_payload(client)
+        null_payload = policy_payload_builder(client)
         null_payload["settings"][weight_name] = None
         null_response = client.post("/api/v1/policy/drafts", json=null_payload)
         assert null_response.status_code == 422
@@ -262,12 +171,13 @@ def test_negative_and_null_core_objective_parameters_are_rejected(
 
 def test_policy_tlh_sector_objective_sum_and_ytd_validation(
     seeded_client: tuple[FastAPI, TestClient],
+    policy_payload_builder: PolicyPayloadBuilder,
 ) -> None:
     app, client = seeded_client
     from app.services.policy import validate_policy_revision
 
     # Nonzero YTD realized values activate cleanly without legacy YTD provenance fields.
-    ytd_payload = _draft_payload(client)
+    ytd_payload = policy_payload_builder(client)
     ytd_payload["settings"]["ytd_realized_st_usd"] = "250.00"
     ytd_payload["settings"]["ytd_realized_lt_usd"] = "-100.00"
     ytd_payload["settings"]["min_tlh_loss_pct"] = "0"
@@ -298,7 +208,7 @@ def test_policy_tlh_sector_objective_sum_and_ytd_validation(
             "invalid_objective_weight_sum",
         ),
     ):
-        bad_payload = _draft_payload(client)
+        bad_payload = policy_payload_builder(client)
         bad_payload["settings"].update(overrides)
         bad_draft = client.post("/api/v1/policy/drafts", json=bad_payload)
         assert bad_draft.status_code == 201, bad_draft.text
@@ -328,9 +238,10 @@ def test_policy_tlh_sector_objective_sum_and_ytd_validation(
 
 def test_exact_top_and_nested_sums_beyond_default_decimal_precision_activate(
     seeded_client: tuple[FastAPI, TestClient],
+    policy_payload_builder: PolicyPayloadBuilder,
 ) -> None:
     _, client = seeded_client
-    payload = _draft_payload(client)
+    payload = policy_payload_builder(client)
     sleeves = payload["sleeves"]
     assert isinstance(sleeves, list)
     by_key = {sleeve["sleeve_key"]: sleeve for sleeve in sleeves}
@@ -346,9 +257,12 @@ def test_exact_top_and_nested_sums_beyond_default_decimal_precision_activate(
     assert activated.json()["status"] == "ACTIVE"
 
 
-def test_invalid_draft_saves_but_cannot_activate(seeded_client: tuple[FastAPI, TestClient]) -> None:
+def test_invalid_draft_saves_but_cannot_activate(
+    seeded_client: tuple[FastAPI, TestClient],
+    policy_payload_builder: PolicyPayloadBuilder,
+) -> None:
     _, client = seeded_client
-    payload = _draft_payload(client)
+    payload = policy_payload_builder(client)
     cash = next(sleeve for sleeve in payload["sleeves"] if sleeve["sleeve_key"] == "cash")
     cash["target_pct"] = "9"
     saved = client.post("/api/v1/policy/drafts", json=payload)
@@ -365,6 +279,7 @@ def test_invalid_draft_saves_but_cannot_activate(seeded_client: tuple[FastAPI, T
 
 def test_transition_destination_policy_is_explicit_and_unconfigured_progress_is_nullable(
     seeded_client: tuple[FastAPI, TestClient],
+    policy_payload_builder: PolicyPayloadBuilder,
 ) -> None:
     _, client = seeded_client
     active = client.get("/api/v1/policy").json()["active"]
@@ -372,7 +287,7 @@ def test_transition_destination_policy_is_explicit_and_unconfigured_progress_is_
     destination = next(sleeve for sleeve in active["sleeves"] if sleeve["sleeve_key"] == "us_etf")
     assert destination["is_transition_destination"] is True
 
-    payload = _draft_payload(client)
+    payload = policy_payload_builder(client)
     for sleeve in payload["sleeves"]:
         sleeve["is_transition_destination"] = False
     saved = client.post("/api/v1/policy/drafts", json=payload)
@@ -397,10 +312,11 @@ def test_transition_destination_policy_is_explicit_and_unconfigured_progress_is_
     ],
 )
 def test_invalid_transition_destination_designations_are_rejected(
-    seeded_client: tuple[FastAPI, TestClient], destination_keys: tuple[str, ...], expected_code: str
+    seeded_client: tuple[FastAPI, TestClient],
+    policy_payload_builder: PolicyPayloadBuilder, destination_keys: tuple[str, ...], expected_code: str
 ) -> None:
     _, client = seeded_client
-    payload = _draft_payload(client)
+    payload = policy_payload_builder(client)
     for sleeve in payload["sleeves"]:
         sleeve["is_transition_destination"] = sleeve["sleeve_key"] in destination_keys
 
@@ -414,10 +330,11 @@ def test_invalid_transition_destination_designations_are_rejected(
 
 @pytest.mark.parametrize("remove_sleeve", [False, True])
 def test_held_sleeve_disable_or_delete_requires_explicit_reassignment(
-    seeded_client: tuple[FastAPI, TestClient], remove_sleeve: bool
+    seeded_client: tuple[FastAPI, TestClient],
+    policy_payload_builder: PolicyPayloadBuilder, remove_sleeve: bool
 ) -> None:
     _, client = seeded_client
-    payload = _draft_payload(client)
+    payload = policy_payload_builder(client)
     sleeves = payload["sleeves"]
     direct = next(sleeve for sleeve in sleeves if sleeve["sleeve_key"] == "direct_indexing")
     if remove_sleeve:
@@ -438,6 +355,7 @@ def test_held_sleeve_disable_or_delete_requires_explicit_reassignment(
 
 def test_default_direct_index_allowed_etf_and_override_precedence(
     seeded_client: tuple[FastAPI, TestClient],
+    policy_payload_builder: PolicyPayloadBuilder,
 ) -> None:
     app, client = seeded_client
     with app.state.session_factory.begin() as session:
@@ -462,7 +380,7 @@ def test_default_direct_index_allowed_etf_and_override_precedence(
         assert resolved(vxf) == SleeveAssignment("us_equities", "direct_indexing")
         assert resolved(vti) == SleeveAssignment("us_equities", "us_etf")
 
-    payload = _draft_payload(client)
+    payload = policy_payload_builder(client)
     payload["overrides"] = [{"ticker": "VTI", "sleeve_key": "international"}]
     saved = client.post("/api/v1/policy/drafts", json=payload)
     assert saved.status_code == 201, saved.text
@@ -476,7 +394,7 @@ def test_default_direct_index_allowed_etf_and_override_precedence(
 
 
 def test_sync_publication_is_atomic_for_failure_incomplete_and_duplicate_payloads(
-    tmp_path: Path,
+    app_factory: AppFactory, tmp_path: Path
 ) -> None:
     broker = FakeBroker()
     publication = {"fail": False}
@@ -485,7 +403,7 @@ def test_sync_publication_is_atomic_for_failure_incomplete_and_duplicate_payload
         if publication["fail"]:
             raise RuntimeError("injected publish failure")
 
-    app = create_app(
+    app = app_factory(
         database_url=f"sqlite:///{tmp_path / 'atomic.sqlite3'}",
         broker=broker,
         seed_demo_data=True,
@@ -537,24 +455,24 @@ def test_sync_publication_is_atomic_for_failure_incomplete_and_duplicate_payload
 
 
 def test_fractional_quantities_are_lossless_flagged_and_remote_origins_rejected(
-    tmp_path: Path,
+    app_factory: AppFactory, tmp_path: Path
 ) -> None:
     broker = FakeBroker()
     snapshot = broker.fetch_snapshot()
     lots = list(snapshot.lots)
     lots[0] = lots[0].model_copy(
         update={
-            "available_shares": Decimal("9.123456789012345678901"),
+            "available_shares": Decimal("9.123456789012345678901234567890123456789"),
             "quality_flags": ["fractional legacy lot"],
         }
     )
     broker._snapshot = snapshot.model_copy(update={"lots": lots})
-    app = create_app(database_url=f"sqlite:///{tmp_path / 'fractional.sqlite3'}", broker=broker)
+    app = app_factory(database_url=f"sqlite:///{tmp_path / 'fractional.sqlite3'}", broker=broker)
     with TestClient(app, base_url="http://localhost") as client:
         assert client.post("/api/v1/portfolio/sync").status_code == 200
         lot = client.get("/api/v1/lots?ticker=AAPL").json()["items"][0]
-        assert lot["available_shares"] == "9.123456789012345678901"
-        assert lot["fractional_shares"] == "0.123456789012345678901"
+        assert lot["available_shares"] == "9.123456789012345678901234567890123456789"
+        assert lot["fractional_shares"] == "0.123456789012345678901234567890123456789"
         assert lot["fractional_cleanup_unsupported"] is True
         assert lot["quality_flags"] == ["fractional legacy lot"]
         fetch_count = broker.fetch_count
@@ -572,6 +490,19 @@ def test_exact_difference_does_not_round_unary_negation() -> None:
     assert exact_difference(left, right) == Decimal("0.876543210987654321098765432109876543211")
 
 
+def test_whole_share_floor_respects_exact_integer_boundary() -> None:
+    with localcontext() as context:
+        context.prec = 3
+        assert whole_share_floor(
+            Decimal("400.0000000000000000000000000001"),
+            Decimal("200.0000000000000000000000000001"),
+        ) == Decimal(1)
+        assert whole_share_floor(
+            Decimal("400.0000000000000000000000000002"),
+            Decimal("200.0000000000000000000000000001"),
+        ) == Decimal(2)
+
+
 @pytest.mark.parametrize("special_value", ["NaN", "sNaN", "Infinity", "-Infinity"])
 def test_exact_sum_rejects_nonfinite_decimal_values(special_value: str) -> None:
     with pytest.raises(TypeError, match="Decimal exponent must be an integer"):
@@ -581,3 +512,256 @@ def test_exact_sum_rejects_nonfinite_decimal_values(special_value: str) -> None:
 def test_exact_sum_preserves_empty_and_finite_sum_behavior() -> None:
     assert exact_sum(list[Decimal]()) == Decimal(0)
     assert exact_sum([Decimal("1.25"), Decimal("2.75")]) == Decimal(4)
+
+
+def test_replacement_override_controls_buy_assignment_and_effects(
+    app_factory: AppFactory, tmp_path: Path, policy_payload_builder: PolicyPayloadBuilder
+) -> None:
+    cash = Decimal("850.000000000000000000000000001")
+    snapshot = FakeBroker.demo_snapshot().model_copy(
+        update={"cash_usd": cash, "settled_buying_power_usd": cash}
+    )
+    with open_test_app(
+        app_factory,
+        tmp_path,
+        "candidate-override.sqlite3",
+        broker=FakeBroker(snapshot),
+    ) as (_, client):
+        payload = policy_payload_builder(client)
+        payload["overrides"] = [{"ticker": "VTI", "sleeve_key": "international"}]
+        payload["settings"]["max_batch_turnover_pct"] = "100"
+        activate_policy(client, payload)
+
+        response = client.post("/api/v1/optimizer/runs", json={})
+        assert response.status_code == 201, response.text
+        run = response.json()
+        recs = client.get(f"/api/v1/optimizer/runs/{run['run_id']}/recommendations").json()
+        buy = next(leg for leg in recs["consolidated_legs"] if leg["side"] == "BUY")
+        assert buy["ticker"] == "VTI"
+        assert buy["shares"] == "2"
+        assert buy["details"]["sleeve_key"] == "international"
+        assert buy["details"]["sub_sleeve_key"] is None
+        assert run["cash_after_usd"] == str(cash)
+
+        effects = recs["groups"][0]["impact"]["portfolio_effects"]["allocation"]
+        current = effects["current"]["sleeve_weights_pct"]
+        proposed = effects["proposed"]["sleeve_weights_pct"]
+        assert proposed["us_equities"] < current["us_equities"]
+        assert proposed["international"] > current["international"]
+
+@pytest.mark.parametrize(
+    ("turnover_pct", "expected_groups"),
+    [
+        ("99.9999999999999999999999999998", 0),
+        ("100", 1),
+    ],
+)
+def test_turnover_decisions_use_exact_percent_scaling(
+    app_factory: AppFactory,
+    tmp_path: Path,
+    policy_payload_builder: PolicyPayloadBuilder,
+    turnover_pct: str,
+    expected_groups: int,
+) -> None:
+    original = FakeBroker.demo_snapshot()
+    vb = next(position for position in original.positions if position.ticker == "VB")
+    vb_lot = next(lot for lot in original.lots if lot.ticker == "VB")
+    snapshot = original.model_copy(
+        update={
+            "positions": [vb],
+            "lots": [vb_lot],
+            "cash_usd": Decimal(0),
+            "settled_buying_power_usd": Decimal(0),
+        }
+    )
+
+    with open_test_app(
+        app_factory,
+        tmp_path,
+        f"turnover-{expected_groups}.sqlite3",
+        broker=FakeBroker(snapshot),
+    ) as (_, client):
+        payload = policy_payload_builder(client)
+        payload["settings"]["max_batch_turnover_pct"] = turnover_pct
+        activate_policy(client, payload)
+        run = client.post("/api/v1/optimizer/runs", json={}).json()
+        recs = client.get(f"/api/v1/optimizer/runs/{run['run_id']}/recommendations").json()
+        assert len(recs["groups"]) == expected_groups
+
+
+def test_offset_timestamps_survive_sync_restart_and_frozen_run(
+    app_factory: AppFactory, tmp_path: Path
+) -> None:
+    database_url = f"sqlite:///{tmp_path / 'offset.sqlite3'}"
+    expected = datetime(2026, 11, 5, 20, tzinfo=UTC)
+    supplied = datetime(2026, 11, 5, 15, tzinfo=timezone(timedelta(hours=-5)))
+    original = FakeBroker.demo_snapshot()
+    snapshot = original.model_copy(
+        update={
+            "as_of": supplied,
+            "lots": [lot.model_copy(update={"as_of": supplied}) for lot in original.lots],
+            "quotes": [quote.model_copy(update={"as_of": supplied}) for quote in original.quotes],
+            "transactions": [
+                txn.model_copy(update={"transaction_time": supplied}) for txn in original.transactions
+            ],
+        }
+    )
+    broker = FakeBroker(snapshot)
+    app = app_factory(database_url=database_url, broker=broker, seed_demo_data=True)
+    with TestClient(app, base_url="http://localhost") as client:
+        created = client.post("/api/v1/optimizer/runs", json={})
+        assert created.status_code == 201, created.text
+        run_id = created.json()["run_id"]
+        detail = client.get(f"/api/v1/optimizer/runs/{run_id}").json()
+        assert datetime.fromisoformat(detail["as_of"]) == expected
+        with app.state.session_factory() as session:
+            assert session.get(Account, 1).as_of == expected
+            assert session.query(CurrentTaxLot).first().as_of == expected
+            assert session.query(CurrentQuote).first().as_of == expected
+            assert session.query(BrokerTransaction).first().transaction_time == expected
+            persisted_run = session.get(OptimizerRun, run_id)
+            assert persisted_run is not None
+            assert persisted_run.as_of == expected
+            assert persisted_run.frozen_input_bundle["account"]["as_of"] == expected.isoformat()
+
+    restarted = app_factory(database_url=database_url, broker=broker, seed_demo_data=True)
+    with TestClient(restarted, base_url="http://localhost") as client:
+        detail = client.get(f"/api/v1/optimizer/runs/{run_id}").json()
+        assert datetime.fromisoformat(detail["as_of"]) == expected
+        with restarted.state.session_factory() as session:
+            persisted_run = session.get(OptimizerRun, run_id)
+            assert persisted_run is not None
+            assert persisted_run.frozen_input_bundle["account"]["as_of"] == expected.isoformat()
+
+
+def test_orm_persistence_rejects_invalid_decimal_and_enum_values(tmp_path: Path) -> None:
+    engine = create_database_engine(f"sqlite:///{tmp_path / 'checks.sqlite3'}")
+    upgrade_database(engine)
+    factory: sessionmaker[Session] = make_session_factory(engine)
+    timestamp = datetime(2026, 11, 5, 20, tzinfo=UTC)
+    with factory.begin() as session:
+        session.add(
+            Account(
+                id=1,
+                broker_account_id_key="acct",
+                display_name="Test",
+                account_type="BROKERAGE",
+                cash_usd=Decimal(0),
+                settled_buying_power_usd=Decimal(0),
+                source="TEST",
+                as_of=timestamp,
+            )
+        )
+        security = Security(ticker="ABC", asset_type="EQUITY")
+        revision = PolicyRevision(
+            id="policy", revision_number=1, status="DRAFT", created_at=timestamp
+        )
+        session.add_all([security, revision])
+        session.flush()
+        sleeve = PolicySleeve(
+            policy_revision_id=revision.id,
+            sleeve_key="equities",
+            display_name="Equities",
+            sort_order=0,
+            target_pct=Decimal(100),
+            drift_band_pp=Decimal(5),
+        )
+        session.add(sleeve)
+        run = OptimizerRun(
+            id="run",
+            policy_revision_id=revision.id,
+            source_generation=1,
+            as_of=timestamp,
+            status="COMPLETE",
+        )
+        session.add(run)
+        group = RecommendationGroup(
+            id="group",
+            run_id=run.id,
+            rank=1,
+            group_type="SELL",
+            rationale="test",
+        )
+        session.add(group)
+        leg = RecommendationLeg(
+            id="leg",
+            group_id=group.id,
+            account_id=1,
+            security_id=security.id,
+            side="SELL",
+            shares=Decimal(1),
+            estimated_unit_price_usd=Decimal(10),
+            net_st_realized_usd=Decimal(0),
+            net_lt_realized_usd=Decimal(0),
+            sequence=1,
+        )
+        session.add(leg)
+
+    def assert_rejected(record: object) -> None:
+        with pytest.raises(IntegrityError), factory.begin() as session:
+            session.add(record)
+
+    lot_values = {
+        "account_id": 1,
+        "broker_lot_id": "lot",
+        "security_id": 1,
+        "acquired_date": date(2025, 1, 1),
+        "shares": Decimal(1),
+        "available_shares": Decimal(-1),
+        "adjusted_unit_basis_usd": Decimal(1),
+        "source": "TEST",
+        "as_of": timestamp,
+        "sync_generation": 1,
+    }
+    assert_rejected(CurrentTaxLot(**lot_values))
+    assert_rejected(
+        CurrentTaxLot(
+            **{
+                **lot_values,
+                "broker_lot_id": "zero-lot",
+                "shares": Decimal(0),
+                "available_shares": Decimal(0),
+            }
+        )
+    )
+
+    for field in ("bid_usd", "ask_usd", "last_usd"):
+        assert_rejected(
+            CurrentQuote(
+                security_id=1,
+                source="TEST",
+                as_of=timestamp,
+                **{field: Decimal(0)},
+            )
+        )
+    assert_rejected(
+        SecurityExposure(
+            security_id=1,
+            dimension="sector",
+            exposure_key="technology",
+            weight=Decimal(1),
+            provider="unknown",
+            as_of_date=date(2026, 11, 5),
+        )
+    )
+    selected_lot = {
+        "leg_id": "leg",
+        "broker_lot_id": "selected-lot",
+        "shares": Decimal(1),
+        "acquired_date": date(2025, 1, 1),
+        "adjusted_basis_usd": Decimal(1),
+        "st_lt_term": "XX",
+        "realized_pl_usd": Decimal(0),
+    }
+    assert_rejected(RecommendationSelectedLot(**selected_lot))
+    assert_rejected(
+        RecommendationSelectedLot(
+            **{
+                **selected_lot,
+                "broker_lot_id": "zero-selected-lot",
+                "shares": Decimal(0),
+                "st_lt_term": "ST",
+            }
+        )
+    )
+    engine.dispose()

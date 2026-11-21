@@ -26,9 +26,9 @@ from app.db.models import (
     SyncState,
 )
 from app.db.session import create_database_engine, make_session_factory
-from app.main import create_app
 from app.schemas import BrokerSnapshot
 from app.services.sync import sync_portfolio
+from tests.test_support import AppFactory
 
 
 def _snapshot_with_values(cash: str, aapl_value: str) -> BrokerSnapshot:
@@ -48,7 +48,9 @@ def _snapshot_with_values(cash: str, aapl_value: str) -> BrokerSnapshot:
     )
 
 
-def test_sync_persists_realized_loss_and_transaction_history_bounds(tmp_path: Path) -> None:
+def test_sync_persists_realized_loss_and_transaction_history_bounds(
+    app_factory: AppFactory, tmp_path: Path
+) -> None:
     snapshot = FakeBroker.demo_snapshot()
     executed_loss = snapshot.transactions[0].model_copy(
         update={
@@ -66,7 +68,7 @@ def test_sync_persists_realized_loss_and_transaction_history_bounds(tmp_path: Pa
     broker = FakeBroker(
         snapshot.model_copy(update={"transactions": [executed_loss], "coverage": coverage})
     )
-    app = create_app(
+    app = app_factory(
         database_url=f"sqlite:///{tmp_path / 'realized-loss-sync.sqlite3'}",
         broker=broker,
     )
@@ -107,10 +109,10 @@ def _assert_no_sync_write(factory: sessionmaker[Session], broker: FakeBroker) ->
     ],
 )
 def test_unconfigured_and_malformed_origins_cannot_trigger_simple_sync(
-    tmp_path: Path, origin: str
+    app_factory: AppFactory, tmp_path: Path, origin: str
 ) -> None:
     broker = FakeBroker()
-    app = create_app(
+    app = app_factory(
         database_url=f"sqlite:///{tmp_path / 'origin.sqlite3'}",
         broker=broker,
         allowed_origins=[],
@@ -123,10 +125,10 @@ def test_unconfigured_and_malformed_origins_cannot_trigger_simple_sync(
 
 
 def test_empty_origin_allowlist_allows_actual_same_origin_and_local_cli_but_guards_patch(
-    tmp_path: Path,
+    app_factory: AppFactory, tmp_path: Path
 ) -> None:
     broker = FakeBroker()
-    app = create_app(
+    app = app_factory(
         database_url=f"sqlite:///{tmp_path / 'same-origin.sqlite3'}",
         broker=broker,
         allowed_origins=[],
@@ -152,9 +154,11 @@ def test_empty_origin_allowlist_allows_actual_same_origin_and_local_cli_but_guar
         assert broker.fetch_count == 2
 
 
-def test_explicit_development_origin_remains_authorized(tmp_path: Path) -> None:
+def test_explicit_development_origin_remains_authorized(
+    app_factory: AppFactory, tmp_path: Path
+) -> None:
     broker = FakeBroker()
-    app = create_app(database_url=f"sqlite:///{tmp_path / 'dev-origin.sqlite3'}", broker=broker)
+    app = app_factory(database_url=f"sqlite:///{tmp_path / 'dev-origin.sqlite3'}", broker=broker)
     with TestClient(app, base_url="http://localhost:8000") as client:
         response = client.post(
             "/api/v1/portfolio/sync", headers={"Origin": "http://localhost:9000"}
@@ -165,7 +169,7 @@ def test_explicit_development_origin_remains_authorized(tmp_path: Path) -> None:
 
 
 def test_failed_publication_retains_generation_and_releases_writer_for_next_sync(
-    tmp_path: Path,
+    app_factory: AppFactory, tmp_path: Path
 ) -> None:
     broker = FakeBroker()
     publication = {"fail": False}
@@ -174,7 +178,7 @@ def test_failed_publication_retains_generation_and_releases_writer_for_next_sync
         if publication["fail"]:
             raise RuntimeError("injected publish failure")
 
-    app = create_app(
+    app = app_factory(
         database_url=f"sqlite:///{tmp_path / 'failed-publication.sqlite3'}",
         broker=broker,
         publication_hook=fail_publication,
@@ -274,9 +278,11 @@ def test_concurrent_syncs_on_separate_engines_allocate_distinct_generations(
         second_engine.dispose()
 
 
-def test_portfolio_response_keeps_one_read_snapshot_during_sync_commit(tmp_path: Path) -> None:
+def test_portfolio_response_keeps_one_read_snapshot_during_sync_commit(
+    app_factory: AppFactory, tmp_path: Path
+) -> None:
     broker = FakeBroker()
-    app = create_app(database_url=f"sqlite:///{tmp_path / 'read-snapshot.sqlite3'}", broker=broker)
+    app = app_factory(database_url=f"sqlite:///{tmp_path / 'read-snapshot.sqlite3'}", broker=broker)
     with TestClient(app, base_url="http://localhost:8000") as client:
         synced = client.post("/api/v1/portfolio/sync")
         assert synced.status_code == 200, synced.text

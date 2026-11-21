@@ -9,20 +9,20 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 
 from app.db.models import Account, PolicyRevision, Security, SecurityExposure, SyncState
-from app.main import create_app
 from app.schemas import ExposureCacheTickerResponse
 from app.services.exposure_cache import LocalCsvExposureConfig
 from app.services.financial_input_loader import load_financial_inputs
 from app.services.ishares_market_data import ITOT_URL, IsharesFundConfig
 from app.services.market_data import VANGUARD_BASE_URL, VanguardFundConfig
 from tests.test_exposure_cache import FETCHED_AT
+from tests.test_support import AppFactory
 
 ROOT = Path(__file__).resolve().parent
 VANGUARD_URL = f"{VANGUARD_BASE_URL}/0970/holdings/latest"
 
 
 def test_exposure_cache_api_persists_reads_and_preserves_success(
-    tmp_path: Path,
+    app_factory: AppFactory, tmp_path: Path
 ) -> None:
     database_url = f"sqlite:///{tmp_path / 'exposures.sqlite3'}"
     local_path = tmp_path / "schd.csv"
@@ -49,7 +49,7 @@ def test_exposure_cache_api_persists_reads_and_preserves_success(
 
     transport_client = httpx.Client(transport=httpx.MockTransport(handler))
     clock_value = FETCHED_AT
-    application = create_app(
+    application = app_factory(
         database_url=database_url,
         seed_demo_data=True,
         exposure_sources=sources,
@@ -164,7 +164,7 @@ def test_exposure_cache_api_persists_reads_and_preserves_success(
         assert denied.json()["code"] == "local_origin_required"
         assert len(calls) == 4  # one successful plus one failed staged provider pass
 
-    restarted = create_app(
+    restarted = app_factory(
         database_url=database_url,
         exposure_sources=sources,
         exposure_vanguard_client=transport_client,
@@ -232,8 +232,10 @@ def test_standard_startup_opt_in_is_manual_and_itot_only(
     enabled.state.engine.dispose()
 
 
-def test_exposure_cache_api_is_unavailable_without_sources(tmp_path: Path) -> None:
-    application = create_app(database_url=f"sqlite:///{tmp_path / 'empty.sqlite3'}")
+def test_exposure_cache_api_is_unavailable_without_sources(
+    app_factory: AppFactory, tmp_path: Path
+) -> None:
+    application = app_factory(database_url=f"sqlite:///{tmp_path / 'empty.sqlite3'}")
     specification = application.openapi()
     refresh_operation = specification["paths"]["/api/v1/market-data/exposures/refresh"]["post"]
     cache_operation = specification["paths"]["/api/v1/market-data/exposures/cache"]["get"]

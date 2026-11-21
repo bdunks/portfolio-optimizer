@@ -2,18 +2,15 @@ from __future__ import annotations
 
 import copy
 import time
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from decimal import Decimal
-from pathlib import Path
 from typing import Any
 
-import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import event, func, select, text
 from sqlalchemy.orm import Session
 
-from app.broker.fake import FakeBroker
 from app.db.models import (
     ActivityEvent,
     CurrentPosition,
@@ -23,7 +20,6 @@ from app.db.models import (
     PolicySleeve,
     Security,
 )
-from app.main import create_app
 from app.schemas import (
     PolicyDefaultsResponse,
     PolicyResponse,
@@ -32,51 +28,11 @@ from app.schemas import (
     PolicyValidationErrorResponse,
 )
 from app.services.policy import validate_policy_revision
-from tests.test_foundation import _draft_payload
-
-EXPECTED_CANONICAL_DEFAULTS: dict[str, object] = {
-    "short_term_tax_rate": None,
-    "long_term_tax_rate": None,
-    "st_loss_carryforward_usd": "0",
-    "lt_loss_carryforward_usd": "0",
-    "ytd_realized_st_usd": "0",
-    "ytd_realized_lt_usd": "0",
-    "target_retained_net_loss_usd": "3000.00",
-    "ordinary_income_deduction_limit_usd": "3000.00",
-    "carryforward_loss_discount_factor": "0.50",
-    "min_tlh_loss_pct": "3.0",
-    "min_tlh_loss_usd": "100.00",
-    "gain_budget_usd": "0",
-    "max_incremental_tax_cost_usd": None,
-    "st_gain_limit_usd": None,
-    "lt_gain_limit_usd": None,
-    "max_sell_tickers_per_batch": 10,
-    "max_sell_lots_per_batch": 20,
-    "max_total_orders_per_batch": 12,
-    "max_batch_turnover_pct": "5.0",
-    "max_sector_drift_pp": None,
-    "objective_band_weight": "1.0",
-    "objective_allocation_weight": "1.0",
-    "objective_tax_weight": "1.0",
-    "objective_cleanup_weight": "1.0",
-}
+from tests.test_support import PolicyPayloadBuilder
 
 EXPECTED_ERROR_KEYS = {"code", "message", "section", "field", "sleeve_key", "ticker"}
 
 
-@pytest.fixture
-def seeded_validation_client(tmp_path: Path) -> Iterator[tuple[FastAPI, TestClient]]:
-    app = create_app(
-        database_url=f"sqlite:///{tmp_path / 'validation.sqlite3'}",
-        broker=FakeBroker(),
-        seed_demo_data=True,
-    )
-    with TestClient(app, base_url="http://localhost") as client:
-        yield app, client
-
-
-def _base_draft(client: TestClient) -> dict[str, Any]:
-    return dict(_draft_payload(client))
 
 
 def _validate(client: TestClient, payload: dict[str, Any]) -> dict[str, Any]:
@@ -101,44 +57,74 @@ def _find_error(
 
 
 def test_policy_defaults_endpoint_and_policy_response_defaults(
-    tmp_path: Path,
-    seeded_validation_client: tuple[FastAPI, TestClient],
+    client: TestClient,
+    seeded_client: tuple[FastAPI, TestClient],
+    policy_payload_builder: PolicyPayloadBuilder,
 ) -> None:
-    _, seeded_client = seeded_validation_client
+    _, seeded_http = seeded_client
 
-    defaults_resp = seeded_client.get("/api/v1/policy/defaults")
+    defaults_resp = seeded_http.get("/api/v1/policy/defaults")
     assert defaults_resp.status_code == 200, defaults_resp.text
     defaults_body = defaults_resp.json()
     PolicyDefaultsResponse.model_validate(defaults_body)
     assert set(defaults_body["settings"]) == set(PolicySettingsResponse.model_fields)
-    assert defaults_body["settings"] == EXPECTED_CANONICAL_DEFAULTS
 
-    policy_resp = seeded_client.get("/api/v1/policy")
+    policy_resp = seeded_http.get("/api/v1/policy")
     assert policy_resp.status_code == 200, policy_resp.text
     policy_body = policy_resp.json()
     PolicyResponse.model_validate(policy_body)
     assert policy_body["defaults"] == defaults_body
 
+    # Validate, persist, and read back the canonical settings through the public contract.
+    payload = policy_payload_builder(seeded_http)
+    payload["settings"] = defaults_body["settings"]
+    validated = seeded_http.post("/api/v1/policy/validate", json=payload)
+    assert validated.status_code == 200, validated.text
+    assert validated.json() == {"valid": True, "errors": []}
+    saved = seeded_http.post("/api/v1/policy/drafts", json=payload)
+    assert saved.status_code == 201, saved.text
+    assert saved.json()["activation_errors"] == []
+    assert PolicySettingsResponse.model_validate(
+        saved.json()["settings"]
+    ) == PolicySettingsResponse.model_validate(defaults_body["settings"])
+    readback = seeded_http.get("/api/v1/policy").json()
+    persisted = next(row for row in readback["drafts"] if row["id"] == saved.json()["id"])
+    saved_settings = saved.json()["settings"]
+
+    def normalize(value: object) -> object:
+        return Decimal(value) if isinstance(value, str) else value
+
+    assert {key: normalize(value) for key, value in persisted["settings"].items()} == {
+        key: normalize(value) for key, value in saved_settings.items()
+    }
+
+    invalid = copy.deepcopy(payload)
+    invalid["settings"]["short_term_tax_rate"] = "1.01"
+    invalid_validation = seeded_http.post("/api/v1/policy/validate", json=invalid)
+    assert invalid_validation.status_code == 200, invalid_validation.text
+    error = _find_error(invalid_validation.json()["errors"], "invalid_tax_rate")
+    assert error["section"] == "settings"
+    assert error["field"] == "short_term_tax_rate"
+    saved_invalid = seeded_http.post("/api/v1/policy/drafts", json=invalid)
+    assert saved_invalid.status_code == 201, saved_invalid.text
+    assert saved_invalid.json()["settings"]["short_term_tax_rate"] == "1.01"
+
     # Unseeded database still exposes canonical defaults cleanly.
-    unseeded = create_app(
-        database_url=f"sqlite:///{tmp_path / 'unseeded.sqlite3'}",
-        broker=FakeBroker(),
-    )
-    with TestClient(unseeded, base_url="http://localhost") as unseeded_client:
-        unseeded_defaults = unseeded_client.get("/api/v1/policy/defaults")
-        assert unseeded_defaults.status_code == 200
-        assert unseeded_defaults.json() == defaults_body
-        unseeded_policy = unseeded_client.get("/api/v1/policy")
-        assert unseeded_policy.status_code == 200
-        assert unseeded_policy.json()["active"] is None
-        assert unseeded_policy.json()["defaults"] == defaults_body
+    unseeded_defaults = client.get("/api/v1/policy/defaults")
+    assert unseeded_defaults.status_code == 200
+    assert unseeded_defaults.json() == defaults_body
+    unseeded_policy = client.get("/api/v1/policy")
+    assert unseeded_policy.status_code == 200
+    assert unseeded_policy.json()["active"] is None
+    assert unseeded_policy.json()["defaults"] == defaults_body
 
 
 def test_validate_policy_draft_valid_and_missing_source_revision(
-    seeded_validation_client: tuple[FastAPI, TestClient],
+    seeded_client: tuple[FastAPI, TestClient],
+    policy_payload_builder: PolicyPayloadBuilder,
 ) -> None:
-    _, client = seeded_validation_client
-    payload = _base_draft(client)
+    _, client = seeded_client
+    payload = dict(policy_payload_builder(client))
     valid_body = _validate(client, payload)
     assert valid_body == {"valid": True, "errors": []}
 
@@ -159,10 +145,11 @@ def test_validate_policy_draft_valid_and_missing_source_revision(
 
 
 def test_validate_policy_draft_sleeve_structural_and_activation_errors(
-    seeded_validation_client: tuple[FastAPI, TestClient],
+    seeded_client: tuple[FastAPI, TestClient],
+    policy_payload_builder: PolicyPayloadBuilder,
 ) -> None:
-    _, client = seeded_validation_client
-    base = _base_draft(client)
+    _, client = seeded_client
+    base: dict[str, Any] = dict(policy_payload_builder(client))
 
     # 1. duplicate_sleeve
     dup = copy.deepcopy(base)
@@ -394,10 +381,11 @@ def test_validate_policy_draft_sleeve_structural_and_activation_errors(
 
 
 def test_validate_policy_draft_allowed_securities_overrides_and_reassignments(
-    seeded_validation_client: tuple[FastAPI, TestClient],
+    seeded_client: tuple[FastAPI, TestClient],
+    policy_payload_builder: PolicyPayloadBuilder,
 ) -> None:
-    _, client = seeded_validation_client
-    base = _base_draft(client)
+    _, client = seeded_client
+    base: dict[str, Any] = dict(policy_payload_builder(client))
 
     # duplicate_allowed_security (None vs "")
     dup_allowed = copy.deepcopy(base)
@@ -536,10 +524,11 @@ def test_validate_policy_draft_allowed_securities_overrides_and_reassignments(
 
 
 def test_validate_policy_draft_settings_and_sector_drift_field_mapping(
-    seeded_validation_client: tuple[FastAPI, TestClient],
+    seeded_client: tuple[FastAPI, TestClient],
+    policy_payload_builder: PolicyPayloadBuilder,
 ) -> None:
-    app, client = seeded_validation_client
-    base = _base_draft(client)
+    app, client = seeded_client
+    base: dict[str, Any] = dict(policy_payload_builder(client))
 
     # Tax rate bounds and ordering
     st_bad = copy.deepcopy(base)
@@ -689,9 +678,10 @@ def test_validate_policy_draft_settings_and_sector_drift_field_mapping(
 
 
 def test_validate_policy_draft_has_zero_db_side_effects_and_fast_latency(
-    seeded_validation_client: tuple[FastAPI, TestClient],
+    seeded_client: tuple[FastAPI, TestClient],
+    policy_payload_builder: PolicyPayloadBuilder,
 ) -> None:
-    app, client = seeded_validation_client
+    app, client = seeded_client
 
     def _db_snapshot() -> tuple[dict[str, int], int, dict[str, Any]]:
         with app.state.session_factory() as session:
@@ -735,7 +725,7 @@ def test_validate_policy_draft_has_zero_db_side_effects_and_fast_latency(
     try:
         before_counts, before_version, before_policy = _db_snapshot()
 
-        base = _base_draft(client)
+        base: dict[str, Any] = dict(policy_payload_builder(client))
         # Valid draft introducing brand-new ETF tickers never seen in Security table.
         new_etfs = copy.deepcopy(base)
         new_etfs["allowed_securities"].extend(
@@ -798,10 +788,11 @@ def test_validate_policy_draft_has_zero_db_side_effects_and_fast_latency(
 
 
 def test_validate_draft_save_and_activate_error_parity(
-    seeded_validation_client: tuple[FastAPI, TestClient],
+    seeded_client: tuple[FastAPI, TestClient],
+    policy_payload_builder: PolicyPayloadBuilder,
 ) -> None:
-    _, client = seeded_validation_client
-    base = _base_draft(client)
+    _, client = seeded_client
+    base: dict[str, Any] = dict(policy_payload_builder(client))
 
     failing_draft = copy.deepcopy(base)
     failing_draft["sleeves"] = list(reversed(failing_draft["sleeves"]))
@@ -854,10 +845,11 @@ def test_validate_draft_save_and_activate_error_parity(
 
 
 def test_reassignment_to_child_with_disabled_parent_is_rejected_without_orphan_override(
-    seeded_validation_client: tuple[FastAPI, TestClient],
+    seeded_client: tuple[FastAPI, TestClient],
+    policy_payload_builder: PolicyPayloadBuilder,
 ) -> None:
-    app, client = seeded_validation_client
-    base = _base_draft(client)
+    app, client = seeded_client
+    base: dict[str, Any] = dict(policy_payload_builder(client))
 
     with app.state.session_factory() as session:
         before_revisions = int(

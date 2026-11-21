@@ -37,7 +37,6 @@ from app.db.models import (
     SyncState,
 )
 from app.db.session import create_database_engine, make_session_factory
-from app.main import create_app
 from app.schemas import BrokerSnapshot, LotInput, PositionInput
 from app.services.demo_optimizer import _active_policy, _frozen_input
 from app.services.errors import AppError
@@ -48,6 +47,7 @@ from app.services.lot_cache import (
     refresh_portfolio_lots,
 )
 from app.services.sync import sync_portfolio
+from tests.test_support import AppFactory
 
 _ACCOUNT_KEY = "DEMO-ONLY-ACCOUNT"
 _AS_OF = datetime(2026, 11, 20, 14, 30, tzinfo=UTC)
@@ -719,11 +719,13 @@ def test_full_sync_started_before_lot_refresh_rejects_stale_publication(tmp_path
         engine.dispose()
 
 
-def test_full_sync_and_manual_quantity_changes_invalidate_or_reject_cache(tmp_path: Path) -> None:
+def test_full_sync_and_manual_quantity_changes_invalidate_or_reject_cache(
+    app_factory: AppFactory, tmp_path: Path
+) -> None:
     engine, factory = _seed_database(f"sqlite:///{tmp_path / 'lot-cache-races.sqlite3'}")
     try:
         with TestClient(
-            create_app(engine=engine, seed_demo_data=True), base_url="http://localhost:8000"
+            app_factory(engine=engine, seed_demo_data=True), base_url="http://localhost:8000"
         ):
             pass
 
@@ -798,8 +800,10 @@ def test_full_sync_and_manual_quantity_changes_invalidate_or_reject_cache(tmp_pa
         engine.dispose()
 
 
-def test_status_financial_reads_and_quote_updates_do_not_fetch_details(tmp_path: Path) -> None:
-    app: FastAPI = create_app(
+def test_status_financial_reads_and_quote_updates_do_not_fetch_details(
+    app_factory: AppFactory, tmp_path: Path
+) -> None:
+    app: FastAPI = app_factory(
         database_url=f"sqlite:///{tmp_path / 'lot-cache-no-read-fetch.sqlite3'}",
         seed_demo_data=True,
     )

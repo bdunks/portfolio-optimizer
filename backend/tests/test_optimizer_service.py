@@ -62,7 +62,8 @@ from app.schemas import (
 from app.services import optimizer_service
 from app.services.errors import AppError
 from tests.optimizer_benchmark_fixture import build_optimizer_benchmark_inputs
-from tests.test_optimizer_core import _fee_safety_inputs, _inputs
+from tests.optimizer_test_support import fee_safety_inputs as _fee_safety_inputs
+from tests.optimizer_test_support import inputs as _inputs
 
 
 @dataclass(frozen=True)

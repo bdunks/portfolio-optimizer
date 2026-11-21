@@ -6,13 +6,12 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app.domain.decimal_math import exact_sum
-from tests.test_foundation import _draft_payload
-
-pytest_plugins = ("test_foundation",)
+from tests.test_support import PolicyPayloadBuilder
 
 
 def test_allocation_editor_draft_round_trip_preserves_configuration_and_roles(
     seeded_client: tuple[FastAPI, TestClient],
+    policy_payload_builder: PolicyPayloadBuilder,
 ) -> None:
     _, client = seeded_client
     policy = client.get("/api/v1/policy").json()
@@ -30,7 +29,7 @@ def test_allocation_editor_draft_round_trip_preserves_configuration_and_roles(
     assert before_assignments["AAPL"] == ("us_equities", "direct_indexing")
     assert before_assignments["VB"] == ("us_equities", "direct_indexing")
 
-    payload = _draft_payload(client)
+    payload = policy_payload_builder(client)
     payload["settings"]["max_sector_drift_pp"] = "5"
     sleeves = {row["sleeve_key"]: row for row in payload["sleeves"]}
     legacy_target = "33.3333333333333333333333333333333"
@@ -164,9 +163,10 @@ def test_allocation_editor_draft_round_trip_preserves_configuration_and_roles(
 
 def test_allowed_security_uniqueness_matches_coalesced_sleeve_and_ticker(
     seeded_client: tuple[FastAPI, TestClient],
+    policy_payload_builder: PolicyPayloadBuilder,
 ) -> None:
     _, client = seeded_client
-    duplicate_null_empty = _draft_payload(client)
+    duplicate_null_empty = policy_payload_builder(client)
     duplicate_null_empty["allowed_securities"] = [
         {"ticker": "VXUS", "sleeve_key": "international", "sub_sleeve_key": None, "priority": 0},
         {"ticker": "VXUS", "sleeve_key": "international", "sub_sleeve_key": "", "priority": 1},
@@ -175,7 +175,7 @@ def test_allowed_security_uniqueness_matches_coalesced_sleeve_and_ticker(
     assert rejected.status_code == 422
     assert rejected.json()["code"] == "duplicate_allowed_security"
 
-    distinct_sub_sleeves = _draft_payload(client)
+    distinct_sub_sleeves = policy_payload_builder(client)
     distinct_sub_sleeves["allowed_securities"] = [
         {"ticker": "VTI", "sleeve_key": "us_equities", "sub_sleeve_key": None, "priority": 1},
         {

@@ -15,24 +15,22 @@ from app.broker.etrade_oauth import EtradeOAuthService
 from app.broker.etrade_read import EtradeReadAdapter
 from app.broker.fake import FakeBroker
 from app.db.models import CurrentPosition, CurrentQuote, CurrentTaxLot, Security
-from app.main import create_app
 from app.schemas import LotCacheStatusResponse, LotPageResponse
-from tests.test_etrade_read import (
+from tests.etrade_read_support import (
     FakePacingClock,
     FixedClock,
     StubAdapter,
-    _account,
-    _accounts,
-    _api_calls,
-    _detail,
-    _lot,
-    _portfolio,
-    _position,
-    _response,
 )
-from tests.test_etrade_read import (
-    _adapter as make_etrade_adapter,
-)
+from tests.etrade_read_support import account as _account
+from tests.etrade_read_support import accounts as _accounts
+from tests.etrade_read_support import adapter as make_etrade_adapter
+from tests.etrade_read_support import api_calls as _api_calls
+from tests.etrade_read_support import detail as _detail
+from tests.etrade_read_support import lot as _lot
+from tests.etrade_read_support import portfolio as _portfolio
+from tests.etrade_read_support import position as _position
+from tests.etrade_read_support import response as _response
+from tests.test_support import AppFactory
 
 _READ_AS_OF = datetime(2026, 11, 5, 16, 0, tzinfo=UTC)
 _ACCOUNT_KEY = "DEMO-ONLY-ACCOUNT"
@@ -107,10 +105,12 @@ def _make_reader(
     return reader, oauth, transport, pacing
 
 
-def test_explicit_refresh_uses_fake_etrade_adapter_and_survives_restart(tmp_path: Path) -> None:
+def test_explicit_refresh_uses_fake_etrade_adapter_and_survives_restart(
+    app_factory: AppFactory, tmp_path: Path
+) -> None:
     database_url = f"sqlite:///{tmp_path / 'connected-lot-cache.sqlite3'}"
     reader, _, transport, pacing = _make_reader()
-    application = create_app(
+    application = app_factory(
         database_url=database_url,
         broker=FakeBroker(),
         seed_demo_data=True,
@@ -249,7 +249,7 @@ def test_explicit_refresh_uses_fake_etrade_adapter_and_survives_restart(tmp_path
     assert pacing.sleeps == [0.5]
 
     application.state.engine.dispose()
-    reopened = create_app(database_url=database_url, broker=FakeBroker(), seed_demo_data=False)
+    reopened = app_factory(database_url=database_url, broker=FakeBroker(), seed_demo_data=False)
     with TestClient(reopened, base_url="http://localhost:8000") as client:
         assert client.get("/api/v1/lots").json() == persisted_lots
         assert client.get("/api/v1/lots/cache").json() == persisted_status
@@ -274,7 +274,7 @@ def test_explicit_refresh_uses_fake_etrade_adapter_and_survives_restart(tmp_path
 
     reopened.state.engine.dispose()
     empty_reader, _, empty_transport, _ = _make_reader(empty=True)
-    empty_app = create_app(
+    empty_app = app_factory(
         database_url=database_url,
         broker=FakeBroker(),
         seed_demo_data=False,
@@ -295,10 +295,10 @@ def test_explicit_refresh_uses_fake_etrade_adapter_and_survives_restart(tmp_path
 
 
 def test_refresh_unavailable_unbound_and_cross_origin_paths_make_no_broker_requests(
-    tmp_path: Path,
+    app_factory: AppFactory, tmp_path: Path
 ) -> None:
     no_reader_broker = FakeBroker()
-    unavailable = create_app(
+    unavailable = app_factory(
         database_url=f"sqlite:///{tmp_path / 'unavailable.sqlite3'}", broker=no_reader_broker
     )
     with TestClient(unavailable, base_url="http://localhost:8000") as client:
@@ -308,7 +308,7 @@ def test_refresh_unavailable_unbound_and_cross_origin_paths_make_no_broker_reque
         assert no_reader_broker.fetch_count == 0
 
     reader, _, transport, _ = _make_reader()
-    unbound = create_app(
+    unbound = app_factory(
         database_url=f"sqlite:///{tmp_path / 'unbound.sqlite3'}",
         broker=FakeBroker(),
         allowed_origins=[],
@@ -329,10 +329,10 @@ def test_refresh_unavailable_unbound_and_cross_origin_paths_make_no_broker_reque
 
 
 def test_api_reconciliation_failure_keeps_previous_lots_and_reports_sanitized_error(
-    tmp_path: Path,
+    app_factory: AppFactory, tmp_path: Path
 ) -> None:
     reader, _, transport, _ = _make_reader(mismatch_first=True)
-    application: FastAPI = create_app(
+    application: FastAPI = app_factory(
         database_url=f"sqlite:///{tmp_path / 'reconciliation-api.sqlite3'}",
         broker=FakeBroker(),
         seed_demo_data=True,
@@ -356,7 +356,9 @@ def test_api_reconciliation_failure_keeps_previous_lots_and_reports_sanitized_er
         assert len(_api_calls(transport)) == 4
 
 
-def test_api_publication_hook_failure_retains_prior_cache_rows(tmp_path: Path) -> None:
+def test_api_publication_hook_failure_retains_prior_cache_rows(
+    app_factory: AppFactory, tmp_path: Path
+) -> None:
     reader, _, transport, _ = _make_reader(cycles=2)
     publication = {"fail": False}
 
@@ -364,7 +366,7 @@ def test_api_publication_hook_failure_retains_prior_cache_rows(tmp_path: Path) -
         if publication["fail"]:
             raise RuntimeError("private-publication-test-marker")
 
-    application: FastAPI = create_app(
+    application: FastAPI = app_factory(
         database_url=f"sqlite:///{tmp_path / 'publication-api.sqlite3'}",
         broker=FakeBroker(),
         seed_demo_data=True,

@@ -18,8 +18,8 @@ from requests.adapters import BaseAdapter
 
 from app.broker.etrade_oauth import EtradeOAuthService
 from app.broker.fake import FakeBroker
-from app.main import create_app
 from app.services.errors import AppError
+from tests.test_support import AppFactory
 
 
 class FixedClock:
@@ -153,6 +153,7 @@ def _active_service(
 
 
 def test_auth_api_flow_signing_status_demo_and_memory_only(
+    app_factory: AppFactory,
     tmp_path: Path,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
@@ -173,7 +174,7 @@ def test_auth_api_flow_signing_status_demo_and_memory_only(
     )
     database_path = tmp_path / "oauth-demo.sqlite3"
     broker = FakeBroker()
-    application = create_app(
+    application = app_factory(
         database_url=f"sqlite:///{database_path}",
         broker=broker,
         seed_demo_data=True,
@@ -278,7 +279,7 @@ def test_auth_api_flow_signing_status_demo_and_memory_only(
     database_bytes = database_path.read_bytes()
     assert all(value.encode() not in database_bytes for value in forbidden)
 
-    restarted = create_app(
+    restarted = app_factory(
         database_url=f"sqlite:///{database_path}",
         broker=FakeBroker(),
         seed_demo_data=False,
@@ -292,12 +293,13 @@ def test_auth_api_flow_signing_status_demo_and_memory_only(
 
 
 def test_default_and_unconfigured_auth_never_fall_back_to_network(
+    app_factory: AppFactory,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("ETRADE_CONSUMER_KEY", "environment-key")
     monkeypatch.setenv("ETRADE_CONSUMER_SECRET", "environment-secret")
-    default_app = create_app(
+    default_app = app_factory(
         database_url=f"sqlite:///{tmp_path / 'default.sqlite3'}",
         broker=FakeBroker(),
     )
@@ -320,7 +322,7 @@ def test_default_and_unconfigured_auth_never_fall_back_to_network(
         transport=transport,
         clock=FixedClock(datetime(2026, 11, 5, 16, 0, tzinfo=UTC)),
     )
-    application = create_app(
+    application = app_factory(
         database_url=f"sqlite:///{tmp_path / 'unconfigured.sqlite3'}",
         broker=FakeBroker(),
         etrade_oauth=unconfigured,
@@ -333,7 +335,9 @@ def test_default_and_unconfigured_auth_never_fall_back_to_network(
         assert calls == []
 
 
-def test_invalid_verifier_shapes_do_not_consume_pending_state(tmp_path: Path) -> None:
+def test_invalid_verifier_shapes_do_not_consume_pending_state(
+    app_factory: AppFactory, tmp_path: Path
+) -> None:
     for verifier_body in (None, {"verifier": "1234"}, {"verifier": "1234567"}):
         transport, calls = _queued_transport([_token_response("request-token", "request-secret")])
         service = EtradeOAuthService(
@@ -342,7 +346,7 @@ def test_invalid_verifier_shapes_do_not_consume_pending_state(tmp_path: Path) ->
             transport=transport,
             clock=lambda: datetime(2026, 11, 5, 16, 0, tzinfo=UTC),
         )
-        application = create_app(
+        application = app_factory(
             database_url=f"sqlite:///{tmp_path / f'invalid-{verifier_body}.sqlite3'}",
             broker=FakeBroker(),
             etrade_oauth=service,
@@ -371,6 +375,7 @@ def test_invalid_verifier_shapes_do_not_consume_pending_state(tmp_path: Path) ->
     ],
 )
 def test_start_rejects_invalid_or_failed_broker_responses_without_leaking(
+    app_factory: AppFactory,
     tmp_path: Path,
     caplog: pytest.LogCaptureFixture,
     body: str,
@@ -384,7 +389,7 @@ def test_start_rejects_invalid_or_failed_broker_responses_without_leaking(
         transport=transport,
         clock=lambda: datetime(2026, 11, 5, 16, 0, tzinfo=UTC),
     )
-    application = create_app(
+    application = app_factory(
         database_url=f"sqlite:///{tmp_path / 'bad-start.sqlite3'}",
         broker=FakeBroker(),
         etrade_oauth=service,
@@ -411,6 +416,7 @@ def test_start_rejects_invalid_or_failed_broker_responses_without_leaking(
     ],
 )
 def test_access_exchange_errors_are_sanitized_and_pending_is_one_use(
+    app_factory: AppFactory,
     tmp_path: Path,
     caplog: pytest.LogCaptureFixture,
     access_body: str,
@@ -429,7 +435,7 @@ def test_access_exchange_errors_are_sanitized_and_pending_is_one_use(
         transport=transport,
         clock=lambda: datetime(2026, 11, 5, 16, 0, tzinfo=UTC),
     )
-    application = create_app(
+    application = app_factory(
         database_url=f"sqlite:///{tmp_path / 'bad-access.sqlite3'}",
         broker=FakeBroker(),
         etrade_oauth=service,
@@ -451,6 +457,7 @@ def test_access_exchange_errors_are_sanitized_and_pending_is_one_use(
 
 
 def test_replaced_and_expired_pending_states_cannot_be_reused(
+    app_factory: AppFactory,
     tmp_path: Path,
 ) -> None:
     clock = FixedClock(datetime(2026, 11, 5, 16, 0, tzinfo=UTC))
@@ -461,7 +468,7 @@ def test_replaced_and_expired_pending_states_cannot_be_reused(
         _token_response("request-three", "secret-three"),
     ]
     service, _, calls = _service(clock, responses)
-    application = create_app(
+    application = app_factory(
         database_url=f"sqlite:///{tmp_path / 'pending.sqlite3'}",
         broker=FakeBroker(),
         etrade_oauth=service,

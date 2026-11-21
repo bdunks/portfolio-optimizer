@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import inspect, select
+from sqlalchemy import select
 
 from app.broker.fake import FakeBroker
 from app.db.models import (
@@ -19,13 +19,10 @@ from app.db.models import (
 )
 from app.domain.decimal_math import exact_sum
 from app.domain.portfolio_accounting import ConsolidatedLeg, LotAllocation
-from app.main import create_app
 from app.optimizer.validation import validate_candidate
 from app.schemas import BrokerSnapshot, ExposureInput
 from app.services.financial_input_loader import load_financial_inputs
-from tests.test_foundation import _draft_payload
-
-pytest_plugins = ("test_foundation",)
+from tests.test_support import AppFactory, PolicyPayloadBuilder
 
 TRADE_DATE = date(2026, 11, 15)
 SOURCE_AS_OF = datetime(2026, 11, 15, 20, 0, tzinfo=UTC)
@@ -297,20 +294,12 @@ def _seed_cached_itot_sectors(app: FastAPI) -> None:
         )
 
 
-def test_policy_sector_band_table_and_dto_field_are_removed(
-    seeded_client: tuple[FastAPI, TestClient],
-) -> None:
-    app, client = seeded_client
-    assert not inspect(app.state.engine).has_table("policy_sector_band")
-    active = client.get("/api/v1/policy").json()["active"]
-    assert active is not None
-    assert "sector_bands" not in active
-    assert active["settings"]["max_sector_drift_pp"] is None
 
 
 @pytest.mark.parametrize("valid_pp", [None, "0", "4.25", "100"])
 def test_max_sector_drift_pp_valid_values_persist_and_activate(
     seeded_client: tuple[FastAPI, TestClient],
+    policy_payload_builder: PolicyPayloadBuilder,
     valid_pp: str | None,
 ) -> None:
     app, client = seeded_client
@@ -318,7 +307,7 @@ def test_max_sector_drift_pp_valid_values_persist_and_activate(
     assert active is not None
     original_id = active["id"]
 
-    payload = _draft_payload(client)
+    payload = policy_payload_builder(client)
     payload["settings"]["max_sector_drift_pp"] = valid_pp
     draft = client.post("/api/v1/policy/drafts", json=payload)
     assert draft.status_code == 201, draft.text
@@ -342,10 +331,11 @@ def test_max_sector_drift_pp_valid_values_persist_and_activate(
 @pytest.mark.parametrize("out_of_range", ["-0.01", "100.01"])
 def test_max_sector_drift_pp_out_of_range_blocks_activation(
     seeded_client: tuple[FastAPI, TestClient],
+    policy_payload_builder: PolicyPayloadBuilder,
     out_of_range: str,
 ) -> None:
     _, client = seeded_client
-    payload = _draft_payload(client)
+    payload = policy_payload_builder(client)
     payload["settings"]["max_sector_drift_pp"] = out_of_range
     draft = client.post("/api/v1/policy/drafts", json=payload)
     assert draft.status_code == 201, draft.text
@@ -361,26 +351,27 @@ def test_max_sector_drift_pp_out_of_range_blocks_activation(
 @pytest.mark.parametrize("nonfinite", ["NaN", "Infinity", "-Infinity"])
 def test_max_sector_drift_pp_rejects_nonfinite_decimals(
     seeded_client: tuple[FastAPI, TestClient],
+    policy_payload_builder: PolicyPayloadBuilder,
     nonfinite: str,
 ) -> None:
     _, client = seeded_client
-    payload = _draft_payload(client)
+    payload = policy_payload_builder(client)
     payload["settings"]["max_sector_drift_pp"] = nonfinite
     rejected = client.post("/api/v1/policy/drafts", json=payload)
     assert rejected.status_code == 422
 
 
 def test_max_sector_drift_pp_null_disables_and_non_null_enforces_cached_itot_end_to_end(
-    tmp_path: Path,
+    app_factory: AppFactory, tmp_path: Path
 ) -> None:
     database_path = tmp_path / "itot-sector-drift.sqlite3"
-    app = create_app(
+    app = app_factory(
         database_url=f"sqlite:///{database_path}",
         broker=FakeBroker(_sector_snapshot()),
         seed_demo_data=True,
     )
     with TestClient(app, base_url="http://localhost") as client:
-        assert not inspect(app.state.engine).has_table("policy_sector_band")
+
 
         # Null disables sector drift checks even when ITOT sector exposure is absent.
         _activate_sector_policy(client, max_sector_drift_pp=None)

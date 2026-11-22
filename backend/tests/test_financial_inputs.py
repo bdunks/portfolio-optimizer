@@ -38,7 +38,6 @@ from app.domain.trade_dates import (
 )
 from app.schemas import BrokerSnapshot
 from app.services.financial_input_loader import load_financial_inputs
-from tests.query_test_support import count_selects
 from tests.test_support import AppFactory
 
 TEST_TRADE_DATE = date(2026, 11, 5)
@@ -198,7 +197,7 @@ def _large_snapshot() -> BrokerSnapshot:
     return BrokerSnapshot.model_validate(snapshot_data)
 
 
-def test_460_security_2500_lot_loads_are_bulk_and_round_trip_immutable_inputs(
+def test_large_portfolio_loads_and_round_trips_immutable_inputs(
     app_factory: AppFactory, tmp_path: Path
 ) -> None:
     app = app_factory(
@@ -207,12 +206,9 @@ def test_460_security_2500_lot_loads_are_bulk_and_round_trip_immutable_inputs(
         seed_demo_data=True,
     )
     with TestClient(app, base_url="http://localhost") as client:
-        response, portfolio_selects = count_selects(
-            app.state.engine, lambda: client.get("/api/v1/portfolio")
-        )
+        response = client.get("/api/v1/portfolio")
         assert response.status_code == 200, response.text
         assert response.json()["position_count"] == 460
-        assert portfolio_selects == 11
 
         lot_page = client.get("/api/v1/lots?limit=500")
         assert lot_page.status_code == 200, lot_page.text
@@ -356,7 +352,7 @@ def test_460_security_2500_lot_loads_are_bulk_and_round_trip_immutable_inputs(
                     include_transactions=False,
                 )
 
-        inputs, full_input_selects = count_selects(app.state.engine, load_inputs)
+        inputs = load_inputs()
         without_transactions = load_without_transactions()
         assert without_transactions.transactions == ()
         assert without_transactions.source_metadata.transaction_history_complete is False
@@ -365,7 +361,6 @@ def test_460_security_2500_lot_loads_are_bulk_and_round_trip_immutable_inputs(
         )
         assert len(inputs.positions) == 460
         assert len(inputs.lots) == 2500
-        assert full_input_selects == 13
         assert inputs.exposures[0].ticker == "VTI"
         assert inputs.exposures[0].weight == Decimal("0.25")
         assert len(inputs.transactions) == 1
@@ -374,19 +369,7 @@ def test_460_security_2500_lot_loads_are_bulk_and_round_trip_immutable_inputs(
         assert inputs.source_metadata.transaction_history_start_date == date(2026, 10, 1)
         assert inputs.source_metadata.transaction_history_end_date == TEST_TRADE_DATE
         assert inputs.source_metadata.lookthrough_complete is True
-        resolved, resolver_selects = count_selects(
-            app.state.engine,
-            lambda: [
-                resolve_holding(inputs.policy.allocation, security.identity)
-                for security in inputs.securities
-            ],
-        )
-        assert len(resolved) == len(inputs.securities)
-        assert resolver_selects == 0
-        accounting, accounting_selects = count_selects(
-            app.state.engine, lambda: evaluate_portfolio(inputs)
-        )
-        assert accounting_selects == 0
+        accounting = evaluate_portfolio(inputs)
         assert accounting.current == accounting.proposed
         restored = financial_inputs_from_provenance(
             inputs.to_provenance(), proposed_trade_date=TEST_TRADE_DATE

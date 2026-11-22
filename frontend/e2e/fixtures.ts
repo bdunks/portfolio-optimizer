@@ -24,7 +24,6 @@ export type BrowserDemoApp = {
 };
 
 type AppFixtures = {
-  emptyApp: BrowserDemoApp;
   seededApp: BrowserDemoApp;
 };
 
@@ -126,10 +125,7 @@ async function waitForFrontend(baseUrl: string, processHandle: ManagedProcess): 
   );
 }
 
-async function withDemoApp(
-  seedDemoData: boolean,
-  use: (app: BrowserDemoApp) => Promise<void>,
-): Promise<void> {
+async function withDemoApp(use: (app: BrowserDemoApp) => Promise<void>): Promise<void> {
   const tempDirectory = mkdtempSync(join(tmpdir(), 'portfolio-optimizer-e2e-'));
   const databasePath = join(tempDirectory, 'isolated.sqlite3');
   assertTempDatabasePath(databasePath);
@@ -142,7 +138,7 @@ async function withDemoApp(
     let frontendPort = await availableLoopbackPort();
     while (frontendPort === backendPort) frontendPort = await availableLoopbackPort();
 
-    backend = await startIsolatedBackend(databasePath, backendPort, seedDemoData);
+    backend = await startIsolatedBackend(databasePath, backendPort, true);
     frontend = startFrontend(frontendPort, backend.baseUrl);
     const baseUrl = `http://127.0.0.1:${frontendPort}`;
     await waitForFrontend(baseUrl, frontend);
@@ -173,8 +169,7 @@ async function withDemoApp(
 }
 
 export const test = base.extend<AppFixtures>({
-  emptyApp: async ({}, use) => withDemoApp(false, use),
-  seededApp: async ({}, use) => withDemoApp(true, use),
+  seededApp: async ({}, use) => withDemoApp(use),
 });
 
 export { expect };

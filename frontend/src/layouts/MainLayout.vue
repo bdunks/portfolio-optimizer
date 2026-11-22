@@ -31,8 +31,6 @@
 </template>
 
 <script setup lang="ts">
-import { ShieldAlertIcon } from '@lucide/vue';
-import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Separator } from '@/components/ui/separator';
 import { SidebarInset, SidebarProvider, SidebarTrigger } from '@/components/ui/sidebar';
 import { useUiStore } from '@/stores/ui-store';

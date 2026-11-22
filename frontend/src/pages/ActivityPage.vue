@@ -348,8 +348,7 @@
                 </summary>
                 <pre
                   class="tw:mt-2 tw:max-h-80 tw:min-w-0 tw:overflow-auto tw:rounded-md tw:bg-muted/50 tw:p-3 tw:text-xs tw:text-foreground tw:whitespace-pre-wrap tw:break-all"
-                  >{{ formatJson(event.details) }}</pre
-                >
+                  >{{ formatJson(event.details) }}</pre>
               </details>
             </CardContent>
             <CardFooter v-if="savedRunId(event)" class="tw:flex tw:flex-wrap tw:gap-2">

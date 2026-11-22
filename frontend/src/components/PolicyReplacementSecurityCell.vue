@@ -188,13 +188,7 @@ import {
 import type { AllowedSecurityInput } from '@/types/api';
 
 export type ReplacementSecurityCellKind =
-  | 'order'
-  | 'ticker'
-  | 'priority'
-  | 'parentSleeve'
-  | 'subSleeve'
-  | 'enabled'
-  | 'actions';
+  'order' | 'ticker' | 'priority' | 'parentSleeve' | 'subSleeve' | 'enabled' | 'actions';
 
 export type ReplacementSecuritySelectOption = { value: string; label: string };
 

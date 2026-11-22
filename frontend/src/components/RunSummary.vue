@@ -82,8 +82,7 @@
             <div class="tw:space-y-2 tw:border-t tw:border-border tw:p-3">
               <pre
                 class="tw:m-0 tw:max-h-64 tw:overflow-auto tw:rounded-md tw:bg-muted tw:p-3 tw:text-xs tw:whitespace-pre-wrap tw:break-words"
-                >{{ formatJson(context.settings) }}</pre
-              >
+                >{{ formatJson(context.settings) }}</pre>
               <p class="tw:m-0 tw:break-words tw:text-sm">
                 Allowed securities: {{ formatJson(context.allowed_securities) }}
               </p>
@@ -417,8 +416,7 @@
       </h3>
       <pre
         class="tw:m-0 tw:max-h-64 tw:overflow-auto tw:rounded-md tw:bg-muted tw:p-3 tw:text-xs tw:whitespace-pre-wrap tw:break-words"
-        >{{ formatJson(record.batch_settings) }}</pre
-      >
+        >{{ formatJson(record.batch_settings) }}</pre>
       <section
         class="frozen-context tw:min-w-0 tw:rounded-lg tw:border tw:border-border tw:p-3"
         aria-label="Frozen run display context"
@@ -440,8 +438,7 @@
           <h4 class="tw:mb-0! tw:mt-3! tw:text-sm tw:font-semibold">Frozen policy assumptions</h4>
           <pre
             class="tw:mb-0 tw:mt-2 tw:max-h-64 tw:overflow-auto tw:rounded-md tw:bg-muted tw:p-3 tw:text-xs tw:whitespace-pre-wrap tw:break-words"
-            >{{ formatJson(context.settings ?? 'Unavailable') }}</pre
-          >
+            >{{ formatJson(context.settings ?? 'Unavailable') }}</pre>
           <p class="tw:mb-0 tw:mt-2 tw:break-words tw:text-sm">
             Allowed securities: {{ formatJson(context.allowed_securities ?? 'Unavailable') }}
           </p>

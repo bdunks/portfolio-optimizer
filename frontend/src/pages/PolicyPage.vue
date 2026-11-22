@@ -74,8 +74,7 @@
         </AlertTitle>
         <AlertDescription>
           <p class="tw:m-0!">
-            <code class="tw:font-bold">{{ validationRequestError.code }}</code
-            >:
+            <code class="tw:font-bold">{{ validationRequestError.code }}</code>:
             {{ validationRequestError.message }}
           </p>
           <ul v-if="validationRequestDetails.length" class="tw:mt-2 tw:list-disc tw:pl-5">
@@ -337,12 +336,7 @@ import type { EditablePolicyDraft, EditablePolicySettings, EditableSleeve } from
 
 type TransitionSnapshotStatus = 'confirmed' | 'pending' | 'stale' | 'unverified' | 'unavailable';
 type TransitionBasketStatus =
-  | 'confirmed'
-  | 'no-selection'
-  | 'pending'
-  | 'stale'
-  | 'unverified'
-  | 'unavailable';
+  'confirmed' | 'no-selection' | 'pending' | 'stale' | 'unverified' | 'unavailable';
 type TransitionRoleIdentity = {
   containerKey: string | null;
   legacyKey: string | null;

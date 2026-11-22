@@ -172,10 +172,7 @@ function closeOnMobileNavigation(): void {
     <SidebarFooter>
       <Separator />
       <div class="workspace-sidebar-footer tw:flex tw:flex-col tw:gap-2 tw:px-2 tw:pb-2">
-        <Badge variant="outline" class="tw:w-fit">Local demo mode</Badge>
-        <p class="tw:m-0! tw:text-xs tw:text-muted-foreground">
-          No broker connection or order submission
-        </p>
+        <p class="tw:m-0! tw:text-xs tw:text-muted-foreground">No order submission</p>
       </div>
     </SidebarFooter>
   </Sidebar>

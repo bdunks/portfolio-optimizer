@@ -248,11 +248,6 @@
               </CardTitle>
               <CardDescription>Source: {{ washSales.source }}</CardDescription>
             </div>
-            <CardAction class="tw:ml-auto">
-              <Badge role="status" variant="secondary">
-                {{ washSales.demo ? 'DEMO' : 'API' }}
-              </Badge>
-            </CardAction>
           </CardHeader>
           <CardContent class="tw:flex tw:min-w-0 tw:flex-col tw:gap-4">
             <dl class="tw:m-0 tw:grid tw:grid-cols-1 tw:gap-2 tw:sm:grid-cols-2 tw:lg:grid-cols-4">
@@ -460,16 +455,8 @@ import WorkspacePageHeader from '@/components/WorkspacePageHeader.vue';
 import WorkspaceTableFrame from '@/components/WorkspaceTableFrame.vue';
 import ResourceFreshnessNotice from '@/components/ResourceFreshnessNotice.vue';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
-import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import {
-  Card,
-  CardAction,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from '@/components/ui/card';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import {
   Empty,
   EmptyContent,

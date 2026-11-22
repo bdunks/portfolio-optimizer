@@ -66,22 +66,31 @@ export function assertTempDatabasePath(databasePath: string): void {
 export async function startIsolatedBackend(
   databasePath: string,
   port: number,
-  seedDemoData: boolean,
 ): Promise<IsolatedBackendProcess> {
   assertTempDatabasePath(databasePath);
   const child = spawn(
     'uv',
-    ['run', '--offline', 'uvicorn', 'app.main:app', '--host', '127.0.0.1', '--port', String(port)],
+    [
+      'run',
+      '--offline',
+      'uvicorn',
+      'tests.browser_app:create_browser_app',
+      '--factory',
+      '--host',
+      '127.0.0.1',
+      '--port',
+      String(port),
+    ],
     {
       cwd: backendDirectory,
       detached: process.platform !== 'win32',
       env: {
         PATH: process.env.PATH ?? '',
         HOME: process.env.HOME ?? tmpdir(),
+        TMPDIR: tmpdir(),
         UV_NO_PROGRESS: '1',
         PYTHONUNBUFFERED: '1',
         PORTFOLIO_DATABASE_URL: `sqlite:///${databasePath}`,
-        PORTFOLIO_DEMO_SEED: seedDemoData ? '1' : '0',
       },
       stdio: ['ignore', 'pipe', 'pipe'],
     },
@@ -144,5 +153,5 @@ export async function startIsolatedBackend(
 
   await processHandle.stop();
   const startupError = spawnError.current ? `: ${spawnError.current.message}` : '';
-  throw new Error(`Isolated demo backend did not become ready${startupError}.\n${output}`);
+  throw new Error(`Isolated backend did not become ready${startupError}.\n${output}`);
 }

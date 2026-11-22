@@ -20,7 +20,9 @@
           @click="runOptimizer"
         >
           {{
-            store.actionState.runOptimizer.pending ? 'Running DEMO…' : 'Run DEMO recommendations'
+            store.actionState.runOptimizer.pending
+              ? 'Running recommendations…'
+              : 'Run recommendations'
           }}
         </Button>
       </template>
@@ -56,8 +58,8 @@
                   @blur="field.handleBlur"
                 />
                 <FieldDescription id="recommendation-date-help">
-                  Blank uses the deterministic DEMO date 2026-11-05. This is a calendar date; no
-                  weekend or holiday adjustment is applied.
+                  Blank uses today's date in the Eastern calendar. No weekend or holiday adjustment
+                  is applied.
                 </FieldDescription>
                 <FieldError
                   id="recommendation-proposed-trade-date-error"
@@ -196,7 +198,7 @@
         The local API is preparing or reopening a run.
       </template>
       <template v-else>
-        Run a DEMO analysis from Overview or this page, or reopen a saved run by its API run ID.
+        Create a run from Overview or this page, or reopen a saved run by its API run ID.
       </template>
 
       <template #details>
@@ -655,7 +657,7 @@
             <h2 class="tw:m-0! tw:text-base! tw:font-semibold!">Export this API run</h2>
             <p class="tw:m-0! tw:text-sm! tw:text-muted-foreground">
               Exports retain the API run, policy, source generation, as-of time, warnings, and
-              demo/actionability metadata.
+              actionability metadata.
             </p>
           </CardHeader>
           <CardContent class="tw:flex tw:min-w-0 tw:flex-wrap tw:gap-2">

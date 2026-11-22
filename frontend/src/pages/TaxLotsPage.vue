@@ -8,7 +8,7 @@
       eyebrow="Portfolio inventory"
       title="Tax Lots"
       title-id="lots-title"
-      subtitle="Account-wide lot search; complete-set intent for a current DEMO run only."
+      subtitle="Account-wide lot search; complete-set intent applies only to the current run."
     >
       <template #actions>
         <Button
@@ -347,10 +347,10 @@
           >
           <CardDescription>
             This is a complete replacement set, not an additive change: apply submits every
-            requested broker lot ID, and an explicitly empty set clears the DEMO recommendation
+            requested broker lot ID, and an explicitly empty set clears the current recommendation
             basket. Requested intent is not backend-confirmed selection and neither one approves an
             order. Only a successful response updates the confirmed run; the endpoint re-solves
-            saved DEMO candidates only and does not create candidates or a run.
+            candidates from the saved run only and does not create candidates or a run.
           </CardDescription>
         </CardHeader>
         <CardContent class="tw:grid tw:min-w-0 tw:gap-3">
@@ -370,8 +370,8 @@
             role="status"
           >
             <AlertDescription
-              >The loaded DEMO run currently selects exactly this requested set. This is
-              recommendation state only, not order approval.</AlertDescription
+              >The loaded run selects exactly this requested set. This is recommendation state only,
+              not order approval.</AlertDescription
             >
           </Alert>
           <Alert v-if="store.lotReviewIntentNotice" variant="default" role="status">
@@ -414,14 +414,14 @@
           </ul>
           <Alert v-if="store.currentRunView === 'stale'" variant="default" role="status">
             <AlertDescription>
-              The loaded DEMO run is stale. Create a current DEMO run before applying intent; this
-              page will not silently create or merge one.
+              The loaded run is stale. Create a new run before applying intent; this page will not
+              silently create or merge one.
             </AlertDescription>
           </Alert>
           <Alert v-else-if="!currentRunIsUsable" variant="default" role="status">
             <AlertDescription>
-              No current DEMO run is available. Create a run in Overview or Recommendations, then
-              return here. Saved runs remain read-only.
+              No current run is available. Create a run in Overview or Recommendations, then return
+              here. Saved runs remain read-only.
             </AlertDescription>
           </Alert>
           <p v-else class="tw:m-0! tw:text-sm tw:text-muted-foreground">
@@ -473,7 +473,7 @@
                   ? 'Applying complete set…'
                   : store.lotReviewIntent.length === 0
                     ? 'Apply empty set and clear confirmed basket'
-                    : 'Apply complete set to current DEMO run'
+                    : 'Apply complete set to current run'
               }}
             </Button>
           </Field>
@@ -738,10 +738,6 @@ function rejectionReasonLabel(reason: string): string {
   switch (reason) {
     case 'missing_current_lot':
       return 'This broker lot is not present in current inventory.';
-    case 'outside_saved_demo_candidates':
-      return 'This lot is not represented by a saved DEMO candidate; no candidate was generated.';
-    case 'ambiguous_saved_demo_candidate':
-      return 'This lot maps to multiple saved DEMO candidates and cannot be applied.';
     default:
       return reason;
   }

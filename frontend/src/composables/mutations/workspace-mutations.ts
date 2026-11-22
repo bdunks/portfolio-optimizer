@@ -2,6 +2,7 @@ import { useMutation, type QueryClient } from '@tanstack/vue-query';
 import type {
   OptimizerLotReviewIntentInput,
   OptimizerRecommendationsResponse,
+  OptimizerRunInput,
   OptimizerRunResponse,
   OptimizerSelectionInput,
   PolicyDraftInput,
@@ -9,12 +10,7 @@ import type {
   RecommendationAnnotationInput,
   SyncResponseDTO,
 } from '../../types/api';
-import type {
-  ApiClient,
-  ExportDownload,
-  ExportFormat,
-  RecommendationsOnlyRunInput,
-} from '../../services/api';
+import type { ApiClient, ExportDownload, ExportFormat } from '../../services/api';
 import type { WorkspaceAction } from '../../stores/workspace-store';
 import type { WorkspaceReviewController } from './workspace-review-controller';
 import { workspaceQueryKeys } from '../queries/workspace-queries';
@@ -54,7 +50,7 @@ export function createWorkspaceMutations(options: MutationsOptions) {
   });
   const createRunMutation = useMutation({
     mutationKey: ['workspace', 'optimizer', 'createRun'],
-    mutationFn: (input: RecommendationsOnlyRunInput) => options.client.createRun(input),
+    mutationFn: (input: OptimizerRunInput) => options.client.createRun(input),
     networkMode: 'always',
     retry: false,
   });
@@ -138,9 +134,7 @@ export function createWorkspaceMutations(options: MutationsOptions) {
     });
   }
 
-  function runOptimizer(
-    input: RecommendationsOnlyRunInput = {},
-  ): Promise<OptimizerRecommendationsResponse> {
+  function runOptimizer(input: OptimizerRunInput = {}): Promise<OptimizerRecommendationsResponse> {
     return options.reviewController.runOptimizer(input, (request) =>
       createRunMutation.mutateAsync(request),
     );

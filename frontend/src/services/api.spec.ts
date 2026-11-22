@@ -30,13 +30,14 @@ describe('typed local API transport', () => {
     expect(fetcher.mock.calls[1]?.[0]).toBe('/api/v1/lots?fractional=false&offset=0&limit=50');
   });
 
-  it('sends recommendation-only runs and preserves exact decimal strings in JSON', async () => {
+  it('sends recommendation runs with exact input and preserves decimal strings', async () => {
     const fetcher = vi.fn<typeof fetch>(() =>
-      Promise.resolve(jsonResponse({ run_id: 'demo-run' })),
+      Promise.resolve(jsonResponse({ run_id: 'run-fixture' })),
     );
     const client = createApiClient(fetcher);
     const exactRate = '0.123456789012345678901234567890123456789';
 
+    await client.createRun();
     await client.createRun({ max_sell_lots_per_batch: 7 });
     await client.savePolicyDraft({
       settings: {
@@ -46,11 +47,13 @@ describe('typed local API transport', () => {
       sleeves: [],
     });
 
-    expect(bodyJson(fetcher.mock.calls[0]?.[1])).toEqual({
-      max_sell_lots_per_batch: 7,
-      mode: 'recommendations_only',
-    });
-    expect(bodyJson(fetcher.mock.calls[1]?.[1])).toEqual({
+    expect(fetcher.mock.calls[0]?.[0]).toBe('/api/v1/optimizer/runs');
+    expect(fetcher.mock.calls[0]?.[1]?.method).toBe('POST');
+    expect(fetcher.mock.calls[1]?.[0]).toBe('/api/v1/optimizer/runs');
+    expect(fetcher.mock.calls[1]?.[1]?.method).toBe('POST');
+    expect(bodyJson(fetcher.mock.calls[0]?.[1])).toEqual({});
+    expect(bodyJson(fetcher.mock.calls[1]?.[1])).toEqual({ max_sell_lots_per_batch: 7 });
+    expect(bodyJson(fetcher.mock.calls[2]?.[1])).toEqual({
       settings: {
         short_term_tax_rate: exactRate,
         target_retained_net_loss_usd: '3000.0000000000001',
@@ -59,7 +62,7 @@ describe('typed local API transport', () => {
     });
   });
 
-  it('submits the complete generation-bound lot intent to the saved DEMO run', async () => {
+  it('submits the complete generation-bound lot intent to the saved run', async () => {
     const fullRun = { run_id: 'run-2', groups: [], consolidated_legs: [], orders_count: 0 };
     const fetcher = vi.fn<typeof fetch>(() => Promise.resolve(jsonResponse(fullRun)));
     const client = createApiClient(fetcher);

@@ -84,13 +84,19 @@ test('sync explicitly, run recommendations, and review seeded records', async ({
   await expect(generationDescription).toHaveText(String(sync.generation));
   expect(optimizerPostCount).toBe(0);
 
+  await page.goto(new URL('/#/recommendations', seededApp.baseUrl).toString());
+  await expect(page.getByRole('heading', { name: 'Recommendations', exact: true })).toBeVisible();
+  await page.getByLabel('Proposed trade date (optional)').fill('2026-11-15');
+  expect(optimizerPostCount).toBe(0);
+
   const runResponsePromise = page.waitForResponse(
     (response) =>
       new URL(response.url()).pathname === '/api/v1/optimizer/runs' &&
       response.request().method() === 'POST',
   );
-  await page.getByRole('button', { name: 'Run DEMO recommendations' }).click();
+  await page.getByRole('button', { name: 'Run recommendations' }).click();
   const runResponse = await runResponsePromise;
+  expect(runResponse.request().postDataJSON()).toEqual({ proposed_trade_date: '2026-11-15' });
   expect(runResponse.status()).toBe(201);
   expect(optimizerPostCount).toBe(1);
   const run = (await runResponse.json()) as OptimizerRecommendationsResponse;
@@ -111,7 +117,7 @@ test('sync explicitly, run recommendations, and review seeded records', async ({
   expect(selectedSellLeg?.ticker).toBeTruthy();
   const selectedLotId = selectedSellLeg!.selected_lots![0]!.broker_lot_id;
 
-  await expect(page.getByRole('heading', { name: 'Recommendations' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Recommendations', exact: true })).toBeVisible();
   await page.getByRole('link', { name: 'Review selected trades' }).click();
   await expect(page.getByRole('heading', { name: 'Selected trades' })).toBeVisible();
   await expect(page.getByText(run.run_id, { exact: true })).toBeVisible();

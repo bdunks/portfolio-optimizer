@@ -30,9 +30,6 @@ import type {
 export type PortfolioResponse = PortfolioNotSyncedResponse | PortfolioReadyResponse;
 export type LotQuery = ApiQuery<'GET /api/v1/lots'>;
 export type ActivityQuery = ApiQuery<'GET /api/v1/activity'>;
-export type RecommendationsOnlyRunInput = Omit<OptimizerRunInput, 'mode'> & {
-  mode?: 'recommendations_only';
-};
 export type ExportFormat = 'csv' | 'json';
 
 export interface ExportDownload {
@@ -286,14 +283,13 @@ export function createApiClient(fetchOverride?: typeof fetch) {
   }
 
   async function createRun(
-    input: RecommendationsOnlyRunInput = {},
+    input: OptimizerRunInput = {},
   ): Promise<OptimizerRecommendationsResponse> {
-    const body: OptimizerRunInput = { ...input, mode: 'recommendations_only' };
     return jsonRequest({
       operation: 'POST /api/v1/optimizer/runs',
       path: '/api/v1/optimizer/runs',
       method: 'POST',
-      body,
+      body: input,
     });
   }
 

@@ -141,14 +141,6 @@
               >{{ record.solver_version }} recommendations · {{ record.status }}</template
             >
           </h2>
-          <p class="tw:mb-0 tw:mt-2 tw:text-sm tw:text-muted-foreground" v-if="mode === 'review'">
-            {{ record.demo ? 'DEMO hypothetical data' : 'API run' }} ·
-            {{
-              record.actionable
-                ? 'API marks this run actionable'
-                : 'API marks this run non-actionable'
-            }}
-          </p>
           <p
             v-if="mode === 'review'"
             class="review-capability-note tw:mb-0 tw:mt-2 tw:text-sm tw:text-muted-foreground"
@@ -168,28 +160,10 @@
           class="tw:h-auto tw:whitespace-normal tw:px-2 tw:py-1"
           role="status"
         >
-          {{
-            record.demo
-              ? 'DEMO · non-actionable'
-              : record.actionable
-                ? 'API-marked actionable · no order controls'
-                : 'NON-ACTIONABLE'
-          }}
+          NON-ACTIONABLE
         </Badge>
       </div>
 
-      <Alert
-        v-if="mode === 'review' && record.solver_version === 'DEMO'"
-        variant="default"
-        role="group"
-        aria-label="DEMO solver output notice"
-      >
-        <AlertTitle class="tw:text-current">DEMO solver output notice</AlertTitle>
-        <AlertDescription class="tw:text-current">
-          DEMO solver output is not a real optimizer feasibility result. Treat every value as
-          hypothetical and non-executable.
-        </AlertDescription>
-      </Alert>
       <Alert
         v-if="mode === 'review' && record.estimated_tax_benefit_status === 'optimizer_unavailable'"
         variant="destructive"
@@ -213,9 +187,9 @@
             <dd class="tw:m-0 tw:mt-1 tw:break-words tw:font-semibold">{{ record.run_id }}</dd>
           </div>
           <div class="tw:min-w-0 tw:rounded-md tw:border tw:border-border tw:p-3">
-            <dt class="tw:text-xs tw:text-muted-foreground">Status / mode</dt>
+            <dt class="tw:text-xs tw:text-muted-foreground">Status</dt>
             <dd class="tw:m-0 tw:mt-1 tw:break-words tw:font-semibold">
-              {{ record.status }} · {{ record.mode }}
+              {{ record.status }}
             </dd>
           </div>
           <div class="tw:min-w-0 tw:rounded-md tw:border tw:border-border tw:p-3">
@@ -458,7 +432,7 @@
         checksum: {{ record.source_checksum ?? 'Unavailable' }}
       </p>
       <p v-if="mode === 'review' && summary" class="tw:m-0 tw:text-sm tw:text-muted-foreground">
-        Saved summary status: {{ summary.status }} · {{ summary.mode }}
+        Saved summary status: {{ summary.status }}
       </p>
       <ul
         v-if="record.warnings.length"

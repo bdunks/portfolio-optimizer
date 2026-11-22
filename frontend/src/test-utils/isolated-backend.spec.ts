@@ -6,7 +6,7 @@ import { assertTempDatabasePath } from './isolated-backend';
 describe('isolated backend database path guard', () => {
   it('accepts a database file below the system temp directory', () => {
     expect(() =>
-      assertTempDatabasePath(join(tmpdir(), 'portfolio-optimizer-e2e', 'demo.sqlite3')),
+      assertTempDatabasePath(join(tmpdir(), 'portfolio-optimizer-e2e', 'browser.sqlite3')),
     ).not.toThrow();
   });
 

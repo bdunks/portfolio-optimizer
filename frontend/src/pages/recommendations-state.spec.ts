@@ -27,13 +27,11 @@ const frozenDisplayContext = {
 } satisfies FrozenRunDisplayContextResponse;
 const run = {
   run_id: 'run-fixture',
-  status: 'demo',
-  mode: 'recommendations_only',
+  status: 'complete',
   policy_revision_id: 'policy-fixture',
   source_generation: 1,
   as_of: '2025-01-01T00:00:00Z',
-  solver_version: 'DEMO',
-  demo: true,
+  solver_version: 'test-optimizer',
   actionable: false,
   input_fingerprint: null,
   source_checksum: null,
@@ -57,13 +55,12 @@ const run = {
     {
       group_id: 'group-a',
       rank: 1,
-      group_type: 'demo_loss_harvest',
+      group_type: 'optimizer_trade',
       sleeve_key: 'us',
       rationale: 'Fixture rationale',
       estimated_benefit_usd: null,
       impact: {
-        demo: true,
-        wash_status: 'not_validated_demo',
+        wash_status: 'validated',
         selected_sell_lots_count: 0,
         sell_proceeds_usd: '20.00',
         realized_st_usd: '-4.00',
@@ -88,13 +85,12 @@ const run = {
     {
       group_id: 'group-b',
       rank: 2,
-      group_type: 'demo_loss_harvest',
+      group_type: 'optimizer_trade',
       sleeve_key: 'us',
       rationale: 'Second fixture rationale',
       estimated_benefit_usd: null,
       impact: {
-        demo: true,
-        wash_status: 'not_validated_demo',
+        wash_status: 'validated',
         selected_sell_lots_count: 0,
         sell_proceeds_usd: '30.00',
         realized_st_usd: '-2.00',

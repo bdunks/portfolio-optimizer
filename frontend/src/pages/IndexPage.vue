@@ -45,7 +45,7 @@
           {{
             store.actionState.runOptimizer.pending
               ? 'Running recommendations…'
-              : 'Run DEMO recommendations'
+              : 'Run recommendations'
           }}
         </Button>
       </template>
@@ -293,7 +293,7 @@
             </CardDescription>
           </div>
           <Badge v-if="currentRunMatches" as="span" variant="outline" class="tw:shrink-0">
-            DEMO · non-actionable
+            NON-ACTIONABLE
           </Badge>
         </CardHeader>
         <CardContent class="tw:grid tw:gap-4">
@@ -589,8 +589,8 @@
                 <p class="tw:m-0! tw:text-sm tw:text-muted-foreground">
                   Small legacy and DRIP lots are not blocked by a minimum SELL notional; cleanup is
                   rewarded and multiple lots of one ticker are consolidated into a single SELL
-                  order. This DEMO overview never approves orders; any future order remains
-                  separately user-directed and individually reviewed.
+                  order. No order submission is available; any future order remains separately
+                  user-directed and individually reviewed.
                 </p>
               </section>
               <section
@@ -736,8 +736,8 @@
 
           <Alert v-if="portfolio?.status === 'not_synced'" role="status" aria-live="polite">
             <AlertDescription>
-              The current portfolio snapshot has not been synchronized. Use Sync portfolio to
-              request the configured local demo snapshot.
+              The current portfolio snapshot has not been synchronized. Use Sync portfolio to fetch
+              the configured brokerage snapshot.
             </AlertDescription>
           </Alert>
 

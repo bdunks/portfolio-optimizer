@@ -174,8 +174,8 @@
           ? 'A run summary is available, but its recommendation details are not loaded.'
           : 'No recommendation run is loaded.'
       }}
-      This page does not automatically analyze a portfolio. Use Recommendations to run a DEMO
-      analysis or reopen a saved run.
+      This page does not automatically analyze a portfolio. Use Recommendations to create a run or
+      reopen a saved run.
     </WorkspaceEmptyState>
 
     <RouterLink
@@ -277,7 +277,7 @@ const stateMessage = computed(() => {
     default:
       return displayRecord.value
         ? 'Run context is available but not verified as a current or frozen saved recommendation; basket details are withheld.'
-        : 'No run is loaded. Use Recommendations to run a DEMO analysis or reopen a saved run; this page does not analyze automatically.';
+        : 'No run is loaded. Use Recommendations to create a run or reopen a saved run; this page does not analyze automatically.';
   }
 });
 

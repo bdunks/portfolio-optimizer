@@ -523,11 +523,10 @@ const rejectionId = `${idPrefix}-rejection`;
 const rejectionHintId = `${idPrefix}-rejection-hint`;
 const rejectionErrorId = `${idPrefix}-rejection-error`;
 
-const groupPurpose = computed(() =>
-  props.group.group_type === 'demo_loss_harvest'
-    ? 'Tax-loss harvest'
-    : `Recommendation · ${String(props.group.group_type)}`,
-);
+const groupPurpose = computed(() => {
+  const label = String(props.group.group_type).replace(/_/g, ' ');
+  return `Recommendation · ${label.charAt(0).toUpperCase()}${label.slice(1)}`;
+});
 const collapsedIntent = computed(
   () =>
     props.legReferences

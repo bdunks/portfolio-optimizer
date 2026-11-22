@@ -228,7 +228,7 @@ function requestSelectionFromClick(
               v-if="confirmedSellLotIds.has(row.original.broker_lot_id)"
               class="tw:mb-0! tw:mt-2! tw:text-xs tw:text-muted-foreground"
             >
-              Backend-confirmed selected SELL lot in loaded DEMO run
+              Backend-confirmed selected SELL lot in the loaded run
             </p>
           </TableCell>
           <TableHead v-else-if="cell.column.id === 'broker_lot_id'" scope="row">

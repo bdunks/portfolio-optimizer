@@ -18,13 +18,13 @@ type ManagedProcess = {
   spawnError: () => Error | null;
 };
 
-export type BrowserDemoApp = {
+export type SeededBrowserApp = {
   baseUrl: string;
   apiBaseUrl: string;
 };
 
 type AppFixtures = {
-  seededApp: BrowserDemoApp;
+  seededApp: SeededBrowserApp;
 };
 
 const frontendDirectory = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -34,19 +34,23 @@ function delay(milliseconds: number): Promise<void> {
 }
 
 function startFrontend(port: number, apiBaseUrl: string): ManagedProcess {
-  const child = spawn('npm', ['run', 'dev', '--', '--port', String(port), '--host', '127.0.0.1'], {
-    cwd: frontendDirectory,
-    detached: process.platform !== 'win32',
-    env: {
-      PATH: process.env.PATH ?? '',
-      HOME: process.env.HOME ?? tmpdir(),
-      PORTFOLIO_API_TARGET: apiBaseUrl,
-      PORTFOLIO_E2E: '1',
-      NO_COLOR: '1',
-      npm_config_update_notifier: 'false',
+  const child = spawn(
+    'npm',
+    ['run', 'dev', '--', '--port', String(port), '--host', '127.0.0.1'],
+    {
+      cwd: frontendDirectory,
+      detached: process.platform !== 'win32',
+      env: {
+        PATH: process.env.PATH ?? '',
+        HOME: process.env.HOME ?? tmpdir(),
+        PORTFOLIO_API_TARGET: apiBaseUrl,
+        PORTFOLIO_E2E: '1',
+        NO_COLOR: '1',
+        npm_config_update_notifier: 'false',
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
     },
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
+  );
   let output = '';
   let startError: Error | null = null;
   const capture = (chunk: Buffer): void => {
@@ -101,7 +105,7 @@ async function stopFrontend(processHandle: ManagedProcess): Promise<void> {
     }
   }
   if (child.pid !== undefined && child.exitCode === null && child.signalCode === null) {
-    throw new Error(`Vite dev process ${child.pid} was not reaped`);
+    throw new Error(`Vite preview process ${child.pid} was not reaped`);
   }
 }
 
@@ -121,11 +125,11 @@ async function waitForFrontend(baseUrl: string, processHandle: ManagedProcess): 
   const startupError = processHandle.spawnError();
   const errorDetail = startupError ? `: ${startupError.message}` : '';
   throw new Error(
-    `Isolated Vite dev server did not become ready${errorDetail}.\n${processHandle.logs()}`,
+    `Isolated Vite preview server did not become ready${errorDetail}.\n${processHandle.logs()}`,
   );
 }
 
-async function withDemoApp(use: (app: BrowserDemoApp) => Promise<void>): Promise<void> {
+async function withSeededApp(use: (app: SeededBrowserApp) => Promise<void>): Promise<void> {
   const tempDirectory = mkdtempSync(join(tmpdir(), 'portfolio-optimizer-e2e-'));
   const databasePath = join(tempDirectory, 'isolated.sqlite3');
   assertTempDatabasePath(databasePath);
@@ -138,7 +142,7 @@ async function withDemoApp(use: (app: BrowserDemoApp) => Promise<void>): Promise
     let frontendPort = await availableLoopbackPort();
     while (frontendPort === backendPort) frontendPort = await availableLoopbackPort();
 
-    backend = await startIsolatedBackend(databasePath, backendPort, true);
+    backend = await startIsolatedBackend(databasePath, backendPort);
     frontend = startFrontend(frontendPort, backend.baseUrl);
     const baseUrl = `http://127.0.0.1:${frontendPort}`;
     await waitForFrontend(baseUrl, frontend);
@@ -169,7 +173,7 @@ async function withDemoApp(use: (app: BrowserDemoApp) => Promise<void>): Promise
 }
 
 export const test = base.extend<AppFixtures>({
-  seededApp: async ({}, use) => withDemoApp(use),
+  seededApp: async ({}, use) => withSeededApp(use),
 });
 
 export { expect };

@@ -1,9 +1,4 @@
-import {
-  ApiError,
-  type ExportDownload,
-  type ExportFormat,
-  type RecommendationsOnlyRunInput,
-} from '../../services/api';
+import { ApiError, type ExportDownload, type ExportFormat } from '../../services/api';
 import type { QueryClient } from '@tanstack/vue-query';
 import type {
   OptimizerLotReviewIntentInput,
@@ -11,6 +6,7 @@ import type {
   OptimizerRunResponse,
   OptimizerSelectionInput,
   RecommendationAnnotationInput,
+  OptimizerRunInput,
 } from '../../types/api';
 import type { WorkspaceAction } from '../../stores/workspace-store';
 import { workspaceQueryKeys } from '../queries/workspace-queries';
@@ -160,7 +156,7 @@ function createWorkspaceReviewController({ queryClient, state, perform }: Contro
 
     if (generation === null) {
       invalidateLotReviewIntent(
-        'The current source generation is unavailable. Requested lot intent was cleared; refresh after sync and use a current DEMO run.',
+        'The current source generation is unavailable. Requested lot intent was cleared; refresh after sync and use the current run.',
       );
       markCurrentRunStale();
       return;
@@ -181,13 +177,13 @@ function createWorkspaceReviewController({ queryClient, state, perform }: Contro
     observedActivePolicyRevision = revisionId;
     if (policyChanged) {
       invalidateLotReviewIntent(
-        'The active policy changed. Requested lot intent was cleared; use a current DEMO run before applying a basket.',
+        'The active policy changed. Requested lot intent was cleared; use the current run before applying a basket.',
       );
     }
     const run = currentRun();
     if (run && run.policy_revision_id !== revisionId) {
       invalidateLotReviewIntent(
-        'The active policy does not match the loaded DEMO run. Requested lot intent was cleared.',
+        'The active policy does not match the loaded run. Requested lot intent was cleared.',
       );
       markCurrentRunStale();
     }
@@ -254,8 +250,8 @@ function createWorkspaceReviewController({ queryClient, state, perform }: Contro
   }
 
   function runOptimizer(
-    input: RecommendationsOnlyRunInput = {},
-    request: (input: RecommendationsOnlyRunInput) => Promise<OptimizerRecommendationsResponse>,
+    input: OptimizerRunInput = {},
+    request: (input: OptimizerRunInput) => Promise<OptimizerRecommendationsResponse>,
   ): Promise<OptimizerRecommendationsResponse> {
     const sequence = ++replacementGeneration;
     reviewGeneration += 1;
@@ -441,7 +437,7 @@ function createWorkspaceReviewController({ queryClient, state, perform }: Contro
       return Promise.reject(
         new ApiError(
           'no_current_run',
-          'Create or reopen a current DEMO run before applying the requested lot set',
+          'Create or reopen a current run before applying the requested lot set',
         ),
       );
     }
@@ -454,7 +450,7 @@ function createWorkspaceReviewController({ queryClient, state, perform }: Contro
       return Promise.reject(
         new ApiError(
           'stale_lot_review_intent',
-          'The requested lot set does not match the current lot and DEMO run generation',
+          'The requested lot set does not match the current lot and run generation',
         ),
       );
     }
@@ -499,7 +495,7 @@ function createWorkspaceReviewController({ queryClient, state, perform }: Contro
     return mutation.catch((error: unknown) => {
       if (error instanceof ApiError && error.code === 'stale_lot_review_intent') {
         invalidateLotReviewIntent(
-          `${error.message}. Requested lot intent was cleared; refresh lots and use a current DEMO run.`,
+          `${error.message}. Requested lot intent was cleared; refresh lots and use the current run.`,
         );
         markCurrentRunStale();
       }

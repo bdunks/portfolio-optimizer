@@ -588,7 +588,7 @@ const advancedDrawers = computed(() => [
     key: 'optimizer' as const,
     title: 'Advanced Optimizer Tuning',
     description:
-      'Required nonnegative relative objective weights with a positive sum. DEMO or default seed values are configurable policy inputs, not optimal portfolio advice.',
+      'Required nonnegative relative objective weights with a positive sum. These configurable policy inputs are not optimal portfolio advice.',
     fields: objectiveParameters,
     gridClass: 'tax-fields tw:grid tw:grid-cols-1 tw:gap-4 tw:md:grid-cols-2 tw:xl:grid-cols-4',
     sumErrors: objectiveWeightsSumErrors.value,

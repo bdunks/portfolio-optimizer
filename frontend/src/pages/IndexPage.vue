@@ -551,7 +551,7 @@
                   {{
                     transitionRoleLabels[transitionRoleIdentity.containerKey] ??
                     transitionRoleIdentity.containerKey
-                  }}, subject to explicit ticker overrides. Legacy sleeve:
+                  }}. Legacy sleeve:
                   {{
                     transitionRoleLabels[transitionRoleIdentity.legacyKey] ??
                     transitionRoleIdentity.legacyKey

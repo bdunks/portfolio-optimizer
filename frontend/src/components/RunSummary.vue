@@ -86,9 +86,6 @@
               <p class="tw:m-0 tw:break-words tw:text-sm">
                 Allowed securities: {{ formatJson(context.allowed_securities) }}
               </p>
-              <p class="tw:m-0 tw:break-words tw:text-sm">
-                Overrides: {{ formatJson(context.overrides) }}
-              </p>
             </div>
           </details>
         </template>
@@ -415,9 +412,6 @@
             >{{ formatJson(context.settings ?? 'Unavailable') }}</pre>
           <p class="tw:mb-0 tw:mt-2 tw:break-words tw:text-sm">
             Allowed securities: {{ formatJson(context.allowed_securities ?? 'Unavailable') }}
-          </p>
-          <p class="tw:mb-0 tw:mt-2 tw:break-words tw:text-sm">
-            Overrides: {{ formatJson(context.overrides ?? 'Unavailable') }}
           </p>
         </template>
         <p class="tw:mb-0 tw:mt-2 tw:text-sm" v-else>

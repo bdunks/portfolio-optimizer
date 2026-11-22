@@ -235,8 +235,6 @@ def _activate_sector_policy(client: TestClient, *, max_sector_drift_pp: str | No
                     "enabled": True,
                 },
             ],
-            "overrides": [],
-            "reassignments": {"direct_indexing": "equity"},
         },
     )
     assert draft.status_code == 201, draft.text

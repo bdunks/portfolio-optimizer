@@ -356,37 +356,92 @@ def test_invalid_transition_destination_designations_are_rejected(
     assert activated.json()["code"] == "policy_invalid"
 
 
-@pytest.mark.parametrize("remove_sleeve", [False, True])
-def test_held_sleeve_disable_or_delete_requires_explicit_reassignment(
+@pytest.mark.parametrize("remove_container", [False, True])
+def test_disabling_or_removing_direct_index_container_strands_holdings(
     seeded_client: tuple[FastAPI, TestClient],
     policy_payload_builder: PolicyPayloadBuilder,
-    remove_sleeve: bool,
+    remove_container: bool,
 ) -> None:
     _, client = seeded_client
+    active_id = client.get("/api/v1/policy").json()["active"]["id"]
     payload = policy_payload_builder(client)
     sleeves = payload["sleeves"]
-    direct = next(sleeve for sleeve in sleeves if sleeve["sleeve_key"] == "direct_indexing")
-    if remove_sleeve:
-        sleeves.remove(direct)
-    else:
-        direct["enabled"] = False
-    next(sleeve for sleeve in sleeves if sleeve["sleeve_key"] == "us_etf")["target_pct"] = "100"
-    missing = client.post("/api/v1/policy/drafts", json=payload)
-    assert missing.status_code == 422
-    assert missing.json()["code"] == "reassignment_required"
+    allowed = payload["allowed_securities"]
+    assert isinstance(sleeves, list)
+    assert isinstance(allowed, list)
 
-    payload["reassignments"] = {"direct_indexing": "us_etf"}
+    container_key = "us_equities"
+    removed_keys = {container_key}
+    while True:
+        descendants: set[str] = set()
+        for sleeve in sleeves:
+            candidate_key = sleeve.get("sleeve_key")
+            if isinstance(candidate_key, str) and sleeve.get("parent_sleeve_key") in removed_keys:
+                descendants.add(candidate_key)
+
+        new_keys = descendants - removed_keys
+        if not new_keys:
+            break
+        removed_keys.update(new_keys)
+
+    if remove_container:
+        payload["sleeves"] = [
+            sleeve for sleeve in sleeves if sleeve["sleeve_key"] not in removed_keys
+        ]
+    else:
+        for sleeve in sleeves:
+            if sleeve["sleeve_key"] in removed_keys:
+                sleeve["enabled"] = False
+
+    # Keep the remaining enabled top-level targets normalized after removing the US branch.
+    for sleeve in sleeves:
+        if sleeve["sleeve_key"] == "international":
+            sleeve["target_pct"] = "90"
+        elif sleeve["sleeve_key"] == "cash":
+            sleeve["target_pct"] = "10"
+        elif sleeve["sleeve_key"] == container_key:
+            sleeve["target_pct"] = "0"
+
+    # Preserve a valid international destination mapping after removing the US branch.
+    international_mapping = next(row for row in allowed if row["ticker"] == "VTI")
+    international_mapping["sleeve_key"] = "international"
+    international_mapping["sub_sleeve_key"] = None
+    payload["allowed_securities"] = [
+        row
+        for row in allowed
+        if row["sleeve_key"] not in removed_keys and row.get("sub_sleeve_key") not in removed_keys
+    ]
+    assert any(row["sleeve_key"] == "international" for row in payload["allowed_securities"])
+
+    validation = client.post("/api/v1/policy/validate", json=payload)
+    assert validation.status_code == 200, validation.text
+    errors = validation.json()["errors"]
+    stranded = [
+        error
+        for error in errors
+        if error["code"] == "unassigned_holding" and error["ticker"] in {"AAPL", "VB"}
+    ]
+    assert stranded
+    assert all(error["section"] == "allowed_securities" for error in stranded)
+    assert all(error["field"] == "allowed_securities" for error in stranded)
+
     saved = client.post("/api/v1/policy/drafts", json=payload)
     assert saved.status_code == 201, saved.text
-    moved_tickers = {item["ticker"] for item in saved.json()["overrides"]}
-    assert {"AAPL", "VB"} <= moved_tickers
+    rejected = client.post(f"/api/v1/policy/{saved.json()['id']}/activate")
+    assert rejected.status_code == 422
+    assert rejected.json()["code"] == "policy_invalid"
+    activation_errors = rejected.json()["details"]
+    assert any(
+        error["code"] == "unassigned_holding" and error["ticker"] in {"AAPL", "VB"}
+        for error in activation_errors
+    )
+    assert client.get("/api/v1/policy").json()["active"]["id"] == active_id
 
 
-def test_default_direct_index_allowed_etf_and_override_precedence(
+def test_default_direct_index_allowed_precedence(
     seeded_client: tuple[FastAPI, TestClient],
-    policy_payload_builder: PolicyPayloadBuilder,
 ) -> None:
-    app, client = seeded_client
+    app, _ = seeded_client
     with app.state.session_factory.begin() as session:
         active = session.query(PolicyRevision).filter_by(status="ACTIVE").one()
         aapl = session.query(Security).filter_by(ticker="AAPL").one()
@@ -408,18 +463,6 @@ def test_default_direct_index_allowed_etf_and_override_precedence(
         assert resolved(vb) == SleeveAssignment("us_equities", "direct_indexing")
         assert resolved(vxf) == SleeveAssignment("us_equities", "direct_indexing")
         assert resolved(vti) == SleeveAssignment("us_equities", "us_etf")
-
-    payload = policy_payload_builder(client)
-    payload["overrides"] = [{"ticker": "VTI", "sleeve_key": "international"}]
-    saved = client.post("/api/v1/policy/drafts", json=payload)
-    assert saved.status_code == 201, saved.text
-    with app.state.session_factory() as session:
-        vti = session.query(Security).filter_by(ticker="VTI").one()
-        allocation = load_allocation_policy(session, saved.json()["id"])
-        resolution = resolve_holding(
-            allocation, SecurityIdentity(vti.ticker, vti.asset_type, vti.is_completion_etf)
-        )
-        assert resolution.assignment == SleeveAssignment("international")
 
 
 def test_sync_publication_is_atomic_for_failure_incomplete_and_duplicate_payloads(

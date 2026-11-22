@@ -188,8 +188,7 @@
               </SelectContent>
             </Select>
             <p class="tw:m-0! tw:text-xs tw:text-muted-foreground">
-              Existing individual equities and VB/VXF resolve here by default, subject to explicit
-              holding overrides.
+              Existing individual equities and VB/VXF resolve here by default.
             </p>
           </Field>
 

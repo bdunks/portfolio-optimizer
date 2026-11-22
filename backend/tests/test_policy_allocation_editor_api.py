@@ -80,9 +80,6 @@ def test_allocation_editor_draft_round_trip_preserves_configuration_and_roles(
             "enabled": False,
         }
     )
-    payload["overrides"] = [
-        {"ticker": "AAPL", "sleeve_key": "us_equities", "sub_sleeve_key": "direct_indexing"}
-    ]
 
     created = client.post("/api/v1/policy/drafts", json=payload)
     assert created.status_code == 201, created.text
@@ -134,9 +131,6 @@ def test_allocation_editor_draft_round_trip_preserves_configuration_and_roles(
         ("us_equities", "us_etf", "ITOT"): (8, False),
         ("international", None, "SCHB"): (6, False),
     }
-    assert saved["overrides"] == [
-        {"ticker": "AAPL", "sleeve_key": "us_equities", "sub_sleeve_key": "direct_indexing"}
-    ]
 
     activated = client.post(f"/api/v1/policy/{draft['id']}/activate")
     assert activated.status_code == 200, activated.text

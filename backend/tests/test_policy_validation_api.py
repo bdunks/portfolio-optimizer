@@ -16,7 +16,6 @@ from app.db.models import (
     CurrentPosition,
     PolicyAllowedSecurity,
     PolicyRevision,
-    PolicySecurityOverride,
     PolicySleeve,
     Security,
 )
@@ -240,7 +239,6 @@ def test_validate_policy_draft_sleeve_structural_and_activation_errors(
     for sleeve in no_top["sleeves"]:
         sleeve["enabled"] = False
     no_top["allowed_securities"] = list[dict[str, Any]]()
-    no_top["reassignments"] = dict[str, str]()
     err = _find_error(_validate(client, no_top)["errors"], "missing_top_level_sleeves")
     assert err["section"] == "sleeves"
     assert err["field"] == "sleeves"
@@ -378,14 +376,13 @@ def test_validate_policy_draft_sleeve_structural_and_activation_errors(
     assert err["sleeve_key"] == "us_etf"
 
 
-def test_validate_policy_draft_allowed_securities_overrides_and_reassignments(
+def test_validate_policy_draft_allowed_securities(
     seeded_client: tuple[FastAPI, TestClient],
     policy_payload_builder: PolicyPayloadBuilder,
 ) -> None:
     _, client = seeded_client
     base: dict[str, Any] = dict(policy_payload_builder(client))
 
-    # duplicate_allowed_security (None vs "")
     dup_allowed = copy.deepcopy(base)
     dup_allowed["allowed_securities"] = [
         {"ticker": "VXUS", "sleeve_key": "international", "sub_sleeve_key": None, "priority": 0},
@@ -397,7 +394,6 @@ def test_validate_policy_draft_allowed_securities_overrides_and_reassignments(
     assert err["sleeve_key"] == "international"
     assert err["ticker"] == "VXUS"
 
-    # invalid_allowed_security: bad sleeve_key, bad sub_sleeve_key, bad parent, non-ETF
     bad_sleeve_etf = copy.deepcopy(base)
     bad_sleeve_etf["allowed_securities"].append(
         {"ticker": "SCHD", "sleeve_key": "missing_sleeve", "sub_sleeve_key": None, "priority": 3}
@@ -428,97 +424,18 @@ def test_validate_policy_draft_allowed_securities_overrides_and_reassignments(
     assert err["sleeve_key"] == "international"
     assert err["ticker"] == "AAPL"
 
-    # duplicate_override, invalid_override, unknown_override_security
-    dup_override = copy.deepcopy(base)
-    dup_override["overrides"] = [
-        {"ticker": "AAPL", "sleeve_key": "international", "sub_sleeve_key": None},
-        {"ticker": "AAPL", "sleeve_key": "cash", "sub_sleeve_key": None},
-    ]
-    err = _find_error(_validate(client, dup_override)["errors"], "duplicate_override")
-    assert err["section"] == "overrides"
-    assert err["field"] == "ticker"
-    assert err["sleeve_key"] == "cash"
-    assert err["ticker"] == "AAPL"
-
-    bad_ovr_sleeve = copy.deepcopy(base)
-    bad_ovr_sleeve["overrides"] = [
-        {"ticker": "AAPL", "sleeve_key": "missing", "sub_sleeve_key": None}
-    ]
-    err = _find_error(_validate(client, bad_ovr_sleeve)["errors"], "invalid_override")
-    assert err["section"] == "overrides"
-    assert err["field"] == "sleeve_key"
-    assert err["sleeve_key"] == "missing"
-    assert err["ticker"] == "AAPL"
-
-    bad_ovr_sub = copy.deepcopy(base)
-    bad_ovr_sub["overrides"] = [
-        {"ticker": "AAPL", "sleeve_key": "international", "sub_sleeve_key": "us_etf"}
-    ]
-    err = _find_error(_validate(client, bad_ovr_sub)["errors"], "invalid_override")
-    assert err["section"] == "overrides"
-    assert err["field"] == "sub_sleeve_key"
-    assert err["sleeve_key"] == "international"
-    assert err["ticker"] == "AAPL"
-
-    unknown_ovr = copy.deepcopy(base)
-    unknown_ovr["overrides"] = [
-        {"ticker": "NOPE", "sleeve_key": "international", "sub_sleeve_key": None}
-    ]
-    err = _find_error(_validate(client, unknown_ovr)["errors"], "unknown_override_security")
-    assert err["section"] == "overrides"
-    assert err["field"] == "ticker"
-    assert err["sleeve_key"] == "international"
-    assert err["ticker"] == "NOPE"
-
-    # unassigned_holding (turn off DI container so AAPL and VB have no default assignment)
     unassigned = copy.deepcopy(base)
+    unassigned["allowed_securities"] = [
+        row for row in unassigned["allowed_securities"] if row["ticker"] != "VTI"
+    ]
     next(s for s in unassigned["sleeves"] if s["sleeve_key"] == "us_equities")[
         "is_direct_index_container"
     ] = False
-    unassigned_errors = _validate(client, unassigned)["errors"]
-    err_unassigned = _find_error(unassigned_errors, "unassigned_holding")
-    assert err_unassigned["section"] == "overrides"
-    assert err_unassigned["field"] == "overrides"
-    assert err_unassigned["sleeve_key"] is None
-    assert err_unassigned["ticker"] in {"AAPL", "VB"}
-
-    # reassignment_required & invalid_reassignment & valid reassignment resolution
-    missing_reassignment = copy.deepcopy(base)
-    missing_reassignment["sleeves"] = [
-        s for s in missing_reassignment["sleeves"] if s["sleeve_key"] != "direct_indexing"
-    ]
-    next(s for s in missing_reassignment["sleeves"] if s["sleeve_key"] == "us_etf")[
-        "target_pct"
-    ] = "100"
-    # Also introduce a settings error to verify all issues surface together.
-    missing_reassignment["settings"]["min_tlh_loss_pct"] = "-1"
-    combined_errors = _validate(client, missing_reassignment)["errors"]
-    err_req = _find_error(combined_errors, "reassignment_required")
-    assert err_req["section"] == "reassignments"
-    assert err_req["field"] == "reassignments"
-    assert err_req["sleeve_key"] == "direct_indexing"
-    assert err_req["ticker"] in {"AAPL", "VB"}
-    _find_error(combined_errors, "invalid_min_tlh_loss_pct")
-
-    invalid_reassignment = copy.deepcopy(missing_reassignment)
-    invalid_reassignment["settings"]["min_tlh_loss_pct"] = "3.0"
-    invalid_reassignment["reassignments"] = {
-        "direct_indexing": "missing_target",
-        "unused_sleeve": "missing_target_2",
-    }
-    inv_errors = _validate(client, invalid_reassignment)["errors"]
-    reassignment_errs = [e for e in inv_errors if e["code"] == "invalid_reassignment"]
-    assert len(reassignment_errs) == 2
-    by_sleeve = {e["sleeve_key"]: e for e in reassignment_errs}
-    assert by_sleeve["direct_indexing"]["section"] == "reassignments"
-    assert by_sleeve["direct_indexing"]["field"] == "reassignments"
-    assert by_sleeve["direct_indexing"]["ticker"] in {"AAPL", "VB"}
-    assert by_sleeve["unused_sleeve"]["ticker"] is None
-
-    valid_reassignment = copy.deepcopy(missing_reassignment)
-    valid_reassignment["settings"]["min_tlh_loss_pct"] = "3.0"
-    valid_reassignment["reassignments"] = {"direct_indexing": "us_etf"}
-    assert _validate(client, valid_reassignment) == {"valid": True, "errors": []}
+    err = _find_error(
+        _validate(client, unassigned)["errors"], "unassigned_holding", field="allowed_securities"
+    )
+    assert err["section"] == "allowed_securities"
+    assert err["ticker"] in {"AAPL", "VB"}
 
 
 def test_validate_policy_draft_settings_and_sector_drift_field_mapping(
@@ -693,9 +610,6 @@ def test_validate_policy_draft_has_zero_db_side_effects_and_fast_latency(
                 "policy_allowed_security": int(
                     session.scalar(select(func.count()).select_from(PolicyAllowedSecurity)) or 0
                 ),
-                "policy_security_override": int(
-                    session.scalar(select(func.count()).select_from(PolicySecurityOverride)) or 0
-                ),
                 "security": int(session.scalar(select(func.count()).select_from(Security)) or 0),
                 "activity_event": int(
                     session.scalar(select(func.count()).select_from(ActivityEvent)) or 0
@@ -746,22 +660,10 @@ def test_validate_policy_draft_has_zero_db_side_effects_and_fast_latency(
         )
         assert _validate(client, new_etfs) == {"valid": True, "errors": []}
 
-        # Reassignment draft deleting direct_indexing (no overrides persisted).
-        reassigned = copy.deepcopy(base)
-        reassigned["sleeves"] = [
-            s for s in reassigned["sleeves"] if s["sleeve_key"] != "direct_indexing"
-        ]
-        next(s for s in reassigned["sleeves"] if s["sleeve_key"] == "us_etf")["target_pct"] = "100"
-        reassigned["reassignments"] = {"direct_indexing": "us_etf"}
-        assert _validate(client, reassigned) == {"valid": True, "errors": []}
-
         # Invalid draft with multiple errors.
         invalid = copy.deepcopy(base)
         invalid["settings"]["gain_budget_usd"] = "-10"
         invalid["settings"]["max_sector_drift_pp"] = "120"
-        invalid["overrides"] = [
-            {"ticker": "UNKNOWN1", "sleeve_key": "international", "sub_sleeve_key": None}
-        ]
         assert _validate(client, invalid)["valid"] is False
 
         assert flush_commits["count"] == 0
@@ -815,12 +717,13 @@ def test_validate_draft_save_and_activate_error_parity(
     validate_resp = _validate(client, failing_draft)
     assert validate_resp["valid"] is False
     validate_errors = validate_resp["errors"]
+    unassigned = _find_error(validate_errors, "unassigned_holding", field="allowed_securities")
+    assert unassigned["ticker"] in {"AAPL", "VB"}
 
     draft_resp = client.post("/api/v1/policy/drafts", json=failing_draft)
     assert draft_resp.status_code == 201, draft_resp.text
     draft_body = draft_resp.json()
     assert draft_body["activation_errors"] == validate_errors
-
     activate_resp = client.post(f"/api/v1/policy/{draft_body['id']}/activate")
     assert activate_resp.status_code == 422
     activate_body = activate_resp.json()
@@ -840,76 +743,3 @@ def test_validate_draft_save_and_activate_error_parity(
     assert rejected_body["code"] == "invalid_allowed_security"
     assert rejected_body["details"]["errors"] == validate_structural["errors"]
     assert rejected_body["details"]["ticker"] == "AAPL"
-
-
-def test_reassignment_to_child_with_disabled_parent_is_rejected_without_orphan_override(
-    seeded_client: tuple[FastAPI, TestClient],
-    policy_payload_builder: PolicyPayloadBuilder,
-) -> None:
-    app, client = seeded_client
-    base: dict[str, Any] = dict(policy_payload_builder(client))
-
-    with app.state.session_factory() as session:
-        before_revisions = int(
-            session.scalar(select(func.count()).select_from(PolicyRevision)) or 0
-        )
-        before_overrides = int(
-            session.scalar(select(func.count()).select_from(PolicySecurityOverride)) or 0
-        )
-
-    bad_reassignment = copy.deepcopy(base)
-    bad_reassignment["sleeves"] = [
-        s for s in bad_reassignment["sleeves"] if s["sleeve_key"] != "direct_indexing"
-    ]
-    next(s for s in bad_reassignment["sleeves"] if s["sleeve_key"] == "us_etf")["target_pct"] = (
-        "100"
-    )
-    bad_reassignment["sleeves"].extend(
-        [
-            {
-                "sleeve_key": "disabled_parent",
-                "display_name": "Disabled Parent",
-                "sort_order": 98,
-                "parent_sleeve_key": None,
-                "target_pct": "0",
-                "drift_band_pp": "0",
-                "enabled": False,
-            },
-            {
-                "sleeve_key": "orphan_child",
-                "display_name": "Orphan Child",
-                "sort_order": 99,
-                "parent_sleeve_key": "disabled_parent",
-                "target_pct": "100",
-                "drift_band_pp": "0",
-                "enabled": True,
-            },
-        ]
-    )
-    bad_reassignment["reassignments"] = {"direct_indexing": "orphan_child"}
-
-    validate_body = _validate(client, bad_reassignment)
-    assert validate_body["valid"] is False
-    err_reassign = _find_error(validate_body["errors"], "invalid_reassignment")
-    assert err_reassign["section"] == "reassignments"
-    assert err_reassign["field"] == "reassignments"
-    assert err_reassign["sleeve_key"] == "direct_indexing"
-    assert err_reassign["ticker"] in {"AAPL", "VB"}
-    err_disabled_parent = _find_error(validate_body["errors"], "disabled_parent")
-    assert err_disabled_parent["sleeve_key"] == "orphan_child"
-
-    draft_rejected = client.post("/api/v1/policy/drafts", json=bad_reassignment)
-    assert draft_rejected.status_code == 422
-    rejected_body = draft_rejected.json()
-    assert rejected_body["code"] == "invalid_reassignment"
-    assert rejected_body["details"]["source_sleeve_key"] == "direct_indexing"
-    assert rejected_body["details"]["target_sleeve_key"] == "orphan_child"
-    assert _find_error(rejected_body["details"]["errors"], "invalid_reassignment") == err_reassign
-
-    with app.state.session_factory() as session:
-        after_revisions = int(session.scalar(select(func.count()).select_from(PolicyRevision)) or 0)
-        after_overrides = int(
-            session.scalar(select(func.count()).select_from(PolicySecurityOverride)) or 0
-        )
-    assert after_revisions == before_revisions
-    assert after_overrides == before_overrides

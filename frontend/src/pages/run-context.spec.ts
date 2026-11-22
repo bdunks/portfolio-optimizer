@@ -30,7 +30,6 @@ const frozenContext: FrozenRunDisplayContextResponse = {
   ],
   settings: { target_retained_net_loss_usd: '3210.00' },
   allowed_securities: [],
-  overrides: [],
   unavailable_reason: null,
 };
 
@@ -50,7 +49,6 @@ describe('shared frozen run context selection', () => {
       sleeves: null,
       settings: null,
       allowed_securities: null,
-      overrides: null,
       unavailable_reason: 'exact policy revision was not retained',
     };
     expect(selectRunDisplayContext(null, null)).toBeNull();

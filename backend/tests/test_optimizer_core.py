@@ -19,7 +19,6 @@ from app.domain.allocation import (
     AllocationSleeve,
     AllowedSecurity,
     SecurityIdentity,
-    SecurityOverride,
     SleeveAssignment,
 )
 from app.domain.financial_inputs import (
@@ -438,7 +437,7 @@ def test_consolidated_multi_lot_sell_preserves_exact_gross_and_zero_fee(
     assert result.estimated_trading_cost_usd == Decimal(0)
 
 
-def test_buy_override_validation_preserves_unrelated_equity_and_cash_exactly() -> None:
+def test_buy_allowed_security_validation_preserves_unrelated_equity_and_cash_exactly() -> None:
     inputs = _inputs()
     cash = Decimal("500.000000000000000000000000001")
     sleeves = (
@@ -453,7 +452,10 @@ def test_buy_override_validation_preserves_unrelated_equity_and_cash_exactly() -
     allocation = replace(
         inputs.policy.allocation,
         sleeves=sleeves,
-        overrides=(SecurityOverride("NEWETF", "international", None),),
+        allowed_securities=(
+            *(row for row in inputs.policy.allocation.allowed_securities if row.ticker != "NEWETF"),
+            AllowedSecurity("NEWETF", "international", None, 0, True),
+        ),
     )
     inputs = replace(
         inputs,
@@ -2823,7 +2825,6 @@ def test_tlh_thresholds_preserve_di_cleanup_rebalancing_etf_tlh_and_etf_only_buy
             AllowedSecurity("NEWETF", "direct", "us_etf", 0, True),
             AllowedSecurity("BADSTOCK", "direct", "legacy_di", 1, True),
         ),
-        overrides=(),
     )
     inputs = replace(
         base,

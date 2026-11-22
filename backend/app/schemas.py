@@ -198,17 +198,6 @@ class AllowedSecurityInput(StrictModel):
         return value.upper()
 
 
-class OverrideInput(StrictModel):
-    ticker: str = Field(min_length=1, max_length=32)
-    sleeve_key: str = Field(min_length=1, max_length=64)
-    sub_sleeve_key: str | None = None
-
-    @field_validator("ticker")
-    @classmethod
-    def ticker_uppercase(cls, value: str) -> str:
-        return value.upper()
-
-
 class PolicySettingsInput(StrictModel):
     short_term_tax_rate: ExactDecimal | None = None
     long_term_tax_rate: ExactDecimal | None = None
@@ -240,8 +229,7 @@ class PolicyDraftInput(StrictModel):
     settings: PolicySettingsInput
     sleeves: list[SleeveInput]
     allowed_securities: list[AllowedSecurityInput] = Field(default_factory=list)
-    overrides: list[OverrideInput] = Field(default_factory=list)
-    reassignments: dict[str, str] = Field(default_factory=dict)
+
     source_revision_id: str | None = None
 
 
@@ -601,19 +589,11 @@ class AllowedSecurityResponse(StrictModel):
     enabled: bool
 
 
-class PolicyOverrideResponse(StrictModel):
-    ticker: str
-    sleeve_key: str
-    sub_sleeve_key: str | None
-
-
 PolicyValidationSection = Literal[
     "sleeves",
     "allowed_securities",
-    "overrides",
     "settings",
     "sector_drift",
-    "reassignments",
 ]
 
 
@@ -644,7 +624,7 @@ class PolicyRevisionResponse(StrictModel):
     settings: PolicySettingsResponse
     sleeves: list[PolicySleeveResponse]
     allowed_securities: list[AllowedSecurityResponse]
-    overrides: list[PolicyOverrideResponse]
+
     activation_errors: list[PolicyValidationErrorResponse] | None = None
 
 
@@ -755,12 +735,6 @@ class RunPolicyAllowedSecurityResponse(StrictModel):
     enabled: bool
 
 
-class RunPolicyOverrideResponse(StrictModel):
-    ticker: str
-    sleeve_key: str
-    sub_sleeve_key: str | None
-
-
 class FrozenRunDisplayContextResponse(StrictModel):
     available: bool
     source: Literal["frozen_input_bundle", "policy_revision"] | None
@@ -771,7 +745,7 @@ class FrozenRunDisplayContextResponse(StrictModel):
     sleeves: list[RunPolicySleeveResponse] | None
     settings: dict[str, JSONValue] | None
     allowed_securities: list[RunPolicyAllowedSecurityResponse] | None
-    overrides: list[RunPolicyOverrideResponse] | None
+
     unavailable_reason: str | None
 
 

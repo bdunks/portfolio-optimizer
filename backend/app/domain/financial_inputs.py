@@ -11,7 +11,6 @@ from app.domain.allocation import (
     AllocationSleeve,
     AllowedSecurity,
     SecurityIdentity,
-    SecurityOverride,
     SleeveAssignment,
     resolve_holding,
 )
@@ -188,14 +187,6 @@ class PolicyInput:
                     "enabled": row.enabled,
                 }
                 for row in self.allocation.allowed_securities
-            ],
-            "overrides": [
-                {
-                    "ticker": row.ticker,
-                    "sleeve_key": row.sleeve_key,
-                    "sub_sleeve_key": row.sub_sleeve_key,
-                }
-                for row in self.allocation.overrides
             ],
         }
 
@@ -528,16 +519,15 @@ def financial_inputs_from_provenance(
     settings_data = policy_data.get("settings")
     sleeve_data = policy_data.get("sleeves")
     allowed_data = policy_data.get("allowed_securities")
-    override_data = policy_data.get("overrides")
+
     if not all(
-        isinstance(value, (dict, list))
-        for value in (settings_data, sleeve_data, allowed_data, override_data)
+        isinstance(value, (dict, list)) for value in (settings_data, sleeve_data, allowed_data)
     ):
         raise ValueError("frozen financial provenance contains malformed policy data")
     settings_data = cast(dict[str, object], settings_data)
     sleeve_data = cast(Iterable[object], sleeve_data)
     allowed_data = cast(Iterable[object], allowed_data)
-    override_data = cast(Iterable[object], override_data)
+
     sleeves = tuple(
         AllocationSleeve(
             key=str(row["sleeve_key"]),
@@ -570,20 +560,9 @@ def financial_inputs_from_provenance(
         for row in allowed_data
         if isinstance(row, dict)
     )
-    overrides = tuple(
-        SecurityOverride(
-            ticker=str(row["ticker"]),
-            sleeve_key=str(row["sleeve_key"]),
-            sub_sleeve_key=str(row["sub_sleeve_key"])
-            if row.get("sub_sleeve_key") is not None
-            else None,
-        )
-        for row in override_data
-        if isinstance(row, dict)
-    )
     policy = PolicyInput(
         revision_id=str(policy_data.get("id", "")),
-        allocation=AllocationPolicy(sleeves, allowed, overrides),
+        allocation=AllocationPolicy(sleeves, allowed),
         settings=PolicySettings.from_mapping(settings_data),
         revision_number=int(policy_data.get("revision_number", 0)),
         status=str(policy_data.get("status", "")),

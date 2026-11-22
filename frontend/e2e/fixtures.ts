@@ -34,23 +34,19 @@ function delay(milliseconds: number): Promise<void> {
 }
 
 function startFrontend(port: number, apiBaseUrl: string): ManagedProcess {
-  const child = spawn(
-    'npm',
-    ['run', 'dev', '--', '--port', String(port), '--host', '127.0.0.1'],
-    {
-      cwd: frontendDirectory,
-      detached: process.platform !== 'win32',
-      env: {
-        PATH: process.env.PATH ?? '',
-        HOME: process.env.HOME ?? tmpdir(),
-        PORTFOLIO_API_TARGET: apiBaseUrl,
-        PORTFOLIO_E2E: '1',
-        NO_COLOR: '1',
-        npm_config_update_notifier: 'false',
-      },
-      stdio: ['ignore', 'pipe', 'pipe'],
+  const child = spawn('npm', ['run', 'dev', '--', '--port', String(port), '--host', '127.0.0.1'], {
+    cwd: frontendDirectory,
+    detached: process.platform !== 'win32',
+    env: {
+      PATH: process.env.PATH ?? '',
+      HOME: process.env.HOME ?? tmpdir(),
+      PORTFOLIO_API_TARGET: apiBaseUrl,
+      PORTFOLIO_E2E: '1',
+      NO_COLOR: '1',
+      npm_config_update_notifier: 'false',
     },
-  );
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
   let output = '';
   let startError: Error | null = null;
   const capture = (chunk: Buffer): void => {

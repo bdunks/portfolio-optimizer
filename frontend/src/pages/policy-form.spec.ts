@@ -329,7 +329,6 @@ describe('central policy conversion boundary', () => {
       settings: apiSettings,
       sleeves: [],
       allowed_securities: [],
-      overrides: [],
       activation_errors: [],
     };
     expect(revisionToDraft(revision).settings).toEqual(editable);
@@ -403,7 +402,6 @@ describe('central policy conversion boundary', () => {
         },
       ],
       allowed_securities: [],
-      overrides: [],
       activation_errors: [],
     });
 
@@ -424,7 +422,6 @@ describe('central policy conversion boundary', () => {
       settings: { ...apiSettings, min_tlh_loss_usd: '1E-10000000' },
       sleeves: [],
       allowed_securities: [],
-      overrides: [],
       activation_errors: [],
     });
     expect(huge.settings.min_tlh_loss_usd).toBe('1E-10000000');
@@ -497,8 +494,6 @@ describe('central policy conversion boundary', () => {
         enabled: true,
       },
     ];
-    draft.overrides = [{ ticker: 'AAPL', sleeve_key: 'custom', sub_sleeve_key: null }];
-    draft.reassignments = { retired: 'custom' };
     const converted = policyDraftToPayload(draft, 'source-revision');
     expect(converted.issues).toEqual([]);
     expect(converted.payload?.source_revision_id).toBe('source-revision');
@@ -508,8 +503,6 @@ describe('central policy conversion boundary', () => {
     ]);
     const tickerOrder = converted.payload?.allowed_securities?.map((item) => item.ticker);
     expect(tickerOrder).toEqual(['AAA', 'BBB']);
-    expect(converted.payload?.overrides).toEqual(draft.overrides);
-    expect(converted.payload?.reassignments).toEqual({ retired: 'custom' });
 
     draft.settings.ytd_realized_st_usd = '1.0000000000000000000000000000000003x';
     expect(policyDraftToPayload(draft, 'source-revision').payload).toBeNull();

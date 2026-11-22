@@ -225,12 +225,6 @@ export function createWorkspacePolicyEditor(operations: PolicyEditorOperations) 
     Object.assign(state.draft.settings, next.settings);
     state.draft.sleeves = next.sleeves;
     state.draft.allowedSecurities = next.allowedSecurities;
-    state.draft.overrides = next.overrides;
-    for (const key of Object.keys(state.draft.reassignments)) delete state.draft.reassignments[key];
-    Object.assign(state.draft.reassignments, next.reassignments);
-    for (const key of Object.keys(state.draft.reassignmentHoldings))
-      delete state.draft.reassignmentHoldings[key];
-    Object.assign(state.draft.reassignmentHoldings, next.reassignmentHoldings);
   }
 
   watch(
@@ -389,92 +383,12 @@ export function createWorkspacePolicyEditor(operations: PolicyEditorOperations) 
     return 'loaded';
   }
 
-  function sameOverride(
-    left: EditablePolicyDraft['overrides'][number] | undefined,
-    right: EditablePolicyDraft['overrides'][number] | undefined,
-  ): boolean {
-    if (!left || !right) return left === right;
-    return (
-      left.ticker === right.ticker &&
-      left.sleeve_key === right.sleeve_key &&
-      (left.sub_sleeve_key ?? null) === (right.sub_sleeve_key ?? null)
-    );
-  }
-
-  function reconcileSavedOverrides(
-    submitted: EditablePolicyDraft['overrides'],
-    current: EditablePolicyDraft['overrides'],
-    returned: PolicyRevisionResponse['overrides'],
-  ) {
-    const submittedByTicker = new Map(submitted.map((override) => [override.ticker, override]));
-    const currentByTicker = new Map(current.map((override) => [override.ticker, override]));
-    const returnedTickers = new Set(returned.map((override) => override.ticker));
-    const reconciled = returned.flatMap((serverOverride) => {
-      const currentOverride = currentByTicker.get(serverOverride.ticker);
-      const submittedOverride = submittedByTicker.get(serverOverride.ticker);
-      return sameOverride(currentOverride, submittedOverride)
-        ? [{ ...serverOverride }]
-        : currentOverride
-          ? [{ ...currentOverride }]
-          : [];
-    });
-    for (const currentOverride of current) {
-      if (
-        !returnedTickers.has(currentOverride.ticker) &&
-        !sameOverride(currentOverride, submittedByTicker.get(currentOverride.ticker))
-      ) {
-        reconciled.push({ ...currentOverride });
-      }
-    }
-    return reconciled;
-  }
-
-  function reassignmentOverride(
-    ticker: string,
-    targetKey: string,
-  ): EditablePolicyDraft['overrides'][number] | null {
-    const target = state.draft.sleeves.find((sleeve) => sleeve.sleeve_key === targetKey);
-    if (!target || target.enabled === false) return null;
-    if (!target.parent_sleeve_key)
-      return { ticker, sleeve_key: target.sleeve_key, sub_sleeve_key: null };
-    const parent = state.draft.sleeves.find(
-      (sleeve) => sleeve.sleeve_key === target.parent_sleeve_key,
-    );
-    if (!parent || parent.enabled === false) return null;
-    return { ticker, sleeve_key: parent.sleeve_key, sub_sleeve_key: target.sleeve_key };
-  }
-
-  function applyChangedReassignments(
-    submitted: EditablePolicyDraft,
-    editedOverrideTickers: ReadonlySet<string>,
-  ): void {
-    for (const [sourceKey, targetKey] of Object.entries(state.draft.reassignments)) {
-      if (!targetKey || submitted.reassignments[sourceKey] === targetKey) continue;
-      for (const ticker of state.draft.reassignmentHoldings[sourceKey] ?? []) {
-        if (
-          submitted.overrides.some((override) => override.ticker === ticker) ||
-          editedOverrideTickers.has(ticker)
-        )
-          continue;
-        const override = reassignmentOverride(ticker, targetKey);
-        if (!override) continue;
-        const index = state.draft.overrides.findIndex((item) => item.ticker === ticker);
-        if (index < 0) state.draft.overrides.push(override);
-        else state.draft.overrides[index] = override;
-      }
-    }
-  }
-
-  function cloneDraft(draft: EditablePolicyDraft): EditablePolicyDraft {
-    return JSON.parse(JSON.stringify(draft)) as EditablePolicyDraft;
-  }
-
   async function saveDraft(allowSave = true): Promise<boolean> {
     if (!allowSave || state.pendingSave || state.pendingActivation) return false;
     const converted = policyDraftToPayload(state.draft, state.sourceRevisionId);
     if (!converted.payload) return false;
     const payload = converted.payload;
-    const submitted = cloneDraft(state.draft);
+    const submittedSignature = signature.value;
     const submittedGeneration = editGeneration;
     const submittedSourceEpoch = sourceEpoch;
     state.pendingSave = true;
@@ -483,45 +397,8 @@ export function createWorkspacePolicyEditor(operations: PolicyEditorOperations) 
       if (disposed || submittedSourceEpoch !== sourceEpoch) return true;
 
       const editedAfterSubmit = editGeneration !== submittedGeneration;
-
       withValidationWatcherSuppressed(() => {
-        const currentOverrides = state.draft.overrides;
-        const submittedOverridesByTicker = new Map(
-          submitted.overrides.map((override) => [override.ticker, override]),
-        );
-        const currentOverridesByTicker = new Map(
-          currentOverrides.map((override) => [override.ticker, override]),
-        );
-        const editedOverrideTickers = new Set(
-          [...submittedOverridesByTicker.keys(), ...currentOverridesByTicker.keys()].filter(
-            (ticker) =>
-              !sameOverride(
-                currentOverridesByTicker.get(ticker),
-                submittedOverridesByTicker.get(ticker),
-              ),
-          ),
-        );
-        state.draft.overrides = reconcileSavedOverrides(
-          submitted.overrides,
-          currentOverrides,
-          revision.overrides,
-        );
-        applyChangedReassignments(submitted, editedOverrideTickers);
-        for (const [key, target] of Object.entries(submitted.reassignments)) {
-          if (state.draft.reassignments[key] === target) {
-            delete state.draft.reassignments[key];
-            delete state.draft.reassignmentHoldings[key];
-          }
-        }
-        for (const key of Object.keys(state.draft.reassignmentHoldings)) {
-          if (!state.draft.reassignments[key]) delete state.draft.reassignmentHoldings[key];
-        }
-        const submittedBaseline = cloneDraft(submitted);
-        submittedBaseline.overrides = revision.overrides.map((override) => ({ ...override }));
-        submittedBaseline.reassignments = {};
-        submittedBaseline.reassignmentHoldings = {};
-        const exactSubmittedBaseline = policyDraftSignature(submittedBaseline);
-        state.baselineSignature = editedAfterSubmit ? exactSubmittedBaseline : signature.value;
+        state.baselineSignature = editedAfterSubmit ? submittedSignature : signature.value;
         state.sourceRevisionId = revision.id;
         state.selectedRevisionId = revision.id;
         state.savedRevisionId = revision.status === 'DRAFT' ? revision.id : null;

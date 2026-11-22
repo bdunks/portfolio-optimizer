@@ -32,17 +32,9 @@ class AllowedSecurity:
 
 
 @dataclass(frozen=True, slots=True)
-class SecurityOverride:
-    ticker: str
-    sleeve_key: str
-    sub_sleeve_key: str | None
-
-
-@dataclass(frozen=True, slots=True)
 class AllocationPolicy:
     sleeves: tuple[AllocationSleeve, ...]
     allowed_securities: tuple[AllowedSecurity, ...]
-    overrides: tuple[SecurityOverride, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -191,13 +183,7 @@ def _validated_assignment(
 
 
 def resolve_holding(policy: AllocationPolicy, security: SecurityIdentity) -> AssignmentResolution:
-    """Pure, deterministic override > enabled allowed candidate > direct-index default resolver."""
-    overrides = [row for row in policy.overrides if row.ticker == security.ticker]
-    if len(overrides) > 1:
-        return AssignmentResolution(None, "override", "ambiguous_security_override")
-    if overrides:
-        row = overrides[0]
-        return _validated_assignment(policy, row.sleeve_key, row.sub_sleeve_key, "override")
+    """Resolve enabled allowed candidates before the direct-index default."""
 
     allowed = [
         row for row in policy.allowed_securities if row.ticker == security.ticker and row.enabled

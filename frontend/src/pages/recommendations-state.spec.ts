@@ -22,7 +22,6 @@ const frozenDisplayContext = {
   sleeves: [],
   settings: { target_retained_net_loss_usd: '3000.00' },
   allowed_securities: [],
-  overrides: [],
   unavailable_reason: null,
 } satisfies FrozenRunDisplayContextResponse;
 const run = {

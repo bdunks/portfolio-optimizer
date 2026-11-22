@@ -9,7 +9,7 @@
       eyebrow="Allocation and tax profile"
       title="Allocation Policy"
       title-id="policy-title"
-      subtitle="Configure versioned sleeve targets, approved replacement ETFs, holding overrides, sector drift, and persisted tax and batch settings. Target values remain exact decimal strings."
+      subtitle="Configure versioned sleeve targets, approved replacement ETFs, sector drift, and persisted tax and batch settings. Target values remain exact decimal strings."
     >
       <template #actions>
         <Button
@@ -50,7 +50,7 @@
       />
       <ApiActionError
         :error="store.actionState.loadPortfolio.error"
-        title="Holdings for overrides could not be loaded"
+        title="Portfolio data could not be loaded"
       />
       <ApiActionError
         :error="store.actionState.savePolicyDraft.error"
@@ -229,12 +229,10 @@
       id="replacement-sets"
       tabindex="-1"
       :draft="editorState.draft"
-      :positions="portfolio?.positions ?? null"
       :validation-errors="validationErrors"
       :source-revision-id="sourceRevisionId"
       @update:sleeves="updateSleeves"
       @update:allowed-securities="updateAllowedSecurities"
-      @update:reassignments="updateReassignments"
       @open-replacements="openSleeveReplacements"
     />
 
@@ -266,14 +264,6 @@
         />
       </SheetContent>
     </Sheet>
-    <PolicyHoldingOverridesEditor
-      :draft="editorState.draft"
-      :positions="portfolio?.positions ?? null"
-      :portfolio-available="store.portfolio !== null"
-      :portfolio-loading="store.actionState.loadPortfolio.pending"
-      :validation-errors="validationErrors"
-      @update:overrides="updateOverrides"
-    />
 
     <PolicySectorDriftSettings
       :max-sector-drift-pp="settings.max_sector_drift_pp"
@@ -295,7 +285,6 @@
 import { computed, nextTick, onMounted, ref, toRef, watch } from 'vue';
 import type {
   AllowedSecurityInput,
-  OverrideInput,
   PolicyValidationErrorResponse,
   USTransitionResponse,
 } from '@/types/api';
@@ -303,7 +292,7 @@ import ApiActionError from '@/components/ApiActionError.vue';
 import WorkspacePageHeader from '@/components/WorkspacePageHeader.vue';
 
 import ResourceFreshnessNotice from '@/components/ResourceFreshnessNotice.vue';
-import PolicyHoldingOverridesEditor from '@/components/PolicyHoldingOverridesEditor.vue';
+
 import PolicyReplacementSetsEditor from '@/components/PolicyReplacementSetsEditor.vue';
 import PolicySectorDriftSettings from '@/components/PolicySectorDriftSettings.vue';
 import USAllocationTransition from '@/components/USAllocationTransition.vue';
@@ -332,7 +321,7 @@ import {
 import { useWorkspace } from '@/composables/use-workspace';
 import { selectPortfolioLabelContext, selectRunPresentation } from '@/stores/workspace-selectors';
 import { selectionFromRun } from './recommendations-state';
-import type { EditablePolicyDraft, EditablePolicySettings, EditableSleeve } from './policy-form';
+import type { EditablePolicySettings, EditableSleeve } from './policy-form';
 
 type TransitionSnapshotStatus = 'confirmed' | 'pending' | 'stale' | 'unverified' | 'unavailable';
 type TransitionBasketStatus =
@@ -398,14 +387,13 @@ const canActivate = computed(() => editor.canActivate);
 const sectionLabels: Record<PolicyValidationErrorResponse['section'], string> = {
   sleeves: 'Sleeves',
   allowed_securities: 'Replacement ETFs',
-  overrides: 'Holding overrides',
+
   settings: 'Tax & batch settings',
   sector_drift: 'Sector drift',
-  reassignments: 'Reassignments',
 };
 
 function formatValidationContext(issue: PolicyValidationErrorResponse): string {
-  const parts: string[] = [sectionLabels[issue.section]];
+  const parts: string[] = [sectionLabels[issue.section] ?? issue.section];
   if (issue.sleeve_key) parts.push(issue.sleeve_key);
   if (issue.ticker) parts.push(issue.ticker);
   if (issue.field && issue.field !== issue.section) parts.push(issue.field);
@@ -713,18 +701,6 @@ function restoreReplacementFocus(event: Event): void {
   void nextTick(() => {
     if (replacementTrigger.value?.isConnected) replacementTrigger.value.focus();
   });
-}
-
-function updateOverrides(overrides: OverrideInput[]): void {
-  editorState.draft.overrides = overrides;
-}
-
-function updateReassignments(
-  reassignments: EditablePolicyDraft['reassignments'],
-  reassignmentHoldings: EditablePolicyDraft['reassignmentHoldings'],
-): void {
-  editorState.draft.reassignments = reassignments;
-  editorState.draft.reassignmentHoldings = reassignmentHoldings;
 }
 
 function updateSettings(settings: EditablePolicySettings): void {

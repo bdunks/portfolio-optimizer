@@ -74,7 +74,7 @@ def _inputs(
         ),
         source_generation=1,
         proposed_trade_date=TRADE_DATE,
-        policy=PolicyInput("test-policy", AllocationPolicy((), (), ()), PolicySettings(())),
+        policy=PolicyInput("test-policy", AllocationPolicy((), ()), PolicySettings(())),
         securities=securities,
         positions=positions,
         lots=lots,

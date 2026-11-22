@@ -102,7 +102,6 @@ def _inputs_for_case(family: str, seed: int) -> FinancialInputs:
             AllowedSecurity("ETF_A", "equity", "growth" if nested else None, 0, True),
             AllowedSecurity("ETF_B", "equity", "value" if nested else None, 1, True),
         ),
-        overrides=(),
     )
     ytd_st = Decimal(0)
     ytd_lt = Decimal(0)

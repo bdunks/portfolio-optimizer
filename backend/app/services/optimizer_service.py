@@ -144,13 +144,11 @@ def _run_display_context(run: OptimizerRun) -> dict[str, object]:
         settings = policy.get("settings")
         sleeves = policy.get("sleeves")
         allowed = policy.get("allowed_securities")
-        overrides = policy.get("overrides")
         revision_number = policy.get("revision_number")
         if (
             isinstance(settings, dict)
             and isinstance(sleeves, list)
             and isinstance(allowed, list)
-            and isinstance(overrides, list)
             and isinstance(revision_number, int)
         ):
             return {
@@ -163,7 +161,6 @@ def _run_display_context(run: OptimizerRun) -> dict[str, object]:
                 "sleeves": sleeves,
                 "settings": settings,
                 "allowed_securities": allowed,
-                "overrides": overrides,
                 "unavailable_reason": None,
             }
     return {
@@ -176,7 +173,6 @@ def _run_display_context(run: OptimizerRun) -> dict[str, object]:
         "sleeves": None,
         "settings": None,
         "allowed_securities": None,
-        "overrides": None,
         "unavailable_reason": "Frozen policy display provenance is unavailable",
     }
 

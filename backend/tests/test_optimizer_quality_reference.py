@@ -78,7 +78,6 @@ def _inputs(
             AllowedSecurity("AAA", "equity", None, 0, True),
             AllowedSecurity("BBB", "equity", None, 1, True),
         ),
-        overrides=(),
     )
     return FinancialInputs(
         account=AccountInput(

@@ -11,7 +11,6 @@ from app.domain.allocation import (
     AllocationSleeve,
     AllowedSecurity,
     SecurityIdentity,
-    SecurityOverride,
     SleeveAssignment,
 )
 from app.domain.decimal_math import exact_sum
@@ -91,7 +90,6 @@ def _inputs(*, transition_destination: bool = True) -> FinancialInputs:
             AllowedSecurity("BROAD", "us", "other_us", 0, True),
             AllowedSecurity("INTL", "international", None, 0, True),
         ),
-        overrides=(SecurityOverride("NEST", "destination", "destination_nested"),),
     )
     policy_input = PolicyInput(
         "policy",
@@ -449,9 +447,7 @@ def test_unconfigured_destination_stays_unavailable_even_with_etfs_in_us_sibling
 
 def test_unassigned_current_state_is_explicitly_display_only() -> None:
     inputs = _inputs()
-    no_policy = PolicyInput(
-        "no-policy", AllocationPolicy((), (), ()), PolicySettings.from_mapping({})
-    )
+    no_policy = PolicyInput("no-policy", AllocationPolicy((), ()), PolicySettings.from_mapping({}))
     display_inputs = replace(
         inputs,
         policy=no_policy,

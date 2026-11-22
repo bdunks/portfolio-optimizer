@@ -464,25 +464,6 @@ class PolicyAllowedSecurity(Base):
     )
 
 
-class PolicySecurityOverride(Base):
-    __tablename__ = "policy_security_override"
-    __table_args__ = (
-        ForeignKeyConstraint(
-            ["policy_revision_id", "sleeve_key"],
-            ["policy_sleeve.policy_revision_id", "policy_sleeve.sleeve_key"],
-            name="fk_override_sleeve",
-        ),
-        ForeignKeyConstraint(["security_id"], ["security.id"], name="fk_override_security"),
-        UniqueConstraint("policy_revision_id", "security_id", name="uq_policy_security_override"),
-    )
-
-    id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    policy_revision_id: Mapped[str] = mapped_column(String(36), nullable=False)
-    security_id: Mapped[int] = mapped_column(Integer, nullable=False)
-    sleeve_key: Mapped[str] = mapped_column(String(64), nullable=False)
-    sub_sleeve_key: Mapped[str | None] = mapped_column(String(64))
-
-
 class OptimizerRun(Base):
     __tablename__ = "optimizer_run"
     __table_args__ = (

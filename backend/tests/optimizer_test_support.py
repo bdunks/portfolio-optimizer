@@ -72,7 +72,6 @@ def _inputs(*, objective_settings: bool = True) -> FinancialInputs:
             ),
         ),
         allowed_securities=(AllowedSecurity("NEWETF", "equity", None, 0, True),),
-        overrides=(),
     )
     return FinancialInputs(
         account=AccountInput(

@@ -203,8 +203,6 @@ def activate_test_policy(client: TestClient) -> str:
                     "enabled": True,
                 }
             ],
-            "overrides": [],
-            "reassignments": {"direct_indexing": "equity"},
         },
     )
     assert draft_response.status_code == 201, draft_response.text

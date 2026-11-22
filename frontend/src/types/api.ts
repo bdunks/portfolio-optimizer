@@ -123,7 +123,6 @@ export type FrozenRunDisplayContextResponse = {
   "sleeves": Array<RunPolicySleeveResponse> | null;
   "settings": Record<string, JSONValue> | null;
   "allowed_securities": Array<RunPolicyAllowedSecurityResponse> | null;
-  "overrides": Array<RunPolicyOverrideResponse> | null;
   "unavailable_reason": string | null;
 };
 
@@ -297,12 +296,6 @@ export type OptimizerSelectionInput = {
   "selected_sell_lots"?: Record<string, Array<string>>;
 };
 
-export type OverrideInput = {
-  "ticker": string;
-  "sleeve_key": string;
-  "sub_sleeve_key"?: string | null;
-};
-
 export type PolicyDefaultsResponse = {
   "settings": PolicySettingsResponse;
 };
@@ -311,15 +304,7 @@ export type PolicyDraftInput = {
   "settings": PolicySettingsInput;
   "sleeves": Array<SleeveInput>;
   "allowed_securities"?: Array<AllowedSecurityInput>;
-  "overrides"?: Array<OverrideInput>;
-  "reassignments"?: Record<string, string>;
   "source_revision_id"?: string | null;
-};
-
-export type PolicyOverrideResponse = {
-  "ticker": string;
-  "sleeve_key": string;
-  "sub_sleeve_key": string | null;
 };
 
 export type PolicyResponse = {
@@ -338,7 +323,6 @@ export type PolicyRevisionResponse = {
   "settings": PolicySettingsResponse;
   "sleeves": Array<PolicySleeveResponse>;
   "allowed_securities": Array<AllowedSecurityResponse>;
-  "overrides": Array<PolicyOverrideResponse>;
   "activation_errors"?: Array<PolicyValidationErrorResponse> | null;
 };
 
@@ -418,7 +402,7 @@ export type PolicyValidateResponse = {
 export type PolicyValidationErrorResponse = {
   "code": string;
   "message": string;
-  "section": "sleeves" | "allowed_securities" | "overrides" | "settings" | "sector_drift" | "reassignments";
+  "section": "sleeves" | "allowed_securities" | "settings" | "sector_drift";
   "field": string;
   "sleeve_key"?: string | null;
   "ticker"?: string | null;
@@ -525,12 +509,6 @@ export type RunPolicyAllowedSecurityResponse = {
   "sub_sleeve_key": string | null;
   "priority": number;
   "enabled": boolean;
-};
-
-export type RunPolicyOverrideResponse = {
-  "ticker": string;
-  "sleeve_key": string;
-  "sub_sleeve_key": string | null;
 };
 
 export type RunPolicySleeveResponse = {

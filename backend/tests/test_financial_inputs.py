@@ -24,7 +24,6 @@ from app.domain.allocation import (
     AllocationSleeve,
     AllowedSecurity,
     SecurityIdentity,
-    SecurityOverride,
     SleeveAssignment,
     resolve_cash,
     resolve_holding,
@@ -52,19 +51,12 @@ def _allocation_policy() -> AllocationPolicy:
             AllocationSleeve("disabled", "us_equities", False),
             AllocationSleeve("cash", None, True, cash_sleeve=True),
         ),
-        allowed_securities=(
-            AllowedSecurity("ABC", "international", None, 0, True),
-            AllowedSecurity("OVR", "international", None, 0, True),
-        ),
-        overrides=(SecurityOverride("OVR", "us_equities", "direct_indexing"),),
+        allowed_securities=(AllowedSecurity("ABC", "international", None, 0, True),),
     )
 
 
 def test_allocation_resolver_precedence_defaults_and_invalid_destinations() -> None:
     policy = _allocation_policy()
-    assert resolve_holding(policy, SecurityIdentity("OVR", "ETF")).assignment == SleeveAssignment(
-        "us_equities", "direct_indexing"
-    )
     assert resolve_holding(policy, SecurityIdentity("ABC", "ETF")).assignment == SleeveAssignment(
         "international"
     )
@@ -82,22 +74,19 @@ def test_allocation_resolver_precedence_defaults_and_invalid_destinations() -> N
     )
     assert resolve_cash(policy).assignment == SleeveAssignment("cash")
 
-    invalid_override = AllocationPolicy(
+    invalid_destination = AllocationPolicy(
         policy.sleeves,
-        policy.allowed_securities,
-        (SecurityOverride("OVR", "disabled", None),),
+        (*policy.allowed_securities, AllowedSecurity("BAD", "disabled", None, 0, True)),
     )
-    assert resolve_holding(invalid_override, SecurityIdentity("OVR", "ETF")).reason == (
+    assert resolve_holding(invalid_destination, SecurityIdentity("BAD", "ETF")).reason == (
         "assignment_target_missing_disabled_or_invalid_ancestry"
     )
-
     ambiguous = AllocationPolicy(
         policy.sleeves,
         (
             AllowedSecurity("AMB", "us_equities", None, 0, True),
             AllowedSecurity("AMB", "international", None, 0, True),
         ),
-        (),
     )
     assert resolve_holding(ambiguous, SecurityIdentity("AMB", "ETF")).reason == (
         "ambiguous_allowed_security_destination"
@@ -112,7 +101,6 @@ def test_default_equity_and_vb_vxf_routing_uses_only_direct_legacy_child() -> No
             AllocationSleeve("nested_legacy", "legacy", True, direct_index_sleeve=True),
         ),
         allowed_securities=(),
-        overrides=(),
     )
 
     for security in (

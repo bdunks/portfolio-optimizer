@@ -84,13 +84,6 @@
   min-width: 12rem !important;
 }
 
-.reassignment-field {
-  min-width: 10rem;
-}
-.reassignment-field span {
-  color: #8b5d20;
-  font-size: 0.66rem;
-}
 .empty-cell {
   color: #718691;
   text-align: center;

@@ -254,8 +254,6 @@ def test_unseeded_and_seeded_response_dtos_validate(
         "settings": active["settings"],
         "sleeves": active["sleeves"],
         "allowed_securities": active["allowed_securities"],
-        "overrides": active["overrides"],
-        "reassignments": dict[str, str](),
     }
     draft = client.post("/api/v1/policy/drafts", json=draft_payload)
     PolicyRevisionResponse.model_validate(draft.json())

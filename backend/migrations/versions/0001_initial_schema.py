@@ -61,9 +61,6 @@ def upgrade() -> None:
         "CREATE TABLE policy_allowed_security (\n\tid INTEGER NOT NULL, \n\tpolicy_revision_id VARCHAR(36) NOT NULL, \n\tsleeve_key VARCHAR(64) NOT NULL, \n\tsub_sleeve_key VARCHAR(64), \n\tticker VARCHAR(32) NOT NULL, \n\tpriority INTEGER NOT NULL, \n\tenabled BOOLEAN NOT NULL, \n\tPRIMARY KEY (id), \n\tCONSTRAINT fk_allowed_security_sleeve FOREIGN KEY(policy_revision_id, sleeve_key) REFERENCES policy_sleeve (policy_revision_id, sleeve_key), \n\tCONSTRAINT fk_allowed_security_ticker FOREIGN KEY(ticker) REFERENCES security (ticker)\n)"
     )
     op.execute(
-        "CREATE TABLE policy_security_override (\n\tid INTEGER NOT NULL, \n\tpolicy_revision_id VARCHAR(36) NOT NULL, \n\tsecurity_id INTEGER NOT NULL, \n\tsleeve_key VARCHAR(64) NOT NULL, \n\tsub_sleeve_key VARCHAR(64), \n\tPRIMARY KEY (id), \n\tCONSTRAINT fk_override_sleeve FOREIGN KEY(policy_revision_id, sleeve_key) REFERENCES policy_sleeve (policy_revision_id, sleeve_key), \n\tCONSTRAINT fk_override_security FOREIGN KEY(security_id) REFERENCES security (id), \n\tCONSTRAINT uq_policy_security_override UNIQUE (policy_revision_id, security_id)\n)"
-    )
-    op.execute(
         "CREATE TABLE recommendation_group (\n\tid VARCHAR(36) NOT NULL, \n\trun_id VARCHAR(36) NOT NULL, \n\trank INTEGER NOT NULL, \n\tgroup_type VARCHAR(48) NOT NULL, \n\tsleeve_key VARCHAR(64), \n\trationale TEXT NOT NULL, \n\testimated_benefit_usd TEXT, \n\timpact JSON NOT NULL, \n\tdependencies JSON NOT NULL, \n\tselected BOOLEAN NOT NULL, \n\tnote TEXT, \n\trejected BOOLEAN NOT NULL, \n\trejection_reason TEXT, \n\tPRIMARY KEY (id), \n\tCONSTRAINT uq_recommendation_group_rank UNIQUE (run_id, rank), \n\tFOREIGN KEY(run_id) REFERENCES optimizer_run (id) ON DELETE CASCADE\n)"
     )
     op.execute(
@@ -126,7 +123,7 @@ def downgrade() -> None:
     op.execute("DROP TABLE recommendation_group_leg")
     op.execute("DROP TABLE recommendation_leg")
     op.execute("DROP TABLE recommendation_group")
-    op.execute("DROP TABLE policy_security_override")
+
     op.execute("DROP TABLE policy_allowed_security")
     op.execute("DROP TABLE optimizer_run")
     op.execute("DROP TABLE policy_sleeve")

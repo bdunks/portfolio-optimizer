@@ -289,7 +289,7 @@ def _wash_inputs(history: EtradeTransactionHistory) -> FinancialInputs:
         proposed_trade_date=history.requested_end_date,
         policy=PolicyInput(
             "synthetic-policy",
-            AllocationPolicy((), (), ()),
+            AllocationPolicy((), ()),
             PolicySettings(()),
         ),
         securities=(),

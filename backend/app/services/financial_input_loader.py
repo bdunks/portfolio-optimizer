@@ -17,7 +17,6 @@ from app.db.models import (
     ExposureDimensionCoverage,
     PolicyAllowedSecurity,
     PolicyRevision,
-    PolicySecurityOverride,
     PolicySleeve,
     Security,
     SecurityExposure,
@@ -28,7 +27,6 @@ from app.domain.allocation import (
     AllocationSleeve,
     AllowedSecurity,
     SecurityIdentity,
-    SecurityOverride,
     SleeveAssignment,
     resolve_holding,
 )
@@ -121,12 +119,6 @@ def load_allocation_policy(session: Session, revision_id: str) -> AllocationPoli
             PolicyAllowedSecurity.ticker, PolicyAllowedSecurity.priority, PolicyAllowedSecurity.id
         )
     ).all()
-    override_rows = session.execute(
-        select(PolicySecurityOverride, Security.ticker)
-        .join(Security, Security.id == PolicySecurityOverride.security_id)
-        .where(PolicySecurityOverride.policy_revision_id == revision_id)
-        .order_by(PolicySecurityOverride.security_id)
-    ).all()
     return AllocationPolicy(
         sleeves=tuple(
             AllocationSleeve(
@@ -153,14 +145,6 @@ def load_allocation_policy(session: Session, revision_id: str) -> AllocationPoli
                 enabled=row.enabled,
             )
             for row in allowed
-        ),
-        overrides=tuple(
-            SecurityOverride(
-                ticker=ticker,
-                sleeve_key=row.sleeve_key,
-                sub_sleeve_key=row.sub_sleeve_key,
-            )
-            for row, ticker in override_rows
         ),
     )
 
@@ -275,7 +259,7 @@ def load_financial_inputs(
     policy = (
         load_policy_input(session, revision)
         if revision is not None
-        else PolicyInput("", AllocationPolicy((), (), ()), PolicySettings.from_mapping({}))
+        else PolicyInput("", AllocationPolicy((), ()), PolicySettings.from_mapping({}))
     )
     security_by_id = {row.id: row for row in securities}
 

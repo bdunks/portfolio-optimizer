@@ -1,6 +1,5 @@
 import type {
   AllowedSecurityInput,
-  OverrideInput,
   PolicyDraftInput,
   PolicyRevisionResponse,
   PolicySettingsInput,
@@ -83,15 +82,12 @@ export type EditablePolicyDraft = {
   settings: EditablePolicySettings;
   sleeves: EditableSleeve[];
   allowedSecurities: AllowedSecurityInput[];
-  overrides: OverrideInput[];
-  reassignments: Record<string, string>;
-  reassignmentHoldings: Record<string, string[]>;
 };
 
 // Minimal syntactic/wire-format guards only: these ensure values serialize cleanly as
 // PolicyDraftInput JSON (valid ExactDecimal strings, safe JSON integers instead of NaN,
 // and non-blank Pydantic min_length=1 identifiers) before sending to POST /api/v1/policy/validate.
-// All range, sign, target-sum, tree, role, override, and cross-field rules are enforced
+// All range, sign, target-sum, tree, role, and cross-field rules are enforced
 // authoritatively by the backend /policy/validate endpoint.
 const decimalPattern = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/;
 const wholeIntegerPattern = /^[+-]?\d+$/;
@@ -216,9 +212,6 @@ export function createEmptyPolicyDraft(
     settings: createEmptyPolicySettings(defaults),
     sleeves: [],
     allowedSecurities: [],
-    overrides: [],
-    reassignments: {},
-    reassignmentHoldings: {},
   };
 }
 
@@ -267,9 +260,6 @@ export function revisionToDraft(revision: PolicyRevisionResponse): EditablePolic
       priority: security.priority,
       enabled: security.enabled,
     })),
-    overrides: revision.overrides.map((override) => ({ ...override })),
-    reassignments: {},
-    reassignmentHoldings: {},
   };
 }
 
@@ -519,9 +509,6 @@ export function policyDraftSignature(draft: EditablePolicyDraft): string {
     settings: draft.settings,
     sleeves: draft.sleeves,
     allowedSecurities: draft.allowedSecurities,
-    overrides: draft.overrides,
-    reassignments: draft.reassignments,
-    reassignmentHoldings: draft.reassignmentHoldings,
   });
 }
 
@@ -556,9 +543,6 @@ export function policyDraftToPayload(
   ) {
     issues.push('Replacement security priorities must be safe whole numbers.');
   }
-  if (draft.overrides.some((override) => !override.ticker.trim() || !override.sleeve_key.trim())) {
-    issues.push('Each explicit holding override needs a ticker and destination sleeve.');
-  }
   if (issues.length || !settings.value) return { payload: null, issues: [...new Set(issues)] };
   return {
     payload: {
@@ -582,14 +566,6 @@ export function policyDraftToPayload(
         if (security.enabled !== undefined) mapped.enabled = security.enabled;
         return mapped;
       }),
-      overrides: draft.overrides.map((override) => ({
-        ...override,
-        ticker: override.ticker.trim(),
-        sleeve_key: override.sleeve_key.trim(),
-      })),
-      reassignments: Object.fromEntries(
-        Object.entries(draft.reassignments).filter(([, target]) => !!target),
-      ),
     },
     issues: [],
   };

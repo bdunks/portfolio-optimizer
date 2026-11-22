@@ -128,8 +128,8 @@
               Orphaned or invalid replacement ETF candidates
             </h3>
             <p class="tw:text-sm tw:text-muted-foreground">
-              Assign each candidate below to an enabled sleeve (and valid child sub-sleeve if
-              needed), or remove it directly.
+              Review invalid candidates below and remove them directly. To add a candidate again,
+              use the existing Replacement ETFs controls in the sleeve table.
             </p>
           </div>
 
@@ -168,93 +168,6 @@
                   :errors="item.backendErrors"
                 />
               </div>
-
-              <Field :data-invalid="item.parentInvalid ? 'true' : undefined">
-                <FieldLabel
-                  :id="orphanedControlId(item.index, 'parent-label')"
-                  :for="orphanedControlId(item.index, 'parent')"
-                >
-                  Reassign sleeve for
-                  {{ item.security.ticker.trim() || `candidate ${item.index + 1}` }}
-                </FieldLabel>
-                <Select
-                  :model-value="
-                    selectedOrphanedOptionValue(
-                      orphanedParentOptions(item.security),
-                      item.security.sleeve_key,
-                    )
-                  "
-                  @update:model-value="reassignOrphanedParent(item.index, String($event ?? ''))"
-                >
-                  <SelectTrigger
-                    :id="orphanedControlId(item.index, 'parent')"
-                    :aria-labelledby="orphanedControlId(item.index, 'parent-label')"
-                    class="tw:w-full"
-                    :aria-invalid="item.parentInvalid ? 'true' : undefined"
-                  >
-                    <SelectValue placeholder="Choose sleeve" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectGroup>
-                      <SelectItem
-                        v-for="option in orphanedParentOptions(item.security)"
-                        :key="option.value"
-                        :value="option.value"
-                        :disabled="option.disabled ?? false"
-                      >
-                        {{ option.label }}
-                      </SelectItem>
-                    </SelectGroup>
-                  </SelectContent>
-                </Select>
-              </Field>
-
-              <Field
-                v-if="
-                  enabledChildren(item.security.sleeve_key).length > 0 ||
-                  item.security.sub_sleeve_key != null
-                "
-                :data-invalid="item.subInvalid ? 'true' : undefined"
-              >
-                <FieldLabel
-                  :id="orphanedControlId(item.index, 'sub-label')"
-                  :for="orphanedControlId(item.index, 'sub')"
-                >
-                  Reassign sub-sleeve for
-                  {{ item.security.ticker.trim() || `candidate ${item.index + 1}` }}
-                </FieldLabel>
-                <Select
-                  :model-value="
-                    selectedOrphanedOptionValue(
-                      orphanedSubSleeveOptions(item.security),
-                      item.security.sub_sleeve_key ?? null,
-                    )
-                  "
-                  @update:model-value="reassignOrphanedSubSleeve(item.index, String($event ?? ''))"
-                >
-                  <SelectTrigger
-                    :id="orphanedControlId(item.index, 'sub')"
-                    :aria-labelledby="orphanedControlId(item.index, 'sub-label')"
-                    class="tw:w-full"
-                    :aria-invalid="item.subInvalid ? 'true' : undefined"
-                  >
-                    <SelectValue placeholder="None (parent sleeve)" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectGroup>
-                      <SelectItem
-                        v-for="option in orphanedSubSleeveOptions(item.security)"
-                        :key="option.value"
-                        :value="option.value"
-                        :disabled="option.disabled ?? false"
-                      >
-                        {{ option.label }}
-                      </SelectItem>
-                    </SelectGroup>
-                  </SelectContent>
-                </Select>
-              </Field>
-              <div v-else class="tw:hidden tw:lg:block" />
 
               <div class="tw:flex tw:items-end tw:lg:pt-6">
                 <Button
@@ -354,52 +267,13 @@
                   Delete {{ pendingDeleteSleeve.display_name || pendingDeleteSleeve.sleeve_key }}
                 </h3>
                 <CardDescription>
-                  Choose an enabled destination for any holdings currently assigned here.
-                  Reassignments are explicit; no holdings are silently orphaned.
+                  Choose a new parent or top-level placement for each child sleeve before deleting
+                  this allocation. Child allocations are reparented explicitly; none are silently
+                  orphaned.
                 </CardDescription>
               </CardHeader>
               <CardContent class="tw:min-w-0 tw:gap-3">
                 <FieldGroup class="tw:gap-3">
-                  <Field v-if="heldInSleeve(pendingDeleteSleeve.sleeve_key).length">
-                    <FieldLabel
-                      :id="`${sectionId}-delete-holdings-label`"
-                      :for="`${sectionId}-delete-holdings`"
-                    >
-                      Holding reassignment destination
-                    </FieldLabel>
-                    <Select
-                      :model-value="
-                        selectedOptionValue(
-                          deletionTargetOptions,
-                          'delete-holdings',
-                          field.state.value.targetKey,
-                        )
-                      "
-                      @update:model-value="
-                        setDeletionTarget(field.state.value, String($event ?? ''))
-                      "
-                    >
-                      <SelectTrigger
-                        :id="`${sectionId}-delete-holdings`"
-                        :aria-labelledby="`${sectionId}-delete-holdings-label`"
-                        class="tw:w-full"
-                      >
-                        <SelectValue placeholder="Choose destination" />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectGroup>
-                          <SelectItem
-                            v-for="option in deletionTargetOptions"
-                            :key="option.value"
-                            :value="option.value"
-                          >
-                            {{ option.label }}
-                          </SelectItem>
-                        </SelectGroup>
-                      </SelectContent>
-                    </Select>
-                  </Field>
-
                   <FieldGroup
                     v-for="child in childrenOf(pendingDeleteSleeve.sleeve_key)"
                     :key="child.sleeve_key"
@@ -530,16 +404,11 @@ import {
   type EditableSleeve,
   type EditableSleeveRole,
 } from '@/pages/policy-form';
-import type {
-  AllowedSecurityInput,
-  PolicyValidationErrorResponse,
-  PositionResponse,
-} from '@/types/api';
+import type { AllowedSecurityInput, PolicyValidationErrorResponse } from '@/types/api';
 
 const props = withDefaults(
   defineProps<{
     draft: EditablePolicyDraft;
-    positions: readonly PositionResponse[] | null;
     validationErrors?: readonly PolicyValidationErrorResponse[];
     sourceRevisionId: string | null;
   }>(),
@@ -550,10 +419,6 @@ const props = withDefaults(
 const emit = defineEmits<{
   'update:sleeves': [sleeves: EditableSleeve[]];
   'update:allowed-securities': [securities: AllowedSecurityInput[]];
-  'update:reassignments': [
-    reassignments: Record<string, string>,
-    reassignmentHoldings: Record<string, string[]>,
-  ];
   'open-replacements': [sleeveKey: string, trigger: HTMLElement];
 }>();
 
@@ -604,7 +469,7 @@ function sameSleeves(left: readonly EditableSleeve[], right: readonly EditableSl
 
 const initialFormValues: PolicySleevesFormValues = {
   sleeves: props.draft.sleeves.map(toFormSleeve),
-  deletion: { sleeveKey: '', targetKey: '', childReparents: {} },
+  deletion: { sleeveKey: '', childReparents: {} },
 };
 const sleeveForm = useForm({
   defaultValues: initialFormValues,
@@ -633,9 +498,7 @@ const contextualParentValue = computed(() =>
 );
 const deletion = computed(() => formValues.value.deletion);
 const sleeveSectionErrors = computed(() =>
-  props.validationErrors.filter(
-    (error) => error.section === 'sleeves' || error.section === 'reassignments',
-  ),
+  props.validationErrors.filter((error) => error.section === 'sleeves'),
 );
 const contextualParentErrors = computed(() => {
   const key = contextualSettingsSleeve.value?.sleeve_key;
@@ -647,7 +510,6 @@ const contextualParentErrors = computed(() => {
 const allowedSecurityErrors = computed(() =>
   props.validationErrors.filter((error) => error.section === 'allowed_securities'),
 );
-const reassignments = computed(() => props.draft.reassignments);
 const enabledSleeves = computed(() => sleeves.value.filter((sleeve) => sleeve.enabled !== false));
 const enabledTopLevelSleeves = computed(() =>
   enabledSleeves.value.filter((sleeve) => !sleeve.parent_sleeve_key),
@@ -800,25 +662,6 @@ function expandSleevePath(key: string): void {
   collapsedSleeveKeys.value = next;
 }
 
-function reassignmentOptions(excludedKey: string) {
-  return [
-    choice('reassignment', '', 'Choose destination'),
-    ...enabledSleeves.value
-      .filter((sleeve) => sleeve.sleeve_key !== excludedKey)
-      .map((sleeve) =>
-        choice('reassignment', sleeve.sleeve_key, sleeve.display_name || sleeve.sleeve_key),
-      ),
-  ];
-}
-
-function deletionTargetOptionsFor(key: string) {
-  return reassignmentOptions(key);
-}
-
-const deletionTargetOptions = computed(() =>
-  pendingDeleteSleeve.value ? deletionTargetOptionsFor(pendingDeleteSleeve.value.sleeve_key) : [],
-);
-
 function deletionParentOptions(deletingKey: string, childKey: string) {
   return [
     choice(`delete-parent-${childKey}`, '', 'Choose new parent'),
@@ -881,36 +724,6 @@ function hasEnabledChild(key: string): boolean {
   );
 }
 
-function heldInSleeve(key: string): Array<{ ticker: string }> {
-  return (
-    props.positions?.filter(
-      (position) => position.sleeve_key === key || position.sub_sleeve_key === key,
-    ) ?? []
-  );
-}
-
-function emitReassignments(next: Record<string, string>, holdings: Record<string, string[]>): void {
-  emit('update:reassignments', next, holdings);
-}
-
-function updateReassignment(sourceKey: string, targetKey: string | null): void {
-  const next = { ...reassignments.value };
-  const holdings = { ...props.draft.reassignmentHoldings };
-  if (targetKey) {
-    next[sourceKey] = targetKey;
-    holdings[sourceKey] = heldInSleeve(sourceKey).map((position) => position.ticker);
-  } else {
-    delete next[sourceKey];
-    delete holdings[sourceKey];
-  }
-  emitReassignments(next, holdings);
-}
-
-function setReassignment(sourceKey: string, value: string): void {
-  const domainValue = selectedDomainValue(reassignmentOptions(sourceKey), value);
-  updateReassignment(sourceKey, domainValue || null);
-}
-
 const deleteError = shallowRef('');
 
 function setSleeveEnabled(key: string, enabled: boolean): void {
@@ -919,7 +732,6 @@ function setSleeveEnabled(key: string, enabled: boolean): void {
     return;
   }
   updateSleeve(key, { enabled });
-  if (enabled) updateReassignment(key, null);
   deleteError.value = '';
 }
 
@@ -927,22 +739,11 @@ function setSleeveRole(key: string, role: EditableSleeveRole): void {
   updateSleeve(key, sleeveRoleFlags(role));
 }
 
-function enabledChildren(parentKey: string): PolicySleeveFormRow[] {
-  return enabledSleeves.value.filter((sleeve) => sleeve.parent_sleeve_key === parentKey);
-}
-
-type OrphanedSelectOption = PolicySleeveSelectOption & {
-  domainValue: string | null;
-  disabled?: boolean;
-};
-
 type FlaggedAllowedSecurity = {
   index: number;
   security: AllowedSecurityInput;
   reasons: string[];
   backendErrors: string[];
-  parentInvalid: boolean;
-  subInvalid: boolean;
 };
 
 function matchingAllowedSecurityErrors(
@@ -976,20 +777,15 @@ const flaggedAllowedSecurities = computed<FlaggedAllowedSecurity[]>(() => {
     const subKey = security.sub_sleeve_key ?? null;
     const trimmedSub = typeof subKey === 'string' ? subKey.trim() : '';
     const subSleeve = trimmedSub ? byKey.get(trimmedSub) : undefined;
-    let parentInvalid = false;
-    let subInvalid = false;
 
     if (!trimmedTicker) {
       reasons.push('Ticker is blank.');
     }
     if (!trimmedSleeve) {
-      parentInvalid = true;
       reasons.push('No parent sleeve assigned.');
     } else if (!parentSleeve) {
-      parentInvalid = true;
       reasons.push(`Assigned sleeve "${security.sleeve_key}" does not exist.`);
     } else if (parentSleeve.enabled === false) {
-      parentInvalid = true;
       reasons.push(
         `Assigned sleeve "${parentSleeve.display_name || parentSleeve.sleeve_key}" is disabled.`,
       );
@@ -997,18 +793,14 @@ const flaggedAllowedSecurities = computed<FlaggedAllowedSecurity[]>(() => {
 
     if (subKey !== null) {
       if (!trimmedSub) {
-        subInvalid = true;
         reasons.push('Sub-sleeve is blank.');
       } else if (!subSleeve) {
-        subInvalid = true;
         reasons.push(`Assigned sub-sleeve "${subKey}" does not exist.`);
       } else if (subSleeve.enabled === false) {
-        subInvalid = true;
         reasons.push(
           `Assigned sub-sleeve "${subSleeve.display_name || subSleeve.sleeve_key}" is disabled.`,
         );
       } else if (parentSleeve && subSleeve.parent_sleeve_key !== parentSleeve.sleeve_key) {
-        subInvalid = true;
         reasons.push(
           `Sub-sleeve "${subSleeve.display_name || subSleeve.sleeve_key}" is not a child of "${parentSleeve.display_name || parentSleeve.sleeve_key}".`,
         );
@@ -1023,10 +815,6 @@ const flaggedAllowedSecurities = computed<FlaggedAllowedSecurity[]>(() => {
     }
 
     const matchedErrors = matchingAllowedSecurityErrors(security);
-    for (const err of matchedErrors) {
-      if (err.field === 'sleeve_key') parentInvalid = true;
-      if (err.field === 'sub_sleeve_key') subInvalid = true;
-    }
 
     if (reasons.length > 0 || matchedErrors.length > 0) {
       flagged.push({
@@ -1034,8 +822,6 @@ const flaggedAllowedSecurities = computed<FlaggedAllowedSecurity[]>(() => {
         security,
         reasons,
         backendErrors: matchedErrors.map((err) => err.message),
-        parentInvalid,
-        subInvalid,
       });
     }
   });
@@ -1051,7 +837,9 @@ const unmatchedAllowedSecurityErrors = computed(() => {
   }
   const sleeveKeys = new Set(sleeves.value.map((sleeve) => sleeve.sleeve_key));
   return allowedSecurityErrors.value.filter(
-    (err) => !matchedSet.has(err) && (!err.sleeve_key || !sleeveKeys.has(err.sleeve_key)),
+    (err) =>
+      !matchedSet.has(err) &&
+      (err.code === 'unassigned_holding' || !err.sleeve_key || !sleeveKeys.has(err.sleeve_key)),
   );
 });
 
@@ -1059,115 +847,8 @@ function orphanedControlId(index: number, field: string): string {
   return `${sectionId}-orphaned-${index}-${field}`;
 }
 
-function orphanedParentOptions(security: AllowedSecurityInput): OrphanedSelectOption[] {
-  const options: OrphanedSelectOption[] = [
-    ...enabledTopLevelSleeves.value
-      .filter((sleeve) => Boolean(sleeve.sleeve_key))
-      .map((sleeve) => ({
-        value: optionToken('orphan-parent', sleeve.sleeve_key),
-        domainValue: sleeve.sleeve_key,
-        label: sleeve.display_name || sleeve.sleeve_key,
-      })),
-  ];
-  if (!options.some((opt) => opt.domainValue === security.sleeve_key)) {
-    const saved = sleeves.value.find((sleeve) => sleeve.sleeve_key === security.sleeve_key);
-    const label = !security.sleeve_key.trim()
-      ? 'Unassigned — choose sleeve'
-      : `Current — ${!saved ? 'missing' : saved.enabled === false ? 'disabled' : 'unavailable'} (${saved?.display_name || security.sleeve_key})`;
-    options.unshift({
-      value: optionToken('orphan-parent', security.sleeve_key || '__empty__'),
-      domainValue: security.sleeve_key,
-      label,
-      disabled: true,
-    });
-  }
-  return options;
-}
-
-function orphanedSubSleeveOptions(security: AllowedSecurityInput): OrphanedSelectOption[] {
-  const options: OrphanedSelectOption[] = [
-    {
-      value: optionToken('orphan-sub', null),
-      domainValue: null,
-      label: 'None (parent sleeve)',
-    },
-    ...enabledChildren(security.sleeve_key).map((sleeve) => ({
-      value: optionToken('orphan-sub', sleeve.sleeve_key),
-      domainValue: sleeve.sleeve_key,
-      label: sleeve.display_name || sleeve.sleeve_key,
-    })),
-  ];
-  const currentSub = security.sub_sleeve_key;
-  if (currentSub != null && !options.some((opt) => opt.domainValue === currentSub)) {
-    const saved = sleeves.value.find((sleeve) => sleeve.sleeve_key === currentSub);
-    const status = !currentSub.trim()
-      ? 'empty'
-      : !saved
-        ? 'missing'
-        : saved.enabled === false
-          ? 'disabled'
-          : 'not under selected sleeve';
-    options.push({
-      value: optionToken('orphan-sub', currentSub || '__empty__'),
-      domainValue: currentSub,
-      label: `Current sub-sleeve — ${status} (${saved?.display_name || currentSub || 'blank'})`,
-      disabled: true,
-    });
-  }
-  return options;
-}
-
-function selectedOrphanedOptionValue(
-  options: readonly OrphanedSelectOption[],
-  domainValue: string | null,
-): string {
-  return options.find((opt) => opt.domainValue === domainValue)?.value ?? options[0]?.value ?? '';
-}
-
 function cloneAllowedSecurities(): AllowedSecurityInput[] {
   return props.draft.allowedSecurities.map((item) => ({ ...item }));
-}
-
-function reassignOrphanedParent(index: number, token: string): void {
-  const current = props.draft.allowedSecurities[index];
-  if (!current) return;
-  const chosen = orphanedParentOptions(current).find((opt) => opt.value === token && !opt.disabled);
-  if (!chosen || typeof chosen.domainValue !== 'string' || !chosen.domainValue) return;
-  const nextParent = chosen.domainValue;
-  const children = enabledChildren(nextParent);
-  const subIsChild =
-    current.sub_sleeve_key != null &&
-    children.some((child) => child.sleeve_key === current.sub_sleeve_key);
-  const nextSub =
-    current.sub_sleeve_key == null
-      ? null
-      : subIsChild
-        ? current.sub_sleeve_key
-        : children.length === 0
-          ? null
-          : current.sub_sleeve_key;
-  const next = cloneAllowedSecurities();
-  next[index] = {
-    ...current,
-    sleeve_key: nextParent,
-    sub_sleeve_key: nextSub,
-  };
-  emit('update:allowed-securities', next);
-}
-
-function reassignOrphanedSubSleeve(index: number, token: string): void {
-  const current = props.draft.allowedSecurities[index];
-  if (!current) return;
-  const chosen = orphanedSubSleeveOptions(current).find(
-    (opt) => opt.value === token && !opt.disabled,
-  );
-  if (!chosen) return;
-  const next = cloneAllowedSecurities();
-  next[index] = {
-    ...current,
-    sub_sleeve_key: chosen.domainValue,
-  };
-  emit('update:allowed-securities', next);
 }
 
 function removeOrphanedSecurity(index: number): void {
@@ -1225,15 +906,8 @@ function moveSleeve(key: string, direction: -1 | 1): void {
 function beginDeleteSleeve(key: string): void {
   const childReparents: Record<string, string | null> = {};
   for (const child of childrenOf(key)) childReparents[child.sleeve_key] = '';
-  sleeveForm.setFieldValue('deletion', { sleeveKey: key, targetKey: '', childReparents });
+  sleeveForm.setFieldValue('deletion', { sleeveKey: key, childReparents });
   deleteError.value = '';
-}
-
-function setDeletionTarget(current: PolicySleevesFormValues['deletion'], value: string): void {
-  const domainValue = selectedDomainValue(deletionTargetOptions.value, value);
-  if (typeof domainValue === 'string') {
-    sleeveForm.setFieldValue('deletion', { ...current, targetKey: domainValue });
-  }
 }
 
 function setDeletionParent(
@@ -1261,13 +935,6 @@ function confirmDeleteSleeve(): void {
     deleteError.value = 'Choose a new parent or top-level placement for every child sleeve.';
     return;
   }
-  const holdings = heldInSleeve(key);
-  if (holdings.length && !deletion.value.targetKey) {
-    deleteError.value =
-      'Choose an enabled holding reassignment destination before deleting this sleeve.';
-    return;
-  }
-  updateReassignment(key, holdings.length ? deletion.value.targetKey : null);
   const next = sleeves.value
     .filter((sleeve) => sleeve.sleeve_key !== key)
     .map((sleeve) =>
@@ -1280,14 +947,15 @@ function confirmDeleteSleeve(): void {
     contextualSettingsKey.value = '';
     contextualSettingsOpen.value = false;
   }
-  sleeveForm.setFieldValue('deletion', { sleeveKey: '', targetKey: '', childReparents: {} });
+  sleeveForm.setFieldValue('deletion', { sleeveKey: '', childReparents: {} });
   deleteError.value = '';
 }
 
 function cancelDeleteSleeve(): void {
-  sleeveForm.setFieldValue('deletion', { sleeveKey: '', targetKey: '', childReparents: {} });
+  sleeveForm.setFieldValue('deletion', { sleeveKey: '', childReparents: {} });
   deleteError.value = '';
 }
+
 function replacementChipsForSleeve(sleeveKey: string): string[] {
   const transitionDestinations = props.draft.sleeves.filter(
     (sleeve) => sleeve.is_transition_destination === true,
@@ -1332,7 +1000,6 @@ function replacementChipsForSleeve(sleeveKey: string): string[] {
 }
 
 function cellProps(kind: PolicySleeveColumnKind, sleeve: PolicySleeveFormRow, rowIndex: number) {
-  const reassignments = kind === 'enabled' ? reassignmentOptions(sleeve.sleeve_key) : [];
   const displayRow = displayRowByKey.value.get(sleeve.sleeve_key);
   const rowErrors =
     kind === 'replacements'
@@ -1347,14 +1014,8 @@ function cellProps(kind: PolicySleeveColumnKind, sleeve: PolicySleeveFormRow, ro
     hierarchyDepth: displayRow?.depth ?? 0,
     hasChildren: displayRow?.hasChildren ?? false,
     isExpanded: displayRow ? !collapsedSleeveKeys.value.has(sleeve.sleeve_key) : false,
-    reassignmentOptions: reassignments,
     replacementChips: kind === 'replacements' ? replacementChipsForSleeve(sleeve.sleeve_key) : [],
     validationErrors: rowErrors,
-    reassignmentValue: selectedOptionValue(
-      reassignments,
-      'reassignment',
-      props.draft.reassignments[sleeve.sleeve_key] ?? '',
-    ),
     canMoveUp: kind === 'order' && canMoveSleeve(sleeve.sleeve_key, -1),
     canMoveDown: kind === 'order' && canMoveSleeve(sleeve.sleeve_key, 1),
   };
@@ -1370,7 +1031,6 @@ function renderSleeveCell(
     onEditText: setSleeveText,
     onEditRole: setSleeveRole,
     onEditEnabled: setSleeveEnabled,
-    onEditReassignment: setReassignment,
     onMove: moveSleeve,
     onDelete: beginDeleteSleeve,
     onAddChild: addSleeve,

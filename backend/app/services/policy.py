@@ -14,7 +14,6 @@ from app.db.models import (
     CurrentPosition,
     PolicyAllowedSecurity,
     PolicyRevision,
-    PolicySecurityOverride,
     PolicySleeve,
     Security,
 )
@@ -23,24 +22,20 @@ from app.domain.allocation import (
     AllocationSleeve,
     AllowedSecurity,
     SecurityIdentity,
-    SecurityOverride,
     resolve_holding,
     resolve_transition_destination,
 )
 from app.domain.decimal_math import exact_sum
 from app.schemas import PolicyDraftInput, PolicySettingsInput, SleeveInput
 from app.services.errors import AppError
-from app.services.financial_input_loader import load_allocation_policy
 
 ONE_HUNDRED = Decimal(100)
 
 PolicyValidationSection = Literal[
     "sleeves",
     "allowed_securities",
-    "overrides",
     "settings",
     "sector_drift",
-    "reassignments",
 ]
 
 
@@ -75,13 +70,6 @@ class _AllowedState:
     sub_sleeve_key: str | None
     priority: int
     enabled: bool
-
-
-@dataclass(frozen=True, slots=True)
-class _OverrideState:
-    ticker: str
-    sleeve_key: str
-    sub_sleeve_key: str | None
 
 
 _CANONICAL_POLICY_DEFAULTS = PolicySettingsInput(
@@ -299,9 +287,8 @@ def _validate_structural_sleeves(
     return errors, sleeves_by_key, unique_sleeves
 
 
-def _validate_duplicate_allowed_and_overrides(
+def _validate_duplicate_allowed(
     allowed_securities: Sequence[_AllowedState],
-    overrides: Sequence[_OverrideState],
 ) -> list[PolicyValidationError]:
     errors: list[PolicyValidationError] = []
     seen_allowed: set[tuple[str, str, str]] = set()
@@ -320,30 +307,12 @@ def _validate_duplicate_allowed_and_overrides(
             )
         else:
             seen_allowed.add(key)
-
-    seen_overrides: set[str] = set()
-    for override in overrides:
-        if override.ticker in seen_overrides:
-            errors.append(
-                _policy_error(
-                    code="duplicate_override",
-                    message="Each security can have at most one override",
-                    section="overrides",
-                    field="ticker",
-                    sleeve_key=override.sleeve_key,
-                    ticker=override.ticker,
-                )
-            )
-        else:
-            seen_overrides.add(override.ticker)
-
     return errors
 
 
-def _validate_structural_allowed_and_overrides(
+def _validate_structural_allowed(
     *,
     allowed_securities: Sequence[_AllowedState],
-    overrides: Sequence[_OverrideState],
     sleeves_by_key: Mapping[str, _SleeveState],
     enabled_targets: set[str],
     securities_by_ticker: Mapping[str, SecurityIdentity],
@@ -398,171 +367,7 @@ def _validate_structural_allowed_and_overrides(
                 )
             )
 
-    for override in overrides:
-        if override.sleeve_key not in enabled_targets:
-            errors.append(
-                _policy_error(
-                    code="invalid_override",
-                    message="Overrides must reference enabled draft sleeves",
-                    section="overrides",
-                    field="sleeve_key",
-                    sleeve_key=override.sleeve_key,
-                    ticker=override.ticker,
-                )
-            )
-        elif override.sub_sleeve_key and override.sub_sleeve_key not in enabled_targets:
-            errors.append(
-                _policy_error(
-                    code="invalid_override",
-                    message="Overrides must reference enabled draft sleeves",
-                    section="overrides",
-                    field="sub_sleeve_key",
-                    sleeve_key=override.sleeve_key,
-                    ticker=override.ticker,
-                )
-            )
-        elif override.sub_sleeve_key:
-            sub_sleeve = sleeves_by_key.get(override.sub_sleeve_key)
-            if sub_sleeve is not None and sub_sleeve.parent_sleeve_key != override.sleeve_key:
-                errors.append(
-                    _policy_error(
-                        code="invalid_override",
-                        message="An override sub-sleeve must be a direct child of its assigned sleeve",
-                        section="overrides",
-                        field="sub_sleeve_key",
-                        sleeve_key=override.sleeve_key,
-                        ticker=override.ticker,
-                    )
-                )
-        if override.ticker.upper() not in securities_by_ticker:
-            errors.append(
-                _policy_error(
-                    code="unknown_override_security",
-                    message="An override must reference a security already known to the managed portfolio",
-                    section="overrides",
-                    field="ticker",
-                    sleeve_key=override.sleeve_key,
-                    ticker=override.ticker,
-                )
-            )
-
     return errors
-
-
-def _has_enabled_ancestry(
-    sleeve_key: str,
-    sleeves_by_key: Mapping[str, _SleeveState],
-) -> bool:
-    visited: set[str] = set()
-    current: str | None = sleeve_key
-    while current is not None:
-        if current in visited:
-            return False
-        sleeve = sleeves_by_key.get(current)
-        if sleeve is None or not sleeve.enabled:
-            return False
-        visited.add(current)
-        current = sleeve.parent_sleeve_key
-    return True
-
-
-def _validate_reassignments(
-    *,
-    reassignments: Mapping[str, str],
-    overrides: Sequence[_OverrideState],
-    sleeves_by_key: Mapping[str, _SleeveState],
-    source_allocation: AllocationPolicy | None,
-    held_securities: Sequence[SecurityIdentity],
-) -> tuple[list[PolicyValidationError], list[PolicyValidationError], list[SecurityOverride]]:
-    invalid_errors: list[PolicyValidationError] = []
-    required_errors: list[PolicyValidationError] = []
-    simulated_overrides: list[SecurityOverride] = []
-    valid_reassignment_targets = {
-        key for key in sleeves_by_key if _has_enabled_ancestry(key, sleeves_by_key)
-    }
-
-    resolved_sources: dict[str, tuple[str, str | None]] = {}
-    if source_allocation is not None:
-        for identity in held_securities:
-            old_resolution = resolve_holding(source_allocation, identity)
-            if old_resolution.assignment is not None:
-                resolved_sources[identity.ticker] = (
-                    old_resolution.assignment.sleeve_key,
-                    old_resolution.assignment.sub_sleeve_key,
-                )
-
-    reassigned_overrides = {item.ticker: item for item in overrides}
-    affected_by_source: dict[str, list[str]] = {}
-    for ticker, (old_parent, old_child) in resolved_sources.items():
-        old_key = old_child or old_parent
-        old_sleeve = sleeves_by_key.get(old_key)
-        if old_sleeve is not None and old_sleeve.enabled:
-            continue
-        if ticker in reassigned_overrides:
-            continue
-        affected_by_source.setdefault(old_key, []).append(ticker)
-        if old_parent != old_key:
-            affected_by_source.setdefault(old_parent, []).append(ticker)
-
-    for source_key, target_key in reassignments.items():
-        if not source_key or target_key not in valid_reassignment_targets:
-            affected = affected_by_source.get(source_key, [])
-            invalid_errors.append(
-                _policy_error(
-                    code="invalid_reassignment",
-                    message="Reassignment targets must name an enabled draft sleeve",
-                    section="reassignments",
-                    field="reassignments",
-                    sleeve_key=source_key or None,
-                    ticker=affected[0] if affected else None,
-                )
-            )
-
-    for ticker, (old_parent, old_child) in resolved_sources.items():
-        old_key = old_child or old_parent
-        old_sleeve = sleeves_by_key.get(old_key)
-        if old_sleeve is not None and old_sleeve.enabled:
-            continue
-        if old_key in reassignments:
-            target_key: str | None = reassignments[old_key]
-        else:
-            target_key = reassignments.get(old_parent)
-        explicit = reassigned_overrides.get(ticker)
-        if target_key is None and explicit is None:
-            required_errors.append(
-                _policy_error(
-                    code="reassignment_required",
-                    message="Deleting or disabling a sleeve with held assets requires reassignment",
-                    section="reassignments",
-                    field="reassignments",
-                    sleeve_key=old_key,
-                    ticker=ticker,
-                )
-            )
-            continue
-        if explicit is not None:
-            continue
-        if not target_key or target_key not in valid_reassignment_targets:
-            continue
-        target_sleeve = sleeves_by_key[target_key]
-        if target_sleeve.parent_sleeve_key:
-            simulated_overrides.append(
-                SecurityOverride(
-                    ticker=ticker,
-                    sleeve_key=target_sleeve.parent_sleeve_key,
-                    sub_sleeve_key=target_sleeve.sleeve_key,
-                )
-            )
-        else:
-            simulated_overrides.append(
-                SecurityOverride(
-                    ticker=ticker,
-                    sleeve_key=target_sleeve.sleeve_key,
-                    sub_sleeve_key=None,
-                )
-            )
-
-    return invalid_errors, required_errors, simulated_overrides
 
 
 def _validate_activation_sleeves(
@@ -837,8 +642,6 @@ def _validate_activation_resolution(
     *,
     unique_sleeves: Sequence[_SleeveState],
     allowed_securities: Sequence[_AllowedState],
-    overrides: Sequence[_OverrideState],
-    simulated_reassignment_overrides: Sequence[SecurityOverride],
     held_securities: Sequence[SecurityIdentity],
 ) -> list[PolicyValidationError]:
     errors: list[PolicyValidationError] = []
@@ -889,17 +692,6 @@ def _validate_activation_resolution(
             )
             for a in allowed_securities
         ),
-        overrides=tuple(
-            [
-                SecurityOverride(
-                    ticker=o.ticker,
-                    sleeve_key=o.sleeve_key,
-                    sub_sleeve_key=o.sub_sleeve_key or None,
-                )
-                for o in overrides
-            ]
-            + list(simulated_reassignment_overrides)
-        ),
     )
 
     destination_resolution = resolve_transition_destination(allocation)
@@ -928,8 +720,8 @@ def _validate_activation_resolution(
                         f"Held security '{identity.ticker}' has no enabled policy sleeve "
                         f"({resolution.reason})"
                     ),
-                    section="overrides",
-                    field="overrides",
+                    section="allowed_securities",
+                    field="allowed_securities",
                     ticker=identity.ticker,
                 )
             )
@@ -942,13 +734,10 @@ def _validate_policy_state(
     settings: PolicyRevision | PolicySettingsInput,
     sleeves: Sequence[_SleeveState],
     allowed_securities: Sequence[_AllowedState],
-    overrides: Sequence[_OverrideState],
-    reassignments: Mapping[str, str],
-    source_allocation: AllocationPolicy | None,
     securities_by_ticker: Mapping[str, SecurityIdentity],
     held_securities: Sequence[SecurityIdentity],
     source_missing: bool = False,
-) -> tuple[list[PolicyValidationError], list[PolicyValidationError], list[SecurityOverride]]:
+) -> tuple[list[PolicyValidationError], list[PolicyValidationError]]:
     """Pure in-memory policy validator shared by validate, draft save, and activation."""
     structural_errors: list[PolicyValidationError] = []
     if source_missing:
@@ -963,32 +752,18 @@ def _validate_policy_state(
 
     sleeve_errors, sleeves_by_key, unique_sleeves = _validate_structural_sleeves(sleeves)
     structural_errors.extend(sleeve_errors)
-    structural_errors.extend(
-        _validate_duplicate_allowed_and_overrides(allowed_securities, overrides)
-    )
+    structural_errors.extend(_validate_duplicate_allowed(allowed_securities))
 
     enabled_targets = {s.sleeve_key for s in unique_sleeves if s.enabled}
-    invalid_reassignment_errors, required_reassignment_errors, simulated_overrides = (
-        _validate_reassignments(
-            reassignments=reassignments,
-            overrides=overrides,
-            sleeves_by_key=sleeves_by_key,
-            source_allocation=source_allocation,
-            held_securities=held_securities,
-        )
-    )
     objective_weight_errors, objective_sum_errors = _validate_objective_weights(settings)
-    structural_errors.extend(invalid_reassignment_errors)
     structural_errors.extend(
-        _validate_structural_allowed_and_overrides(
+        _validate_structural_allowed(
             allowed_securities=allowed_securities,
-            overrides=overrides,
             sleeves_by_key=sleeves_by_key,
             enabled_targets=enabled_targets,
             securities_by_ticker=securities_by_ticker,
         )
     )
-    structural_errors.extend(required_reassignment_errors)
     structural_errors.extend(objective_weight_errors)
 
     activation_errors: list[PolicyValidationError] = []
@@ -999,18 +774,15 @@ def _validate_policy_state(
         _validate_activation_resolution(
             unique_sleeves=unique_sleeves,
             allowed_securities=allowed_securities,
-            overrides=overrides,
-            simulated_reassignment_overrides=simulated_overrides,
             held_securities=held_securities,
         )
     )
-
-    return structural_errors, activation_errors, simulated_overrides
+    return structural_errors, activation_errors
 
 
 def _draft_states(
     payload: PolicyDraftInput,
-) -> tuple[list[_SleeveState], list[_AllowedState], list[_OverrideState]]:
+) -> tuple[list[_SleeveState], list[_AllowedState]]:
     sleeves = [
         _SleeveState(
             sleeve_key=item.sleeve_key,
@@ -1037,15 +809,7 @@ def _draft_states(
         )
         for item in payload.allowed_securities
     ]
-    overrides = [
-        _OverrideState(
-            ticker=item.ticker,
-            sleeve_key=item.sleeve_key,
-            sub_sleeve_key=item.sub_sleeve_key,
-        )
-        for item in payload.overrides
-    ]
-    return sleeves, allowed, overrides
+    return sleeves, allowed
 
 
 def _resolve_source_revision(
@@ -1066,16 +830,12 @@ def validate_policy_draft(
     """Validate an unsaved PolicyDraftInput purely in memory with zero database writes."""
     source = _resolve_source_revision(session, payload.source_revision_id)
     source_missing = bool(payload.source_revision_id and source is None)
-    source_allocation = load_allocation_policy(session, source.id) if source is not None else None
     securities_by_ticker, held_securities = _load_portfolio_security_context(session)
-    sleeves, allowed, overrides = _draft_states(payload)
-    structural_errors, activation_errors, _ = _validate_policy_state(
+    sleeves, allowed = _draft_states(payload)
+    structural_errors, activation_errors = _validate_policy_state(
         settings=payload.settings,
         sleeves=sleeves,
         allowed_securities=allowed,
-        overrides=overrides,
-        reassignments=payload.reassignments,
-        source_allocation=source_allocation,
         securities_by_ticker=securities_by_ticker,
         held_securities=held_securities,
         source_missing=source_missing,
@@ -1109,16 +869,12 @@ def create_policy_draft(session: Session, payload: PolicyDraftInput) -> PolicyRe
         raise AppError(
             "policy_revision_not_found", "Source policy revision was not found", status_code=404
         )
-    source_allocation = load_allocation_policy(session, source.id) if source is not None else None
     securities_by_ticker, held_securities = _load_portfolio_security_context(session)
-    sleeves, allowed, overrides = _draft_states(payload)
-    structural_errors, _, simulated_reassignment_overrides = _validate_policy_state(
+    sleeves, allowed = _draft_states(payload)
+    structural_errors, _ = _validate_policy_state(
         settings=payload.settings,
         sleeves=sleeves,
         allowed_securities=allowed,
-        overrides=overrides,
-        reassignments=payload.reassignments,
-        source_allocation=source_allocation,
         securities_by_ticker=securities_by_ticker,
         held_securities=held_securities,
     )
@@ -1129,12 +885,7 @@ def create_policy_draft(session: Session, payload: PolicyDraftInput) -> PolicyRe
             "section": first["section"],
             "field": first["field"],
         }
-        if first["code"] in {"reassignment_required", "invalid_reassignment"}:
-            source_key = first["sleeve_key"] if first["sleeve_key"] is not None else ""
-            details["source_sleeve_key"] = source_key
-            if first["code"] == "invalid_reassignment" and source_key in payload.reassignments:
-                details["target_sleeve_key"] = payload.reassignments[source_key]
-        elif first["sleeve_key"] is not None:
+        if first["sleeve_key"] is not None:
             details["sleeve_key"] = first["sleeve_key"]
         if first["ticker"] is not None:
             details["ticker"] = first["ticker"]
@@ -1198,29 +949,6 @@ def create_policy_draft(session: Session, payload: PolicyDraftInput) -> PolicyRe
             )
         )
 
-    for override_item in payload.overrides:
-        security = known_securities[override_item.ticker.upper()]
-        session.add(
-            PolicySecurityOverride(
-                policy_revision_id=revision_id,
-                security_id=security.id,
-                sleeve_key=override_item.sleeve_key,
-                sub_sleeve_key=override_item.sub_sleeve_key,
-            )
-        )
-
-    for reassigned in simulated_reassignment_overrides:
-        security = known_securities.get(reassigned.ticker.upper())
-        if security is not None:
-            session.add(
-                PolicySecurityOverride(
-                    policy_revision_id=revision_id,
-                    security_id=security.id,
-                    sleeve_key=reassigned.sleeve_key,
-                    sub_sleeve_key=reassigned.sub_sleeve_key,
-                )
-            )
-
     session.flush()
     return revision
 
@@ -1244,13 +972,6 @@ def validate_policy_revision(
             PolicyAllowedSecurity.id,
         )
     ).all()
-    override_rows = session.execute(
-        select(PolicySecurityOverride, Security.ticker)
-        .join(Security, Security.id == PolicySecurityOverride.security_id)
-        .where(PolicySecurityOverride.policy_revision_id == revision.id)
-        .order_by(PolicySecurityOverride.security_id)
-    ).all()
-
     sleeves = [
         _SleeveState(
             sleeve_key=row.sleeve_key,
@@ -1277,22 +998,11 @@ def validate_policy_revision(
         )
         for row in allowed_rows
     ]
-    overrides = [
-        _OverrideState(
-            ticker=ticker,
-            sleeve_key=override.sleeve_key,
-            sub_sleeve_key=override.sub_sleeve_key,
-        )
-        for override, ticker in override_rows
-    ]
     securities_by_ticker, held_securities = _load_portfolio_security_context(session)
-    structural_errors, activation_errors, _ = _validate_policy_state(
+    structural_errors, activation_errors = _validate_policy_state(
         settings=revision,
         sleeves=sleeves,
         allowed_securities=allowed,
-        overrides=overrides,
-        reassignments={},
-        source_allocation=None,
         securities_by_ticker=securities_by_ticker,
         held_securities=held_securities,
     )
@@ -1342,12 +1052,6 @@ def policy_to_dict(session: Session, revision: PolicyRevision) -> dict[str, obje
         .where(PolicyAllowedSecurity.policy_revision_id == revision.id)
         .order_by(PolicyAllowedSecurity.sleeve_key, PolicyAllowedSecurity.priority)
     ).all()
-    overrides = session.execute(
-        select(PolicySecurityOverride, Security.ticker)
-        .join(Security, Security.id == PolicySecurityOverride.security_id)
-        .where(PolicySecurityOverride.policy_revision_id == revision.id)
-        .order_by(PolicySecurityOverride.security_id)
-    ).all()
     return {
         "id": revision.id,
         "revision_number": revision.revision_number,
@@ -1380,13 +1084,5 @@ def policy_to_dict(session: Session, revision: PolicyRevision) -> dict[str, obje
                 "enabled": a.enabled,
             }
             for a in allowed
-        ],
-        "overrides": [
-            {
-                "ticker": ticker,
-                "sleeve_key": override.sleeve_key,
-                "sub_sleeve_key": override.sub_sleeve_key,
-            }
-            for override, ticker in overrides
         ],
     }

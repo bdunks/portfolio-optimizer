@@ -74,8 +74,6 @@ class PolicyDraftPayload(TypedDict, total=False):
     settings: dict[str, object]
     sleeves: list[dict[str, object]]
     allowed_securities: list[dict[str, object]]
-    overrides: list[dict[str, object]]
-    reassignments: dict[str, str]
 
 
 PolicyPayloadBuilder = Callable[[TestClient], PolicyDraftPayload]
@@ -91,8 +89,6 @@ def draft_payload(client: TestClient) -> PolicyDraftPayload:
         "settings": active["settings"],
         "sleeves": active["sleeves"],
         "allowed_securities": active["allowed_securities"],
-        "overrides": active["overrides"],
-        "reassignments": {},
     }
 
 

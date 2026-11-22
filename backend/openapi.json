@@ -698,20 +698,6 @@
             ],
             "title": "Created At"
           },
-          "overrides": {
-            "anyOf": [
-              {
-                "items": {
-                  "$ref": "#/components/schemas/RunPolicyOverrideResponse"
-                },
-                "type": "array"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Overrides"
-          },
           "policy_revision_id": {
             "title": "Policy Revision Id",
             "type": "string"
@@ -792,7 +778,6 @@
           "sleeves",
           "settings",
           "allowed_securities",
-          "overrides",
           "unavailable_reason"
         ],
         "title": "FrozenRunDisplayContextResponse",
@@ -1987,40 +1972,6 @@
         "title": "OptimizerSelectionInput",
         "type": "object"
       },
-      "OverrideInput": {
-        "additionalProperties": false,
-        "properties": {
-          "sleeve_key": {
-            "maxLength": 64,
-            "minLength": 1,
-            "title": "Sleeve Key",
-            "type": "string"
-          },
-          "sub_sleeve_key": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Sub Sleeve Key"
-          },
-          "ticker": {
-            "maxLength": 32,
-            "minLength": 1,
-            "title": "Ticker",
-            "type": "string"
-          }
-        },
-        "required": [
-          "ticker",
-          "sleeve_key"
-        ],
-        "title": "OverrideInput",
-        "type": "object"
-      },
       "PolicyDefaultsResponse": {
         "additionalProperties": false,
         "properties": {
@@ -2043,20 +1994,6 @@
             },
             "title": "Allowed Securities",
             "type": "array"
-          },
-          "overrides": {
-            "items": {
-              "$ref": "#/components/schemas/OverrideInput"
-            },
-            "title": "Overrides",
-            "type": "array"
-          },
-          "reassignments": {
-            "additionalProperties": {
-              "type": "string"
-            },
-            "title": "Reassignments",
-            "type": "object"
           },
           "settings": {
             "$ref": "#/components/schemas/PolicySettingsInput"
@@ -2085,37 +2022,6 @@
           "sleeves"
         ],
         "title": "PolicyDraftInput",
-        "type": "object"
-      },
-      "PolicyOverrideResponse": {
-        "additionalProperties": false,
-        "properties": {
-          "sleeve_key": {
-            "title": "Sleeve Key",
-            "type": "string"
-          },
-          "sub_sleeve_key": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Sub Sleeve Key"
-          },
-          "ticker": {
-            "title": "Ticker",
-            "type": "string"
-          }
-        },
-        "required": [
-          "ticker",
-          "sleeve_key",
-          "sub_sleeve_key"
-        ],
-        "title": "PolicyOverrideResponse",
         "type": "object"
       },
       "PolicyResponse": {
@@ -2203,13 +2109,6 @@
             "title": "Id",
             "type": "string"
           },
-          "overrides": {
-            "items": {
-              "$ref": "#/components/schemas/PolicyOverrideResponse"
-            },
-            "title": "Overrides",
-            "type": "array"
-          },
           "revision_number": {
             "title": "Revision Number",
             "type": "integer"
@@ -2242,8 +2141,7 @@
           "activated_at",
           "settings",
           "sleeves",
-          "allowed_securities",
-          "overrides"
+          "allowed_securities"
         ],
         "title": "PolicyRevisionResponse",
         "type": "object"
@@ -2707,10 +2605,8 @@
             "enum": [
               "sleeves",
               "allowed_securities",
-              "overrides",
               "settings",
-              "sector_drift",
-              "reassignments"
+              "sector_drift"
             ],
             "title": "Section",
             "type": "string"
@@ -3398,37 +3294,6 @@
           "enabled"
         ],
         "title": "RunPolicyAllowedSecurityResponse",
-        "type": "object"
-      },
-      "RunPolicyOverrideResponse": {
-        "additionalProperties": false,
-        "properties": {
-          "sleeve_key": {
-            "title": "Sleeve Key",
-            "type": "string"
-          },
-          "sub_sleeve_key": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Sub Sleeve Key"
-          },
-          "ticker": {
-            "title": "Ticker",
-            "type": "string"
-          }
-        },
-        "required": [
-          "ticker",
-          "sleeve_key",
-          "sub_sleeve_key"
-        ],
-        "title": "RunPolicyOverrideResponse",
         "type": "object"
       },
       "RunPolicySleeveResponse": {

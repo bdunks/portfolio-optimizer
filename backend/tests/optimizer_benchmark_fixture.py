@@ -195,7 +195,6 @@ def build_optimizer_benchmark_inputs(
             [AllowedSecurity("VTI", "us", "direct", i, True) for i in range(1)]
             + [AllowedSecurity("VXUS", "intl", None, 0, True)]
         ),
-        overrides=(),
     )
     settings = PolicySettings.from_mapping(
         {

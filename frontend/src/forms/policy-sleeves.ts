@@ -18,7 +18,6 @@ export const policySleevesFormSchema = z.object({
   sleeves: z.array(policySleeveFormRowSchema),
   deletion: z.object({
     sleeveKey: z.string(),
-    targetKey: z.string(),
     childReparents: z.record(z.string(), z.string().nullable()),
   }),
 });

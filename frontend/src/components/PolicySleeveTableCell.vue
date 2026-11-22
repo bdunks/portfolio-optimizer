@@ -173,56 +173,6 @@
         }}
       </FieldLabel>
     </Field>
-    <Field
-      v-if="sleeve.enabled === false"
-      :data-invalid="reassignmentErrors.length ? 'true' : undefined"
-    >
-      <span>Reassign held assets to</span>
-      <FieldLabel
-        :id="controlId('reassignment-label')"
-        :for="controlId('reassignment')"
-        class="tw:sr-only"
-      >
-        {{ `Reassign holdings from ${sleeve.display_name || sleeve.sleeve_key}` }}
-      </FieldLabel>
-      <Select
-        :model-value="reassignmentValue"
-        @update:model-value="emit('edit-reassignment', sleeve.sleeve_key, String($event ?? ''))"
-      >
-        <SelectTrigger
-          :id="controlId('reassignment')"
-          :aria-labelledby="controlId('reassignment-label')"
-          class="tw:w-full"
-          :aria-invalid="reassignmentErrors.length ? 'true' : undefined"
-          :aria-describedby="
-            reassignmentErrors.length ? controlId('reassignment-error') : undefined
-          "
-        >
-          <SelectValue placeholder="Choose destination" />
-        </SelectTrigger>
-        <SelectContent>
-          <SelectGroup>
-            <SelectItem
-              v-for="option in reassignmentOptions"
-              :key="option.value"
-              :value="option.value"
-            >
-              {{ option.label }}
-            </SelectItem>
-          </SelectGroup>
-        </SelectContent>
-      </Select>
-      <FieldError
-        v-if="reassignmentErrors.length"
-        :id="controlId('reassignment-error')"
-        :errors="reassignmentErrors"
-      />
-    </Field>
-    <FieldError
-      v-else-if="reassignmentErrors.length"
-      :id="controlId('reassignment-error')"
-      :errors="reassignmentErrors"
-    />
   </FieldGroup>
 
   <div
@@ -328,8 +278,6 @@ import type { PolicyValidationErrorResponse } from '@/types/api';
 export type PolicySleeveColumnKind =
   'order' | 'name' | 'role' | 'target' | 'drift' | 'enabled' | 'replacements' | 'actions';
 
-export type PolicySleeveSelectOption = { value: string; label: string };
-
 const props = withDefaults(
   defineProps<{
     kind: PolicySleeveColumnKind;
@@ -340,8 +288,6 @@ const props = withDefaults(
     hierarchyDepth: number;
     hasChildren: boolean;
     isExpanded: boolean;
-    reassignmentOptions: readonly PolicySleeveSelectOption[];
-    reassignmentValue: string;
     replacementChips: readonly string[];
     validationErrors?: readonly PolicyValidationErrorResponse[];
     canMoveUp: boolean;
@@ -388,11 +334,6 @@ const driftErrors = computed(() =>
     .filter((error) => error.section === 'sleeves' && error.field === 'drift_band_pp')
     .map((error) => error.message),
 );
-const reassignmentErrors = computed(() =>
-  props.validationErrors
-    .filter((error) => error.section === 'reassignments' || error.field === 'reassignments')
-    .map((error) => error.message),
-);
 const replacementErrors = computed(() =>
   props.validationErrors
     .filter((error) => error.section === 'allowed_securities')
@@ -407,7 +348,6 @@ const emit = defineEmits<{
   ];
   'edit-role': [sleeveKey: string, role: EditableSleeveRole];
   'edit-enabled': [sleeveKey: string, enabled: boolean];
-  'edit-reassignment': [sleeveKey: string, optionValue: string];
   move: [sleeveKey: string, direction: -1 | 1];
   delete: [sleeveKey: string];
   'add-child': [parentKey: string];

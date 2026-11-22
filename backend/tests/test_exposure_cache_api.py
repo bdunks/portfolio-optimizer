@@ -188,12 +188,13 @@ def test_standard_startup_opt_in_is_manual_and_itot_only(
     from app import main
 
     monkeypatch.setenv("PORTFOLIO_DATABASE_URL", f"sqlite:///{tmp_path / 'standard.sqlite3'}")
-    monkeypatch.setenv("PORTFOLIO_DEMO_SEED", "1")
     monkeypatch.delenv("PORTFOLIO_ENABLE_ITOT_REFRESH", raising=False)
     unconfigured = main._standard_app(exposure_clock=lambda: FETCHED_AT)
     with TestClient(unconfigured, base_url="http://localhost:8000") as client:
         assert client.get("/api/v1/market-data/exposures/cache").json() == []
-        assert "demo" not in client.get("/api/v1/portfolio").json()
+        portfolio = client.get("/api/v1/portfolio").json()
+        assert portfolio["status"] == "not_synced"
+        assert "demo" not in portfolio
     unconfigured.state.engine.dispose()
 
     body = (ROOT / "fixtures/ishares/itot_excerpt.csv").read_bytes()

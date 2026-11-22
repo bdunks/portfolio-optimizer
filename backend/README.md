@@ -42,54 +42,26 @@ uv run ruff check .
 ```
 
 
-## Seeded DEMO workflow (no credentials)
+## Advisory optimizer workflow
 
-For a clean local demo, stop any existing backend first, then start from `backend/` with the opt-in seed flag:
+1. Activate a policy revision.
+2. Sync the account using the explicitly configured read-only broker.
+3. Request an advisory optimizer run with `POST /api/v1/optimizer/runs` and `{}`.
+4. Review recommendations and, if desired, select an exact subset of groups and broker-lot IDs. Selection is review only; it does not approve, preview, or execute trades. Basket recommendations are not live-validated execution instructions.
 
-```bash
-PORTFOLIO_DEMO_SEED=1 uv run uvicorn app.main:app --host 127.0.0.1 --port 8000
-```
-
-This seeds the deterministic hypothetical account and policy; it makes no broker requests. With the server running, the API serves `GET /health`, then submit a recommendations-only demo run:
-
-```bash
-curl -sS http://127.0.0.1:8000/health
-curl -sS -X POST http://127.0.0.1:8000/api/v1/optimizer/runs \
-  -H 'Content-Type: application/json' \
-  -d '{"mode":"recommendations_only"}'
-```
-
-The POST returns the saved run summary, priority-ranked groups with `leg_ids`, and each unique order once in run-level `consolidated_legs`; the packaged deterministic seed includes a non-empty hypothetical VB-to-VTI replacement group. Use the returned `run_id`, `group_id`, and exact selected broker-lot IDs to ask the service to resize the dependent buy (selection does not approve or place orders):
-
-```bash
-curl -sS -X POST http://127.0.0.1:8000/api/v1/optimizer/runs/<run_id>/selection \
-  -H 'Content-Type: application/json' \
-  -d '{"selected_group_ids":["<group_id>"],"selected_sell_lots":{"<group_id>":["DEMO-VB-LOT-1"]}}'
-```
-
-For a deterministic fixture that splits VB into two separately attributed sell lots and asserts the non-empty group, consolidated SELL, resized BUY, no-trade subset, saved-run reopening, and CSV/JSON exports, run:
-
-```bash
-cd backend && uv run --offline pytest -q tests/test_demo_api.py::test_demo_run_persistence_selection_arithmetic_and_restart
-```
-
-The deterministic `recommendations_only` run retains hypothetical demo values, lot IDs, and results. `mode: "real_optimizer"` invokes the configured production solver against frozen current inputs through a bounded worker and independent validator; its recommendations remain advisory and non-actionable. The OAuth service implements the `oob` request/verifier/access-token lifecycle, renewal, and expiry in backend memory, with no account binding or portfolio reads in this task. It is available only through explicit service/transport injection for offline tests; the default app has no OAuth transport and remains disabled even if credentials are loaded. Order preview and submission still return `503`. Never treat any output as an approved trade.
+The application remains local-only, binds to `127.0.0.1`, and keeps credentials backend-only. Fake broker data is for automated tests, not a user-facing demo. Never commit credentials, tokens, or account data.
 
 ## Generated API contract
 
-Pydantic response DTOs on every Phase 1 route generate the canonical `backend/openapi.json`; the same artifact generates `frontend/src/types/api.ts`, including route request/query/path/response mappings (`ApiRequest`, `ApiQuery`, `ApiPath`, and `ApiResponse`). Monetary/share values are exact decimal strings; arbitrary provenance/details are represented as JSON values. Exact-decimal request fields are documented as strings, though the current validator also accepts integers and rejects floats.
-
-From `backend/`, regenerate or verify without network access:
+Pydantic response DTOs on every route generate the canonical `backend/openapi.json`; the same artifact generates `frontend/src/types/api.ts`. Monetary/share values are exact decimal strings; arbitrary provenance/details are JSON values. From `backend/`, regenerate or verify without network access:
 
 ```bash
 uv run --offline python scripts/generate_api_contract.py
 uv run --offline python scripts/generate_api_contract.py --check
 ```
 
-The check fails if either generated file has drifted. Contract regression tests also inspect named OpenAPI schemas, error envelopes, seeded/unseeded DTO validation, and CSV/JSON export content types.
+The check fails if either generated file has drifted. Contract regression tests inspect OpenAPI schemas, error envelopes, DTO validation, and CSV/JSON export content types.
 
 ## Deferred work and local boundary
 
-Phase 2 remains responsible for the real tax-aware optimizer, exact IRS ST/LT netting and Decimal basket validation, complete wash-sale blocking, market-data/look-through coverage, independent risk constraints, solver deadlines/timeout handling, whole-share repair, and the synthetic 460-security/2,500-lot benchmark. The current DEMO heuristic does not perform those checks and reports `actionable: false`; seed/demo fixtures are not their substitute.
-
-There is no browser session/login layer yet. Same-origin calls need no CORS permission; cross-origin development writes are accepted only from the explicit origins listed above. State-changing requests require a loopback `Host`; if an `Origin` is supplied it must match an explicitly configured CORS origin or the request's actual same origin. A different loopback origin is rejected even when CORS would hide the response. The backend must continue binding only to `127.0.0.1`.
+There is no browser session/login layer yet. Same-origin calls need no CORS permission; cross-origin development writes are accepted only from configured origins. State-changing requests require a loopback `Host`; the backend must continue binding only to `127.0.0.1`.

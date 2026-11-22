@@ -19,6 +19,7 @@ from app.domain.allocation import (
     AllocationSleeve,
     AllowedSecurity,
     SecurityIdentity,
+    SecurityOverride,
     SleeveAssignment,
 )
 from app.domain.financial_inputs import (
@@ -435,6 +436,94 @@ def test_consolidated_multi_lot_sell_preserves_exact_gross_and_zero_fee(
     assert result.evaluation.proposed.cash_usd == Decimal(200)
     assert result.evaluation.proposed.portfolio_total_usd == Decimal(200)
     assert result.estimated_trading_cost_usd == Decimal(0)
+
+
+def test_buy_override_validation_preserves_unrelated_equity_and_cash_exactly() -> None:
+    inputs = _inputs()
+    cash = Decimal("500.000000000000000000000000001")
+    sleeves = (
+        AllocationSleeve("equity", None, True, target_pct=Decimal(65), drift_band_pp=Decimal(50)),
+        AllocationSleeve(
+            "international", None, True, target_pct=Decimal(15), drift_band_pp=Decimal(50)
+        ),
+        AllocationSleeve(
+            "cash", None, True, cash_sleeve=True, target_pct=Decimal(20), drift_band_pp=Decimal(50)
+        ),
+    )
+    allocation = replace(
+        inputs.policy.allocation,
+        sleeves=sleeves,
+        overrides=(SecurityOverride("NEWETF", "international", None),),
+    )
+    inputs = replace(
+        inputs,
+        account=replace(inputs.account, cash_usd=cash, settled_buying_power_usd=cash),
+        policy=replace(inputs.policy, allocation=allocation),
+    )
+    buy = ConsolidatedLeg("buy:NEWETF", "BUY", "NEWETF", Decimal(2), Decimal(100))
+
+    validation = validate_candidate(inputs, (buy,))
+
+    assert validation.accepted, validation.reasons
+    assert validation.evaluation is not None
+    proposed = validation.evaluation.proposed
+    assert dict(proposed.sleeve_values_usd)["international"] == Decimal(200)
+    assert proposed.cash_usd == Decimal("300.000000000000000000000000001")
+    assert dict(proposed.sleeve_values_usd)["equity"] == Decimal(1000)
+    assert next(
+        position.assignment for position in proposed.positions if position.ticker == "NEWETF"
+    ) == SleeveAssignment("international")
+
+
+@pytest.mark.parametrize(
+    ("turnover_pct", "expected_accepted", "expected_reason"),
+    [
+        ("100", True, None),
+        ("99.9999999999999999999999999998", False, "max_batch_turnover_exceeded"),
+    ],
+)
+def test_turnover_cap_uses_exact_decimal_boundary(
+    turnover_pct: str, expected_accepted: bool, expected_reason: str | None
+) -> None:
+    inputs = _inputs()
+    settings = tuple(
+        (key, Decimal(turnover_pct) if key == "max_batch_turnover_pct" else value)
+        for key, value in inputs.policy.settings.values
+    )
+    allocation = replace(
+        inputs.policy.allocation,
+        sleeves=tuple(
+            replace(sleeve, drift_band_pp=Decimal(100))
+            for sleeve in inputs.policy.allocation.sleeves
+        ),
+    )
+    inputs = replace(
+        inputs,
+        account=replace(inputs.account, cash_usd=Decimal(0), settled_buying_power_usd=Decimal(0)),
+        policy=replace(inputs.policy, settings=PolicySettings(settings), allocation=allocation),
+    )
+    sale = ConsolidatedLeg(
+        "sell:AAPL",
+        "SELL",
+        "AAPL",
+        Decimal(5),
+        Decimal(100),
+        (LotAllocation("loss-lot", Decimal(5)),),
+        (),
+        0,
+        ("sale:AAPL",),
+    )
+    buy = ConsolidatedLeg(
+        "buy:NEWETF", "BUY", "NEWETF", Decimal(5), Decimal(100), (), (), 1, ("sale:AAPL",)
+    )
+
+    validation = validate_candidate(inputs, (sale, buy))
+    assert validation.evaluation is not None
+    assert validation.evaluation.current.portfolio_total_usd == Decimal(1000)
+
+    assert validation.accepted is expected_accepted, validation.reasons
+    if expected_reason is not None:
+        assert validation.reasons == (expected_reason,)
 
 
 def test_validator_rejects_buy_funding_shortfall_with_zero_fee(

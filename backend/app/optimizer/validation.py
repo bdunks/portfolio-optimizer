@@ -11,7 +11,13 @@ from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from decimal import Decimal
 
-from app.domain.decimal_math import exact_difference, exact_product, exact_sum, percentage
+from app.domain.decimal_math import (
+    exact_difference,
+    exact_percent_product,
+    exact_product,
+    exact_sum,
+    percentage,
+)
 from app.domain.exposure import (
     ExposureCoverage,
     aggregate_lookthrough_exposure,
@@ -284,8 +290,8 @@ def _cash_and_limits(
         turnover_pct = None
     if turnover_pct is None or turnover_pct < 0 or turnover_pct > _HUNDRED:
         reasons.append("invalid_max_batch_turnover_pct")
-    elif evaluation.current.portfolio_total_usd <= 0 or turnover > exact_product(
-        evaluation.current.portfolio_total_usd, turnover_pct / _HUNDRED
+    elif evaluation.current.portfolio_total_usd <= 0 or turnover > exact_percent_product(
+        evaluation.current.portfolio_total_usd, turnover_pct
     ):
         reasons.append("max_batch_turnover_exceeded")
 

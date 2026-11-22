@@ -645,7 +645,6 @@ def sync_portfolio(
             "as_of": snapshot.as_of,
             "coverage": coverage,
             "account": snapshot.display_name,
-
         }
     except AppError as exc:
         _record_failure(

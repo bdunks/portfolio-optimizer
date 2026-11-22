@@ -138,7 +138,7 @@ def _frozen_input(
     return replace(inputs, source_checksum=_fingerprint_bundle(provenance))
 
 
-def _run_display_context(run: OptimizerRun, session: Session | None = None) -> dict[str, object]:
+def _run_display_context(run: OptimizerRun) -> dict[str, object]:
     policy = run.frozen_input_bundle.get("policy")
     if isinstance(policy, dict) and policy.get("id") == run.policy_revision_id:
         settings = policy.get("settings")
@@ -2318,7 +2318,7 @@ def real_run_summary(run: OptimizerRun, session: Session) -> dict[str, object]:
         "warnings": list(run.warnings or []),
         "tax_profile_configured": bool(metrics.get("tax_profile_configured", False)),
         "optimizer_metrics": metrics,
-        "frozen_display_context": _run_display_context(run, session),
+        "frozen_display_context": _run_display_context(run),
     }
 
 
@@ -2632,57 +2632,60 @@ def wash_sales(session: Session) -> dict[str, object]:
     state = session.get(SyncState, 1)
     active = session.scalar(select(PolicyRevision).where(PolicyRevision.status == "ACTIVE"))
     if state is not None and state.complete and active is not None:
-        latest_run = None
         run_events = session.scalars(
             select(ActivityEvent)
-            .where(ActivityEvent.event_type == "optimizer_run")
-            .order_by(ActivityEvent.created_at.desc())
+            .where(ActivityEvent.event_type == "production_optimizer_run")
+            .order_by(ActivityEvent.created_at.desc(), ActivityEvent.id.desc())
         ).all()
+        latest_run = None
         for event in run_events:
             candidate = session.get(OptimizerRun, event.details.get("run_id"))
             if (
                 candidate is not None
+                and candidate.status == "COMPLETE"
                 and candidate.source_generation == state.current_generation
                 and candidate.policy_revision_id == active.id
             ):
                 latest_run = candidate
                 break
         if latest_run is not None:
-            groups = session.scalars(
-                select(RecommendationGroup).where(
-                    RecommendationGroup.run_id == latest_run.id,
-                    RecommendationGroup.selected.is_(True),
-                )
-            ).all()
-            for group in groups:
-                sell_legs = session.scalars(
-                    select(RecommendationLeg).where(
-                        RecommendationLeg.group_id == group.id,
+            loss_date = latest_run.proposed_trade_date
+            if loss_date is not None:
+                selected_losses = session.execute(
+                    select(Security.ticker, RecommendationSelectedLot.realized_pl_usd)
+                    .select_from(RecommendationGroup)
+                    .join(
+                        RecommendationGroupLeg,
+                        RecommendationGroup.id == RecommendationGroupLeg.group_id,
+                    )
+                    .join(RecommendationLeg, RecommendationGroupLeg.leg_id == RecommendationLeg.id)
+                    .join(
+                        RecommendationSelectedLot,
+                        RecommendationSelectedLot.leg_id == RecommendationLeg.id,
+                    )
+                    .join(Security, Security.id == RecommendationLeg.security_id)
+                    .where(
+                        RecommendationGroup.run_id == latest_run.id,
+                        RecommendationGroup.selected.is_(True),
                         RecommendationLeg.side == "SELL",
+                        RecommendationSelectedLot.selected.is_(True),
                     )
                 ).all()
-                for leg in sell_legs:
-                    if exact_sum((leg.net_st_realized_usd, leg.net_lt_realized_usd)) >= 0:
-                        continue
-                    security = session.get(Security, leg.security_id)
-                    if security is None:
-                        continue
-                    loss_date = latest_run.proposed_trade_date
-                    if loss_date is None:
-                        continue
-                    proposed.append(
-                        {
-                            "run_id": latest_run.id,
-                            "ticker": security.ticker,
-                            "trigger": "proposed_loss_sale",
-                            "loss_sale_date": loss_date.isoformat(),
-                            "source": "Optimizer recommendation; not an executed trade",
-                            "next_eligible_purchase_date": (
-                                loss_date + timedelta(days=31)
-                            ).isoformat(),
-                            "validation": "not_live_validated",
-                        }
-                    )
+                selected_loss_tickers = {
+                    ticker for ticker, realized_pl in selected_losses if realized_pl < 0
+                }
+                proposed = [
+                    {
+                        "run_id": latest_run.id,
+                        "ticker": ticker,
+                        "trigger": "proposed_loss_sale",
+                        "loss_sale_date": loss_date.isoformat(),
+                        "source": "Optimizer recommendation; not an executed trade",
+                        "next_eligible_purchase_date": (loss_date + timedelta(days=31)).isoformat(),
+                        "validation": "not_live_validated",
+                    }
+                    for ticker in sorted(selected_loss_tickers)
+                ]
     return {
         "source": account.source,
         "history": history,
@@ -2692,6 +2695,6 @@ def wash_sales(session: Session) -> dict[str, object]:
         "warnings": [
             "Transaction history is derived from the last completed account sync",
             "historical realized-loss lot attribution is unavailable, so current restrictions are not inferred",
-            "full 30-day basket wash-sale validation is deferred to Phase 2",
+            "Proposed wash-sale restrictions are advisory and not validated against live execution",
         ],
     }

@@ -16,6 +16,7 @@ from app.db.migrate import upgrade_database
 from app.db.models import (
     Account,
     BrokerTransaction,
+    CurrentPosition,
     CurrentQuote,
     CurrentTaxLot,
     OptimizerRun,
@@ -31,7 +32,32 @@ from app.db.session import create_database_engine, make_session_factory
 from app.domain.allocation import SecurityIdentity, SleeveAssignment, resolve_holding
 from app.domain.decimal_math import exact_difference, exact_sum, whole_share_floor
 from app.services.financial_input_loader import load_allocation_policy
-from tests.test_support import AppFactory, PolicyPayloadBuilder, activate_policy, open_test_app
+from tests.test_support import AppFactory, PolicyPayloadBuilder
+
+
+def test_portfolio_preserves_unresolved_holding_display(
+    seeded_client: tuple[FastAPI, TestClient],
+) -> None:
+    app, client = seeded_client
+    with app.state.session_factory.begin() as session:
+        position = session.query(CurrentPosition).first()
+        assert position is not None
+        security = session.get(Security, position.security_id)
+        assert security is not None
+        security.ticker = "UNASSIGNED-ROUTE"
+        security.asset_type = "ETF"
+        security.is_completion_etf = False
+
+    response = client.get("/api/v1/portfolio")
+    assert response.status_code == 200, response.text
+    portfolio = response.json()
+    unresolved = next(row for row in portfolio["positions"] if row["ticker"] == "UNASSIGNED-ROUTE")
+    assert unresolved["sleeve_key"] is None
+    assert portfolio["unassigned_tickers"] == ["UNASSIGNED-ROUTE"]
+    assert Decimal(portfolio["portfolio_total_usd"]) == sum(
+        (Decimal(row["market_value_usd"]) for row in portfolio["positions"]),
+        Decimal(portfolio["cash_usd"]),
+    )
 
 
 def test_fresh_upgrade_reupgrade_restart_demo_and_no_order_tables(
@@ -515,82 +541,6 @@ def test_exact_sum_rejects_nonfinite_decimal_values(special_value: str) -> None:
 def test_exact_sum_preserves_empty_and_finite_sum_behavior() -> None:
     assert exact_sum(list[Decimal]()) == Decimal(0)
     assert exact_sum([Decimal("1.25"), Decimal("2.75")]) == Decimal(4)
-
-
-def test_replacement_override_controls_buy_assignment_and_effects(
-    app_factory: AppFactory, tmp_path: Path, policy_payload_builder: PolicyPayloadBuilder
-) -> None:
-    cash = Decimal("850.000000000000000000000000001")
-    snapshot = FakeBroker.demo_snapshot().model_copy(
-        update={"cash_usd": cash, "settled_buying_power_usd": cash}
-    )
-    with open_test_app(
-        app_factory,
-        tmp_path,
-        "candidate-override.sqlite3",
-        broker=FakeBroker(snapshot),
-    ) as (_, client):
-        payload = policy_payload_builder(client)
-        payload["overrides"] = [{"ticker": "VTI", "sleeve_key": "international"}]
-        payload["settings"]["max_batch_turnover_pct"] = "100"
-        activate_policy(client, payload)
-
-        response = client.post("/api/v1/optimizer/runs", json={})
-        assert response.status_code == 201, response.text
-        run = response.json()
-        recs = client.get(f"/api/v1/optimizer/runs/{run['run_id']}/recommendations").json()
-        buy = next(leg for leg in recs["consolidated_legs"] if leg["side"] == "BUY")
-        assert buy["ticker"] == "VTI"
-        assert buy["shares"] == "2"
-        assert buy["details"]["sleeve_key"] == "international"
-        assert buy["details"]["sub_sleeve_key"] is None
-        assert run["cash_after_usd"] == str(cash)
-
-        effects = recs["groups"][0]["impact"]["portfolio_effects"]["allocation"]
-        current = effects["current"]["sleeve_weights_pct"]
-        proposed = effects["proposed"]["sleeve_weights_pct"]
-        assert proposed["us_equities"] < current["us_equities"]
-        assert proposed["international"] > current["international"]
-
-
-@pytest.mark.parametrize(
-    ("turnover_pct", "expected_groups"),
-    [
-        ("99.9999999999999999999999999998", 0),
-        ("100", 1),
-    ],
-)
-def test_turnover_decisions_use_exact_percent_scaling(
-    app_factory: AppFactory,
-    tmp_path: Path,
-    policy_payload_builder: PolicyPayloadBuilder,
-    turnover_pct: str,
-    expected_groups: int,
-) -> None:
-    original = FakeBroker.demo_snapshot()
-    vb = next(position for position in original.positions if position.ticker == "VB")
-    vb_lot = next(lot for lot in original.lots if lot.ticker == "VB")
-    snapshot = original.model_copy(
-        update={
-            "positions": [vb],
-            "lots": [vb_lot],
-            "cash_usd": Decimal(0),
-            "settled_buying_power_usd": Decimal(0),
-        }
-    )
-
-    with open_test_app(
-        app_factory,
-        tmp_path,
-        f"turnover-{expected_groups}.sqlite3",
-        broker=FakeBroker(snapshot),
-    ) as (_, client):
-        payload = policy_payload_builder(client)
-        payload["settings"]["max_batch_turnover_pct"] = turnover_pct
-        activate_policy(client, payload)
-        run = client.post("/api/v1/optimizer/runs", json={}).json()
-        recs = client.get(f"/api/v1/optimizer/runs/{run['run_id']}/recommendations").json()
-        assert len(recs["groups"]) == expected_groups
 
 
 def test_offset_timestamps_survive_sync_restart_and_frozen_run(

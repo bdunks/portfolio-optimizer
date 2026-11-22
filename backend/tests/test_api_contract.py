@@ -206,11 +206,17 @@ def test_unseeded_and_seeded_response_dtos_validate(
         SyncResponseDTO.model_validate(sync.json())
         ready = PortfolioReadyResponse.model_validate(client.get("/api/v1/portfolio").json())
         assert ready.active_policy_revision_id is None
+        assert ready.positions
+        assert all(position.sleeve_key is None for position in ready.positions)
+        assert ready.unassigned_tickers == sorted(position.ticker for position in ready.positions)
+        assert ready.allocation.current is None
+        assert ready.us_transition is None
     unseeded.state.engine.dispose()
 
     _, client = seeded_client
     portfolio_payload = client.get("/api/v1/portfolio").json()
     PortfolioReadyResponse.model_validate(portfolio_payload)
+
     assert "demo" not in portfolio_payload
     LotPageResponse.model_validate(client.get("/api/v1/lots").json())
     PolicyResponse.model_validate(client.get("/api/v1/policy").json())

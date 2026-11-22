@@ -24,6 +24,7 @@ from app.db.models import (
     PolicyRevision,
     RecommendationGroup,
     RecommendationLeg,
+    RecommendationSelectedLot,
 )
 from app.main import create_app
 from app.optimizer.core import OptimizerRequest
@@ -290,6 +291,18 @@ def test_real_optimizer_http_pipeline_persists_fee_adjusted_reviewed_lots_and_re
         assert initial["constraints_satisfied"] is True
         assert initial["orders_count"] == 2
 
+        wash_sales = client.get("/api/v1/wash-sales").json()
+        assert wash_sales["proposed_restrictions"] == [
+            {
+                "run_id": run_id,
+                "ticker": "AAPL",
+                "trigger": "proposed_loss_sale",
+                "loss_sale_date": TRADE_DATE.isoformat(),
+                "source": "Optimizer recommendation; not an executed trade",
+                "next_eligible_purchase_date": date(2026, 12, 16).isoformat(),
+                "validation": "not_live_validated",
+            }
+        ]
         legs = initial["consolidated_legs"]
         sells = [leg for leg in legs if leg["side"] == "SELL"]
         buys = [leg for leg in legs if leg["side"] == "BUY"]
@@ -384,6 +397,33 @@ def test_real_optimizer_http_pipeline_persists_fee_adjusted_reviewed_lots_and_re
         assert summary_response.json()["input_fingerprint"] == initial["input_fingerprint"]
         assert recommendations_response.json()["consolidated_legs"] == legs
 
+        # A positive recent lot and positive leg-level ST total must not hide the
+        # selected historical loss lot in a mixed-lot SELL.
+        with app.state.session_factory() as session:
+            recent_lot = session.scalar(
+                select(RecommendationSelectedLot).where(
+                    RecommendationSelectedLot.leg_id == sell["leg_id"],
+                    RecommendationSelectedLot.broker_lot_id == RECENT_LOT_ID,
+                )
+            )
+            sell_leg = session.get(RecommendationLeg, sell["leg_id"])
+            assert recent_lot is not None
+            assert sell_leg is not None
+            original_recent_realized = recent_lot.realized_pl_usd
+            original_net_st_realized = sell_leg.net_st_realized_usd
+            try:
+                recent_lot.realized_pl_usd = Decimal(10_000)
+                sell_leg.net_st_realized_usd = Decimal(10_000)
+                session.commit()
+                mixed_lot_wash = client.get("/api/v1/wash-sales").json()
+                assert [
+                    restriction["ticker"] for restriction in mixed_lot_wash["proposed_restrictions"]
+                ] == ["AAPL"]
+            finally:
+                recent_lot.realized_pl_usd = original_recent_realized
+                sell_leg.net_st_realized_usd = original_net_st_realized
+                session.commit()
+
         empty_response = client.post(
             f"/api/v1/optimizer/runs/{run_id}/selection",
             json={"selected_group_ids": [], "selected_sell_lots": {}},
@@ -393,6 +433,7 @@ def test_real_optimizer_http_pipeline_persists_fee_adjusted_reviewed_lots_and_re
         assert not any(group["selected"] for group in empty_basket["groups"])
         assert all(leg["shares"] == "0" for leg in empty_basket["consolidated_legs"])
         assert client.get(f"/api/v1/optimizer/runs/{run_id}/recommendations").json() == empty_basket
+        assert client.get("/api/v1/wash-sales").json()["proposed_restrictions"] == []
         intent_response = client.post(
             f"/api/v1/optimizer/runs/{run_id}/lot-review-intent",
             json={
@@ -432,6 +473,10 @@ def test_real_optimizer_http_pipeline_persists_fee_adjusted_reviewed_lots_and_re
         confirmed_recommendations = client.get(f"/api/v1/optimizer/runs/{run_id}/recommendations")
         assert confirmed_recommendations.status_code == 200, confirmed_recommendations.text
         assert confirmed_recommendations.json() == confirmed
+        restored_wash_sales = client.get("/api/v1/wash-sales").json()["proposed_restrictions"]
+        assert [restriction["ticker"] for restriction in restored_wash_sales] == ["AAPL"]
+        assert restored_wash_sales[0]["run_id"] == run_id
+        assert restored_wash_sales[0]["loss_sale_date"] == TRADE_DATE.isoformat()
 
         json_export = client.get(f"/api/v1/optimizer/runs/{run_id}/export?format=json")
         assert json_export.status_code == 200, json_export.text

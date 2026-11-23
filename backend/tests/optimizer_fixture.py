@@ -2,10 +2,13 @@ from __future__ import annotations
 
 from datetime import UTC, date, datetime
 from decimal import Decimal
+from typing import cast
 
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app.broker.fake import FakeBroker
+from app.db.models import Policy
 from app.schemas import BrokerSnapshot, ExposureInput
 
 TRADE_DATE = date(2026, 11, 15)
@@ -138,7 +141,7 @@ def fee_adjusted_snapshot() -> BrokerSnapshot:
 def activate_test_policy(client: TestClient) -> str:
     policy_response = client.get("/api/v1/policy")
     assert policy_response.status_code == 200, policy_response.text
-    active = policy_response.json()["active"]
+    active = policy_response.json()["policy"] or policy_response.json()["defaults"]
     settings = dict(active["settings"])
     settings.update(
         {
@@ -161,10 +164,9 @@ def activate_test_policy(client: TestClient) -> str:
             "objective_cleanup_weight": "0",
         }
     )
-    draft_response = client.post(
-        "/api/v1/policy/drafts",
+    save_response = client.put(
+        "/api/v1/policy",
         json={
-            "source_revision_id": active["id"],
             "settings": settings,
             "sleeves": [
                 {
@@ -205,8 +207,8 @@ def activate_test_policy(client: TestClient) -> str:
             ],
         },
     )
-    assert draft_response.status_code == 201, draft_response.text
-    revision_id = draft_response.json()["id"]
-    activation_response = client.post(f"/api/v1/policy/{revision_id}/activate")
-    assert activation_response.status_code == 200, activation_response.text
-    return revision_id
+    assert save_response.status_code == 200, save_response.text
+    with cast(FastAPI, client.app).state.session_factory() as session:
+        policy = session.get(Policy, 1)
+        assert policy is not None
+        return str(policy.save_token)

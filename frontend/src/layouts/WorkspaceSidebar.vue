@@ -28,7 +28,7 @@ const portfolioStructure = computed(() =>
   selectPortfolioStructureSummary({
     health: store.health,
     portfolio: store.portfolio,
-    activePolicy: store.policy?.active ?? null,
+    activePolicy: store.activePolicy,
     lots: store.lots,
     lotFilters: store.lotFilters,
     freshness: store.resourceFreshness,

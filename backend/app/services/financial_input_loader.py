@@ -15,8 +15,8 @@ from app.db.models import (
     CurrentTaxLot,
     ExposureCacheState,
     ExposureDimensionCoverage,
+    Policy,
     PolicyAllowedSecurity,
-    PolicyRevision,
     PolicySleeve,
     Security,
     SecurityExposure,
@@ -105,16 +105,16 @@ def _source_metadata(
     )
 
 
-def load_allocation_policy(session: Session, revision_id: str) -> AllocationPolicy:
+def load_allocation_policy(session: Session, revision_id: int) -> AllocationPolicy:
     """Load policy lookup tables in three bounded queries; do not resolve through the ORM."""
     sleeves = session.scalars(
         select(PolicySleeve)
-        .where(PolicySleeve.policy_revision_id == revision_id)
+        .where(PolicySleeve.policy_id == revision_id)
         .order_by(PolicySleeve.sort_order, PolicySleeve.sleeve_key)
     ).all()
     allowed = session.scalars(
         select(PolicyAllowedSecurity)
-        .where(PolicyAllowedSecurity.policy_revision_id == revision_id)
+        .where(PolicyAllowedSecurity.policy_id == revision_id)
         .order_by(
             PolicyAllowedSecurity.ticker, PolicyAllowedSecurity.priority, PolicyAllowedSecurity.id
         )
@@ -149,17 +149,17 @@ def load_allocation_policy(session: Session, revision_id: str) -> AllocationPoli
     )
 
 
-def load_policy_input(session: Session, revision: PolicyRevision) -> PolicyInput:
+def load_policy_input(session: Session, revision: Policy) -> PolicyInput:
     allocation = load_allocation_policy(session, revision.id)
     settings = {field: getattr(revision, field) for field in PolicySettingsInput.model_fields}
     return PolicyInput(
-        revision_id=revision.id,
+        revision_id=revision.save_token,
         allocation=allocation,
         settings=PolicySettings.from_mapping(settings),
-        revision_number=revision.revision_number,
-        status=revision.status,
-        created_at=revision.created_at,
-        activated_at=revision.activated_at,
+        revision_number=None,
+        status="",
+        created_at=revision.saved_at,
+        activated_at=revision.saved_at,
     )
 
 
@@ -167,7 +167,7 @@ def load_financial_inputs(
     session: Session,
     account: Account,
     sync_state: SyncState | None,
-    revision: PolicyRevision | None,
+    revision: Policy | None,
     proposed_trade_date: date,
     *,
     include_tax_lots: bool = True,

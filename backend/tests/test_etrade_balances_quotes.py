@@ -204,7 +204,13 @@ def _position(ticker: str) -> PositionInput:
 
 
 def _candidate(ticker: str, *, enabled: bool = True) -> AllowedSecurityInput:
-    return AllowedSecurityInput(ticker=ticker, sleeve_key="configured-sleeve", enabled=enabled)
+    return AllowedSecurityInput(
+        ticker=ticker,
+        sleeve_key="configured-sleeve",
+        sub_sleeve_key=None,
+        priority=0,
+        enabled=enabled,
+    )
 
 
 def _epoch_seconds(value: datetime) -> int:

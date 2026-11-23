@@ -31,7 +31,7 @@ from app.db.models import (
     CurrentQuote,
     CurrentTaxLot,
     LotCacheState,
-    PolicyRevision,
+    Policy,
     Security,
     SecurityExposure,
     SyncState,
@@ -830,7 +830,7 @@ def test_status_financial_reads_and_quote_updates_do_not_fetch_details(
             sync_state = session.get(SyncState, 1)
             assert account is not None
             assert sync_state is not None
-            policy = session.scalar(select(PolicyRevision).where(PolicyRevision.status == "ACTIVE"))
+            policy = session.scalar(select(Policy).where(Policy.id == 1))
             assert policy is not None
             inputs = load_financial_inputs(
                 session,

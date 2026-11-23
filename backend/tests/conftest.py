@@ -8,7 +8,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app.broker.fake import FakeBroker
-from tests.test_support import AppFactory, PolicyPayloadBuilder, create_app, draft_payload
+from tests.test_support import AppFactory, PolicyPayloadBuilder, create_app, policy_payload
 
 
 @pytest.fixture
@@ -40,4 +40,4 @@ def seeded_client(app_factory: AppFactory, tmp_path: Path) -> Iterator[tuple[Fas
 
 @pytest.fixture
 def policy_payload_builder() -> PolicyPayloadBuilder:
-    return draft_payload
+    return policy_payload

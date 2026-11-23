@@ -1,20 +1,20 @@
 import { describe, expect, it } from 'vitest';
 import {
   applyExplicitUSTransitionSettings,
-  createEmptyPolicyDraft,
+  createEmptyPolicyForm,
   createEmptyPolicySettings,
-  editableSettingsFromRevision,
+  editableSettingsFromDocument,
   exactHundredComplement,
   getSleeveRole,
-  policyDraftToPayload,
+  policyFormToPayload,
   policySettingsToInput,
-  revisionToDraft,
+  policyDocumentToForm,
   SLEEVE_ROLE_OPTIONS,
   sleeveRoleFlags,
   type EditablePolicySettings,
   type EditableSleeve,
 } from './policy-form';
-import type { PolicyRevisionResponse, PolicySettingsResponse } from '@/types/api';
+import type { PolicyDocument, PolicySettingsResponse } from '@/types/api';
 
 function sleeve(
   key: string,
@@ -24,9 +24,14 @@ function sleeve(
 ): EditableSleeve {
   return {
     sleeve_key: key,
+    sort_order: 0,
     display_name: key,
     parent_sleeve_key: parent,
     target_pct: target,
+    is_direct_index_container: false,
+    is_direct_index_sleeve: false,
+    is_transition_destination: false,
+    is_cash_sleeve: false,
     drift_band_pp: '0.25',
     enabled,
   };
@@ -310,7 +315,7 @@ describe('central policy conversion boundary', () => {
   };
 
   function validSettings(): EditablePolicySettings {
-    return editableSettingsFromRevision(apiSettings);
+    return editableSettingsFromDocument(apiSettings);
   }
 
   it('round-trips every generated persisted setting with exact decimal values', () => {
@@ -320,18 +325,13 @@ describe('central policy conversion boundary', () => {
     expect(editable.long_term_tax_rate).toBeNull();
     expect(policySettingsToInput(editable)).toEqual({ value: apiSettings, issues: [] });
 
-    const revision: PolicyRevisionResponse = {
-      id: 'policy-draft-roundtrip',
-      revision_number: 4,
-      status: 'DRAFT',
-      created_at: '2025-01-01T00:00:00Z',
-      activated_at: null,
+    const revision: PolicyDocument = {
       settings: apiSettings,
       sleeves: [],
       allowed_securities: [],
-      activation_errors: [],
     };
-    expect(revisionToDraft(revision).settings).toEqual(editable);
+
+    expect(policyDocumentToForm(revision).settings).toEqual(editable);
     expect(Object.keys(apiSettings)).toHaveLength(24);
   });
 
@@ -363,14 +363,14 @@ describe('central policy conversion boundary', () => {
       objective_cleanup_weight: '1.0',
     };
 
-    const draft = createEmptyPolicyDraft(canonicalDefaults);
+    const draft = createEmptyPolicyForm(canonicalDefaults);
     expect(draft.settings.gain_budget_usd).toBe('0');
     expect(draft.settings.min_tlh_loss_pct).toBe('3.0');
     expect(draft.settings.min_tlh_loss_usd).toBe('100.00');
     expect(draft.settings.max_sell_tickers_per_batch).toBe('10');
     expect(draft.settings.max_sector_drift_pp).toBeNull();
-    expect(policyDraftToPayload(draft, null).issues).toEqual([]);
-    expect(policyDraftToPayload(draft, null).payload?.settings).toEqual(canonicalDefaults);
+    expect(policyFormToPayload(draft).issues).toEqual([]);
+    expect(policyFormToPayload(draft).payload?.settings).toEqual(canonicalDefaults);
   });
 
   it('normalizes bounded API exponent decimals losslessly without expanding hostile exponents', () => {
@@ -379,12 +379,7 @@ describe('central policy conversion boundary', () => {
       min_tlh_loss_usd: '1E-8',
       target_retained_net_loss_usd: '1.234567890123456789E-8',
     };
-    const draft = revisionToDraft({
-      id: 'exponent-decimals',
-      revision_number: 5,
-      status: 'DRAFT',
-      created_at: '2025-01-01T00:00:00Z',
-      activated_at: null,
+    const draft = policyDocumentToForm({
       settings: sourceSettings,
       sleeves: [
         {
@@ -402,30 +397,21 @@ describe('central policy conversion boundary', () => {
         },
       ],
       allowed_securities: [],
-      activation_errors: [],
     });
 
     expect(draft.settings.min_tlh_loss_usd).toBe('0.00000001');
     expect(draft.settings.target_retained_net_loss_usd).toBe('0.00000001234567890123456789');
     expect(draft.sleeves[0]?.target_pct).toBe('0.00000001');
     expect(draft.sleeves[0]?.drift_band_pp).toBe('0.00000009876543210987654321');
-    expect(policyDraftToPayload(draft, 'source').payload?.settings.min_tlh_loss_usd).toBe(
-      '0.00000001',
-    );
+    expect(policyFormToPayload(draft).payload?.settings.min_tlh_loss_usd).toBe('0.00000001');
 
-    const huge = revisionToDraft({
-      id: 'huge-exponent',
-      revision_number: 6,
-      status: 'DRAFT',
-      created_at: '2025-01-01T00:00:00Z',
-      activated_at: null,
+    const huge = policyDocumentToForm({
       settings: { ...apiSettings, min_tlh_loss_usd: '1E-10000000' },
       sleeves: [],
       allowed_securities: [],
-      activation_errors: [],
     });
     expect(huge.settings.min_tlh_loss_usd).toBe('1E-10000000');
-    expect(policyDraftToPayload(huge, 'source').payload).toBeNull();
+    expect(policyFormToPayload(huge).payload).toBeNull();
   });
 
   it('distinguishes null, blank, and numeric zero without coercion', () => {
@@ -457,7 +443,7 @@ describe('central policy conversion boundary', () => {
     editable.short_term_tax_rate = '1.5';
     editable.max_sector_drift_pp = '105';
     editable.max_sell_tickers_per_batch = '0';
-    // Syntactically valid JSON wire values serialize cleanly so POST /api/v1/policy/validate is authoritative.
+    // Syntactically valid JSON wire values serialize cleanly so PUT /api/v1/policy is authoritative.
     const converted = policySettingsToInput(editable);
     expect(converted.issues).toEqual([]);
     expect(converted.value?.objective_band_weight).toBe('-0.01');
@@ -475,7 +461,7 @@ describe('central policy conversion boundary', () => {
   });
 
   it('blocks invalid exact-decimal syntax while deferring sleeve/business rules to backend validation', () => {
-    const draft = createEmptyPolicyDraft();
+    const draft = createEmptyPolicyForm();
     draft.settings = validSettings();
     draft.sleeves = [sleeve('custom', '99.99999999999999999999')];
     draft.sleeves[0]!.is_cash_sleeve = true;
@@ -484,19 +470,21 @@ describe('central policy conversion boundary', () => {
       {
         ticker: 'AAA',
         sleeve_key: 'custom',
+        sub_sleeve_key: null,
         priority: 1,
         enabled: true,
       },
       {
         ticker: 'BBB',
         sleeve_key: 'custom',
+        sub_sleeve_key: null,
         priority: 0,
         enabled: true,
       },
     ];
-    const converted = policyDraftToPayload(draft, 'source-revision');
+    const converted = policyFormToPayload(draft);
     expect(converted.issues).toEqual([]);
-    expect(converted.payload?.source_revision_id).toBe('source-revision');
+
     expect(converted.payload?.sleeves.map((item) => item.sleeve_key)).toEqual([
       'custom',
       'nested-custom',
@@ -505,6 +493,6 @@ describe('central policy conversion boundary', () => {
     expect(tickerOrder).toEqual(['AAA', 'BBB']);
 
     draft.settings.ytd_realized_st_usd = '1.0000000000000000000000000000000003x';
-    expect(policyDraftToPayload(draft, 'source-revision').payload).toBeNull();
+    expect(policyFormToPayload(draft).payload).toBeNull();
   });
 });

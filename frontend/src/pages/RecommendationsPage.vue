@@ -822,7 +822,7 @@ const savedRunSummary = computed(() => store.currentRunSummary);
 const currentRunGroupCount = computed(() => currentRun.value?.groups.length ?? 0);
 
 const portfolio = computed(() => store.portfolio);
-const activePolicy = computed(() => store.policy?.active ?? null);
+const activePolicy = computed(() => store.activePolicy);
 const runPresentation = computed(() =>
   selectRunPresentation({
     run: currentRun.value,

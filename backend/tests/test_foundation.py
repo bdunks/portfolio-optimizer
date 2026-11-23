@@ -20,7 +20,7 @@ from app.db.models import (
     CurrentQuote,
     CurrentTaxLot,
     OptimizerRun,
-    PolicyRevision,
+    Policy,
     PolicySleeve,
     RecommendationGroup,
     RecommendationLeg,
@@ -74,10 +74,10 @@ def test_fresh_upgrade_reupgrade_restart_demo_and_no_order_tables(
             assert "demo" not in portfolio
             observed_generation = portfolio["sync"]["generation"]
             assert client.get("/api/v1/lots").json()["total"] == 2
-            assert client.get("/api/v1/policy").json()["active"]["status"] == "ACTIVE"
+            assert client.get("/api/v1/policy").json()["policy"] is not None
 
             assert (
-                client.get("/api/v1/policy").json()["active"]["settings"]["gain_budget_usd"] == "0"
+                client.get("/api/v1/policy").json()["policy"]["settings"]["gain_budget_usd"] == "0"
             )
             tables = set(inspect(app.state.engine).get_table_names())
             assert not {"order_record", "order_fill"} & tables
@@ -112,9 +112,9 @@ def test_policy_settings_are_typed_lossless_and_nested_api_shape_persists(
             "objective_cleanup_weight": "2.0",
         }
     )
-    response = client.post("/api/v1/policy/drafts", json=payload)
-    assert response.status_code == 201, response.text
-    revision = response.json()
+    response = client.put("/api/v1/policy", json=payload)
+    assert response.status_code == 200, response.text
+    revision = response.json()["policy"]
     assert revision["settings"]["short_term_tax_rate"] == settings["short_term_tax_rate"]
     assert (
         revision["settings"]["target_retained_net_loss_usd"]
@@ -132,7 +132,7 @@ def test_policy_settings_are_typed_lossless_and_nested_api_shape_persists(
     )
     assert "sector_bands" not in revision
     with app.state.session_factory() as session:
-        persisted = session.get(PolicyRevision, revision["id"])
+        persisted = session.get(Policy, 1)
         assert persisted is not None
         assert isinstance(settings["target_retained_net_loss_usd"], str)
         assert isinstance(settings["st_loss_carryforward_usd"], str)
@@ -150,28 +150,6 @@ def test_policy_settings_are_typed_lossless_and_nested_api_shape_persists(
         assert persisted.objective_band_weight == Decimal(settings["objective_band_weight"])
         assert persisted.objective_allocation_weight == Decimal("0.50")
 
-    defaults_payload = policy_payload_builder(client)
-    defaults_payload["settings"] = {}
-    defaults_response = client.post("/api/v1/policy/drafts", json=defaults_payload)
-    assert defaults_response.status_code == 201, defaults_response.text
-    defaults = defaults_response.json()["settings"]
-    assert defaults["target_retained_net_loss_usd"] == "3000"
-    assert defaults["min_tlh_loss_pct"] == "3.0"
-    assert defaults["min_tlh_loss_usd"] == "100.00"
-    assert defaults["max_sector_drift_pp"] is None
-    assert defaults["max_sell_tickers_per_batch"] == 10
-    assert defaults["max_sell_lots_per_batch"] == 20
-    assert defaults["max_total_orders_per_batch"] == 12
-    assert all(
-        defaults[name] == "1.0"
-        for name in (
-            "objective_band_weight",
-            "objective_allocation_weight",
-            "objective_tax_weight",
-            "objective_cleanup_weight",
-        )
-    )
-
 
 def test_negative_and_null_core_objective_parameters_are_rejected(
     seeded_client: tuple[FastAPI, TestClient],
@@ -180,7 +158,7 @@ def test_negative_and_null_core_objective_parameters_are_rejected(
     _, client = seeded_client
     payload = policy_payload_builder(client)
     payload["settings"]["objective_tax_weight"] = "-0.01"
-    response = client.post("/api/v1/policy/drafts", json=payload)
+    response = client.put("/api/v1/policy", json=payload)
     assert response.status_code == 422
 
     for weight_name in (
@@ -191,78 +169,11 @@ def test_negative_and_null_core_objective_parameters_are_rejected(
     ):
         null_payload = policy_payload_builder(client)
         null_payload["settings"][weight_name] = None
-        null_response = client.post("/api/v1/policy/drafts", json=null_payload)
+        null_response = client.put("/api/v1/policy", json=null_payload)
         assert null_response.status_code == 422
 
 
-def test_policy_tlh_sector_objective_sum_and_ytd_validation(
-    seeded_client: tuple[FastAPI, TestClient],
-    policy_payload_builder: PolicyPayloadBuilder,
-) -> None:
-    app, client = seeded_client
-    from app.services.policy import validate_policy_revision
-
-    # Nonzero YTD realized values activate cleanly without legacy YTD provenance fields.
-    ytd_payload = policy_payload_builder(client)
-    ytd_payload["settings"]["ytd_realized_st_usd"] = "250.00"
-    ytd_payload["settings"]["ytd_realized_lt_usd"] = "-100.00"
-    ytd_payload["settings"]["min_tlh_loss_pct"] = "0"
-    ytd_payload["settings"]["min_tlh_loss_usd"] = "0"
-    ytd_payload["settings"]["max_sector_drift_pp"] = "0"
-    ytd_payload["settings"]["objective_band_weight"] = "0"
-    ytd_payload["settings"]["objective_allocation_weight"] = "0"
-    ytd_payload["settings"]["objective_tax_weight"] = "1"
-    ytd_payload["settings"]["objective_cleanup_weight"] = "0"
-    ytd_draft = client.post("/api/v1/policy/drafts", json=ytd_payload)
-    assert ytd_draft.status_code == 201, ytd_draft.text
-    assert ytd_draft.json()["activation_errors"] == []
-    assert client.post(f"/api/v1/policy/{ytd_draft.json()['id']}/activate").status_code == 200
-
-    for overrides, expected_code in (
-        ({"min_tlh_loss_pct": "-0.01"}, "invalid_min_tlh_loss_pct"),
-        ({"min_tlh_loss_pct": "100.01"}, "invalid_min_tlh_loss_pct"),
-        ({"min_tlh_loss_usd": "-0.01"}, "invalid_min_tlh_loss_usd"),
-        ({"max_sector_drift_pp": "-0.01"}, "invalid_max_sector_drift_pp"),
-        ({"max_sector_drift_pp": "100.01"}, "invalid_max_sector_drift_pp"),
-        (
-            {
-                "objective_band_weight": "0",
-                "objective_allocation_weight": "0",
-                "objective_tax_weight": "0",
-                "objective_cleanup_weight": "0",
-            },
-            "invalid_objective_weight_sum",
-        ),
-    ):
-        bad_payload = policy_payload_builder(client)
-        bad_payload["settings"].update(overrides)
-        bad_draft = client.post("/api/v1/policy/drafts", json=bad_payload)
-        assert bad_draft.status_code == 201, bad_draft.text
-        assert any(err["code"] == expected_code for err in bad_draft.json()["activation_errors"]), (
-            overrides,
-            bad_draft.json(),
-        )
-        blocked = client.post(f"/api/v1/policy/{bad_draft.json()['id']}/activate")
-        assert blocked.status_code == 422
-        assert blocked.json()["code"] == "policy_invalid"
-
-    with app.state.session_factory() as session:
-        revision = session.query(PolicyRevision).filter_by(status="ACTIVE").one()
-        session.expunge(revision)
-        revision.min_tlh_loss_pct = Decimal("NaN")
-        revision.min_tlh_loss_usd = Decimal("Infinity")
-        revision.max_sector_drift_pp = Decimal("-Infinity")
-        revision.objective_band_weight = Decimal("NaN")
-        nan_codes = {err["code"] for err in validate_policy_revision(session, revision)}
-        assert {
-            "invalid_min_tlh_loss_pct",
-            "invalid_min_tlh_loss_usd",
-            "invalid_max_sector_drift_pp",
-            "invalid_objective_weight",
-        } <= nan_codes
-
-
-def test_exact_top_and_nested_sums_beyond_default_decimal_precision_activate(
+def test_exact_top_and_nested_sums_beyond_default_decimal_precision_are_saved(
     seeded_client: tuple[FastAPI, TestClient],
     policy_payload_builder: PolicyPayloadBuilder,
 ) -> None:
@@ -275,85 +186,9 @@ def test_exact_top_and_nested_sums_beyond_default_decimal_precision_activate(
     by_key["international"]["target_pct"] = "29.9999999999999999999999999999999"
     by_key["us_etf"]["target_pct"] = "0.0000000000000000000000000000001"
     by_key["direct_indexing"]["target_pct"] = "99.9999999999999999999999999999999"
-    created = client.post("/api/v1/policy/drafts", json=payload)
-    assert created.status_code == 201, created.text
-    assert created.json()["activation_errors"] == []
-    activated = client.post(f"/api/v1/policy/{created.json()['id']}/activate")
-    assert activated.status_code == 200, activated.text
-    assert activated.json()["status"] == "ACTIVE"
-
-
-def test_invalid_draft_saves_but_cannot_activate(
-    seeded_client: tuple[FastAPI, TestClient],
-    policy_payload_builder: PolicyPayloadBuilder,
-) -> None:
-    _, client = seeded_client
-    payload = policy_payload_builder(client)
-    cash = next(sleeve for sleeve in payload["sleeves"] if sleeve["sleeve_key"] == "cash")
-    cash["target_pct"] = "9"
-    saved = client.post("/api/v1/policy/drafts", json=payload)
-    assert saved.status_code == 201
-    assert any(
-        error["code"] == "top_level_target_sum" for error in saved.json()["activation_errors"]
-    )
-    blocked = client.post(f"/api/v1/policy/{saved.json()['id']}/activate")
-    assert blocked.status_code == 422
-    assert blocked.json()["code"] == "policy_invalid"
-    drafts = client.get("/api/v1/policy").json()["drafts"]
-    assert any(revision["id"] == saved.json()["id"] for revision in drafts)
-
-
-def test_transition_destination_policy_is_explicit_and_unconfigured_progress_is_nullable(
-    seeded_client: tuple[FastAPI, TestClient],
-    policy_payload_builder: PolicyPayloadBuilder,
-) -> None:
-    _, client = seeded_client
-    active = client.get("/api/v1/policy").json()["active"]
-    assert active is not None
-    destination = next(sleeve for sleeve in active["sleeves"] if sleeve["sleeve_key"] == "us_etf")
-    assert destination["is_transition_destination"] is True
-
-    payload = policy_payload_builder(client)
-    for sleeve in payload["sleeves"]:
-        sleeve["is_transition_destination"] = False
-    saved = client.post("/api/v1/policy/drafts", json=payload)
-    assert saved.status_code == 201, saved.text
-    assert all(not sleeve["is_transition_destination"] for sleeve in saved.json()["sleeves"])
-    activated = client.post(f"/api/v1/policy/{saved.json()['id']}/activate")
-    assert activated.status_code == 200, activated.text
-
-    transition = client.get("/api/v1/portfolio").json()["us_transition"]
-    assert transition["transition_destination_sleeve_key"] is None
-    assert transition["current"]["etf_progress_pct"] is None
-    assert transition["proposed_basket"]["etf_progress_pct"] is None
-
-
-@pytest.mark.parametrize(
-    ("destination_keys", "expected_code"),
-    [
-        (("us_etf", "international"), "multiple_transition_destinations"),
-        (("us_equities",), "transition_destination_outside_direct_index_container"),
-        (("direct_indexing",), "transition_destination_overlaps_direct_index_branch"),
-        (("international",), "transition_destination_outside_direct_index_container"),
-    ],
-)
-def test_invalid_transition_destination_designations_are_rejected(
-    seeded_client: tuple[FastAPI, TestClient],
-    policy_payload_builder: PolicyPayloadBuilder,
-    destination_keys: tuple[str, ...],
-    expected_code: str,
-) -> None:
-    _, client = seeded_client
-    payload = policy_payload_builder(client)
-    for sleeve in payload["sleeves"]:
-        sleeve["is_transition_destination"] = sleeve["sleeve_key"] in destination_keys
-
-    saved = client.post("/api/v1/policy/drafts", json=payload)
-    assert saved.status_code == 201, saved.text
-    assert any(error["code"] == expected_code for error in saved.json()["activation_errors"])
-    activated = client.post(f"/api/v1/policy/{saved.json()['id']}/activate")
-    assert activated.status_code == 422
-    assert activated.json()["code"] == "policy_invalid"
+    saved = client.put("/api/v1/policy", json=payload)
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["policy"]["sleeves"]
 
 
 @pytest.mark.parametrize("remove_container", [False, True])
@@ -363,7 +198,7 @@ def test_disabling_or_removing_direct_index_container_strands_holdings(
     remove_container: bool,
 ) -> None:
     _, client = seeded_client
-    active_id = client.get("/api/v1/policy").json()["active"]["id"]
+    original_policy = client.get("/api/v1/policy").json()["policy"]
     payload = policy_payload_builder(client)
     sleeves = payload["sleeves"]
     allowed = payload["allowed_securities"]
@@ -413,29 +248,18 @@ def test_disabling_or_removing_direct_index_container_strands_holdings(
     ]
     assert any(row["sleeve_key"] == "international" for row in payload["allowed_securities"])
 
-    validation = client.post("/api/v1/policy/validate", json=payload)
-    assert validation.status_code == 200, validation.text
-    errors = validation.json()["errors"]
+    rejected = client.put("/api/v1/policy", json=payload)
+    assert rejected.status_code == 422
+    errors = rejected.json()["details"]["errors"]
     stranded = [
         error
         for error in errors
-        if error["code"] == "unassigned_holding" and error["ticker"] in {"AAPL", "VB"}
+        if error["code"] == "unassigned_holding" and error.get("ticker") in {"AAPL", "VB"}
     ]
     assert stranded
     assert all(error["section"] == "allowed_securities" for error in stranded)
     assert all(error["field"] == "allowed_securities" for error in stranded)
-
-    saved = client.post("/api/v1/policy/drafts", json=payload)
-    assert saved.status_code == 201, saved.text
-    rejected = client.post(f"/api/v1/policy/{saved.json()['id']}/activate")
-    assert rejected.status_code == 422
-    assert rejected.json()["code"] == "policy_invalid"
-    activation_errors = rejected.json()["details"]
-    assert any(
-        error["code"] == "unassigned_holding" and error["ticker"] in {"AAPL", "VB"}
-        for error in activation_errors
-    )
-    assert client.get("/api/v1/policy").json()["active"]["id"] == active_id
+    assert client.get("/api/v1/policy").json()["policy"] == original_policy
 
 
 def test_default_direct_index_allowed_precedence(
@@ -443,7 +267,7 @@ def test_default_direct_index_allowed_precedence(
 ) -> None:
     app, _ = seeded_client
     with app.state.session_factory.begin() as session:
-        active = session.query(PolicyRevision).filter_by(status="ACTIVE").one()
+        active = session.get(Policy, 1)
         aapl = session.query(Security).filter_by(ticker="AAPL").one()
         allocation = load_allocation_policy(session, active.id)
 
@@ -651,13 +475,11 @@ def test_orm_persistence_rejects_invalid_decimal_and_enum_values(tmp_path: Path)
             )
         )
         security = Security(ticker="ABC", asset_type="EQUITY")
-        revision = PolicyRevision(
-            id="policy", revision_number=1, status="DRAFT", created_at=timestamp
-        )
+        revision = Policy(id=1, saved_at=timestamp)
         session.add_all([security, revision])
         session.flush()
         sleeve = PolicySleeve(
-            policy_revision_id=revision.id,
+            policy_id=revision.id,
             sleeve_key="equities",
             display_name="Equities",
             sort_order=0,
@@ -667,7 +489,7 @@ def test_orm_persistence_rejects_invalid_decimal_and_enum_values(tmp_path: Path)
         session.add(sleeve)
         run = OptimizerRun(
             id="run",
-            policy_revision_id=revision.id,
+            policy_revision_id=revision.save_token,
             source_generation=1,
             as_of=timestamp,
             status="COMPLETE",

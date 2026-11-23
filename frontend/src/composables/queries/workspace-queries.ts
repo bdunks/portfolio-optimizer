@@ -13,7 +13,6 @@ import type {
   OptimizerRecommendationsResponse,
   OptimizerRunResponse,
   SyncResponseDTO,
-  PolicyResponse,
   WashSalesResponse,
 } from '../../types/api';
 import type { ApiClient, ActivityQuery, LotQuery, PortfolioResponse } from '../../services/api';
@@ -44,7 +43,7 @@ export type WorkspaceQueryKey = WorkspaceResourceKey;
 type Perform = <T>(action: WorkspaceAction, operation: () => Promise<T>) => Promise<T>;
 type WorkspaceQueryCallbacks = {
   observeSourceGeneration: (generation: number | null) => void;
-  observeActivePolicyRevision: (revisionId: string | null) => void;
+  observeActivePolicyRevision: (token: string | null) => void;
 };
 type QueryOptions<TData> = Omit<UseQueryOptions<TData, Error, TData>, 'queryKey' | 'queryFn'> & {
   queryKey: readonly unknown[];
@@ -139,7 +138,7 @@ export function useWorkspaceQueries(
     queryKey: workspaceQueryKeys.portfolio,
     queryFn: () => client.getPortfolio(),
   };
-  const policyOptions: QueryOptions<PolicyResponse> = {
+  const policyOptions: QueryOptions<Awaited<ReturnType<ApiClient['getPolicy']>>> = {
     ...disabledFinancialQueries,
     queryKey: workspaceQueryKeys.policy,
     queryFn: () => client.getPolicy(),
@@ -210,6 +209,11 @@ export function useWorkspaceQueries(
   const health = computed(() => healthQuery.data.value ?? null);
   const portfolio = computed(() => portfolioQuery.data.value ?? null);
   const policy = computed(() => policyQuery.data.value ?? null);
+  const activePolicy = computed(() => {
+    const document = policy.value?.policy;
+    const token = policy.value?.policyToken;
+    return document && token ? { ...document, id: token } : null;
+  });
   const lots = computed(() => lotsQuery.data.value ?? null);
   const washSales = computed(() => washSalesQuery.data.value ?? null);
   const activity = computed(() => activityQuery.data.value ?? null);
@@ -288,9 +292,9 @@ export function useWorkspaceQueries(
       ),
     );
   }
-  function loadPolicy(): Promise<PolicyResponse> {
+  function loadPolicy(): Promise<Awaited<ReturnType<ApiClient['getPolicy']>>> {
     return load('loadPolicy', workspaceQueryKeys.policy, policyOptions, (value) =>
-      callbacks.observeActivePolicyRevision(value.active?.id ?? null),
+      callbacks.observeActivePolicyRevision(value.policyToken),
     );
   }
   function loadLots(query?: LotQuery): Promise<LotPageResponse> {
@@ -362,6 +366,7 @@ export function useWorkspaceQueries(
     health,
     portfolio,
     policy,
+    activePolicy,
     lots,
     washSales,
     activity,

@@ -167,6 +167,19 @@ def test_explicit_development_origin_remains_authorized(
         assert response.json()["generation"] == 1
         assert broker.fetch_count == 1
 
+        origin = "http://localhost:9000"
+        preflight = client.options(
+            "/api/v1/policy",
+            headers={
+                "Origin": origin,
+                "Access-Control-Request-Method": "PUT",
+                "Access-Control-Request-Headers": "content-type",
+            },
+        )
+        assert preflight.status_code == 200, preflight.text
+        assert preflight.headers["access-control-allow-origin"] == origin
+        assert "PUT" in preflight.headers["access-control-allow-methods"]
+
 
 def test_failed_publication_retains_generation_and_releases_writer_for_next_sync(
     app_factory: AppFactory, tmp_path: Path

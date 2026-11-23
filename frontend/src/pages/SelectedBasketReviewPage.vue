@@ -216,7 +216,7 @@ const presentation = computed(() =>
     proposedRunIsStale: store.proposedRunIsStale,
     health: store.health,
     portfolio: store.portfolio,
-    activePolicy: store.policy?.active ?? null,
+    activePolicy: store.activePolicy,
     resourceFreshness: store.resourceFreshness,
     resourceReadsPending: store.workspaceResourceLoadPending,
     reviewMutationPending: store.reviewMutationPending,

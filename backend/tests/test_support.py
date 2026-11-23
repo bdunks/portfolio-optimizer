@@ -4,22 +4,20 @@ import json
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, TypedDict
+from typing import Any, TypedDict, cast
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import select
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.broker.fake import FakeBroker
 from app.broker.protocol import ReadOnlyBroker
 from app.db.migrate import upgrade_database
-from app.db.models import Account, PolicyRevision
+from app.db.models import Account, Policy
 from app.main import create_app as create_production_app
-from app.schemas import PolicyDraftInput
-from app.services.policy import activate_policy as activate_policy_revision
-from app.services.policy import create_policy_draft
+from app.schemas import PolicyUpdateInput
+from app.services.policy import validate_and_save_policy
 from app.services.sync import sync_portfolio
 
 _FIXTURE_POLICY = Path(__file__).parent / "fixtures" / "single_account_policy.json"
@@ -44,60 +42,49 @@ def create_app(
         sessions: sessionmaker[Session] = application.state.session_factory
         with sessions() as session:
             has_account = session.get(Account, 1) is not None
-            has_active_policy = (
-                session.scalar(
-                    select(PolicyRevision.id).where(PolicyRevision.status == "ACTIVE").limit(1)
-                )
-                is not None
-            )
+            has_policy = session.get(Policy, 1) is not None
         if not has_account:
             sync_portfolio(
                 sessions,
                 broker_fixture,
                 correlation_id="test-fixture-sync",
             )
-        if not has_active_policy:
-            payload = PolicyDraftInput.model_validate(
+        if not has_policy:
+            payload = PolicyUpdateInput.model_validate(
                 json.loads(_FIXTURE_POLICY.read_text(encoding="utf-8"))
             )
             with sessions.begin() as session:
-                revision = create_policy_draft(session, payload)
-                activated, errors = activate_policy_revision(session, revision.id)
-                if errors:
-                    raise AssertionError(f"test policy fixture is invalid: {errors}")
-                activated.status = "ACTIVE"
+                validate_and_save_policy(session, payload)
     return application
 
 
-class PolicyDraftPayload(TypedDict, total=False):
-    source_revision_id: str
+class PolicyPayload(TypedDict, total=False):
     settings: dict[str, object]
     sleeves: list[dict[str, object]]
     allowed_securities: list[dict[str, object]]
 
 
-PolicyPayloadBuilder = Callable[[TestClient], PolicyDraftPayload]
+PolicyPayloadBuilder = Callable[[TestClient], PolicyPayload]
+
 
 AppFactory = Callable[..., FastAPI]
 
 
-def draft_payload(client: TestClient) -> PolicyDraftPayload:
-    active = client.get("/api/v1/policy").json()["active"]
-    assert active is not None
-    return {
-        "source_revision_id": active["id"],
-        "settings": active["settings"],
-        "sleeves": active["sleeves"],
-        "allowed_securities": active["allowed_securities"],
-    }
+def policy_payload(client: TestClient) -> PolicyPayload:
+    response = client.get("/api/v1/policy")
+    assert response.status_code == 200, response.text
+    body = response.json()
+    return body["policy"] if body["policy"] is not None else body["defaults"]
 
 
-def activate_policy(client: TestClient, payload: PolicyDraftPayload) -> str:
-    draft = client.post("/api/v1/policy/drafts", json=payload)
-    assert draft.status_code == 201, draft.text
-    activated = client.post(f"/api/v1/policy/{draft.json()['id']}/activate")
-    assert activated.status_code == 200, activated.text
-    return draft.json()["id"]
+def save_policy(client: TestClient, payload: PolicyPayload) -> str:
+    response = client.put("/api/v1/policy", json=payload)
+    assert response.status_code == 200, response.text
+    sessions = cast(FastAPI, client.app).state.session_factory
+    with sessions() as session:
+        saved = session.get(Policy, 1)
+        assert saved is not None
+        return saved.save_token
 
 
 @contextmanager

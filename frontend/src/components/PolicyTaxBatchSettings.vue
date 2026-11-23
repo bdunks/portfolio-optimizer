@@ -185,12 +185,12 @@ import {
   policyTaxSettingsSchema,
 } from '@/forms/policy-tax-settings';
 import { isValidDecimalSyntax, type EditablePolicySettings } from '@/pages/policy-form';
-import type { PolicyValidationErrorResponse } from '@/types/api';
+import type { PolicyValidationErrorResponse } from '@/pages/policy-form';
 
 const props = withDefaults(
   defineProps<{
     settings: EditablePolicySettings;
-    sourceRevisionId: string | null;
+
     validationErrors?: readonly PolicyValidationErrorResponse[];
   }>(),
   {
@@ -608,12 +608,6 @@ watch(
     }
   },
   { deep: true, flush: 'sync' },
-);
-
-watch(
-  () => props.sourceRevisionId,
-  () => settingsForm.reset(uiSettingsFromWire(props.settings)),
-  { flush: 'sync' },
 );
 
 watch(

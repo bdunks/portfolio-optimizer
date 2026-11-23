@@ -21,7 +21,7 @@ from app.broker.fake import FakeBroker
 from app.db.models import (
     Account,
     OptimizerRun,
-    PolicyRevision,
+    Policy,
     RecommendationGroup,
     RecommendationLeg,
     RecommendationSelectedLot,
@@ -76,6 +76,8 @@ def test_real_optimizer_http_pipeline_persists_fee_adjusted_reviewed_lots_and_re
         assert isinstance(app.state.optimizer_supervisor, ProcessSupervisor)
         assert isinstance(app.state.optimizer_validation_executor, BoundedValidationExecutor)
         policy_revision_id = activate_test_policy(client)
+        portfolio = client.get("/api/v1/portfolio").json()
+        assert portfolio["active_policy_revision_id"] == policy_revision_id
 
         create_response = client.post(
             "/api/v1/optimizer/runs",
@@ -85,6 +87,8 @@ def test_real_optimizer_http_pipeline_persists_fee_adjusted_reviewed_lots_and_re
         initial = create_response.json()
         run_id = initial["run_id"]
         assert initial["status"] == "complete", initial["optimizer_metrics"]
+        assert initial["frozen_display_context"]["policy_revision_id"] == policy_revision_id
+        assert initial["frozen_display_context"]["revision_number"] is None
 
         assert "demo" not in initial
         assert initial["solver_version"] != "DEMO"
@@ -363,6 +367,21 @@ def test_real_optimizer_http_pipeline_persists_fee_adjusted_reviewed_lots_and_re
         }
         assert broker.fetch_count == 1
         assert not hasattr(broker, "preview_order")
+        # Saved policy replacement detaches historical run presentation and makes it stale as current.
+        policy = client.get("/api/v1/policy").json()["policy"]
+        assert policy is not None
+        changed_policy = dict(policy)
+        changed_policy["settings"] = dict(policy["settings"])
+        changed_policy["settings"]["gain_budget_usd"] = "777"
+        replacement = client.put("/api/v1/policy", json=changed_policy)
+        assert replacement.status_code == 200, replacement.text
+        updated_portfolio = client.get("/api/v1/portfolio").json()
+        assert updated_portfolio["active_policy_revision_id"] != policy_revision_id
+        frozen_after_save = client.get(f"/api/v1/optimizer/runs/{run_id}").json()
+        assert frozen_after_save["policy_revision_id"] == policy_revision_id
+        assert frozen_after_save["frozen_display_context"] == confirmed["frozen_display_context"]
+        assert client.get(f"/api/v1/optimizer/runs/{run_id}/recommendations").json() == confirmed
+        assert client.get("/api/v1/wash-sales").json()["proposed_restrictions"] == []
         assert not hasattr(broker, "submit_approved_order")
 
     reopened_app = app_factory(
@@ -395,13 +414,13 @@ def test_empty_production_database_does_not_seed_fake_portfolio_or_policy(tmp_pa
             assert "demo" not in portfolio.json()
             policy = client.get("/api/v1/policy")
             assert policy.status_code == 200
-            assert policy.json()["active"] is None
+            assert policy.json()["policy"] is None
             failed_run = client.post("/api/v1/optimizer/runs", json={})
             assert failed_run.status_code == 409
             assert failed_run.json()["code"] == "account_not_found"
         with app.state.session_factory() as session:
             assert session.get(Account, 1) is None
-            assert session.scalar(select(PolicyRevision.id).limit(1)) is None
+            assert session.scalar(select(Policy.id).limit(1)) is None
     finally:
         app.state.engine.dispose()
 

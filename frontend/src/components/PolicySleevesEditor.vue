@@ -400,17 +400,17 @@ import type { PolicySleeveFormRow, PolicySleevesFormValues } from '@/forms/polic
 import {
   getSleeveRole,
   sleeveRoleFlags,
-  type EditablePolicyDraft,
+  type EditablePolicyForm,
   type EditableSleeve,
   type EditableSleeveRole,
 } from '@/pages/policy-form';
-import type { AllowedSecurityInput, PolicyValidationErrorResponse } from '@/types/api';
+import type { PolicyValidationErrorResponse } from '@/pages/policy-form';
+import type { AllowedSecurityInput } from '@/types/api';
 
 const props = withDefaults(
   defineProps<{
-    draft: EditablePolicyDraft;
+    draft: EditablePolicyForm;
     validationErrors?: readonly PolicyValidationErrorResponse[];
-    sourceRevisionId: string | null;
   }>(),
   {
     validationErrors: () => [],
@@ -540,8 +540,7 @@ watch(
 );
 
 watch(
-  () =>
-    `${props.sourceRevisionId ?? ''}:${JSON.stringify(props.draft.sleeves.map((sleeve) => sleeve.sleeve_key))}`,
+  () => JSON.stringify(props.draft.sleeves.map((sleeve) => sleeve.sleeve_key)),
   cancelDeleteSleeve,
 );
 

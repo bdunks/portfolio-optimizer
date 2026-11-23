@@ -273,7 +273,7 @@ import {
   type EditableSleeve,
   type EditableSleeveRole,
 } from '@/pages/policy-form';
-import type { PolicyValidationErrorResponse } from '@/types/api';
+import type { PolicyValidationErrorResponse } from '@/pages/policy-form';
 
 export type PolicySleeveColumnKind =
   'order' | 'name' | 'role' | 'target' | 'drift' | 'enabled' | 'replacements' | 'actions';

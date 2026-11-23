@@ -91,12 +91,12 @@ import {
 } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
 import { policySectorDriftSchema } from '@/forms/policy-sector-drift';
-import type { PolicyValidationErrorResponse } from '@/types/api';
+import type { PolicyValidationErrorResponse } from '@/pages/policy-form';
 
 const props = withDefaults(
   defineProps<{
     maxSectorDriftPp: string | null;
-    sourceRevisionId: string | null;
+
     validationErrors?: readonly PolicyValidationErrorResponse[];
   }>(),
   {
@@ -167,12 +167,6 @@ watch(
     }
   },
   { deep: true, flush: 'sync' },
-);
-
-watch(
-  () => props.sourceRevisionId,
-  () => driftForm.reset({ max_sector_drift_pp: props.maxSectorDriftPp }),
-  { flush: 'sync' },
 );
 
 watch(

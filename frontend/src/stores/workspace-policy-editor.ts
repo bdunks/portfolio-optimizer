@@ -1,488 +1,104 @@
-import { computed, onScopeDispose, reactive, watch } from 'vue';
-import { ApiError } from '../services/api';
-import type {
-  PolicyDefaultsResponse,
-  PolicyDraftInput,
-  PolicyResponse,
-  PolicyRevisionResponse,
-  PolicySettingsResponse,
-  PolicyValidateResponse,
-  PolicyValidationErrorResponse,
-} from '../types/api';
+import { onScopeDispose, reactive } from 'vue';
+import type { PolicyDocument, PolicyResponse, PolicyUpdateInput } from '../types/api';
+import type { ApiError } from '../services/api';
 import {
-  createEmptyPolicyDraft,
-  policyDraftSignature,
-  policyDraftToPayload,
-  revisionToDraft,
-  type EditablePolicyDraft,
+  createEmptyPolicyForm,
+  policyDocumentToForm,
+  type EditablePolicyForm,
 } from '../pages/policy-form';
 
-export const POLICY_VALIDATION_DEBOUNCE_MS = 250;
-
+export type PolicyFieldError = {
+  section: 'sleeves' | 'allowed_securities' | 'settings' | 'sector_drift';
+  field: string;
+  sleeve_key?: string;
+  ticker?: string;
+  message: string;
+  code?: string;
+};
 export type PolicyEditorState = {
-  draft: EditablePolicyDraft;
-  sourceRevisionId: string | null;
-  selectedRevisionId: string | null;
-  savedRevisionId: string | null;
-  lastSavedRevision: PolicyRevisionResponse | null;
-  baselineSignature: string;
-  pendingSave: boolean;
-  pendingActivation: boolean;
+  form: EditablePolicyForm;
   initialized: boolean;
-  validating: boolean;
-  validationValid: boolean;
-  validationErrors: PolicyValidationErrorResponse[];
-  validationRequestError: ApiError | null;
-  validatedSignature: string | null;
+  dirty: boolean;
+  saving: boolean;
+  fieldErrors: PolicyFieldError[];
 };
+export type SavedPolicy = { policy: PolicyDocument; policyToken: string | null };
 
-export type PolicyEditorOperations = {
-  saveDraft: (payload: PolicyDraftInput) => Promise<PolicyRevisionResponse>;
-  activateRevision: (revisionId: string) => Promise<PolicyRevisionResponse>;
-  validateDraft: (
-    payload: PolicyDraftInput,
-    options?: { signal?: AbortSignal },
-  ) => Promise<PolicyValidateResponse>;
-  getDefaults: () => Promise<PolicyDefaultsResponse>;
-};
-
-function asApiError(error: unknown): ApiError {
-  if (error instanceof ApiError) return error;
-  const message = error instanceof Error ? error.message : 'Policy validation failed';
-  return new ApiError('unexpected_error', message);
-}
-
-export function createWorkspacePolicyEditor(operations: PolicyEditorOperations) {
+export function createWorkspacePolicyEditor(
+  save: (payload: PolicyUpdateInput) => Promise<SavedPolicy>,
+) {
   const state = reactive<PolicyEditorState>({
-    draft: createEmptyPolicyDraft(),
-    sourceRevisionId: null,
-    selectedRevisionId: null,
-    savedRevisionId: null,
-    lastSavedRevision: null,
-    baselineSignature: '',
-    pendingSave: false,
-    pendingActivation: false,
+    form: createEmptyPolicyForm(),
     initialized: false,
-    validating: false,
-    validationValid: false,
-    validationErrors: [],
-    validationRequestError: null,
-    validatedSignature: null,
+    dirty: false,
+    saving: false,
+    fieldErrors: [],
   });
-  const signature = computed(() => policyDraftSignature(state.draft));
-  const dirty = computed(() => state.initialized && signature.value !== state.baselineSignature);
-  const syntaxIssues = computed(
-    () => policyDraftToPayload(state.draft, state.sourceRevisionId).issues,
-  );
-  const validationErrors = computed(() => state.validationErrors);
-  const validationCurrent = computed(
-    () =>
-      state.initialized &&
-      state.validatedSignature === signature.value &&
-      !state.validating &&
-      state.validationRequestError === null,
-  );
-  const canActivate = computed(
-    () =>
-      state.initialized &&
-      !dirty.value &&
-      !!state.savedRevisionId &&
-      validationCurrent.value &&
-      state.validationValid &&
-      syntaxIssues.value.length === 0 &&
-      state.validationErrors.length === 0 &&
-      (state.lastSavedRevision?.activation_errors?.length ?? 0) === 0 &&
-      !state.pendingSave &&
-      !state.pendingActivation,
-  );
 
-  let sourceEpoch = 0;
-  let editGeneration = 0;
-  let suppressValidationWatcher = false;
-  let validationTimer: ReturnType<typeof setTimeout> | null = null;
-  let validationSequence = 0;
-  let validationAbortController: AbortController | null = null;
-  let cachedDefaults: PolicySettingsResponse | null = null;
-  let defaultsInFlight: Promise<PolicySettingsResponse | null> | null = null;
-  let disposed = false;
-
-  function withValidationWatcherSuppressed(operation: () => void): void {
-    suppressValidationWatcher = true;
+  function initialize(resource: (PolicyResponse & { policyToken: string | null }) | null): void {
+    if (state.dirty || state.saving) return;
+    const document = resource?.policy ?? resource?.defaults;
+    if (!document) return;
+    state.form = policyDocumentToForm(document);
+    state.initialized = true;
+    state.dirty = false;
+    state.fieldErrors = [];
+  }
+  function markDirty(): void {
+    if (state.saving) return;
+    state.dirty = true;
+    state.fieldErrors = [];
+  }
+  function setErrors(errors: PolicyFieldError[]): void {
+    state.fieldErrors = errors;
+  }
+  async function savePolicy(payload: PolicyUpdateInput): Promise<boolean> {
+    if (!state.initialized || state.saving) return false;
+    state.saving = true;
     try {
-      operation();
-    } finally {
-      suppressValidationWatcher = false;
-    }
-  }
-
-  function clearValidationTimer(): void {
-    if (validationTimer !== null) {
-      clearTimeout(validationTimer);
-      validationTimer = null;
-    }
-  }
-
-  function cancelPendingValidation(): void {
-    clearValidationTimer();
-    validationSequence += 1;
-    if (validationAbortController) {
-      validationAbortController.abort();
-      validationAbortController = null;
-    }
-    state.validating = false;
-  }
-
-  async function executeValidation(): Promise<void> {
-    if (disposed || !state.initialized) return;
-    const converted = policyDraftToPayload(state.draft, state.sourceRevisionId);
-    if (!converted.payload) {
-      state.validating = false;
-      state.validationValid = false;
-      state.validationErrors = [];
-      state.validationRequestError = null;
-      state.validatedSignature = null;
-      return;
-    }
-
-    const requestId = ++validationSequence;
-    const targetSourceEpoch = sourceEpoch;
-    const targetSignature = signature.value;
-    const controller = new AbortController();
-    validationAbortController = controller;
-    state.validating = true;
-    state.validationRequestError = null;
-
-    try {
-      const response = await operations.validateDraft(converted.payload, {
-        signal: controller.signal,
-      });
-      if (
-        disposed ||
-        requestId !== validationSequence ||
-        controller.signal.aborted ||
-        targetSourceEpoch !== sourceEpoch ||
-        targetSignature !== signature.value
-      ) {
-        return;
-      }
-      validationAbortController = null;
-      state.validating = false;
-      state.validationErrors = [...response.errors];
-      state.validationValid = response.valid && response.errors.length === 0;
-      state.validationRequestError = null;
-      state.validatedSignature = targetSignature;
+      const result = await save(payload);
+      state.form = policyDocumentToForm(result.policy);
+      state.dirty = false;
+      state.fieldErrors = [];
+      return true;
     } catch (error) {
+      const details = (error as ApiError | undefined)?.details;
       if (
-        disposed ||
-        requestId !== validationSequence ||
-        controller.signal.aborted ||
-        targetSourceEpoch !== sourceEpoch ||
-        targetSignature !== signature.value
+        typeof details === 'object' &&
+        details !== null &&
+        'errors' in details &&
+        Array.isArray(details.errors)
       ) {
-        return;
+        state.fieldErrors = details.errors.filter((item): item is PolicyFieldError => {
+          if (
+            typeof item !== 'object' ||
+            item === null ||
+            !('message' in item) ||
+            typeof item.message !== 'string' ||
+            !('section' in item) ||
+            !('field' in item) ||
+            typeof item.field !== 'string' ||
+            typeof item.section !== 'string'
+          )
+            return false;
+          return ['sleeves', 'allowed_securities', 'settings', 'sector_drift'].includes(
+            item.section,
+          );
+        });
       }
-      validationAbortController = null;
-      state.validating = false;
-      state.validationErrors = [];
-      state.validationValid = false;
-      state.validatedSignature = null;
-      state.validationRequestError = asApiError(error);
-    }
-  }
-
-  function scheduleDebouncedValidation(): void {
-    cancelPendingValidation();
-    state.validatedSignature = null;
-    state.validationValid = false;
-    state.validationRequestError = null;
-    const converted = policyDraftToPayload(state.draft, state.sourceRevisionId);
-    if (!converted.payload) {
-      state.validationErrors = [];
-      return;
-    }
-    validationTimer = setTimeout(() => {
-      validationTimer = null;
-      void executeValidation();
-    }, POLICY_VALIDATION_DEBOUNCE_MS);
-  }
-
-  function runValidationNow(): Promise<void> {
-    cancelPendingValidation();
-    state.validatedSignature = null;
-    state.validationRequestError = null;
-    return executeValidation();
-  }
-
-  watch(
-    () => [state.sourceRevisionId, state.selectedRevisionId],
-    () => {
-      sourceEpoch += 1;
-    },
-    { flush: 'sync' },
-  );
-
-  function replaceDraft(next: EditablePolicyDraft): void {
-    Object.assign(state.draft.settings, next.settings);
-    state.draft.sleeves = next.sleeves;
-    state.draft.allowedSecurities = next.allowedSecurities;
-  }
-
-  watch(
-    signature,
-    () => {
-      editGeneration += 1;
-    },
-    { flush: 'sync' },
-  );
-
-  watch(
-    [() => state.initialized, signature, () => state.sourceRevisionId],
-    ([isInitialized]) => {
-      if (!isInitialized || suppressValidationWatcher) return;
-      scheduleDebouncedValidation();
-    },
-    { flush: 'sync' },
-  );
-
-  const blankNewDraftSignature = policyDraftSignature(createEmptyPolicyDraft());
-
-  function isCleanBlankNewDraft(): boolean {
-    return (
-      !disposed &&
-      state.initialized &&
-      state.sourceRevisionId === null &&
-      state.selectedRevisionId === null &&
-      !dirty.value &&
-      state.baselineSignature === blankNewDraftSignature &&
-      !state.pendingSave &&
-      !state.pendingActivation
-    );
-  }
-
-  function applyDefaultsIfCleanBlankDraft(defaults: PolicySettingsResponse): void {
-    if (!isCleanBlankNewDraft()) {
-      return;
-    }
-    withValidationWatcherSuppressed(() => {
-      replaceDraft(createEmptyPolicyDraft(defaults));
-      state.baselineSignature = policyDraftSignature(state.draft);
-      state.validationRequestError = null;
-    });
-    void runValidationNow();
-  }
-
-  function fetchAndApplyDefaults(): Promise<PolicySettingsResponse | null> {
-    if (cachedDefaults) {
-      applyDefaultsIfCleanBlankDraft(cachedDefaults);
-      return Promise.resolve(cachedDefaults);
-    }
-    if (defaultsInFlight) return defaultsInFlight;
-    const request = operations
-      .getDefaults()
-      .then((response) => {
-        if (disposed) return null;
-        cachedDefaults = response.settings;
-        applyDefaultsIfCleanBlankDraft(response.settings);
-        return response.settings;
-      })
-      .catch((error: unknown) => {
-        if (isCleanBlankNewDraft()) {
-          state.validationRequestError = asApiError(error);
-          state.validationValid = false;
-        }
-        return null;
-      })
-      .finally(() => {
-        if (defaultsInFlight === request) defaultsInFlight = null;
-      });
-    defaultsInFlight = request;
-    return request;
-  }
-
-  function syncDefaults(defaults: PolicySettingsResponse | null | undefined): void {
-    if (!defaults) return;
-    cachedDefaults = defaults;
-    if (state.initialized) applyDefaultsIfCleanBlankDraft(defaults);
-  }
-
-  function clearDraft(defaultsOverride?: PolicySettingsResponse | null): void {
-    const effectiveDefaults = defaultsOverride ?? cachedDefaults;
-    withValidationWatcherSuppressed(() => {
-      replaceDraft(createEmptyPolicyDraft(effectiveDefaults));
-      state.sourceRevisionId = null;
-      state.selectedRevisionId = null;
-      state.savedRevisionId = null;
-      state.lastSavedRevision = null;
-      state.baselineSignature = policyDraftSignature(state.draft);
-      state.validationErrors = [];
-      state.validationValid = false;
-      state.validationRequestError = null;
-      state.validatedSignature = null;
-      state.initialized = true;
-    });
-    if (!effectiveDefaults) {
-      cancelPendingValidation();
-      void fetchAndApplyDefaults();
-    } else {
-      void runValidationNow();
-    }
-  }
-
-  function loadRevision(revision: PolicyRevisionResponse): void {
-    withValidationWatcherSuppressed(() => {
-      replaceDraft(revisionToDraft(revision));
-      state.sourceRevisionId = revision.id;
-      state.selectedRevisionId = revision.id;
-      state.savedRevisionId = revision.status === 'DRAFT' ? revision.id : null;
-      state.lastSavedRevision = revision.status === 'DRAFT' ? revision : null;
-      state.baselineSignature = policyDraftSignature(state.draft);
-      state.validationErrors =
-        revision.status === 'DRAFT' && revision.activation_errors
-          ? [...revision.activation_errors]
-          : [];
-      state.validationValid = false;
-      state.validationRequestError = null;
-      state.validatedSignature = null;
-      state.initialized = true;
-    });
-    void runValidationNow();
-  }
-
-  function latestByRevisionNumber(revisions: readonly PolicyRevisionResponse[]) {
-    return [...revisions].sort(
-      (left, right) =>
-        right.revision_number - left.revision_number ||
-        right.created_at.localeCompare(left.created_at) ||
-        right.id.localeCompare(left.id),
-    )[0];
-  }
-
-  function initializeFromWorkspace(policy: PolicyResponse | null): void {
-    if (policy?.defaults?.settings) {
-      syncDefaults(policy.defaults.settings);
-    }
-    if (state.initialized || state.pendingSave || state.pendingActivation) return;
-    const preferred = latestByRevisionNumber([
-      ...(policy?.drafts ?? []),
-      ...(policy?.active ? [policy.active] : []),
-      ...(policy?.superseded ?? []),
-    ]);
-    if (preferred) loadRevision(preferred);
-    else clearDraft(policy?.defaults?.settings ?? cachedDefaults);
-  }
-
-  function requestRevisionChange(
-    revisionId: string,
-    revisions: readonly PolicyRevisionResponse[],
-  ): 'loaded' | 'unchanged' | 'blocked' | 'missing' {
-    if (state.pendingSave || state.pendingActivation) return 'blocked';
-    if (revisionId === (state.selectedRevisionId ?? '')) return 'unchanged';
-    const revision = revisions.find((item) => item.id === revisionId);
-    if (!revision) return 'missing';
-    loadRevision(revision);
-    return 'loaded';
-  }
-
-  async function saveDraft(allowSave = true): Promise<boolean> {
-    if (!allowSave || state.pendingSave || state.pendingActivation) return false;
-    const converted = policyDraftToPayload(state.draft, state.sourceRevisionId);
-    if (!converted.payload) return false;
-    const payload = converted.payload;
-    const submittedSignature = signature.value;
-    const submittedGeneration = editGeneration;
-    const submittedSourceEpoch = sourceEpoch;
-    state.pendingSave = true;
-    try {
-      const revision = await operations.saveDraft(payload);
-      if (disposed || submittedSourceEpoch !== sourceEpoch) return true;
-
-      const editedAfterSubmit = editGeneration !== submittedGeneration;
-      withValidationWatcherSuppressed(() => {
-        state.baselineSignature = editedAfterSubmit ? submittedSignature : signature.value;
-        state.sourceRevisionId = revision.id;
-        state.selectedRevisionId = revision.id;
-        state.savedRevisionId = revision.status === 'DRAFT' ? revision.id : null;
-        state.lastSavedRevision = revision;
-      });
-
-      if (!editedAfterSubmit && revision.activation_errors != null) {
-        cancelPendingValidation();
-        state.validationErrors = [...revision.activation_errors];
-        state.validationValid = revision.activation_errors.length === 0;
-        state.validationRequestError = null;
-        state.validatedSignature = signature.value;
-      } else {
-        void runValidationNow();
-      }
-      return true;
-    } catch {
       return false;
     } finally {
-      state.pendingSave = false;
+      state.saving = false;
     }
   }
-
-  async function activateSaved(): Promise<boolean> {
-    if (!canActivate.value || !state.savedRevisionId) return false;
-    const revisionId = state.savedRevisionId;
-    const activationSourceEpoch = sourceEpoch;
-    state.pendingActivation = true;
-    try {
-      const activated = await operations.activateRevision(revisionId);
-      if (disposed || activationSourceEpoch !== sourceEpoch || state.savedRevisionId !== revisionId)
-        return true;
-      withValidationWatcherSuppressed(() => {
-        state.lastSavedRevision = activated;
-        state.savedRevisionId = null;
-        state.sourceRevisionId = activated.id;
-        state.selectedRevisionId = activated.id;
-      });
-      if (dirty.value) {
-        void runValidationNow();
-      } else {
-        cancelPendingValidation();
-        state.validationErrors = [];
-        state.validationValid = true;
-        state.validationRequestError = null;
-        state.validatedSignature = signature.value;
-      }
-      return true;
-    } catch {
-      return false;
-    } finally {
-      state.pendingActivation = false;
-    }
-  }
-
-  const beforeUnload = (event: BeforeUnloadEvent) => {
-    if (!dirty.value && !state.pendingSave) return;
+  const beforeUnload = (event: BeforeUnloadEvent): void => {
+    if (!state.dirty && !state.saving) return;
     event.preventDefault();
     event.returnValue = '';
   };
-  if (typeof window !== 'undefined') {
-    window.addEventListener('beforeunload', beforeUnload);
-  }
+  if (typeof window !== 'undefined') window.addEventListener('beforeunload', beforeUnload);
   onScopeDispose(() => {
-    disposed = true;
-    cancelPendingValidation();
-    if (typeof window !== 'undefined') {
-      window.removeEventListener('beforeunload', beforeUnload);
-    }
+    if (typeof window !== 'undefined') window.removeEventListener('beforeunload', beforeUnload);
   });
-
-  return {
-    state,
-    signature,
-    dirty,
-    syntaxIssues,
-    validationErrors,
-    validationCurrent,
-    canActivate,
-    initializeFromWorkspace,
-    syncDefaults,
-    requestRevisionChange,
-    saveDraft,
-    activateSaved,
-    validateNow: runValidationNow,
-  };
+  return { state, initialize, markDirty, setErrors, savePolicy };
 }

@@ -17,7 +17,7 @@ from app.db.models import (
     Account,
     Base,
     OptimizerRun,
-    PolicyRevision,
+    Policy,
     RecommendationGroup,
     Security,
 )
@@ -226,7 +226,7 @@ def _seed_real_writer_run(
 
     now = datetime.now(UTC)
     run_id = "f7c9888c-4a72-4fc1-8e6b-37d6da832809"
-    policy_id = "af5a2ec8-2f79-485b-8cde-40a7692e934d"
+    policy_id = "1"
     prepared = optimizer_service.PreparedOptimizerRun(
         inputs=inputs,
         batch_settings={
@@ -242,14 +242,7 @@ def _seed_real_writer_run(
         proposed_trade_date=inputs.proposed_trade_date,
     )
     with session_factory.begin() as session:
-        session.add(
-            PolicyRevision(
-                id=policy_id,
-                revision_number=1,
-                status="ACTIVE",
-                created_at=now,
-            )
-        )
+        session.add(Policy(id=1, saved_at=now))
         session.flush()
         session.add(
             Account(
@@ -414,7 +407,7 @@ async def test_real_writer_reconciles_coherent_component_identity_through_review
 
     now = datetime.now(UTC)
     run_id = "f7c9888c-4a72-4fc1-8e6b-37d6da832809"
-    policy_id = "af5a2ec8-2f79-485b-8cde-40a7692e934d"
+    policy_id = "1"
     prepared = optimizer_service.PreparedOptimizerRun(
         inputs=inputs,
         batch_settings={
@@ -430,14 +423,7 @@ async def test_real_writer_reconciles_coherent_component_identity_through_review
         proposed_trade_date=inputs.proposed_trade_date,
     )
     with session_factory.begin() as session:
-        session.add(
-            PolicyRevision(
-                id=policy_id,
-                revision_number=1,
-                status="ACTIVE",
-                created_at=now,
-            )
-        )
+        session.add(Policy(id=1, saved_at=now))
         session.flush()
         session.add(
             Account(

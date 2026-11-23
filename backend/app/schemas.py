@@ -15,6 +15,10 @@ from pydantic import (
     model_validator,
 )
 
+SQLITE_INT_MIN = -(2**63)
+SQLITE_INT_MAX = 2**63 - 1
+SQLiteInt = Annotated[int, Field(ge=SQLITE_INT_MIN, le=SQLITE_INT_MAX)]
+
 
 def parse_exact_decimal(value: object) -> Decimal:
     if isinstance(value, (bool, float)):
@@ -174,63 +178,68 @@ class BrokerSnapshot(StrictModel):
 class SleeveInput(StrictModel):
     sleeve_key: str = Field(min_length=1, max_length=64)
     display_name: str = Field(min_length=1, max_length=120)
-    sort_order: int = 0
-    parent_sleeve_key: str | None = None
-    target_pct: ExactDecimal = Decimal(0)
-    drift_band_pp: ExactDecimal = Decimal(0)
-    is_direct_index_container: bool = False
-    is_direct_index_sleeve: bool = False
-    is_transition_destination: bool = False
-    is_cash_sleeve: bool = False
-    enabled: bool = True
+    sort_order: SQLiteInt
+    parent_sleeve_key: str | None
+    target_pct: ExactDecimal
+    drift_band_pp: ExactDecimal
+    is_direct_index_container: bool
+    is_direct_index_sleeve: bool
+    is_transition_destination: bool
+    is_cash_sleeve: bool
+    enabled: bool
 
 
 class AllowedSecurityInput(StrictModel):
     ticker: str = Field(min_length=1, max_length=32)
     sleeve_key: str = Field(min_length=1, max_length=64)
-    sub_sleeve_key: str | None = None
-    priority: int = 0
-    enabled: bool = True
+    sub_sleeve_key: str | None
+    priority: SQLiteInt
+    enabled: bool
 
     @field_validator("ticker")
     @classmethod
     def ticker_uppercase(cls, value: str) -> str:
-        return value.upper()
+        value = value.upper()
+        if len(value) > 32 or any(
+            char == "," or char.isspace() or ord(char) < 32 for char in value
+        ):
+            raise ValueError(
+                "ticker must be 1 to 32 characters without commas, whitespace, or controls"
+            )
+        return value
 
 
 class PolicySettingsInput(StrictModel):
-    short_term_tax_rate: ExactDecimal | None = None
-    long_term_tax_rate: ExactDecimal | None = None
-    st_loss_carryforward_usd: ExactDecimal = Decimal(0)
-    lt_loss_carryforward_usd: ExactDecimal = Decimal(0)
-    ytd_realized_st_usd: ExactDecimal = Decimal(0)
-    ytd_realized_lt_usd: ExactDecimal = Decimal(0)
-    target_retained_net_loss_usd: ExactDecimal = Decimal(3000)
-    ordinary_income_deduction_limit_usd: ExactDecimal = Decimal(3000)
-    carryforward_loss_discount_factor: ExactDecimal = Decimal("0.50")
-    min_tlh_loss_pct: ExactDecimal = Decimal("3.0")
-    min_tlh_loss_usd: ExactDecimal = Decimal("100.00")
-    gain_budget_usd: ExactDecimal | None = None
-    max_incremental_tax_cost_usd: ExactDecimal | None = None
-    st_gain_limit_usd: ExactDecimal | None = None
-    lt_gain_limit_usd: ExactDecimal | None = None
-    max_sell_tickers_per_batch: int = 10
-    max_sell_lots_per_batch: int = 20
-    max_total_orders_per_batch: int = 12
-    max_batch_turnover_pct: ExactDecimal = Decimal("5.0")
-    max_sector_drift_pp: ExactDecimal | None = None
-    objective_band_weight: ExactDecimal = Decimal("1.0")
-    objective_allocation_weight: ExactDecimal = Decimal("1.0")
-    objective_tax_weight: ExactDecimal = Decimal("1.0")
-    objective_cleanup_weight: ExactDecimal = Decimal("1.0")
+    short_term_tax_rate: ExactDecimal | None
+    long_term_tax_rate: ExactDecimal | None
+    st_loss_carryforward_usd: ExactDecimal
+    lt_loss_carryforward_usd: ExactDecimal
+    ytd_realized_st_usd: ExactDecimal
+    ytd_realized_lt_usd: ExactDecimal
+    target_retained_net_loss_usd: ExactDecimal
+    ordinary_income_deduction_limit_usd: ExactDecimal
+    carryforward_loss_discount_factor: ExactDecimal
+    min_tlh_loss_pct: ExactDecimal
+    min_tlh_loss_usd: ExactDecimal
+    gain_budget_usd: ExactDecimal | None
+    max_incremental_tax_cost_usd: ExactDecimal | None
+    st_gain_limit_usd: ExactDecimal | None
+    lt_gain_limit_usd: ExactDecimal | None
+    max_sell_tickers_per_batch: SQLiteInt
+    max_sell_lots_per_batch: SQLiteInt
+    max_total_orders_per_batch: SQLiteInt
+    max_batch_turnover_pct: ExactDecimal
+    max_sector_drift_pp: ExactDecimal | None
+    objective_band_weight: ExactDecimal
+    objective_allocation_weight: ExactDecimal
+    objective_tax_weight: ExactDecimal
+    objective_cleanup_weight: ExactDecimal
 
 
-class PolicyDraftInput(StrictModel):
+class PolicyUpdateInput(StrictModel):
     settings: PolicySettingsInput
     sleeves: list[SleeveInput]
-    allowed_securities: list[AllowedSecurityInput] = Field(default_factory=list)
-
-    source_revision_id: str | None = None
+    allowed_securities: list[AllowedSecurityInput]
 
 
 class OptimizerRunInput(StrictModel):
@@ -606,33 +615,19 @@ class PolicyValidationErrorResponse(StrictModel):
     ticker: str | None = None
 
 
-class PolicyValidateResponse(StrictModel):
-    valid: bool
-    errors: list[PolicyValidationErrorResponse]
-
-
-class PolicyDefaultsResponse(StrictModel):
-    settings: PolicySettingsResponse
-
-
-class PolicyRevisionResponse(StrictModel):
-    id: str
-    revision_number: int
-    status: Literal["DRAFT", "ACTIVE", "SUPERSEDED"]
-    created_at: datetime
-    activated_at: datetime | None
+class PolicyDocument(StrictModel):
     settings: PolicySettingsResponse
     sleeves: list[PolicySleeveResponse]
     allowed_securities: list[AllowedSecurityResponse]
 
-    activation_errors: list[PolicyValidationErrorResponse] | None = None
-
 
 class PolicyResponse(StrictModel):
-    active: PolicyRevisionResponse | None
-    drafts: list[PolicyRevisionResponse]
-    superseded: list[PolicyRevisionResponse]
-    defaults: PolicyDefaultsResponse
+    policy: PolicyDocument | None
+    defaults: PolicyDocument
+
+
+class PolicySaveResponse(StrictModel):
+    policy: PolicyDocument
 
 
 class ActivityEventResponse(StrictModel):

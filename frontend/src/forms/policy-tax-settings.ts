@@ -89,7 +89,7 @@ export function percentToFractionString(value: string | null | undefined): strin
 
 // Minimal syntactic/wire-format guards only (decimal syntax, non-blank required strings, and safe
 // integers so invalid numbers never turn into NaN). Range, sign, and cross-field rules remain
-// authoritative on the backend POST /api/v1/policy/validate endpoint.
+// authoritative on the backend PUT /api/v1/policy endpoint.
 function requiredDecimal(label: string) {
   return z.string().superRefine((value, context) => {
     if (!value.trim()) {

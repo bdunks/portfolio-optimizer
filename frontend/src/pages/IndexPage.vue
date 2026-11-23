@@ -496,7 +496,7 @@
             >
           </div>
           <Badge as="span" :variant="activePolicy ? 'secondary' : 'outline'" class="tw:shrink-0">
-            {{ activePolicy ? `Revision ${activePolicy.revision_number}` : 'No active policy' }}
+            {{ activePolicy ? 'Policy saved' : 'No saved policy' }}
           </Badge>
         </CardHeader>
         <CardContent class="tw:grid tw:gap-4">
@@ -854,7 +854,7 @@ async function refreshExposure(): Promise<void> {
 }
 const router = useRouter();
 const portfolio = computed(() => store.portfolio);
-const activePolicy = computed(() => store.policy?.active ?? null);
+const activePolicy = computed(() => store.activePolicy);
 const runPresentation = computed(() =>
   selectRunPresentation({
     run: store.currentRun,

@@ -12,7 +12,7 @@ from app.broker.etrade_read import (
     EtradeReadAdapter,
     EtradeTransactionHistory,
 )
-from app.db.models import Account, PolicyAllowedSecurity, PolicyRevision
+from app.db.models import Account, Policy, PolicyAllowedSecurity
 from app.schemas import AllowedSecurityInput, BrokerSnapshot, CoverageInput, QuoteInput
 from app.services.errors import AppError
 from app.services.sync import validate_snapshot
@@ -135,11 +135,7 @@ class EtradeReadOnlyBroker:
         with self._session_factory() as session:
             account = session.get(Account, 1)
             bound_account_id_key = account.broker_account_id_key if account is not None else None
-            active_policy_ids = session.scalars(
-                select(PolicyRevision.id)
-                .where(PolicyRevision.status == "ACTIVE")
-                .order_by(PolicyRevision.revision_number.desc(), PolicyRevision.id)
-            ).all()
+            active_policy_ids = [1] if session.get(Policy, 1) is not None else []
             if len(active_policy_ids) > 1:
                 raise AppError(
                     "active_policy_inconsistent",
@@ -152,7 +148,7 @@ class EtradeReadOnlyBroker:
             allowed_rows = session.scalars(
                 select(PolicyAllowedSecurity)
                 .where(
-                    PolicyAllowedSecurity.policy_revision_id == active_policy_ids[0],
+                    PolicyAllowedSecurity.policy_id == active_policy_ids[0],
                     PolicyAllowedSecurity.enabled.is_(True),
                 )
                 .order_by(

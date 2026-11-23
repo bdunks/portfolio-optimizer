@@ -54,11 +54,7 @@ export function useWorkspace(): ShallowUnwrapRef<WorkspaceFacade> {
     beginPortfolioSync: store.beginPortfolioSync,
     isCurrentPortfolioSync: store.isCurrentPortfolioSync,
   });
-  store.bindPolicyMutations({
-    ...mutations,
-    validatePolicyDraft: (payload, options) => api.validatePolicyDraft(payload, options),
-    getPolicyDefaults: () => api.getPolicyDefaults(),
-  });
+  store.bindPolicyMutations(mutations);
 
   const actions = Object.fromEntries(
     Object.entries(store).filter(([, value]) => typeof value === 'function'),

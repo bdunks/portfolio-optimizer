@@ -35,9 +35,9 @@ export type AllocationWeightsResponse = {
 export type AllowedSecurityInput = {
   "ticker": string;
   "sleeve_key": string;
-  "sub_sleeve_key"?: string | null;
-  "priority"?: number;
-  "enabled"?: boolean;
+  "sub_sleeve_key": string | null;
+  "priority": number;
+  "enabled": boolean;
 };
 
 export type AllowedSecurityResponse = {
@@ -296,61 +296,46 @@ export type OptimizerSelectionInput = {
   "selected_sell_lots"?: Record<string, Array<string>>;
 };
 
-export type PolicyDefaultsResponse = {
-  "settings": PolicySettingsResponse;
-};
-
-export type PolicyDraftInput = {
-  "settings": PolicySettingsInput;
-  "sleeves": Array<SleeveInput>;
-  "allowed_securities"?: Array<AllowedSecurityInput>;
-  "source_revision_id"?: string | null;
-};
-
-export type PolicyResponse = {
-  "active": PolicyRevisionResponse | null;
-  "drafts": Array<PolicyRevisionResponse>;
-  "superseded": Array<PolicyRevisionResponse>;
-  "defaults": PolicyDefaultsResponse;
-};
-
-export type PolicyRevisionResponse = {
-  "id": string;
-  "revision_number": number;
-  "status": "DRAFT" | "ACTIVE" | "SUPERSEDED";
-  "created_at": string;
-  "activated_at": string | null;
+export type PolicyDocument = {
   "settings": PolicySettingsResponse;
   "sleeves": Array<PolicySleeveResponse>;
   "allowed_securities": Array<AllowedSecurityResponse>;
-  "activation_errors"?: Array<PolicyValidationErrorResponse> | null;
+};
+
+export type PolicyResponse = {
+  "policy": PolicyDocument | null;
+  "defaults": PolicyDocument;
+};
+
+export type PolicySaveResponse = {
+  "policy": PolicyDocument;
 };
 
 export type PolicySettingsInput = {
-  "short_term_tax_rate"?: string | null;
-  "long_term_tax_rate"?: string | null;
-  "st_loss_carryforward_usd"?: string;
-  "lt_loss_carryforward_usd"?: string;
-  "ytd_realized_st_usd"?: string;
-  "ytd_realized_lt_usd"?: string;
-  "target_retained_net_loss_usd"?: string;
-  "ordinary_income_deduction_limit_usd"?: string;
-  "carryforward_loss_discount_factor"?: string;
-  "min_tlh_loss_pct"?: string;
-  "min_tlh_loss_usd"?: string;
-  "gain_budget_usd"?: string | null;
-  "max_incremental_tax_cost_usd"?: string | null;
-  "st_gain_limit_usd"?: string | null;
-  "lt_gain_limit_usd"?: string | null;
-  "max_sell_tickers_per_batch"?: number;
-  "max_sell_lots_per_batch"?: number;
-  "max_total_orders_per_batch"?: number;
-  "max_batch_turnover_pct"?: string;
-  "max_sector_drift_pp"?: string | null;
-  "objective_band_weight"?: string;
-  "objective_allocation_weight"?: string;
-  "objective_tax_weight"?: string;
-  "objective_cleanup_weight"?: string;
+  "short_term_tax_rate": string | null;
+  "long_term_tax_rate": string | null;
+  "st_loss_carryforward_usd": string;
+  "lt_loss_carryforward_usd": string;
+  "ytd_realized_st_usd": string;
+  "ytd_realized_lt_usd": string;
+  "target_retained_net_loss_usd": string;
+  "ordinary_income_deduction_limit_usd": string;
+  "carryforward_loss_discount_factor": string;
+  "min_tlh_loss_pct": string;
+  "min_tlh_loss_usd": string;
+  "gain_budget_usd": string | null;
+  "max_incremental_tax_cost_usd": string | null;
+  "st_gain_limit_usd": string | null;
+  "lt_gain_limit_usd": string | null;
+  "max_sell_tickers_per_batch": number;
+  "max_sell_lots_per_batch": number;
+  "max_total_orders_per_batch": number;
+  "max_batch_turnover_pct": string;
+  "max_sector_drift_pp": string | null;
+  "objective_band_weight": string;
+  "objective_allocation_weight": string;
+  "objective_tax_weight": string;
+  "objective_cleanup_weight": string;
 };
 
 export type PolicySettingsResponse = {
@@ -394,18 +379,10 @@ export type PolicySleeveResponse = {
   "enabled": boolean;
 };
 
-export type PolicyValidateResponse = {
-  "valid": boolean;
-  "errors": Array<PolicyValidationErrorResponse>;
-};
-
-export type PolicyValidationErrorResponse = {
-  "code": string;
-  "message": string;
-  "section": "sleeves" | "allowed_securities" | "settings" | "sector_drift";
-  "field": string;
-  "sleeve_key"?: string | null;
-  "ticker"?: string | null;
+export type PolicyUpdateInput = {
+  "settings": PolicySettingsInput;
+  "sleeves": Array<SleeveInput>;
+  "allowed_securities": Array<AllowedSecurityInput>;
 };
 
 export type PortfolioAccountResponse = {
@@ -538,15 +515,15 @@ export type SelectedLotResponse = {
 export type SleeveInput = {
   "sleeve_key": string;
   "display_name": string;
-  "sort_order"?: number;
-  "parent_sleeve_key"?: string | null;
-  "target_pct"?: string;
-  "drift_band_pp"?: string;
-  "is_direct_index_container"?: boolean;
-  "is_direct_index_sleeve"?: boolean;
-  "is_transition_destination"?: boolean;
-  "is_cash_sleeve"?: boolean;
-  "enabled"?: boolean;
+  "sort_order": number;
+  "parent_sleeve_key": string | null;
+  "target_pct": string;
+  "drift_band_pp": string;
+  "is_direct_index_container": boolean;
+  "is_direct_index_sleeve": boolean;
+  "is_transition_destination": boolean;
+  "is_cash_sleeve": boolean;
+  "enabled": boolean;
 };
 
 export type SyncResponseDTO = {
@@ -785,59 +762,12 @@ export interface ApiOperations {
       "503": ErrorEnvelope;
     };
   };
-  "GET /api/v1/policy/defaults": {
+  "PUT /api/v1/policy": {
     path: Record<never, never>;
     query: Record<never, never>;
-    request: never;
+    request: PolicyUpdateInput;
     responses: {
-      "200": PolicyDefaultsResponse;
-      "403": ErrorEnvelope;
-      "404": ErrorEnvelope;
-      "409": ErrorEnvelope;
-      "422": ErrorEnvelope;
-      "500": ErrorEnvelope;
-      "502": ErrorEnvelope;
-      "503": ErrorEnvelope;
-    };
-  };
-  "POST /api/v1/policy/validate": {
-    path: Record<never, never>;
-    query: Record<never, never>;
-    request: PolicyDraftInput;
-    responses: {
-      "200": PolicyValidateResponse;
-      "403": ErrorEnvelope;
-      "404": ErrorEnvelope;
-      "409": ErrorEnvelope;
-      "422": ErrorEnvelope;
-      "500": ErrorEnvelope;
-      "502": ErrorEnvelope;
-      "503": ErrorEnvelope;
-    };
-  };
-  "POST /api/v1/policy/drafts": {
-    path: Record<never, never>;
-    query: Record<never, never>;
-    request: PolicyDraftInput;
-    responses: {
-      "201": PolicyRevisionResponse;
-      "403": ErrorEnvelope;
-      "404": ErrorEnvelope;
-      "409": ErrorEnvelope;
-      "422": ErrorEnvelope;
-      "500": ErrorEnvelope;
-      "502": ErrorEnvelope;
-      "503": ErrorEnvelope;
-    };
-  };
-  "POST /api/v1/policy/{revision_id}/activate": {
-    path: {
-  "revision_id": string;
-};
-    query: Record<never, never>;
-    request: never;
-    responses: {
-      "200": PolicyRevisionResponse;
+      "200": PolicySaveResponse;
       "403": ErrorEnvelope;
       "404": ErrorEnvelope;
       "409": ErrorEnvelope;

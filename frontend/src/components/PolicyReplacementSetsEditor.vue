@@ -136,8 +136,12 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
-import type { AllowedSecurityInput, PolicyValidationErrorResponse } from '@/types/api';
-import type { EditablePolicyDraft, EditableSleeve } from '@/pages/policy-form';
+import type { AllowedSecurityInput } from '@/types/api';
+import type {
+  EditablePolicyForm,
+  EditableSleeve,
+  PolicyValidationErrorResponse,
+} from '@/pages/policy-form';
 import { policyReplacementSetsSchema } from '@/forms/policy-replacement-sets';
 
 type ReplacementSetsContext = {
@@ -149,7 +153,7 @@ type ReplacementSetsContext = {
 
 const props = withDefaults(
   defineProps<{
-    draft: EditablePolicyDraft;
+    draft: EditablePolicyForm;
     context?: ReplacementSetsContext | null;
     validationErrors?: readonly PolicyValidationErrorResponse[];
   }>(),
@@ -326,6 +330,9 @@ function securityInput(security: ReplacementFormSecurity): AllowedSecurityInput 
   const input: AllowedSecurityInput = {
     ticker: security.ticker,
     sleeve_key: security.sleeve_key,
+    sub_sleeve_key: security.sub_sleeve_key ?? null,
+    priority: security.priority ?? 0,
+    enabled: security.enabled ?? true,
   };
   if (security.sub_sleeve_key !== undefined) input.sub_sleeve_key = security.sub_sleeve_key;
   if (security.priority !== undefined) input.priority = security.priority;

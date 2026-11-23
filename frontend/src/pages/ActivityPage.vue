@@ -461,7 +461,7 @@ const pageCount = computed(() => pagination.value.pageCount);
 type ActivityTextFilterField = 'eventType' | 'status' | 'correlationId';
 
 const COMMON_ACTIVITY_EVENT_TYPES = [
-  { code: 'policy_activation', label: 'Policy revision activated' },
+  { code: 'policy_saved', label: 'Policy saved' },
   { code: 'sync', label: 'Portfolio sync' },
   { code: 'optimizer_run', label: 'Optimizer run' },
   { code: 'recommendation_selection', label: 'Recommendation selection' },
@@ -495,12 +495,7 @@ function eventSummary(event: ActivityEventResponse): string {
       'The operation failed; no readable error details were returned.'
     );
   }
-  if (event.event_type === 'policy_activation' && event.status.toLowerCase() === 'complete') {
-    const revision = numberValue('revision_number');
-    return revision
-      ? `Policy revision ${revision} was activated.`
-      : 'A policy revision was activated; revision number was not returned.';
-  }
+  if (event.event_type === 'policy_saved') return 'Policy saved.';
   if (event.event_type === 'sync' && event.status.toLowerCase() === 'complete') {
     const generation = numberValue('generation');
     const source = textValue('source');

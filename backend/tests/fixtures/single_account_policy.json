@@ -30,9 +30,14 @@
       "sleeve_key": "us_equities",
       "display_name": "DEMO US Equities",
       "sort_order": 0,
+      "parent_sleeve_key": null,
       "target_pct": "60",
       "drift_band_pp": "5",
-      "is_direct_index_container": true
+      "is_direct_index_container": true,
+      "is_direct_index_sleeve": false,
+      "is_transition_destination": false,
+      "is_cash_sleeve": false,
+      "enabled": true
     },
     {
       "sleeve_key": "us_etf",
@@ -41,7 +46,11 @@
       "parent_sleeve_key": "us_equities",
       "target_pct": "0",
       "drift_band_pp": "5",
-      "is_transition_destination": true
+      "is_direct_index_container": false,
+      "is_direct_index_sleeve": false,
+      "is_transition_destination": true,
+      "is_cash_sleeve": false,
+      "enabled": true
     },
     {
       "sleeve_key": "direct_indexing",
@@ -50,22 +59,37 @@
       "parent_sleeve_key": "us_equities",
       "target_pct": "100",
       "drift_band_pp": "5",
-      "is_direct_index_sleeve": true
+      "is_direct_index_container": false,
+      "is_direct_index_sleeve": true,
+      "is_transition_destination": false,
+      "is_cash_sleeve": false,
+      "enabled": true
     },
     {
       "sleeve_key": "international",
       "display_name": "DEMO International equities",
       "sort_order": 1,
+      "parent_sleeve_key": null,
       "target_pct": "30",
-      "drift_band_pp": "5"
+      "drift_band_pp": "5",
+      "is_direct_index_container": false,
+      "is_direct_index_sleeve": false,
+      "is_transition_destination": false,
+      "is_cash_sleeve": false,
+      "enabled": true
     },
     {
       "sleeve_key": "cash",
       "display_name": "DEMO Cash",
       "sort_order": 2,
+      "parent_sleeve_key": null,
       "target_pct": "10",
       "drift_band_pp": "2",
-      "is_cash_sleeve": true
+      "is_direct_index_container": false,
+      "is_direct_index_sleeve": false,
+      "is_transition_destination": false,
+      "is_cash_sleeve": true,
+      "enabled": true
     }
   ],
   "allowed_securities": [
@@ -73,13 +97,15 @@
       "ticker": "VTI",
       "sleeve_key": "us_equities",
       "sub_sleeve_key": "us_etf",
-      "priority": 1
+      "priority": 1,
+      "enabled": true
     },
     {
       "ticker": "ITOT",
       "sleeve_key": "us_equities",
       "sub_sleeve_key": "us_etf",
-      "priority": 2
+      "priority": 2,
+      "enabled": true
     }
   ]
 }

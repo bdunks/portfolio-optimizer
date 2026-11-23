@@ -5,8 +5,8 @@ import type {
   OptimizerRunInput,
   OptimizerRunResponse,
   OptimizerSelectionInput,
-  PolicyDraftInput,
-  PolicyRevisionResponse,
+  PolicyUpdateInput,
+  PolicySaveResponse,
   RecommendationAnnotationInput,
   SyncResponseDTO,
 } from '../../types/api';
@@ -24,7 +24,7 @@ type MutationsOptions = {
   refreshWorkspace: () => Promise<void>;
   loadPolicy: () => Promise<unknown>;
   observeSourceGeneration: (generation: number | null) => void;
-  observeActivePolicyRevision: (revisionId: string | null) => void;
+  observeActivePolicyRevision: (token: string | null) => void;
   beginPortfolioSync: () => number;
   isCurrentPortfolioSync: (sequence: number) => boolean;
 };
@@ -36,15 +36,9 @@ export function createWorkspaceMutations(options: MutationsOptions) {
     networkMode: 'always',
     retry: false,
   });
-  const savePolicyDraftMutation = useMutation({
-    mutationKey: ['workspace', 'savePolicyDraft'],
-    mutationFn: (payload: PolicyDraftInput) => options.client.savePolicyDraft(payload),
-    networkMode: 'always',
-    retry: false,
-  });
-  const activatePolicyMutation = useMutation({
-    mutationKey: ['workspace', 'activatePolicy'],
-    mutationFn: (revisionId: string) => options.client.activatePolicy(revisionId),
+  const savePolicyMutation = useMutation({
+    mutationKey: ['workspace', 'savePolicy'],
+    mutationFn: (payload: PolicyUpdateInput) => options.client.savePolicy(payload),
     networkMode: 'always',
     retry: false,
   });
@@ -115,21 +109,25 @@ export function createWorkspaceMutations(options: MutationsOptions) {
     });
   }
 
-  function savePolicyDraft(payload: PolicyDraftInput): Promise<PolicyRevisionResponse> {
-    return options.perform('savePolicyDraft', async () => {
-      const result = await savePolicyDraftMutation.mutateAsync(payload);
-      // Draft writes do not change the active policy; a failed read does not fail the save.
+  function savePolicy(
+    payload: PolicyUpdateInput,
+  ): Promise<PolicySaveResponse & { policyToken: string | null }> {
+    return options.perform('savePolicy', async () => {
+      const result = await savePolicyMutation.mutateAsync(payload);
+      const previous = options.queryClient.getQueryData<
+        Awaited<ReturnType<ApiClient['getPolicy']>>
+      >(workspaceQueryKeys.policy);
+      options.observeActivePolicyRevision(result.policyToken);
+      options.queryClient.setQueryData(workspaceQueryKeys.policy, {
+        policy: result.policy,
+        defaults: previous?.defaults ?? result.policy,
+        policyToken: result.policyToken,
+      });
       await options.loadPolicy().catch(() => undefined);
-      return result;
-    });
-  }
-
-  function activatePolicy(revisionId: string): Promise<PolicyRevisionResponse> {
-    return options.perform('activatePolicy', async () => {
-      const result = await activatePolicyMutation.mutateAsync(revisionId);
-      if (result.status === 'ACTIVE') options.observeActivePolicyRevision(result.id);
-      await options.refreshWorkspace();
-      await options.queryClient.invalidateQueries({ queryKey: workspaceQueryKeys.all });
+      await options.refreshWorkspace().catch(() => undefined);
+      await options.queryClient
+        .invalidateQueries({ queryKey: workspaceQueryKeys.all })
+        .catch(() => undefined);
       return result;
     });
   }
@@ -185,8 +183,8 @@ export function createWorkspaceMutations(options: MutationsOptions) {
 
   return {
     syncPortfolio,
-    savePolicyDraft,
-    activatePolicy,
+    savePolicy,
+
     runOptimizer,
     openSavedRun,
     recalculateSelection,

@@ -22,7 +22,7 @@ from app.db.models import (
     ActivityEvent,
     Base,
     OptimizerRun,
-    PolicyRevision,
+    Policy,
     RecommendationGroup,
     RecommendationGroupLeg,
     RecommendationLeg,
@@ -648,9 +648,9 @@ async def test_bounded_validation_executor_returns_real_candidate_validation() -
 
 _RUN_ID = "service-run"
 _GROUP_ID = "service-group"
-_POLICY_ID = "service-policy"
+_POLICY_ID = "1"
 _SUBSET_RUN_ID = "subset-service-run"
-_SUBSET_POLICY_ID = "subset-service-policy"
+_SUBSET_POLICY_ID = "1"
 _GROUP_A_ID = "subset-group-a"
 _GROUP_B_ID = "subset-group-b"
 
@@ -695,14 +695,7 @@ def _create_sqlite_optimizer_run(
     now = datetime.now(UTC)
     session_factory = sessionmaker(bind=engine, expire_on_commit=False, autoflush=False)
     with session_factory.begin() as session:
-        session.add(
-            PolicyRevision(
-                id=_POLICY_ID,
-                revision_number=1,
-                status="ACTIVE",
-                created_at=now,
-            )
-        )
+        session.add(Policy(id=1, saved_at=now))
         session.flush()
         session.add(
             Account(
@@ -766,14 +759,7 @@ def _create_sqlite_subset_optimizer_run(
         "sale:BBB": ("LOT-B1",),
     }
     with session_factory.begin() as session:
-        session.add(
-            PolicyRevision(
-                id=_SUBSET_POLICY_ID,
-                revision_number=1,
-                status="ACTIVE",
-                created_at=now,
-            )
-        )
+        session.add(Policy(id=1, saved_at=now))
         session.flush()
         session.add(
             Account(

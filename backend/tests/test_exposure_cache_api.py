@@ -8,7 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
-from app.db.models import Account, PolicyRevision, Security, SecurityExposure, SyncState
+from app.db.models import Account, Policy, Security, SecurityExposure, SyncState
 from app.schemas import ExposureCacheTickerResponse
 from app.services.exposure_cache import LocalCsvExposureConfig
 from app.services.financial_input_loader import load_financial_inputs
@@ -110,9 +110,7 @@ def test_exposure_cache_api_persists_reads_and_preserves_success(
             )
             account = session.get(Account, 1)
             sync_state = session.get(SyncState, 1)
-            revision = session.scalar(
-                select(PolicyRevision).where(PolicyRevision.status == "ACTIVE")
-            )
+            revision = session.scalar(select(Policy).where(Policy.id == 1))
             assert account is not None
             assert sync_state is not None
             assert revision is not None

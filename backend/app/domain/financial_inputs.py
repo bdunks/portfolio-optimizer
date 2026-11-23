@@ -147,7 +147,7 @@ class PolicyInput:
     revision_id: str
     allocation: AllocationPolicy
     settings: PolicySettings
-    revision_number: int = 0
+    revision_number: int | None = None
     status: str = ""
     created_at: datetime | None = None
     activated_at: datetime | None = None
@@ -564,7 +564,9 @@ def financial_inputs_from_provenance(
         revision_id=str(policy_data.get("id", "")),
         allocation=AllocationPolicy(sleeves, allowed),
         settings=PolicySettings.from_mapping(settings_data),
-        revision_number=int(policy_data.get("revision_number", 0)),
+        revision_number=policy_data.get("revision_number")
+        if isinstance(policy_data.get("revision_number"), int)
+        else None,
         status=str(policy_data.get("status", "")),
         created_at=_parse_datetime(policy_data["created_at"])
         if policy_data.get("created_at")

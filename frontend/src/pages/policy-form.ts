@@ -1,7 +1,7 @@
 import type {
   AllowedSecurityInput,
-  PolicyDraftInput,
-  PolicyRevisionResponse,
+  PolicyUpdateInput,
+  PolicyDocument,
   PolicySettingsInput,
   PolicySettingsResponse,
   PolicySleeveResponse,
@@ -77,18 +77,24 @@ type EditorSettingValue<T> =
 export type EditablePolicySettings = {
   [Key in keyof PolicySettingsInput]-?: EditorSettingValue<PolicySettingsInput[Key]>;
 };
+export type PolicyValidationErrorResponse = {
+  code?: string;
+  section: 'sleeves' | 'allowed_securities' | 'settings' | 'sector_drift';
+  field: string;
+  sleeve_key?: string;
+  ticker?: string;
+  message: string;
+};
 
-export type EditablePolicyDraft = {
+export type EditablePolicyForm = {
   settings: EditablePolicySettings;
   sleeves: EditableSleeve[];
   allowedSecurities: AllowedSecurityInput[];
 };
 
-// Minimal syntactic/wire-format guards only: these ensure values serialize cleanly as
-// PolicyDraftInput JSON (valid ExactDecimal strings, safe JSON integers instead of NaN,
-// and non-blank Pydantic min_length=1 identifiers) before sending to POST /api/v1/policy/validate.
-// All range, sign, target-sum, tree, role, and cross-field rules are enforced
-// authoritatively by the backend /policy/validate endpoint.
+// Minimal syntactic guards: serialize complete PolicyUpdateInput fields as exact decimal strings,
+// safe JSON integers, and nonblank identifiers. Range, target-sum, tree, role and cross-field
+// validation is authoritative in PUT /api/v1/policy.
 const decimalPattern = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/;
 const wholeIntegerPattern = /^[+-]?\d+$/;
 const batchIntegerFields = [
@@ -176,7 +182,7 @@ export function normalizeServerDecimalNotation(value: string): string {
 export function createEmptyPolicySettings(
   defaults?: PolicySettingsResponse | null,
 ): EditablePolicySettings {
-  if (defaults) return editableSettingsFromRevision(defaults);
+  if (defaults) return editableSettingsFromDocument(defaults);
   return {
     short_term_tax_rate: '',
     long_term_tax_rate: '',
@@ -205,17 +211,21 @@ export function createEmptyPolicySettings(
   };
 }
 
-export function createEmptyPolicyDraft(
+export function createEmptyPolicyForm(
   defaults?: PolicySettingsResponse | null,
-): EditablePolicyDraft {
+): EditablePolicyForm {
+  return { settings: createEmptyPolicySettings(defaults), sleeves: [], allowedSecurities: [] };
+}
+
+export function policyDocumentToForm(document: PolicyDocument): EditablePolicyForm {
   return {
-    settings: createEmptyPolicySettings(defaults),
-    sleeves: [],
-    allowedSecurities: [],
+    settings: editableSettingsFromDocument(document.settings),
+    sleeves: editableSleevesFromDocument(document.sleeves),
+    allowedSecurities: document.allowed_securities.map((security) => ({ ...security })),
   };
 }
 
-export function editableSettingsFromRevision(
+export function editableSettingsFromDocument(
   settings: PolicySettingsResponse,
 ): EditablePolicySettings {
   const editable = {} as EditablePolicySettings;
@@ -231,36 +241,14 @@ export function editableSettingsFromRevision(
   return editable;
 }
 
-export function editableSleevesFromRevision(
+export function editableSleevesFromDocument(
   sleeves: readonly PolicySleeveResponse[],
 ): EditableSleeve[] {
   return sleeves.map((sleeve) => ({
-    sleeve_key: sleeve.sleeve_key,
-    display_name: sleeve.display_name,
-    sort_order: sleeve.sort_order,
-    parent_sleeve_key: sleeve.parent_sleeve_key,
+    ...sleeve,
     target_pct: normalizeServerDecimalNotation(sleeve.target_pct),
     drift_band_pp: normalizeServerDecimalNotation(sleeve.drift_band_pp),
-    is_direct_index_container: sleeve.is_direct_index_container,
-    is_direct_index_sleeve: sleeve.is_direct_index_sleeve,
-    is_transition_destination: sleeve.is_transition_destination,
-    is_cash_sleeve: sleeve.is_cash_sleeve,
-    enabled: sleeve.enabled,
   }));
-}
-
-export function revisionToDraft(revision: PolicyRevisionResponse): EditablePolicyDraft {
-  return {
-    settings: editableSettingsFromRevision(revision.settings),
-    sleeves: editableSleevesFromRevision(revision.sleeves),
-    allowedSecurities: revision.allowed_securities.map((security) => ({
-      ticker: security.ticker,
-      sleeve_key: security.sleeve_key,
-      sub_sleeve_key: security.sub_sleeve_key,
-      priority: security.priority,
-      enabled: security.enabled,
-    })),
-  };
 }
 
 function decimalParts(value: string): { coefficient: bigint; scale: number } | null {
@@ -286,6 +274,24 @@ export type USTransitionApplyResult = {
 };
 
 /** Return an exact 100-minus-target decimal string, preserving the input scale. */
+export function sumExactDecimals(values: readonly string[]): string | null {
+  if (!values.length) return null;
+  const parts = values.map(decimalParts);
+  if (parts.some((part) => part === null)) return null;
+  const exact = parts as Array<{ coefficient: bigint; scale: number }>;
+  const scale = Math.max(...exact.map((part) => part.scale));
+  const total = exact.reduce(
+    (sum, part) => sum + part.coefficient * 10n ** BigInt(scale - part.scale),
+    0n,
+  );
+  const factor = 10n ** BigInt(scale);
+  const negative = total < 0n;
+  const absolute = negative ? -total : total;
+  const whole = absolute / factor;
+  if (scale === 0) return `${negative ? '-' : ''}${whole}`;
+  const fraction = (absolute % factor).toString().padStart(scale, '0');
+  return `${negative ? '-' : ''}${whole}.${fraction}`;
+}
 export function exactHundredComplement(value: string): string | null {
   const parts = decimalParts(value);
   if (!parts || parts.coefficient < 0n) return null;
@@ -504,51 +510,37 @@ export function policySettingsToInput(settings: EditablePolicySettings): {
   return { value, issues: [] };
 }
 
-export function policyDraftSignature(draft: EditablePolicyDraft): string {
-  return JSON.stringify({
-    settings: draft.settings,
-    sleeves: draft.sleeves,
-    allowedSecurities: draft.allowedSecurities,
-  });
-}
-
-export function policyDraftToPayload(
-  draft: EditablePolicyDraft,
-  sourceRevisionId: string | null,
-): { payload: PolicyDraftInput | null; issues: string[] } {
-  const settings = policySettingsToInput(draft.settings);
+export function policyFormToPayload(form: EditablePolicyForm): {
+  payload: PolicyUpdateInput | null;
+  issues: string[];
+} {
+  const settings = policySettingsToInput(form.settings);
   const issues = [...settings.issues];
-  if (draft.sleeves.some((sleeve) => !sleeve.sleeve_key.trim() || !sleeve.display_name.trim())) {
+  if (form.sleeves.some((sleeve) => !sleeve.sleeve_key.trim() || !sleeve.display_name.trim()))
     issues.push('Each sleeve needs a key and display name before sending.');
-  }
-  for (const sleeve of draft.sleeves) {
-    if (!sleeve.target_pct.trim() || !isValidDecimalSyntax(sleeve.target_pct)) {
+  for (const sleeve of form.sleeves) {
+    if (!sleeve.target_pct.trim() || !isValidDecimalSyntax(sleeve.target_pct))
       issues.push('Sleeve targets must be exact decimal strings.');
-    }
-    if (!sleeve.drift_band_pp.trim() || !isValidDecimalSyntax(sleeve.drift_band_pp)) {
+    if (!sleeve.drift_band_pp.trim() || !isValidDecimalSyntax(sleeve.drift_band_pp))
       issues.push('Sleeve drift bands must be exact decimal strings.');
-    }
   }
   if (
-    draft.allowedSecurities.some(
+    form.allowedSecurities.some(
       (security) => !security.ticker.trim() || !security.sleeve_key.trim(),
     )
-  ) {
+  )
     issues.push('Each replacement security needs a ticker and parent sleeve.');
-  }
   if (
-    draft.allowedSecurities.some(
+    form.allowedSecurities.some(
       (security) => security.priority !== undefined && !Number.isSafeInteger(security.priority),
     )
-  ) {
+  )
     issues.push('Replacement security priorities must be safe whole numbers.');
-  }
   if (issues.length || !settings.value) return { payload: null, issues: [...new Set(issues)] };
   return {
     payload: {
-      source_revision_id: sourceRevisionId,
       settings: settings.value,
-      sleeves: draft.sleeves.map((sleeve, index) => ({
+      sleeves: form.sleeves.map((sleeve, index) => ({
         ...sleeve,
         sleeve_key: sleeve.sleeve_key.trim(),
         display_name: sleeve.display_name.trim(),
@@ -556,16 +548,11 @@ export function policyDraftToPayload(
         target_pct: sleeve.target_pct.trim(),
         drift_band_pp: sleeve.drift_band_pp.trim(),
       })),
-      allowed_securities: draft.allowedSecurities.map((security) => {
-        const mapped: AllowedSecurityInput = {
-          ticker: security.ticker.trim(),
-          sleeve_key: security.sleeve_key.trim(),
-        };
-        if (security.sub_sleeve_key !== undefined) mapped.sub_sleeve_key = security.sub_sleeve_key;
-        if (security.priority !== undefined) mapped.priority = security.priority;
-        if (security.enabled !== undefined) mapped.enabled = security.enabled;
-        return mapped;
-      }),
+      allowed_securities: form.allowedSecurities.map((security) => ({
+        ...security,
+        ticker: security.ticker.trim(),
+        sleeve_key: security.sleeve_key.trim(),
+      })),
     },
     issues: [],
   };

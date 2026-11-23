@@ -14,7 +14,7 @@ from app.db.models import (
     Account,
     BrokerTransaction,
     CurrentTaxLot,
-    PolicyRevision,
+    Policy,
     Security,
     SecurityExposure,
     SyncState,
@@ -313,9 +313,7 @@ def test_large_portfolio_loads_and_round_trips_immutable_inputs(
             with app.state.session_factory() as session:
                 account = session.get(Account, 1)
                 state = session.get(SyncState, 1)
-                policy = session.scalar(
-                    select(PolicyRevision).where(PolicyRevision.status == "ACTIVE")
-                )
+                policy = session.scalar(select(Policy).where(Policy.id == 1))
                 assert account is not None
                 assert state is not None
                 assert policy is not None
@@ -325,9 +323,7 @@ def test_large_portfolio_loads_and_round_trips_immutable_inputs(
             with app.state.session_factory() as session:
                 account = session.get(Account, 1)
                 state = session.get(SyncState, 1)
-                policy = session.scalar(
-                    select(PolicyRevision).where(PolicyRevision.status == "ACTIVE")
-                )
+                policy = session.scalar(select(Policy).where(Policy.id == 1))
                 assert account is not None
                 assert state is not None
                 assert policy is not None

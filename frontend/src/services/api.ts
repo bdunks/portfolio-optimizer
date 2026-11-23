@@ -14,11 +14,9 @@ import type {
   OptimizerRunInput,
   OptimizerRunResponse,
   OptimizerSelectionInput,
-  PolicyDefaultsResponse,
-  PolicyDraftInput,
   PolicyResponse,
-  PolicyRevisionResponse,
-  PolicyValidateResponse,
+  PolicySaveResponse,
+  PolicyUpdateInput,
   PortfolioNotSyncedResponse,
   PortfolioReadyResponse,
   RecommendationAnnotationInput,
@@ -65,7 +63,7 @@ export class ApiError extends Error {
 interface RequestSpec<K extends ApiOperationName> {
   operation: K;
   path: string;
-  method: 'GET' | 'POST' | 'PATCH';
+  method: 'GET' | 'POST' | 'PATCH' | 'PUT';
   query?: ApiQuery<K>;
   body?: ApiRequest<K>;
   signal?: AbortSignal;
@@ -236,50 +234,48 @@ export function createApiClient(fetchOverride?: typeof fetch) {
     });
   }
 
-  async function getPolicy(): Promise<PolicyResponse> {
-    return jsonRequest({
+  function policyToken(response: Response): string | null {
+    const etag = response.headers.get('etag');
+    const match = etag?.match(
+      /^"([0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})"$/i,
+    );
+    return match?.[1] ?? null;
+  }
+
+  async function policyRequest<T>(
+    spec: RequestSpec<'GET /api/v1/policy' | 'PUT /api/v1/policy'>,
+  ): Promise<{ value: T; policyToken: string | null }> {
+    const response = await send(spec);
+    let text: string;
+    try {
+      text = await response.text();
+    } catch {
+      throw new ApiError('network_error', 'The local API response could not be read');
+    }
+    const payload = parseJson(text, response.status, spec.operation);
+    if (!response.ok) throwHttpError(response.status, payload);
+    return { value: payload as T, policyToken: policyToken(response) };
+  }
+
+  async function getPolicy(): Promise<PolicyResponse & { policyToken: string | null }> {
+    const result = await policyRequest<PolicyResponse>({
       operation: 'GET /api/v1/policy',
       path: '/api/v1/policy',
       method: 'GET',
     });
+    return { ...result.value, policyToken: result.policyToken };
   }
 
-  async function getPolicyDefaults(): Promise<PolicyDefaultsResponse> {
-    return jsonRequest({
-      operation: 'GET /api/v1/policy/defaults',
-      path: '/api/v1/policy/defaults',
-      method: 'GET',
-    });
-  }
-
-  async function validatePolicyDraft(
-    payload: PolicyDraftInput,
-    options?: { signal?: AbortSignal },
-  ): Promise<PolicyValidateResponse> {
-    return jsonRequest({
-      operation: 'POST /api/v1/policy/validate',
-      path: '/api/v1/policy/validate',
-      method: 'POST',
-      body: payload,
-      ...(options?.signal ? { signal: options.signal } : {}),
-    });
-  }
-
-  async function savePolicyDraft(payload: PolicyDraftInput): Promise<PolicyRevisionResponse> {
-    return jsonRequest({
-      operation: 'POST /api/v1/policy/drafts',
-      path: '/api/v1/policy/drafts',
-      method: 'POST',
+  async function savePolicy(
+    payload: PolicyUpdateInput,
+  ): Promise<PolicySaveResponse & { policyToken: string | null }> {
+    const result = await policyRequest<PolicySaveResponse>({
+      operation: 'PUT /api/v1/policy',
+      path: '/api/v1/policy',
+      method: 'PUT',
       body: payload,
     });
-  }
-
-  async function activatePolicy(revisionId: string): Promise<PolicyRevisionResponse> {
-    return jsonRequest({
-      operation: 'POST /api/v1/policy/{revision_id}/activate',
-      path: `/api/v1/policy/${encodeURIComponent(revisionId)}/activate`,
-      method: 'POST',
-    });
+    return { ...result.value, policyToken: result.policyToken };
   }
 
   async function createRun(
@@ -433,10 +429,7 @@ export function createApiClient(fetchOverride?: typeof fetch) {
     getPortfolio,
     getLots,
     getPolicy,
-    getPolicyDefaults,
-    validatePolicyDraft,
-    savePolicyDraft,
-    activatePolicy,
+    savePolicy,
     createRun,
     getRun,
     getRecommendations,

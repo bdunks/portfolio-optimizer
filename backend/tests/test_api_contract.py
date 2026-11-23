@@ -23,14 +23,36 @@ from app.schemas import (
     OptimizerRunInput,
     OptimizerRunResponse,
     PolicyResponse,
-    PolicyRevisionResponse,
     PolicySettingsInput,
     PortfolioReadyResponse,
     PortfolioResponse,
     SyncResponseDTO,
     WashSalesResponse,
 )
+from app.services.policy import canonical_policy_defaults
 from tests.test_support import AppFactory
+
+
+def test_openapi_http_preserves_exact_sqlite_integer_bounds() -> None:
+    response = TestClient(default_app).get("/openapi.json")
+    assert response.status_code == 200
+    schemas = response.json()["components"]["schemas"]
+    expected = {
+        "SleeveInput": ("sort_order",),
+        "AllowedSecurityInput": ("priority",),
+        "PolicySettingsInput": (
+            "max_sell_tickers_per_batch",
+            "max_sell_lots_per_batch",
+            "max_total_orders_per_batch",
+        ),
+    }
+    for schema_name, property_names in expected.items():
+        for property_name in property_names:
+            property_schema = schemas[schema_name]["properties"][property_name]
+            assert type(property_schema["minimum"]) is int
+            assert property_schema["minimum"] == -(2**63)
+            assert type(property_schema["maximum"]) is int
+            assert property_schema["maximum"] == 2**63 - 1
 
 
 def _response_schema(response: dict[str, object]) -> dict[str, object]:
@@ -196,7 +218,7 @@ def test_unseeded_and_seeded_response_dtos_validate(
             .status
             == "not_synced"
         )
-        assert PolicyResponse.model_validate(client.get("/api/v1/policy").json()).active is None
+        assert PolicyResponse.model_validate(client.get("/api/v1/policy").json()).policy is None
         LotPageResponse.model_validate(client.get("/api/v1/lots").json())
         ActivityPageResponse.model_validate(client.get("/api/v1/activity").json())
         HealthResponse.model_validate(client.get("/health").json())
@@ -248,16 +270,6 @@ def test_unseeded_and_seeded_response_dtos_validate(
         .startswith("text/csv")
     )
 
-    active = client.get("/api/v1/policy").json()["active"]
-    draft_payload = {
-        "source_revision_id": active["id"],
-        "settings": active["settings"],
-        "sleeves": active["sleeves"],
-        "allowed_securities": active["allowed_securities"],
-    }
-    draft = client.post("/api/v1/policy/drafts", json=draft_payload)
-    PolicyRevisionResponse.model_validate(draft.json())
-
 
 def test_exact_decimal_openapi_input_and_runtime_float_rejection() -> None:
     assert (
@@ -266,8 +278,11 @@ def test_exact_decimal_openapi_input_and_runtime_float_rejection() -> None:
         ]["type"]
         == "string"
     )
+    settings = canonical_policy_defaults()["settings"]
+    assert isinstance(settings, dict)
+    settings["target_retained_net_loss_usd"] = 12.5
     with pytest.raises(ValidationError, match="exact strings or integers"):
-        PolicySettingsInput(target_retained_net_loss_usd=12.5)
+        PolicySettingsInput.model_validate(settings)
     assert OptimizerRunInput.model_validate(dict[str, object]()).proposed_trade_date is None
 
 

@@ -307,6 +307,7 @@ Enforce `SOLVER_TIMEOUT_SECONDS = 10.0` with a monotonic end-to-end computation 
 ## 8. Backend API contracts (JSON over localhost)
 
 Use `/api/v1` for application routes and the error envelope `{code, message, details, correlation_id}`. Policy has exactly two routes: GET and PUT `/api/v1/policy`.
+For both successful responses, the server sends a strong quoted `ETag` containing the saved policy’s canonical `save_token`; GET omits it when no policy is saved. The ETag is also exposed through configured local CORS. This header does not change the JSON representation or add conditional-request semantics.
 
 **Complete policy representation:** An object with required keys `settings` and `sleeves` (an array). All listed keys are required, even when their value is JSON `null`. Internal database IDs and lifecycle metadata are not on the wire.
 

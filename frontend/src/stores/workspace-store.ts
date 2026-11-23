@@ -1,11 +1,6 @@
 import { computed, reactive, ref } from 'vue';
 import { defineStore } from 'pinia';
-import type {
-  PolicyDefaultsResponse,
-  PolicyDraftInput,
-  PolicyRevisionResponse,
-  PolicyValidateResponse,
-} from '../types/api';
+import type { PolicyUpdateInput, PolicySaveResponse } from '../types/api';
 import { ApiError, type ActivityQuery, type LotQuery } from '../services/api';
 import { createWorkspacePolicyEditor } from './workspace-policy-editor';
 
@@ -23,19 +18,14 @@ export type WorkspaceAction =
   | 'recalculateSelection'
   | 'annotateGroup'
   | 'applyLotReviewIntent'
-  | 'savePolicyDraft'
-  | 'activatePolicy'
+  | 'savePolicy'
   | 'exportRun';
 
 type ActionStatus = { pending: boolean; error: ApiError | null; pendingCount: number };
 type PolicyMutations = {
-  savePolicyDraft: (payload: PolicyDraftInput) => Promise<PolicyRevisionResponse>;
-  activatePolicy: (revisionId: string) => Promise<PolicyRevisionResponse>;
-  validatePolicyDraft: (
-    payload: PolicyDraftInput,
-    options?: { signal?: AbortSignal },
-  ) => Promise<PolicyValidateResponse>;
-  getPolicyDefaults: () => Promise<PolicyDefaultsResponse>;
+  savePolicy: (
+    payload: PolicyUpdateInput,
+  ) => Promise<PolicySaveResponse & { policyToken: string | null }>;
 };
 
 const actionNames: WorkspaceAction[] = [
@@ -52,8 +42,7 @@ const actionNames: WorkspaceAction[] = [
   'recalculateSelection',
   'annotateGroup',
   'applyLotReviewIntent',
-  'savePolicyDraft',
-  'activatePolicy',
+  'savePolicy',
   'exportRun',
 ];
 
@@ -122,33 +111,15 @@ export function createWorkspaceStore() {
       }
     }
 
-    const policyEditor = createWorkspacePolicyEditor({
-      saveDraft: (payload) =>
-        policyMutations
-          ? policyMutations.savePolicyDraft(payload)
-          : Promise.reject(
-              new ApiError('workspace_not_ready', 'Workspace mutations are not initialized'),
-            ),
-      activateRevision: (revisionId) =>
-        policyMutations
-          ? policyMutations.activatePolicy(revisionId)
-          : Promise.reject(
-              new ApiError('workspace_not_ready', 'Workspace mutations are not initialized'),
-            ),
-      validateDraft: (payload, options) =>
-        policyMutations
-          ? policyMutations.validatePolicyDraft(payload, options)
-          : Promise.reject(
-              new ApiError('workspace_not_ready', 'Workspace operations are not initialized'),
-            ),
-      getDefaults: () =>
-        policyMutations
-          ? policyMutations.getPolicyDefaults()
-          : Promise.reject(
-              new ApiError('workspace_not_ready', 'Workspace operations are not initialized'),
-            ),
+    const policyEditor = createWorkspacePolicyEditor(async (payload) => {
+      if (!policyMutations)
+        throw new ApiError('workspace_not_ready', 'Workspace mutations are not initialized');
+      const mutations = policyMutations;
+      if (!mutations)
+        throw new ApiError('workspace_not_ready', 'Workspace mutations are not initialized');
+      const result = await perform('savePolicy', () => mutations.savePolicy(payload));
+      return { policy: result.policy, policyToken: result.policyToken };
     });
-
     function bindPolicyMutations(mutations: PolicyMutations): void {
       policyMutations = mutations;
     }

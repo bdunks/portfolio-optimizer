@@ -2,47 +2,83 @@ import { expect, test } from './fixtures';
 import type {
   LotPageResponse,
   OptimizerRecommendationsResponse,
-  PolicyResponse,
-  PolicyRevisionResponse,
+  PolicySaveResponse,
   PortfolioReadyResponse,
   SyncResponseDTO,
   WashSalesResponse,
 } from '../src/types/api';
 
-test('policy edit persists as a new draft revision', async ({ seededApp, page }) => {
-  const initial = await page.request.get(`${seededApp.apiBaseUrl}/api/v1/policy`);
-  expect(initial.ok()).toBeTruthy();
-  const before = (await initial.json()) as PolicyResponse;
-  const previousDraftIds = new Set(before.drafts.map((draft) => draft.id));
-  expect(before.active?.id).toBeTruthy();
-  const originalActiveId = before.active!.id;
-
+test('policy edit persists through the singleton save endpoint', async ({ seededApp, page }) => {
   await page.goto(new URL('/#/policy', seededApp.baseUrl).toString());
   await expect(page.getByRole('heading', { name: 'Allocation Policy' })).toBeVisible();
   const target = page.getByRole('textbox', { name: 'Target retained net loss (USD)' });
+  const topLevelTarget = page
+    .getByRole('textbox', {
+      name: /^Target percent of portfolio for /,
+    })
+    .first();
+  const originalTarget = await topLevelTarget.inputValue();
+  const changedTarget = originalTarget === '0' ? '1' : '0';
+  await topLevelTarget.fill(changedTarget);
+  await expect(page.getByRole('button', { name: 'Save Policy' })).toBeDisabled();
+  await topLevelTarget.fill(originalTarget);
+  await expect(page.getByRole('button', { name: 'Save Policy' })).toBeEnabled();
+  const topLevelTargetName = (await topLevelTarget.getAttribute('aria-label'))
+    ?.split(' for ')
+    .at(-1);
+  expect(topLevelTargetName).toBeTruthy();
+  const smallBand = page.getByRole('textbox', {
+    name: `Drift band in percentage points for ${topLevelTargetName}`,
+  });
+  await smallBand.fill('0.0000001');
+  await target.fill('-1');
+  const invalidResponse = page.waitForResponse(
+    (response) =>
+      response.url().includes('/api/v1/policy') && response.request().method() === 'PUT',
+  );
+  await page.getByRole('button', { name: 'Save Policy' }).click();
+  expect((await invalidResponse).status()).toBe(422);
+  await expect(
+    page.getByRole('alert').filter({ hasText: 'must be finite and nonnegative' }).first(),
+  ).toBeVisible();
+  await expect(target).toHaveValue('-1');
+
   await target.fill('2345.670000000000001');
   const saveResponse = page.waitForResponse(
     (response) =>
-      response.url().includes('/api/v1/policy/drafts') && response.request().method() === 'POST',
+      response.url().includes('/api/v1/policy') && response.request().method() === 'PUT',
   );
-  await page.getByRole('button', { name: 'Save new draft revision' }).click();
-  const saved = await saveResponse;
-  expect(saved.status()).toBe(201);
-  const savedRevision = (await saved.json()) as PolicyRevisionResponse;
 
-  const persistedResponse = await page.request.get(`${seededApp.apiBaseUrl}/api/v1/policy`);
-  expect(persistedResponse.ok()).toBeTruthy();
-  const persisted = (await persistedResponse.json()) as PolicyResponse;
-  const newDraft = persisted.drafts.find((draft) => draft.id === savedRevision.id);
-  expect(newDraft).toBeDefined();
-  expect(newDraft?.settings.target_retained_net_loss_usd).toBe('2345.670000000000001');
-  expect(persisted.active?.id ?? null).toBe(originalActiveId);
-  expect(previousDraftIds.has(savedRevision.id)).toBe(false);
+  await page.getByRole('button', { name: 'Save Policy' }).click();
+  const saved = await saveResponse;
+  expect(saved.status()).toBe(200);
+  expect(saved.headers()['etag']).toMatch(/^"[0-9a-f-]{36}"$/i);
+  const body = (await saved.json()) as PolicySaveResponse;
+  expect(body.policy.settings.target_retained_net_loss_usd).toBe('2345.670000000000001');
 
   await page.reload();
   await expect(page.getByRole('textbox', { name: 'Target retained net loss (USD)' })).toHaveValue(
     '2345.670000000000001',
   );
+
+  const allocation = page.getByRole('region', { name: 'Current allocation vs. active targets' });
+  const bandResults = allocation
+    .getByRole('listitem')
+    .filter({ hasText: /within band|outside band/ });
+  const specificBandResult = bandResults.filter({ hasText: 'Synthetic equities:' });
+  await expect(specificBandResult).toBeVisible();
+  await expect(specificBandResult).toContainText(/outside band/);
+  // Replay a valid but nonmatching policy token while keeping the real saved document and portfolio.
+  const staleToken = '"00000000-0000-4000-8000-000000000001"';
+  expect(saved.headers()['etag']).not.toBe(staleToken);
+  await page.route('**/api/v1/policy', async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({ response, headers: { ...response.headers(), etag: staleToken } });
+  });
+  await page.reload();
+  await expect(target).toHaveValue('2345.670000000000001');
+  await expect(allocation.getByText(/Current allocation status is unverified/)).toBeVisible();
+  await expect(bandResults).toHaveCount(0);
 });
 
 test('sync explicitly, run recommendations, and review seeded records', async ({

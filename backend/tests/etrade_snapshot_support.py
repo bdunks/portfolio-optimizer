@@ -18,8 +18,8 @@ from app.broker.etrade_read import EtradeReadAdapter
 from app.db.models import (
     Account,
     Base,
+    Policy,
     PolicyAllowedSecurity,
-    PolicyRevision,
     PolicySleeve,
     Security,
 )
@@ -375,22 +375,13 @@ def _seed_account(factory: sessionmaker[Session], account_key: str = ACCOUNT_KEY
 def _seed_policy(
     factory: sessionmaker[Session],
     *,
-    status: str,
-    revision_id: str,
     candidates: Sequence[tuple[str, bool, str | None]],
 ) -> None:
     with factory.begin() as session:
-        session.add(
-            PolicyRevision(
-                id=revision_id,
-                revision_number=1 if status == "ACTIVE" else 0,
-                status=status,
-                created_at=NOW,
-            )
-        )
+        session.add(Policy(id=1, saved_at=NOW))
         session.add(
             PolicySleeve(
-                policy_revision_id=revision_id,
+                policy_id=1,
                 sleeve_key="replacement-sleeve",
                 display_name="Replacement sleeve",
                 sort_order=0,
@@ -401,7 +392,7 @@ def _seed_policy(
         session.flush()
         session.add(
             PolicySleeve(
-                policy_revision_id=revision_id,
+                policy_id=1,
                 sleeve_key="sub-sleeve",
                 parent_sleeve_key="replacement-sleeve",
                 display_name="Sub sleeve",
@@ -420,7 +411,7 @@ def _seed_policy(
         for ticker, enabled, sub_sleeve_key in candidates:
             session.add(
                 PolicyAllowedSecurity(
-                    policy_revision_id=revision_id,
+                    policy_id=1,
                     sleeve_key="replacement-sleeve",
                     sub_sleeve_key=sub_sleeve_key,
                     ticker=ticker,

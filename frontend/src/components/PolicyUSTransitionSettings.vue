@@ -290,14 +290,15 @@ import {
   unsupportedLegacyMappingIssue,
 } from '@/pages/policy-form';
 import type {
-  EditablePolicyDraft,
+  EditablePolicyForm,
   EditableSleeve,
   USTransitionSelection,
 } from '@/pages/policy-form';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader } from '@/components/ui/card';
-import type { AllowedSecurityInput, PolicyValidationErrorResponse } from '@/types/api';
+import type { AllowedSecurityInput } from '@/types/api';
+import type { PolicyValidationErrorResponse } from '@/pages/policy-form';
 import { Field, FieldGroup, FieldLabel } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
 import {
@@ -321,7 +322,7 @@ type BranchRole = 'legacy' | 'destination';
 
 const props = withDefaults(
   defineProps<{
-    draft: EditablePolicyDraft;
+    draft: EditablePolicyForm;
     validationErrors?: readonly PolicyValidationErrorResponse[];
   }>(),
   {

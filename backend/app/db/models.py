@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Any, override
+from uuid import uuid4
 
 from sqlalchemy import (
     JSON,
@@ -338,19 +339,17 @@ class ExposureDimensionCoverage(Base):
     provider_universe_verified: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
 
 
-class PolicyRevision(Base):
-    __tablename__ = "policy_revision"
-    __table_args__ = (
-        CheckConstraint("status IN ('DRAFT', 'ACTIVE', 'SUPERSEDED')", name="ck_policy_status"),
-        UniqueConstraint("revision_number", name="uq_policy_revision_number"),
-        Index("ix_policy_status_revision", "status", "revision_number"),
-    )
+class Policy(Base):
+    __tablename__ = "policy"
+    __table_args__ = (CheckConstraint("id = 1", name="ck_policy_singleton"),)
 
-    id: Mapped[str] = mapped_column(String(36), primary_key=True)
-    revision_number: Mapped[int] = mapped_column(Integer, nullable=False)
-    status: Mapped[str] = mapped_column(String(16), nullable=False, default="DRAFT")
-    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
-    activated_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
+    save_token: Mapped[str] = mapped_column(
+        String(36), nullable=False, default=lambda: str(uuid4())
+    )
+    saved_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), nullable=False, default=lambda: datetime.now(UTC)
+    )
     short_term_tax_rate: Mapped[Decimal | None] = mapped_column(DecimalText())
     long_term_tax_rate: Mapped[Decimal | None] = mapped_column(DecimalText())
     st_loss_carryforward_usd: Mapped[Decimal] = mapped_column(
@@ -408,18 +407,18 @@ class PolicyRevision(Base):
 class PolicySleeve(Base):
     __tablename__ = "policy_sleeve"
     __table_args__ = (
-        UniqueConstraint("policy_revision_id", "sleeve_key", name="uq_policy_sleeve_key"),
+        UniqueConstraint("policy_id", "sleeve_key", name="uq_policy_sleeve_key"),
         ForeignKeyConstraint(
-            ["policy_revision_id", "parent_sleeve_key"],
-            ["policy_sleeve.policy_revision_id", "policy_sleeve.sleeve_key"],
+            ["policy_id", "parent_sleeve_key"],
+            ["policy_sleeve.policy_id", "policy_sleeve.sleeve_key"],
             name="fk_sleeve_parent",
         ),
-        Index("ix_policy_sleeve_order", "policy_revision_id", "sort_order"),
+        Index("ix_policy_sleeve_order", "policy_id", "sort_order"),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    policy_revision_id: Mapped[str] = mapped_column(
-        ForeignKey("policy_revision.id", ondelete="CASCADE"), nullable=False
+    policy_id: Mapped[int] = mapped_column(
+        ForeignKey("policy.id", ondelete="CASCADE"), nullable=False
     )
     sleeve_key: Mapped[str] = mapped_column(String(64), nullable=False)
     display_name: Mapped[str] = mapped_column(String(120), nullable=False)
@@ -438,7 +437,7 @@ class PolicyAllowedSecurity(Base):
     __tablename__ = "policy_allowed_security"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    policy_revision_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    policy_id: Mapped[int] = mapped_column(Integer, nullable=False)
     sleeve_key: Mapped[str] = mapped_column(String(64), nullable=False)
     sub_sleeve_key: Mapped[str | None] = mapped_column(String(64))
     ticker: Mapped[str] = mapped_column(String(32), nullable=False)
@@ -447,15 +446,15 @@ class PolicyAllowedSecurity(Base):
 
     __table_args__ = (
         ForeignKeyConstraint(
-            ["policy_revision_id", "sleeve_key"],
-            ["policy_sleeve.policy_revision_id", "policy_sleeve.sleeve_key"],
+            ["policy_id", "sleeve_key"],
+            ["policy_sleeve.policy_id", "policy_sleeve.sleeve_key"],
             name="fk_allowed_security_sleeve",
         ),
         ForeignKeyConstraint(["ticker"], ["security.ticker"], name="fk_allowed_security_ticker"),
-        Index("ix_allowed_security_policy_sleeve", "policy_revision_id", "sleeve_key"),
+        Index("ix_allowed_security_policy_sleeve", "policy_id", "sleeve_key"),
         Index(
             "uq_allowed_security_sleeve_ticker",
-            "policy_revision_id",
+            "policy_id",
             "sleeve_key",
             func.coalesce(sub_sleeve_key, ""),
             "ticker",
@@ -475,9 +474,7 @@ class OptimizerRun(Base):
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
-    policy_revision_id: Mapped[str] = mapped_column(
-        ForeignKey("policy_revision.id"), nullable=False
-    )
+    policy_revision_id: Mapped[str] = mapped_column(String(36), nullable=False)
     source_generation: Mapped[int] = mapped_column(Integer, nullable=False)
     as_of: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
     proposed_trade_date: Mapped[date | None] = mapped_column(Date, nullable=True)

@@ -7,7 +7,7 @@ from contextlib import asynccontextmanager
 from dataclasses import asdict
 from datetime import UTC, datetime
 from decimal import ROUND_DOWN, Decimal
-from typing import Any, Literal
+from typing import Any, Literal, override
 from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
@@ -30,7 +30,7 @@ from app.db.models import (
     ActivityEvent,
     CurrentQuote,
     CurrentTaxLot,
-    PolicyRevision,
+    Policy,
     Security,
     SyncState,
 )
@@ -48,6 +48,8 @@ from app.domain.portfolio_accounting import evaluate_portfolio
 from app.domain.trade_dates import classify_holding_period, resolve_proposed_trade_date
 from app.optimizer.runtime import ProcessSupervisor
 from app.schemas import (
+    SQLITE_INT_MAX,
+    SQLITE_INT_MIN,
     ActivityPageResponse,
     ErrorEnvelope,
     EtradeAuthStartResponse,
@@ -63,11 +65,9 @@ from app.schemas import (
     OptimizerRunInput,
     OptimizerRunResponse,
     OptimizerSelectionInput,
-    PolicyDefaultsResponse,
-    PolicyDraftInput,
     PolicyResponse,
-    PolicyRevisionResponse,
-    PolicyValidateResponse,
+    PolicySaveResponse,
+    PolicyUpdateInput,
     PortfolioResponse,
     RecommendationAnnotationInput,
     SyncResponseDTO,
@@ -100,12 +100,9 @@ from app.services.optimizer_service import (
     wash_sales,
 )
 from app.services.policy import (
-    activate_policy,
     canonical_policy_defaults,
-    create_policy_draft,
     policy_to_dict,
-    validate_policy_draft,
-    validate_policy_revision,
+    validate_and_save_policy,
 )
 from app.services.portfolio_presentation import present_portfolio_evaluation
 from app.services.sync import sync_portfolio
@@ -218,6 +215,26 @@ def _exposure_cache_response(status: ExposureCacheTickerStatus) -> ExposureCache
     return ExposureCacheTickerResponse.model_validate(value)
 
 
+class _PortfolioOptimizerFastAPI(FastAPI):
+    @override
+    def openapi(self) -> dict[str, Any]:
+        specification = super().openapi()
+        for schema_name, property_names in {
+            "SleeveInput": ("sort_order",),
+            "AllowedSecurityInput": ("priority",),
+            "PolicySettingsInput": (
+                "max_sell_tickers_per_batch",
+                "max_sell_lots_per_batch",
+                "max_total_orders_per_batch",
+            ),
+        }.items():
+            properties = specification["components"]["schemas"][schema_name]["properties"]
+            for property_name in property_names:
+                properties[property_name]["minimum"] = SQLITE_INT_MIN
+                properties[property_name]["maximum"] = SQLITE_INT_MAX
+        return specification
+
+
 def create_app(
     database_url: str | None = None,
     broker: ReadOnlyBroker | None = None,
@@ -268,7 +285,9 @@ def create_app(
             if owned_engine:
                 db_engine.dispose()
 
-    application = FastAPI(title="Portfolio Optimizer API", version="1.0.0", lifespan=lifespan)
+    application = _PortfolioOptimizerFastAPI(
+        title="Portfolio Optimizer API", version="1.0.0", lifespan=lifespan
+    )
     application.state.engine = db_engine
     application.state.session_factory = sessions
     application.state.broker = broker_source
@@ -319,8 +338,9 @@ def create_app(
         CORSMiddleware,
         allow_origins=cors_origins,
         allow_credentials=False,
-        allow_methods=["GET", "POST", "PATCH", "OPTIONS"],
+        allow_methods=["GET", "POST", "PATCH", "PUT", "OPTIONS"],
         allow_headers=["Content-Type", "X-Correlation-ID"],
+        expose_headers=["ETag"],
     )
 
     def db_session() -> Generator[Session]:
@@ -340,6 +360,33 @@ def create_app(
     async def request_validation_handler(
         request: Request, exc: RequestValidationError
     ) -> JSONResponse:
+        if request.url.path == "/api/v1/policy" and request.method == "PUT":
+            errors = []
+            for error in exc.errors():
+                location = list(error.get("loc", ()))
+                section = location[1] if len(location) > 1 else "settings"
+                if section not in {"settings", "sleeves", "allowed_securities", "sector_drift"}:
+                    section = "settings"
+                field = str(location[-1]) if len(location) > 1 else "payload"
+                errors.append(
+                    {
+                        "code": "invalid_payload",
+                        "message": str(error.get("msg", "Invalid policy payload")),
+                        "section": section,
+                        "field": field,
+                        "sleeve_key": None,
+                        "ticker": None,
+                    }
+                )
+            return JSONResponse(
+                _error_payload(
+                    request,
+                    "policy_validation_failed",
+                    "Policy validation failed",
+                    {"errors": errors},
+                ),
+                status_code=422,
+            )
         details = [
             {"location": list(error.get("loc", ())), "message": error.get("msg", "Invalid request")}
             for error in exc.errors()
@@ -413,9 +460,7 @@ def create_app(
                 "us_transition": None,
             }
 
-        active_policy = session.scalar(
-            select(PolicyRevision).where(PolicyRevision.status == "ACTIVE")
-        )
+        active_policy = session.scalar(select(Policy).where(Policy.id == 1))
         proposed_trade_date = resolve_proposed_trade_date(None)
         inputs = load_financial_inputs(
             session,
@@ -480,7 +525,7 @@ def create_app(
             "portfolio_total_usd": str(portfolio_total),
             "position_count": len(positions),
             "positions": position_rows,
-            "active_policy_revision_id": active_policy.id if active_policy else None,
+            "active_policy_revision_id": active_policy.save_token if active_policy else None,
             "unassigned_tickers": sorted(set(unresolved)),
             "coverage": state.coverage if state else {},
             "sync": _sync_status(state),
@@ -609,7 +654,7 @@ def create_app(
                 }
             query = query.where(CurrentTaxLot.security_id == security.id)
         rows = session.scalars(query).all()
-        active = session.scalar(select(PolicyRevision).where(PolicyRevision.status == "ACTIVE"))
+        active = session.scalar(select(Policy).where(Policy.id == 1))
         securities = {s.id: s for s in session.scalars(select(Security)).all()}
         quotes = {q.security_id: q for q in session.scalars(select(CurrentQuote)).all()}
 
@@ -717,93 +762,66 @@ def create_app(
     @application.get(
         "/api/v1/policy",
         response_model=PolicyResponse,
-        response_model_exclude_unset=True,
-        responses=API_ERROR_RESPONSES,
+        responses={
+            **API_ERROR_RESPONSES,
+            200: {
+                "description": "Policy and defaults",
+                "headers": {
+                    "ETag": {
+                        "description": "Quoted policy save token, present when a saved policy exists",
+                        "schema": {"type": "string"},
+                    }
+                },
+            },
+        },
     )
-    def policy(session: Session = session_dependency) -> dict[str, Any]:
-        revisions = session.scalars(
-            select(PolicyRevision).order_by(PolicyRevision.revision_number.desc())
-        ).all()
-        serialized = {r.id: policy_to_dict(session, r) for r in revisions}
-        for revision in revisions:
-            if revision.status == "DRAFT":
-                serialized[revision.id]["activation_errors"] = validate_policy_revision(
-                    session, revision
-                )
+    def policy(response: Response, session: Session = session_dependency) -> dict[str, Any]:
+        saved = session.get(Policy, 1)
+        if saved is not None:
+            response.headers["ETag"] = f'"{saved.save_token}"'
         return {
-            "active": next((serialized[r.id] for r in revisions if r.status == "ACTIVE"), None),
-            "drafts": [serialized[r.id] for r in revisions if r.status == "DRAFT"],
-            "superseded": [serialized[r.id] for r in revisions if r.status == "SUPERSEDED"],
+            "policy": policy_to_dict(session, saved) if saved is not None else None,
             "defaults": canonical_policy_defaults(),
         }
 
-    @application.get(
-        "/api/v1/policy/defaults",
-        response_model=PolicyDefaultsResponse,
-        responses=API_ERROR_RESPONSES,
+    @application.put(
+        "/api/v1/policy",
+        response_model=PolicySaveResponse,
+        responses={
+            **API_ERROR_RESPONSES,
+            200: {
+                "description": "Policy saved",
+                "headers": {
+                    "ETag": {
+                        "description": "Quoted policy save token",
+                        "schema": {"type": "string"},
+                    }
+                },
+            },
+        },
     )
-    def policy_defaults() -> dict[str, Any]:
-        return canonical_policy_defaults()
-
-    @application.post(
-        "/api/v1/policy/validate",
-        response_model=PolicyValidateResponse,
-        responses=API_ERROR_RESPONSES,
-    )
-    def validate_policy_draft_endpoint(
-        payload: PolicyDraftInput,
-        session: Session = session_dependency,
-    ) -> dict[str, Any]:
-        errors = validate_policy_draft(session, payload)
-        return {"valid": len(errors) == 0, "errors": errors}
-
-    @application.post(
-        "/api/v1/policy/drafts",
-        status_code=201,
-        response_model=PolicyRevisionResponse,
-        response_model_exclude_unset=True,
-        responses=API_ERROR_RESPONSES,
-    )
-    def save_policy_draft(
-        payload: PolicyDraftInput, session: Session = session_dependency
-    ) -> dict[str, Any]:
-        with session.begin():
-            revision = create_policy_draft(session, payload)
-            result = policy_to_dict(session, revision)
-            result["activation_errors"] = validate_policy_revision(session, revision)
-        return result
-
-    @application.post(
-        "/api/v1/policy/{revision_id}/activate",
-        response_model=PolicyRevisionResponse,
-        response_model_exclude_unset=True,
-        responses=API_ERROR_RESPONSES,
-    )
-    def activate_policy_endpoint(
-        revision_id: str,
+    def save_policy(
+        payload: PolicyUpdateInput,
         request: Request,
+        response: Response,
         session: Session = session_dependency,
     ) -> dict[str, Any]:
         with session.begin():
-            revision, errors = activate_policy(session, revision_id)
-            if errors:
-                raise AppError(
-                    "policy_invalid",
-                    "Policy draft cannot be activated until validation succeeds",
-                    status_code=422,
-                    details=errors,
-                )
+            session.connection(execution_options={"sqlite_begin_mode": "IMMEDIATE"})
+            saved = validate_and_save_policy(session, payload)
+            result = policy_to_dict(session, saved)
             session.add(
                 ActivityEvent(
                     id=str(uuid4()),
                     created_at=datetime.now(UTC),
-                    event_type="policy_activation",
+                    event_type="policy_saved",
                     status="complete",
                     correlation_id=request.state.correlation_id,
-                    details={"revision_number": revision.revision_number},
+                    details={},
                 )
             )
-            return policy_to_dict(session, revision)
+        response.headers["ETag"] = f'"{saved.save_token}"'
+        return {"policy": result}
 
     @application.get(
         "/api/v1/activity", response_model=ActivityPageResponse, responses=API_ERROR_RESPONSES

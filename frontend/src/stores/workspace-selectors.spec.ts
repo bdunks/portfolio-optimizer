@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type {
   HealthResponse,
   OptimizerRecommendationsResponse,
-  PolicyRevisionResponse,
+  PolicyDocument,
 } from '../types/api';
 import type { PortfolioReadyResponse } from '../types/api';
 import type { WorkspaceResourceFreshness } from '../types/workspace-resources';
@@ -28,8 +28,7 @@ const portfolio = {
 } as unknown as PortfolioReadyResponse;
 const activePolicy = {
   id: 'policy-1',
-  activation_errors: [],
-} as unknown as PolicyRevisionResponse;
+} as unknown as PolicyDocument & { id: string };
 const currentRun = {
   run_id: 'run-1',
   source_generation: 3,
@@ -180,7 +179,7 @@ describe('shared workspace lifecycle selectors', () => {
       ({
         id: revisionId,
         sleeves: [{ sleeve_key: 'us', display_name: label }],
-      }) as PolicyRevisionResponse;
+      }) as PolicyDocument & { id: string };
     const keys = ['us', 'transition_nested'];
 
     expect(
@@ -232,7 +231,7 @@ describe('shared workspace lifecycle selectors', () => {
         { sleeve_key: 'custom', display_name: 'Custom sleeve', sort_order: 2, enabled: true },
         { sleeve_key: 'closed', display_name: 'Closed sleeve', sort_order: 1, enabled: false },
       ],
-    } as unknown as PolicyRevisionResponse;
+    } as unknown as PolicyDocument & { id: string };
     const staleSummary = selectPortfolioStructureSummary({
       health,
       portfolio,
@@ -260,14 +259,12 @@ describe('shared workspace lifecycle selectors', () => {
         lotsPending: false,
       }).configurationFresh,
     ).toBe(false);
+
     expect(
       selectPortfolioStructureSummary({
         health,
         portfolio,
-        activePolicy: {
-          ...configured,
-          activation_errors: ['invalid policy'],
-        } as unknown as PolicyRevisionResponse,
+        activePolicy: null,
         lots: null,
         lotFilters: {},
         freshness: freshResources,

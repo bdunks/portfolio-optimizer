@@ -15,8 +15,8 @@ from sqlalchemy.orm import Session
 from app.db.migrate import upgrade_database
 from app.db.models import (
     Base,
+    Policy,
     PolicyAllowedSecurity,
-    PolicyRevision,
     PolicySleeve,
     Security,
 )
@@ -70,15 +70,14 @@ def test_allowed_security_expression_index_enforces_null_and_empty_sub_sleeves(
         with Session(engine) as session, session.begin():
             session.add(Security(ticker="AAA", asset_type="EQUITY"))
             session.add(
-                PolicyRevision(
-                    id="revision",
-                    revision_number=1,
-                    created_at=datetime(2026, 1, 1, tzinfo=UTC),
+                Policy(
+                    id=1,
+                    saved_at=datetime(2026, 1, 1, tzinfo=UTC),
                 )
             )
             session.add(
                 PolicySleeve(
-                    policy_revision_id="revision",
+                    policy_id=1,
                     sleeve_key="sleeve",
                     display_name="Sleeve",
                     sort_order=0,
@@ -90,7 +89,7 @@ def test_allowed_security_expression_index_enforces_null_and_empty_sub_sleeves(
 
             session.add(
                 PolicyAllowedSecurity(
-                    policy_revision_id="revision",
+                    policy_id=1,
                     sleeve_key="sleeve",
                     sub_sleeve_key=None,
                     ticker="AAA",
@@ -102,7 +101,7 @@ def test_allowed_security_expression_index_enforces_null_and_empty_sub_sleeves(
                 with pytest.raises(IntegrityError) as error, session.begin_nested():
                     session.add(
                         PolicyAllowedSecurity(
-                            policy_revision_id="revision",
+                            policy_id=1,
                             sleeve_key="sleeve",
                             sub_sleeve_key=duplicate,
                             ticker="AAA",
@@ -112,7 +111,7 @@ def test_allowed_security_expression_index_enforces_null_and_empty_sub_sleeves(
 
             session.add(
                 PolicyAllowedSecurity(
-                    policy_revision_id="revision",
+                    policy_id=1,
                     sleeve_key="sleeve",
                     sub_sleeve_key="distinct",
                     ticker="AAA",

@@ -3,7 +3,7 @@ import type {
   LotPageResponse,
   OptimizerRecommendationsResponse,
   OptimizerRunResponse,
-  PolicyRevisionResponse,
+  PolicyDocument,
 } from '../types/api';
 import type { PortfolioResponse } from '../services/api';
 import { selectRunDisplayContext } from '../pages/run-context';
@@ -14,10 +14,11 @@ import type {
 } from '../types/workspace-resources';
 
 type RunView = 'current' | 'saved' | 'stale' | null;
+type ActivePolicy = PolicyDocument & { id: string };
 type ReadinessInput = {
   health: HealthResponse | null;
   portfolio: PortfolioResponse | null;
-  activePolicy: PolicyRevisionResponse | null;
+  activePolicy: ActivePolicy | null;
   resourceFreshness?: Partial<WorkspaceResourceFreshness>;
   syncPending?: boolean;
   runPending?: boolean;
@@ -32,7 +33,7 @@ type RunPresentationInput = {
   proposedRunIsStale: boolean;
   health: HealthResponse | null;
   portfolio: PortfolioResponse | null;
-  activePolicy: PolicyRevisionResponse | null;
+  activePolicy: ActivePolicy | null;
   resourceFreshness?: Partial<WorkspaceResourceFreshness>;
 
   resourceReadsPending?: boolean;
@@ -59,7 +60,7 @@ function allResourcesConfirmed(
 
 type PortfolioLabelContextInput = {
   portfolio: PortfolioResponse | null;
-  activePolicy: PolicyRevisionResponse | null;
+  activePolicy: ActivePolicy | null;
   sleeveKeys: readonly string[];
 };
 
@@ -97,7 +98,7 @@ export function selectPortfolioLabelContext(input: PortfolioLabelContextInput) {
 type PortfolioStructureInput = {
   health: HealthResponse | null;
   portfolio: PortfolioResponse | null;
-  activePolicy: PolicyRevisionResponse | null;
+  activePolicy: ActivePolicy | null;
   lots: LotPageResponse | null;
   lotFilters: Readonly<Record<string, unknown>>;
   freshness: Partial<WorkspaceResourceFreshness>;
@@ -121,7 +122,6 @@ export function selectPortfolioStructureSummary(input: PortfolioStructureInput) 
     portfolio.sync.complete &&
     input.activePolicy !== null &&
     portfolio.active_policy_revision_id === input.activePolicy.id &&
-    (input.activePolicy.activation_errors?.length ?? 0) === 0 &&
     isConfirmed(input.freshness, 'health') &&
     isConfirmed(input.freshness, 'portfolio') &&
     isConfirmed(input.freshness, 'policy') &&
@@ -143,7 +143,6 @@ export function selectPortfolioStructureSummary(input: PortfolioStructureInput) 
       isConfirmed(input.freshness, 'policy') &&
       !input.pending &&
       input.activePolicy !== null &&
-      (input.activePolicy.activation_errors?.length ?? 0) === 0 &&
       (portfolio?.status !== 'ready' ||
         portfolio.active_policy_revision_id === input.activePolicy.id),
     countsCurrent,
@@ -168,7 +167,6 @@ export function selectWorkspaceReadiness(input: ReadinessInput) {
     portfolio.sync.complete &&
     activePolicy !== null &&
     portfolio.active_policy_revision_id === activePolicy.id &&
-    (activePolicy.activation_errors?.length ?? 0) === 0 &&
     allResourcesConfirmed(input.resourceFreshness);
   const pending = Boolean(
     input.syncPending ||

@@ -33,7 +33,7 @@ from app.db.models import (
     ActivityEvent,
     BrokerTransaction,
     OptimizerRun,
-    PolicyRevision,
+    Policy,
     RecommendationGroup,
     RecommendationGroupLeg,
     RecommendationLeg,
@@ -70,18 +70,18 @@ from app.schemas import (
 from app.services.errors import AppError
 from app.services.financial_input_loader import load_financial_inputs
 from app.services.lot_cache import get_lot_cache_status
-from app.services.policy import validate_policy_revision
+from app.services.policy import validate_saved_policy
 
 
-def _active_policy(session: Session) -> PolicyRevision:
-    policy = session.scalar(select(PolicyRevision).where(PolicyRevision.status == "ACTIVE"))
+def _active_policy(session: Session) -> Policy:
+    policy = session.scalar(select(Policy).where(Policy.id == 1))
     if policy is None:
         raise AppError(
             "active_policy_required",
             "An active policy is required to create optimizer recommendations",
             status_code=409,
         )
-    errors = validate_policy_revision(session, policy)
+    errors = validate_saved_policy(session, policy)
     if errors:
         raise AppError(
             "policy_invalid",
@@ -96,7 +96,7 @@ def _frozen_input(
     session: Session,
     account: Account,
     sync_state: SyncState,
-    policy: PolicyRevision,
+    policy: Policy,
     proposed_trade_date: date,
 ) -> FinancialInputs:
     if not sync_state.complete or sync_state.current_generation < 1:
@@ -149,7 +149,7 @@ def _run_display_context(run: OptimizerRun) -> dict[str, object]:
             isinstance(settings, dict)
             and isinstance(sleeves, list)
             and isinstance(allowed, list)
-            and isinstance(revision_number, int)
+            and (revision_number is None or isinstance(revision_number, int))
         ):
             return {
                 "available": True,
@@ -354,7 +354,7 @@ def prepare_optimizer_run(
         batch_settings=effective_batch,
         frozen_input_bundle=bundle,
         input_fingerprint=fingerprint,
-        policy_revision_id=policy.id,
+        policy_revision_id=policy.save_token,
         source_generation=sync_state.current_generation,
         as_of=optimizer_inputs.account.as_of,
         proposed_trade_date=trade_date,
@@ -2626,7 +2626,7 @@ def wash_sales(session: Session) -> dict[str, object]:
 
     proposed: list[dict[str, object]] = []
     state = session.get(SyncState, 1)
-    active = session.scalar(select(PolicyRevision).where(PolicyRevision.status == "ACTIVE"))
+    active = session.scalar(select(Policy).where(Policy.id == 1))
     if state is not None and state.complete and active is not None:
         run_events = session.scalars(
             select(ActivityEvent)
@@ -2640,7 +2640,7 @@ def wash_sales(session: Session) -> dict[str, object]:
                 candidate is not None
                 and candidate.status == "COMPLETE"
                 and candidate.source_generation == state.current_generation
-                and candidate.policy_revision_id == active.id
+                and candidate.policy_revision_id == active.save_token
             ):
                 latest_run = candidate
                 break

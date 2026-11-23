@@ -7,13 +7,13 @@ from decimal import Decimal
 from typing import Literal, TypedDict
 from uuid import uuid4
 
-from sqlalchemy import func, select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from app.db.models import (
     CurrentPosition,
+    Policy,
     PolicyAllowedSecurity,
-    PolicyRevision,
     PolicySleeve,
     Security,
 )
@@ -26,7 +26,7 @@ from app.domain.allocation import (
     resolve_transition_destination,
 )
 from app.domain.decimal_math import exact_sum
-from app.schemas import PolicyDraftInput, PolicySettingsInput, SleeveInput
+from app.schemas import PolicySettingsInput, PolicyUpdateInput, SleeveInput
 from app.services.errors import AppError
 
 ONE_HUNDRED = Decimal(100)
@@ -159,7 +159,7 @@ def _policy_error(
     }
 
 
-def _format_policy_settings(source: PolicyRevision | PolicySettingsInput) -> dict[str, object]:
+def _format_policy_settings(source: Policy | PolicySettingsInput) -> dict[str, object]:
     result: dict[str, object] = {}
     for name in PolicySettingsInput.model_fields:
         value = getattr(source, name)
@@ -174,7 +174,11 @@ def _format_policy_settings(source: PolicyRevision | PolicySettingsInput) -> dic
 
 def canonical_policy_defaults() -> dict[str, object]:
     """Return canonical backend policy defaults serialized for PolicyDefaultsResponse."""
-    return {"settings": _format_policy_settings(_CANONICAL_POLICY_DEFAULTS)}
+    return {
+        "settings": _format_policy_settings(_CANONICAL_POLICY_DEFAULTS),
+        "sleeves": [],
+        "allowed_securities": [],
+    }
 
 
 def _load_portfolio_security_context(
@@ -241,7 +245,7 @@ def _validate_structural_sleeves(
             errors.append(
                 _policy_error(
                     code="invalid_sleeve_tree",
-                    message="Every nested sleeve must reference a sleeve in this draft",
+                    message="Every nested sleeve must reference a sleeve in the policy",
                     section="sleeves",
                     field="parent_sleeve_key",
                     sleeve_key=sleeve.sleeve_key,
@@ -292,8 +296,10 @@ def _validate_duplicate_allowed(
 ) -> list[PolicyValidationError]:
     errors: list[PolicyValidationError] = []
     seen_allowed: set[tuple[str, str, str]] = set()
+    assignments: dict[str, tuple[str, str | None]] = {}
     for item in allowed_securities:
         key = (item.sleeve_key, item.sub_sleeve_key or "", item.ticker)
+        assignment = (item.sleeve_key, item.sub_sleeve_key)
         if key in seen_allowed:
             errors.append(
                 _policy_error(
@@ -305,8 +311,20 @@ def _validate_duplicate_allowed(
                     ticker=item.ticker,
                 )
             )
+        elif item.ticker in assignments and assignments[item.ticker] != assignment:
+            errors.append(
+                _policy_error(
+                    code="ambiguous_allowed_security",
+                    message="A replacement ETF cannot be assigned to multiple policy sleeves",
+                    section="allowed_securities",
+                    field="ticker",
+                    sleeve_key=item.sleeve_key,
+                    ticker=item.ticker,
+                )
+            )
         else:
-            seen_allowed.add(key)
+            assignments[item.ticker] = assignment
+        seen_allowed.add(key)
     return errors
 
 
@@ -323,7 +341,7 @@ def _validate_structural_allowed(
             errors.append(
                 _policy_error(
                     code="invalid_allowed_security",
-                    message="Allowed ETFs must reference enabled draft sleeves",
+                    message="Allowed ETFs must reference enabled policy sleeves",
                     section="allowed_securities",
                     field="sleeve_key",
                     sleeve_key=item.sleeve_key,
@@ -334,7 +352,7 @@ def _validate_structural_allowed(
             errors.append(
                 _policy_error(
                     code="invalid_allowed_security",
-                    message="Allowed ETFs must reference enabled draft sleeves",
+                    message="Allowed ETFs must reference enabled policy sleeves",
                     section="allowed_securities",
                     field="sub_sleeve_key",
                     sleeve_key=item.sleeve_key,
@@ -355,7 +373,18 @@ def _validate_structural_allowed(
                     )
                 )
         security = securities_by_ticker.get(item.ticker.upper())
-        if security is not None and security.asset_type != "ETF":
+        if item.ticker in {"VB", "VXF"} or (security is not None and security.is_completion_etf):
+            errors.append(
+                _policy_error(
+                    code="reserved_direct_index_security",
+                    message="VB and VXF are reserved for direct indexing and cannot be replacement candidates",
+                    section="allowed_securities",
+                    field="ticker",
+                    sleeve_key=item.sleeve_key,
+                    ticker=item.ticker,
+                )
+            )
+        elif security is not None and security.asset_type != "ETF":
             errors.append(
                 _policy_error(
                     code="invalid_allowed_security",
@@ -370,7 +399,7 @@ def _validate_structural_allowed(
     return errors
 
 
-def _validate_activation_sleeves(
+def _validate_sleeves(
     unique_sleeves: Sequence[_SleeveState],
     sleeves_by_key: Mapping[str, _SleeveState],
 ) -> list[PolicyValidationError]:
@@ -452,8 +481,8 @@ def _validate_activation_sleeves(
     return errors
 
 
-def _validate_activation_settings(
-    settings: PolicyRevision | PolicySettingsInput,
+def _validate_settings(
+    settings: Policy | PolicySettingsInput,
 ) -> list[PolicyValidationError]:
     errors: list[PolicyValidationError] = []
     try:
@@ -598,7 +627,7 @@ def _validate_activation_settings(
 
 
 def _validate_objective_weights(
-    settings: PolicyRevision | PolicySettingsInput,
+    settings: Policy | PolicySettingsInput,
 ) -> tuple[list[PolicyValidationError], list[PolicyValidationError]]:
     weight_errors: list[PolicyValidationError] = []
     sum_errors: list[PolicyValidationError] = []
@@ -638,7 +667,7 @@ def _validate_objective_weights(
     return weight_errors, sum_errors
 
 
-def _validate_activation_resolution(
+def _validate_holding_resolution(
     *,
     unique_sleeves: Sequence[_SleeveState],
     allowed_securities: Sequence[_AllowedState],
@@ -731,32 +760,20 @@ def _validate_activation_resolution(
 
 def _validate_policy_state(
     *,
-    settings: PolicyRevision | PolicySettingsInput,
+    settings: Policy | PolicySettingsInput,
     sleeves: Sequence[_SleeveState],
     allowed_securities: Sequence[_AllowedState],
     securities_by_ticker: Mapping[str, SecurityIdentity],
     held_securities: Sequence[SecurityIdentity],
-    source_missing: bool = False,
-) -> tuple[list[PolicyValidationError], list[PolicyValidationError]]:
-    """Pure in-memory policy validator shared by validate, draft save, and activation."""
-    structural_errors: list[PolicyValidationError] = []
-    if source_missing:
-        structural_errors.append(
-            _policy_error(
-                code="policy_revision_not_found",
-                message="Source policy revision was not found",
-                section="sleeves",
-                field="source_revision_id",
-            )
-        )
-
+) -> list[PolicyValidationError]:
+    """Pure, flat validator shared by PUT and saved-policy safety revalidation."""
+    errors: list[PolicyValidationError] = []
     sleeve_errors, sleeves_by_key, unique_sleeves = _validate_structural_sleeves(sleeves)
-    structural_errors.extend(sleeve_errors)
-    structural_errors.extend(_validate_duplicate_allowed(allowed_securities))
-
+    errors.extend(sleeve_errors)
+    errors.extend(_validate_duplicate_allowed(allowed_securities))
     enabled_targets = {s.sleeve_key for s in unique_sleeves if s.enabled}
     objective_weight_errors, objective_sum_errors = _validate_objective_weights(settings)
-    structural_errors.extend(
+    errors.extend(
         _validate_structural_allowed(
             allowed_securities=allowed_securities,
             sleeves_by_key=sleeves_by_key,
@@ -764,25 +781,39 @@ def _validate_policy_state(
             securities_by_ticker=securities_by_ticker,
         )
     )
-    structural_errors.extend(objective_weight_errors)
-
-    activation_errors: list[PolicyValidationError] = []
-    activation_errors.extend(_validate_activation_sleeves(unique_sleeves, sleeves_by_key))
-    activation_errors.extend(_validate_activation_settings(settings))
-    activation_errors.extend(objective_sum_errors)
-    activation_errors.extend(
-        _validate_activation_resolution(
+    errors.extend(objective_weight_errors)
+    errors.extend(_validate_sleeves(unique_sleeves, sleeves_by_key))
+    errors.extend(_validate_settings(settings))
+    errors.extend(objective_sum_errors)
+    errors.extend(
+        _validate_holding_resolution(
             unique_sleeves=unique_sleeves,
             allowed_securities=allowed_securities,
             held_securities=held_securities,
         )
     )
-    return structural_errors, activation_errors
+    return errors
 
 
-def _draft_states(
-    payload: PolicyDraftInput,
-) -> tuple[list[_SleeveState], list[_AllowedState]]:
+def validate_policy_payload(
+    session: Session, payload: PolicyUpdateInput
+) -> list[PolicyValidationError]:
+    securities_by_ticker, held_securities = _load_portfolio_security_context(session)
+    sleeves, allowed = _update_states(payload)
+    return _validate_policy_state(
+        settings=payload.settings,
+        sleeves=sleeves,
+        allowed_securities=allowed,
+        securities_by_ticker=securities_by_ticker,
+        held_securities=held_securities,
+    )
+
+
+def _update_states(payload: PolicyUpdateInput) -> tuple[list[_SleeveState], list[_AllowedState]]:
+    return _policy_states(payload)
+
+
+def _policy_states(payload: PolicyUpdateInput) -> tuple[list[_SleeveState], list[_AllowedState]]:
     sleeves = [
         _SleeveState(
             sleeve_key=item.sleeve_key,
@@ -812,102 +843,67 @@ def _draft_states(
     return sleeves, allowed
 
 
-def _resolve_source_revision(
-    session: Session, source_revision_id: str | None
-) -> PolicyRevision | None:
-    if source_revision_id:
-        return session.get(PolicyRevision, source_revision_id)
-    return session.scalar(
-        select(PolicyRevision)
-        .where(PolicyRevision.status == "ACTIVE")
-        .order_by(PolicyRevision.revision_number.desc())
-    )
-
-
-def validate_policy_draft(
-    session: Session, payload: PolicyDraftInput
-) -> list[PolicyValidationError]:
-    """Validate an unsaved PolicyDraftInput purely in memory with zero database writes."""
-    source = _resolve_source_revision(session, payload.source_revision_id)
-    source_missing = bool(payload.source_revision_id and source is None)
-    securities_by_ticker, held_securities = _load_portfolio_security_context(session)
-    sleeves, allowed = _draft_states(payload)
-    structural_errors, activation_errors = _validate_policy_state(
-        settings=payload.settings,
-        sleeves=sleeves,
-        allowed_securities=allowed,
-        securities_by_ticker=securities_by_ticker,
-        held_securities=held_securities,
-        source_missing=source_missing,
-    )
-    return structural_errors + activation_errors
-
-
 def _order_sleeves_for_persistence(sleeves: Sequence[SleeveInput]) -> list[SleeveInput]:
     ordered: list[SleeveInput] = []
     pending = list(sleeves)
     inserted_keys: set[str] = set()
     while pending:
         ready = [
-            sleeve
-            for sleeve in pending
-            if sleeve.parent_sleeve_key is None or sleeve.parent_sleeve_key in inserted_keys
+            s
+            for s in pending
+            if s.parent_sleeve_key is None or s.parent_sleeve_key in inserted_keys
         ]
         if not ready:
             raise AppError(
                 "invalid_sleeve_tree", "Sleeve hierarchy cannot contain a cycle", status_code=422
             )
         ordered.extend(ready)
-        inserted_keys.update(sleeve.sleeve_key for sleeve in ready)
-        pending = [sleeve for sleeve in pending if sleeve not in ready]
+        inserted_keys.update(s.sleeve_key for s in ready)
+        pending = [s for s in pending if s not in ready]
     return ordered
 
 
-def create_policy_draft(session: Session, payload: PolicyDraftInput) -> PolicyRevision:
-    source = _resolve_source_revision(session, payload.source_revision_id)
-    if payload.source_revision_id and source is None:
+def validate_and_save_policy(session: Session, payload: PolicyUpdateInput) -> Policy:
+    errors = validate_policy_payload(session, payload)
+    if errors:
         raise AppError(
-            "policy_revision_not_found", "Source policy revision was not found", status_code=404
+            "policy_validation_failed",
+            "Policy validation failed",
+            status_code=422,
+            details={"errors": errors},
         )
-    securities_by_ticker, held_securities = _load_portfolio_security_context(session)
-    sleeves, allowed = _draft_states(payload)
-    structural_errors, _ = _validate_policy_state(
-        settings=payload.settings,
-        sleeves=sleeves,
-        allowed_securities=allowed,
-        securities_by_ticker=securities_by_ticker,
-        held_securities=held_securities,
-    )
-    if structural_errors:
-        first = structural_errors[0]
-        details: dict[str, object] = {
-            "errors": structural_errors,
-            "section": first["section"],
-            "field": first["field"],
-        }
-        if first["sleeve_key"] is not None:
-            details["sleeve_key"] = first["sleeve_key"]
-        if first["ticker"] is not None:
-            details["ticker"] = first["ticker"]
-        raise AppError(first["code"], first["message"], status_code=422, details=details)
-
-    ordered_sleeves = _order_sleeves_for_persistence(payload.sleeves)
-    revision_number = (session.scalar(select(func.max(PolicyRevision.revision_number))) or 0) + 1
-    revision_id = str(uuid4())
-    revision = PolicyRevision(
-        id=revision_id,
-        revision_number=revision_number,
-        status="DRAFT",
-        created_at=datetime.now(UTC),
-        **payload.settings.model_dump(),
-    )
-    session.add(revision)
+    policy = session.get(Policy, 1)
+    if policy is None:
+        policy = Policy(id=1, saved_at=datetime.now(UTC))
+        session.add(policy)
+        session.flush()
+    # Child rows are replaced in dependency order while preserving the singleton FK.
+    session.execute(delete(PolicyAllowedSecurity).where(PolicyAllowedSecurity.policy_id == 1))
+    remaining = {
+        row.sleeve_key: row
+        for row in session.scalars(select(PolicySleeve).where(PolicySleeve.policy_id == 1)).all()
+    }
+    while remaining:
+        leaves = [
+            row
+            for row in remaining.values()
+            if not any(child.parent_sleeve_key == row.sleeve_key for child in remaining.values())
+        ]
+        if not leaves:
+            leaves = list(remaining.values())
+        for row in leaves:
+            session.delete(row)
+            remaining.pop(row.sleeve_key)
+        session.flush()
+    for name, value in payload.settings.model_dump().items():
+        setattr(policy, name, value)
+    policy.save_token = str(uuid4())
+    policy.saved_at = datetime.now(UTC)
     session.flush()
-
-    for item in ordered_sleeves:
+    for item in _order_sleeves_for_persistence(payload.sleeves):
         session.add(
             PolicySleeve(
-                policy_revision_id=revision_id,
+                policy_id=1,
                 sleeve_key=item.sleeve_key,
                 display_name=item.display_name,
                 sort_order=item.sort_order,
@@ -921,144 +917,103 @@ def create_policy_draft(session: Session, payload: PolicyDraftInput) -> PolicyRe
                 enabled=item.enabled,
             )
         )
-        session.flush()
     session.flush()
-
-    known_securities = {
-        security.ticker.upper(): security for security in session.scalars(select(Security)).all()
-    }
-    for allowed_item in payload.allowed_securities:
-        security = known_securities.get(allowed_item.ticker.upper())
+    known = {s.ticker.upper(): s for s in session.scalars(select(Security)).all()}
+    for item in sorted(
+        payload.allowed_securities, key=lambda a: (a.sleeve_key, a.priority, a.ticker)
+    ):
+        security = known.get(item.ticker.upper())
         if security is None:
             security = Security(
-                ticker=allowed_item.ticker,
-                asset_type="ETF",
-                is_completion_etf=allowed_item.ticker in {"VB", "VXF"},
+                ticker=item.ticker, asset_type="ETF", is_completion_etf=item.ticker in {"VB", "VXF"}
             )
             session.add(security)
             session.flush()
-            known_securities[security.ticker.upper()] = security
+            known[security.ticker.upper()] = security
         session.add(
             PolicyAllowedSecurity(
-                policy_revision_id=revision_id,
-                sleeve_key=allowed_item.sleeve_key,
-                sub_sleeve_key=allowed_item.sub_sleeve_key,
-                ticker=allowed_item.ticker,
-                priority=allowed_item.priority,
-                enabled=allowed_item.enabled,
+                policy_id=1,
+                sleeve_key=item.sleeve_key,
+                sub_sleeve_key=item.sub_sleeve_key,
+                ticker=item.ticker,
+                priority=item.priority,
+                enabled=item.enabled,
             )
         )
-
     session.flush()
-    return revision
+    return policy
 
 
-def validate_policy_revision(
-    session: Session, revision: PolicyRevision
-) -> list[PolicyValidationError]:
-    """Validate a persisted PolicyRevision using the shared pure policy validation core."""
-    sleeve_rows = session.scalars(
+def validate_saved_policy(session: Session, policy: Policy) -> list[PolicyValidationError]:
+    sleeves_rows = session.scalars(
         select(PolicySleeve)
-        .where(PolicySleeve.policy_revision_id == revision.id)
+        .where(PolicySleeve.policy_id == policy.id)
         .order_by(PolicySleeve.sort_order, PolicySleeve.sleeve_key)
     ).all()
     allowed_rows = session.scalars(
         select(PolicyAllowedSecurity)
-        .where(PolicyAllowedSecurity.policy_revision_id == revision.id)
+        .where(PolicyAllowedSecurity.policy_id == policy.id)
         .order_by(
             PolicyAllowedSecurity.sleeve_key,
             PolicyAllowedSecurity.priority,
             PolicyAllowedSecurity.ticker,
-            PolicyAllowedSecurity.id,
         )
     ).all()
-    sleeves = [
-        _SleeveState(
-            sleeve_key=row.sleeve_key,
-            display_name=row.display_name,
-            sort_order=row.sort_order,
-            parent_sleeve_key=row.parent_sleeve_key,
-            target_pct=row.target_pct,
-            drift_band_pp=row.drift_band_pp,
-            is_direct_index_container=row.is_direct_index_container,
-            is_direct_index_sleeve=row.is_direct_index_sleeve,
-            is_transition_destination=row.is_transition_destination,
-            is_cash_sleeve=row.is_cash_sleeve,
-            enabled=row.enabled,
-        )
-        for row in sleeve_rows
-    ]
-    allowed = [
-        _AllowedState(
-            ticker=row.ticker,
-            sleeve_key=row.sleeve_key,
-            sub_sleeve_key=row.sub_sleeve_key,
-            priority=row.priority,
-            enabled=row.enabled,
-        )
-        for row in allowed_rows
-    ]
-    securities_by_ticker, held_securities = _load_portfolio_security_context(session)
-    structural_errors, activation_errors = _validate_policy_state(
-        settings=revision,
-        sleeves=sleeves,
-        allowed_securities=allowed,
-        securities_by_ticker=securities_by_ticker,
-        held_securities=held_securities,
+    payload = PolicyUpdateInput(
+        settings=PolicySettingsInput.model_validate(_policy_settings(policy)),
+        sleeves=[
+            SleeveInput.model_validate(
+                {
+                    "sleeve_key": r.sleeve_key,
+                    "display_name": r.display_name,
+                    "sort_order": r.sort_order,
+                    "parent_sleeve_key": r.parent_sleeve_key,
+                    "target_pct": r.target_pct,
+                    "drift_band_pp": r.drift_band_pp,
+                    "is_direct_index_container": r.is_direct_index_container,
+                    "is_direct_index_sleeve": r.is_direct_index_sleeve,
+                    "is_transition_destination": r.is_transition_destination,
+                    "is_cash_sleeve": r.is_cash_sleeve,
+                    "enabled": r.enabled,
+                }
+            )
+            for r in sleeves_rows
+        ],
+        allowed_securities=[
+            {
+                "ticker": r.ticker,
+                "sleeve_key": r.sleeve_key,
+                "sub_sleeve_key": r.sub_sleeve_key,
+                "priority": r.priority,
+                "enabled": r.enabled,
+            }
+            for r in allowed_rows
+        ],
     )
-    return structural_errors + activation_errors
+    return validate_policy_payload(session, payload)
 
 
-def activate_policy(
-    session: Session, revision_id: str
-) -> tuple[PolicyRevision, list[PolicyValidationError]]:
-    revision = session.get(PolicyRevision, revision_id)
-    if revision is None:
-        raise AppError(
-            "policy_revision_not_found", "Policy revision was not found", status_code=404
-        )
-    if revision.activated_at is not None or revision.status != "DRAFT":
-        raise AppError(
-            "policy_immutable",
-            "Activated policy revisions cannot be changed or reactivated",
-            status_code=409,
-        )
-    errors = validate_policy_revision(session, revision)
-    if errors:
-        return revision, errors
-    now = datetime.now(UTC)
-    for previous in session.scalars(
-        select(PolicyRevision).where(PolicyRevision.status == "ACTIVE")
-    ).all():
-        previous.status = "SUPERSEDED"
-    revision.status = "ACTIVE"
-    revision.activated_at = now
-    session.flush()
-    return revision, []
+def _policy_settings(policy: Policy) -> dict[str, object]:
+    return _format_policy_settings(policy)
 
 
-def _policy_settings(revision: PolicyRevision) -> dict[str, object]:
-    return _format_policy_settings(revision)
-
-
-def policy_to_dict(session: Session, revision: PolicyRevision) -> dict[str, object]:
+def policy_to_dict(session: Session, policy: Policy) -> dict[str, object]:
     sleeves = session.scalars(
         select(PolicySleeve)
-        .where(PolicySleeve.policy_revision_id == revision.id)
+        .where(PolicySleeve.policy_id == policy.id)
         .order_by(PolicySleeve.sort_order, PolicySleeve.sleeve_key)
     ).all()
     allowed = session.scalars(
         select(PolicyAllowedSecurity)
-        .where(PolicyAllowedSecurity.policy_revision_id == revision.id)
-        .order_by(PolicyAllowedSecurity.sleeve_key, PolicyAllowedSecurity.priority)
+        .where(PolicyAllowedSecurity.policy_id == policy.id)
+        .order_by(
+            PolicyAllowedSecurity.sleeve_key,
+            PolicyAllowedSecurity.priority,
+            PolicyAllowedSecurity.ticker,
+        )
     ).all()
     return {
-        "id": revision.id,
-        "revision_number": revision.revision_number,
-        "status": revision.status,
-        "created_at": revision.created_at,
-        "activated_at": revision.activated_at,
-        "settings": _policy_settings(revision),
+        "settings": _policy_settings(policy),
         "sleeves": [
             {
                 "sleeve_key": s.sleeve_key,

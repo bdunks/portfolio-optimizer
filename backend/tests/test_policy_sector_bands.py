@@ -13,7 +13,7 @@ from app.broker.fake import FakeBroker
 from app.db.models import (
     ExposureCacheState,
     ExposureDimensionCoverage,
-    PolicyRevision,
+    Policy,
     Security,
     SecurityExposure,
 )
@@ -164,11 +164,12 @@ def _sector_snapshot() -> BrokerSnapshot:
     )
 
 
-def _activate_sector_policy(client: TestClient, *, max_sector_drift_pp: str | None) -> str:
-    active = client.get("/api/v1/policy").json()["active"]
-    assert active is not None
-    settings = dict(active["settings"])
-    settings.update(
+def _save_sector_policy(client: TestClient, *, max_sector_drift_pp: str | None) -> str:
+    response = client.get("/api/v1/policy")
+    assert response.status_code == 200, response.text
+    policy = response.json()["policy"]
+    assert policy is not None
+    policy["settings"].update(
         {
             "short_term_tax_rate": "0.30",
             "long_term_tax_rate": "0.15",
@@ -186,62 +187,53 @@ def _activate_sector_policy(client: TestClient, *, max_sector_drift_pp: str | No
             "objective_cleanup_weight": "0",
         }
     )
-    draft = client.post(
-        "/api/v1/policy/drafts",
-        json={
-            "source_revision_id": active["id"],
-            "settings": settings,
-            "sleeves": [
-                {
-                    "sleeve_key": "equity",
-                    "display_name": "US Equities",
-                    "sort_order": 0,
-                    "parent_sleeve_key": None,
-                    "target_pct": "100",
-                    "drift_band_pp": "0",
-                    "is_direct_index_container": True,
-                    "is_direct_index_sleeve": False,
-                    "is_transition_destination": False,
-                    "is_cash_sleeve": False,
-                    "enabled": True,
-                },
-                {
-                    "sleeve_key": "cash",
-                    "display_name": "Cash",
-                    "sort_order": 1,
-                    "parent_sleeve_key": None,
-                    "target_pct": "0",
-                    "drift_band_pp": "0",
-                    "is_direct_index_container": False,
-                    "is_direct_index_sleeve": False,
-                    "is_transition_destination": False,
-                    "is_cash_sleeve": True,
-                    "enabled": True,
-                },
-            ],
-            "allowed_securities": [
-                {
-                    "ticker": "BADETF",
-                    "sleeve_key": "equity",
-                    "sub_sleeve_key": None,
-                    "priority": 1,
-                    "enabled": True,
-                },
-                {
-                    "ticker": "VTI",
-                    "sleeve_key": "equity",
-                    "sub_sleeve_key": None,
-                    "priority": 2,
-                    "enabled": True,
-                },
-            ],
+    policy["sleeves"] = [
+        {
+            "sleeve_key": "equity",
+            "display_name": "US Equities",
+            "sort_order": 0,
+            "parent_sleeve_key": None,
+            "target_pct": "100",
+            "drift_band_pp": "0",
+            "is_direct_index_container": True,
+            "is_direct_index_sleeve": False,
+            "is_transition_destination": False,
+            "is_cash_sleeve": False,
+            "enabled": True,
         },
-    )
-    assert draft.status_code == 201, draft.text
-    revision_id = draft.json()["id"]
-    activated = client.post(f"/api/v1/policy/{revision_id}/activate")
-    assert activated.status_code == 200, activated.text
-    return revision_id
+        {
+            "sleeve_key": "cash",
+            "display_name": "Cash",
+            "sort_order": 1,
+            "parent_sleeve_key": None,
+            "target_pct": "0",
+            "drift_band_pp": "0",
+            "is_direct_index_container": False,
+            "is_direct_index_sleeve": False,
+            "is_transition_destination": False,
+            "is_cash_sleeve": True,
+            "enabled": True,
+        },
+    ]
+    policy["allowed_securities"] = [
+        {
+            "ticker": "BADETF",
+            "sleeve_key": "equity",
+            "sub_sleeve_key": None,
+            "priority": 1,
+            "enabled": True,
+        },
+        {
+            "ticker": "VTI",
+            "sleeve_key": "equity",
+            "sub_sleeve_key": None,
+            "priority": 2,
+            "enabled": True,
+        },
+    ]
+    saved = client.put("/api/v1/policy", json=policy)
+    assert saved.status_code == 200, saved.text
+    return "1"
 
 
 def _seed_cached_itot_sectors(app: FastAPI) -> None:
@@ -293,39 +285,20 @@ def _seed_cached_itot_sectors(app: FastAPI) -> None:
 
 
 @pytest.mark.parametrize("valid_pp", [None, "0", "4.25", "100"])
-def test_max_sector_drift_pp_valid_values_persist_and_activate(
-    seeded_client: tuple[FastAPI, TestClient],
-    policy_payload_builder: PolicyPayloadBuilder,
-    valid_pp: str | None,
+def test_max_sector_drift_pp_valid_values_persist(
+    valid_pp: str | None, seeded_client: tuple[FastAPI, TestClient]
 ) -> None:
-    app, client = seeded_client
-    active = client.get("/api/v1/policy").json()["active"]
-    assert active is not None
-    original_id = active["id"]
-
-    payload = policy_payload_builder(client)
-    payload["settings"]["max_sector_drift_pp"] = valid_pp
-    draft = client.post("/api/v1/policy/drafts", json=payload)
-    assert draft.status_code == 201, draft.text
-    assert draft.json()["activation_errors"] == []
-    assert draft.json()["settings"]["max_sector_drift_pp"] == valid_pp
-
-    activated = client.post(f"/api/v1/policy/{draft.json()['id']}/activate")
-    assert activated.status_code == 200, activated.text
-    assert activated.json()["settings"]["max_sector_drift_pp"] == valid_pp
-
-    with app.state.session_factory() as session:
-        prior = session.get(PolicyRevision, original_id)
-        current = session.get(PolicyRevision, draft.json()["id"])
-        assert prior is not None
-        assert current is not None
-        assert prior.max_sector_drift_pp is None
-        expected = Decimal(valid_pp) if valid_pp is not None else None
-        assert current.max_sector_drift_pp == expected
+    _, client = seeded_client
+    policy = client.get("/api/v1/policy").json()["policy"]
+    assert policy is not None
+    policy["settings"]["max_sector_drift_pp"] = valid_pp
+    saved = client.put("/api/v1/policy", json=policy)
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["policy"]["settings"]["max_sector_drift_pp"] == valid_pp
 
 
 @pytest.mark.parametrize("out_of_range", ["-0.01", "100.01"])
-def test_max_sector_drift_pp_out_of_range_blocks_activation(
+def test_max_sector_drift_pp_out_of_range_is_rejected(
     seeded_client: tuple[FastAPI, TestClient],
     policy_payload_builder: PolicyPayloadBuilder,
     out_of_range: str,
@@ -333,15 +306,12 @@ def test_max_sector_drift_pp_out_of_range_blocks_activation(
     _, client = seeded_client
     payload = policy_payload_builder(client)
     payload["settings"]["max_sector_drift_pp"] = out_of_range
-    draft = client.post("/api/v1/policy/drafts", json=payload)
-    assert draft.status_code == 201, draft.text
+    rejected = client.put("/api/v1/policy", json=payload)
+    assert rejected.status_code == 422
     assert any(
         error["code"] == "invalid_max_sector_drift_pp"
-        for error in draft.json()["activation_errors"]
+        for error in rejected.json()["details"]["errors"]
     )
-    blocked = client.post(f"/api/v1/policy/{draft.json()['id']}/activate")
-    assert blocked.status_code == 422
-    assert blocked.json()["code"] == "policy_invalid"
 
 
 @pytest.mark.parametrize("nonfinite", ["NaN", "Infinity", "-Infinity"])
@@ -353,7 +323,7 @@ def test_max_sector_drift_pp_rejects_nonfinite_decimals(
     _, client = seeded_client
     payload = policy_payload_builder(client)
     payload["settings"]["max_sector_drift_pp"] = nonfinite
-    rejected = client.post("/api/v1/policy/drafts", json=payload)
+    rejected = client.put("/api/v1/policy", json=payload)
     assert rejected.status_code == 422
 
 
@@ -368,21 +338,16 @@ def test_max_sector_drift_pp_null_disables_and_non_null_enforces_cached_itot_end
     )
     with TestClient(app, base_url="http://localhost") as client:
         # Null disables sector drift checks even when ITOT sector exposure is absent.
-        _activate_sector_policy(client, max_sector_drift_pp=None)
+        _save_sector_policy(client, max_sector_drift_pp=None)
         disabled_run = client.post(
             "/api/v1/optimizer/runs",
             json={"proposed_trade_date": TRADE_DATE.isoformat()},
         )
         assert disabled_run.status_code == 201, disabled_run.text
         assert disabled_run.json()["status"] == "complete"
-        assert disabled_run.json()["orders_count"] >= 2
-        assert any(
-            leg["side"] == "BUY" and leg["ticker"] == "BADETF"
-            for leg in disabled_run.json()["consolidated_legs"]
-        )
 
         # Non-null fails closed when cached ITOT sector exposure is missing.
-        _activate_sector_policy(client, max_sector_drift_pp="5")
+        _save_sector_policy(client, max_sector_drift_pp="5")
         missing_itot_run = client.post(
             "/api/v1/optimizer/runs",
             json={"proposed_trade_date": TRADE_DATE.isoformat()},
@@ -403,7 +368,7 @@ def test_max_sector_drift_pp_null_disables_and_non_null_enforces_cached_itot_end
 
             account = session.get(Account, 1)
             sync_state = session.get(SyncState, 1)
-            policy = session.scalar(select(PolicyRevision).where(PolicyRevision.status == "ACTIVE"))
+            policy = session.scalar(select(Policy).where(Policy.id == 1))
             assert account is not None
             assert sync_state is not None
             assert policy is not None

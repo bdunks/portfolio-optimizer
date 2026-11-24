@@ -5,7 +5,7 @@
 Local, single-user, **single-account** tax-aware decision-support app for a single managed E*TRADE brokerage account. It produces ranked, explainable, small-batch tax-lot-level SELL and whole-share BUY recommendations.
 
 - Never implement unattended trading, multi-account routing, or multi-year projection workflows.
-- Live broker writes/order placement remain disabled without explicit owner release authorization (see Decision `D1` in `docs/decisions.md`).
+- Live broker writes/order placement remain disabled without explicit owner release authorization (Backlog `d-0004`, legacy `D1`).
 - Keep credentials backend-only and bind locally (`127.0.0.1`). Deterministic fake broker fixtures are maintained for automated tests only; there is no user-facing DEMO mode.
 - Never commit or include `backend/.env`, `backend/data/`, real E*TRADE tokens, account IDs, or live account payloads in source, fixtures, or reports.
 
@@ -27,7 +27,7 @@ Local, single-user, **single-account** tax-aware decision-support app for a sing
 3. `docs/portfolio_tax_optimizer_reference.html` — appearance/interaction reference **only**; its demo numbers and comments never override specs.
 
 - All sleeves, target percentages, ETF candidates, wash-sale rules, tax rates, carryforwards, TLH targets, gain budgets, and batch limits are configurable product data, not constants.
-- Check `docs/decisions.md` before cross-cutting financial, lifecycle, API, or persistence work; log new decisions there following its header format and reference IDs in tasks/briefs.
+- Backlog is the canonical decision record. Use the [`backlog-decisions` skill](.agents/skills/backlog-decisions/SKILL.md) when starting or resuming Backlog work and before cross-cutting financial, lifecycle, API, or persistence changes. Record new decisions in Backlog and cite their IDs in tasks and briefs.
 - Resolve routine technical choices autonomously; ask the owner on business semantics, workflow restrictions, or material trade-offs. Stop affected work on unresolved or conflicting assumptions; never infer approval.
 - Decisions cannot override specs—update affected specs for approved behavior changes and verify agreed behavior end to end.
 - For optimizer quality/benchmark work, follow `docs/optimizer_quality_protocol.md`.

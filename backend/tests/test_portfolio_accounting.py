@@ -13,7 +13,7 @@ from app.domain.allocation import (
     SecurityIdentity,
     SleeveAssignment,
 )
-from app.domain.decimal_math import exact_sum
+from app.domain.decimal_math import exact_difference, exact_sum
 from app.domain.financial_inputs import (
     AccountInput,
     FinancialInputs,
@@ -35,61 +35,34 @@ from app.domain.portfolio_accounting import (
 _NOW = datetime(2026, 11, 5, 12, tzinfo=UTC)
 
 
-def _inputs(*, transition_destination: bool = True) -> FinancialInputs:
+def _inputs() -> FinancialInputs:
     policy = AllocationPolicy(
         sleeves=(
             AllocationSleeve(
                 "us",
-                None,
-                True,
                 direct_index_container=True,
                 target_pct=Decimal(60),
                 drift_band_pp=Decimal(5),
             ),
             AllocationSleeve(
-                "legacy",
-                "us",
-                True,
-                direct_index_sleeve=True,
-                target_pct=Decimal(50),
+                "international",
+                target_pct=Decimal(30),
                 drift_band_pp=Decimal(5),
-            ),
-            AllocationSleeve(
-                "destination",
-                "us",
-                True,
-                transition_destination=transition_destination,
-                target_pct=Decimal(25),
-                drift_band_pp=Decimal(5),
-            ),
-            AllocationSleeve(
-                "destination_nested",
-                "destination",
-                True,
-                target_pct=Decimal(100),
-                drift_band_pp=Decimal(5),
-            ),
-            AllocationSleeve(
-                "other_us", "us", True, target_pct=Decimal(25), drift_band_pp=Decimal(5)
-            ),
-            AllocationSleeve(
-                "international", None, True, target_pct=Decimal(30), drift_band_pp=Decimal(5)
             ),
             AllocationSleeve(
                 "cash",
-                None,
-                True,
                 cash_sleeve=True,
                 target_pct=Decimal(10),
                 drift_band_pp=Decimal(2),
             ),
         ),
         allowed_securities=(
-            AllowedSecurity("NEWBUY", "us", "destination", 0, True),
-            AllowedSecurity("NEWETF", "us", "destination", 0, True),
-            AllowedSecurity("BROAD", "us", "other_us", 0, True),
+            AllowedSecurity("NEWBUY", "us", None, 0, True),
+            AllowedSecurity("NEWETF", "us", None, 0, True),
+            AllowedSecurity("BROAD", "us", None, 0, True),
             AllowedSecurity("INTL", "international", None, 0, True),
         ),
+        us_etf_target_pct=Decimal(50),
     )
     policy_input = PolicyInput(
         "policy",
@@ -105,7 +78,7 @@ def _inputs(*, transition_destination: bool = True) -> FinancialInputs:
             1,
             _NOW,
             Decimal(1000),
-            SleeveAssignment("us", "legacy"),
+            SleeveAssignment("us", "direct_index"),
         ),
         PositionInput(
             "NEWETF",
@@ -115,7 +88,7 @@ def _inputs(*, transition_destination: bool = True) -> FinancialInputs:
             1,
             _NOW,
             Decimal(300),
-            SleeveAssignment("us", "destination"),
+            SleeveAssignment("us", "etf"),
         ),
         PositionInput(
             "BROAD",
@@ -125,7 +98,7 @@ def _inputs(*, transition_destination: bool = True) -> FinancialInputs:
             1,
             _NOW,
             Decimal(200),
-            SleeveAssignment("us", "other_us"),
+            SleeveAssignment("us", "etf"),
         ),
         PositionInput(
             "NEST",
@@ -135,7 +108,7 @@ def _inputs(*, transition_destination: bool = True) -> FinancialInputs:
             1,
             _NOW,
             Decimal(40),
-            SleeveAssignment("destination", "destination_nested"),
+            SleeveAssignment("us", "direct_index"),
         ),
         PositionInput(
             "INTL",
@@ -228,72 +201,25 @@ def _sell(
     )
 
 
-def test_empty_basket_is_current_state_and_nested_destination_progress_uses_all_assigned_assets() -> (
-    None
-):
+def test_empty_basket_is_current_state_with_flat_us_bucket_metrics() -> None:
     result = evaluate_portfolio(_inputs())
 
     assert result.current == result.proposed
     assert result.current.portfolio_total_usd == Decimal(1940)
     current_values = dict(result.current.sleeve_values_usd)
     assert current_values["us"] == Decimal(1540)
-    assert current_values["destination"] == Decimal(340)
-    assert current_values["destination_nested"] == Decimal(40)
+    assert current_values["international"] == Decimal(300)
     assert current_values["cash"] == Decimal(100)
+    assert dict(result.current.us_etf_values_usd)["us"] == Decimal(500)
     assert result.transition is not None
-    assert result.transition.destination_sleeve_key == "destination"
-    assert result.transition.current.etf_progress_pct == Decimal("22.08")
+    assert result.transition.current.etf.value_usd == Decimal(500)
+    assert result.transition.current.direct_index.value_usd == Decimal(1040)
+    assert result.transition.current.etf.within_us_sleeve_pct == Decimal("32.47")
     targets = {row.sleeve_key: row for row in result.allocation.target.sleeves}
     assert targets["us"].target_whole_portfolio_pct == Decimal(60)
-    assert targets["destination"].target_whole_portfolio_pct == Decimal(15)
-    assert targets["destination_nested"].target_whole_portfolio_pct == Decimal(15)
+    assert result.transition.target.etf.within_us_sleeve_pct == Decimal(50)
 
 
-def test_nested_cash_rollup_preserves_parent_holdings_and_trade_cash_delta() -> None:
-    base = _inputs()
-    cash_parent = AllocationSleeve(
-        "cash_parent", None, True, target_pct=Decimal(10), drift_band_pp=Decimal(2)
-    )
-    cash_leaf = AllocationSleeve(
-        "cash",
-        "cash_parent",
-        True,
-        cash_sleeve=True,
-        target_pct=Decimal(100),
-        drift_band_pp=Decimal(2),
-    )
-    allocation = replace(
-        base.policy.allocation,
-        sleeves=(
-            *(sleeve for sleeve in base.policy.allocation.sleeves if sleeve.key != "cash"),
-            cash_parent,
-            cash_leaf,
-        ),
-    )
-    inputs = replace(
-        base,
-        policy=replace(base.policy, allocation=allocation),
-        positions=tuple(
-            replace(position, assignment=SleeveAssignment("cash_parent", "cash"))
-            if position.ticker == "NEST"
-            else position
-            for position in base.positions
-        ),
-    )
-
-    current = evaluate_portfolio(inputs)
-    current_values = dict(current.current.sleeve_values_usd)
-    assert current_values["cash_parent"] == Decimal(140)
-    assert current_values["cash"] == Decimal(140)
-
-    result = evaluate_portfolio(inputs, (_sell(),))
-    proposed_values = dict(result.proposed.sleeve_values_usd)
-    assert result.proposed.cash_usd == Decimal(430)
-    assert proposed_values["cash_parent"] == Decimal(470)
-    assert proposed_values["cash"] == Decimal(470)
-    proposed_positions = {position.ticker: position for position in result.proposed.positions}
-    assert proposed_positions["NEST"].market_value_usd == Decimal(40)
-    assert proposed_positions["NEST"].assignment == SleeveAssignment("cash_parent", "cash")
 
 
 def test_consolidated_lots_funding_cash_and_proposed_transition_are_recomputed_exactly() -> None:
@@ -318,13 +244,13 @@ def test_consolidated_lots_funding_cash_and_proposed_transition_are_recomputed_e
     assert proposed_positions["AAPL"].shares == Decimal(7)
     assert proposed_positions["AAPL"].market_value_usd == Decimal(700)
     assert proposed_positions["NEWBUY"].shares == Decimal(2)
-    assert proposed_positions["NEWBUY"].assignment == SleeveAssignment("us", "destination")
+    assert proposed_positions["NEWBUY"].assignment == SleeveAssignment("us", "etf")
     proposed_values = dict(result.proposed.sleeve_values_usd)
     assert proposed_values["us"] == Decimal(1440)
-    assert proposed_values["destination"] == Decimal(540)
+    assert dict(result.proposed.us_etf_values_usd)["us"] == Decimal(700)
     assert result.transition is not None
-    assert result.transition.current.etf_progress_pct == Decimal("22.08")
-    assert result.transition.proposed_basket.etf_progress_pct == Decimal("37.50")
+    assert result.transition.current.etf.within_us_sleeve_pct == Decimal("32.47")
+    assert result.transition.proposed_basket.etf.within_us_sleeve_pct == Decimal("48.61")
     assert result.realized_st_usd == Decimal(120)
     assert result.realized_lt_usd == Decimal(30)
     assert result.position_count_before == 5
@@ -336,7 +262,7 @@ def test_consolidated_lots_funding_cash_and_proposed_transition_are_recomputed_e
     )
 
 
-def test_high_precision_partial_sale_cash_and_nested_rollup_match_independent_expected_values() -> (
+def test_high_precision_partial_sale_cash_and_flat_bucket_totals_match_independent_expected_values() -> (
     None
 ):
     base = _inputs()
@@ -351,7 +277,7 @@ def test_high_precision_partial_sale_cash_and_nested_rollup_match_independent_ex
             replace(
                 position,
                 market_value_usd=Decimal("1000.000000000000000000000000007"),
-                assignment=SleeveAssignment("destination", "destination_nested"),
+                assignment=SleeveAssignment("us", "direct_index"),
             )
             if position.ticker == "AAPL"
             else position
@@ -394,11 +320,10 @@ def test_high_precision_partial_sale_cash_and_nested_rollup_match_independent_ex
     current_values = dict(result.current.sleeve_values_usd)
     proposed_values = dict(result.proposed.sleeve_values_usd)
     assert current_values["us"] == Decimal("1540.000000000000000000000000007")
-    assert current_values["destination"] == Decimal("1340.000000000000000000000000007")
-    assert current_values["destination_nested"] == Decimal("1040.000000000000000000000000007")
-    assert proposed_values["us"] == Decimal("1515.000000000000000000000000016125")
-    assert proposed_values["destination"] == Decimal("1315.000000000000000000000000016125")
-    assert proposed_values["destination_nested"] == Decimal("915.000000000000000000000000006125")
+    assert dict(result.current.us_etf_values_usd)["us"] == Decimal(500)
+    assert dict(result.proposed.us_etf_values_usd)["us"] == Decimal("600.00000000000000000000000001")
+    assert exact_difference(current_values["us"], Decimal(500)) == Decimal("1040.000000000000000000000000007")
+    assert exact_difference(proposed_values["us"], Decimal("600.00000000000000000000000001")) == Decimal("915.000000000000000000000000006125")
     proposed_positions = {row.ticker: row for row in result.proposed.positions}
     assert proposed_positions["AAPL"].shares == Decimal("8.75")
     assert proposed_positions["AAPL"].market_value_usd == Decimal(
@@ -436,13 +361,6 @@ def test_full_position_exit_closes_lots_and_preserves_exact_account_value() -> N
     assert all(row.lot_closed for row in result.lot_effects)
 
 
-def test_unconfigured_destination_stays_unavailable_even_with_etfs_in_us_siblings() -> None:
-    result = evaluate_portfolio(_inputs(transition_destination=False))
-
-    assert result.transition is not None
-    assert result.transition.destination_sleeve_key is None
-    assert result.transition.current.etf_progress_pct is None
-    assert result.transition.proposed_basket.etf_progress_pct is None
 
 
 def test_unassigned_current_state_is_explicitly_display_only() -> None:

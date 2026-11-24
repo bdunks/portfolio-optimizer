@@ -112,7 +112,6 @@ export function selectPortfolioStructureSummary(input: PortfolioStructureInput) 
     .map((sleeve) => ({
       key: sleeve.sleeve_key,
       name: sleeve.display_name,
-      enabled: sleeve.enabled,
     }));
   const portfolio = input.portfolio;
   const ready =

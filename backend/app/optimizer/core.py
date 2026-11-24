@@ -17,8 +17,14 @@ from typing import Any
 
 import cvxpy as cp
 
-from app.domain.allocation import AllocationSleeve, assignment_path, resolve_cash, resolve_holding
-from app.domain.decimal_math import exact_product, exact_sum, percentage
+from app.domain.allocation import resolve_cash, resolve_holding
+from app.domain.decimal_math import (
+    exact_difference,
+    exact_percent_product,
+    exact_product,
+    exact_sum,
+    percentage,
+)
 from app.domain.exposure import aggregate_lookthrough_exposure, requires_lookthrough
 from app.domain.financial_inputs import FinancialInputs, LotInput, PositionInput, QuoteInput
 from app.domain.portfolio_accounting import (
@@ -26,6 +32,7 @@ from app.domain.portfolio_accounting import (
     ConsolidatedLeg,
     LotAllocation,
     PortfolioEvaluation,
+    _proportional_amount,
     evaluate_portfolio,
     mark_price_from_quote,
 )
@@ -143,8 +150,9 @@ class _BuyCandidate:
     maximum_shares: Decimal
     mark_price: Decimal
     execution_price: Decimal
-    assignment_path: tuple[str, ...]
+    sleeve_key: tuple[str, ...]
     priority: int
+    us_bucket: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -253,21 +261,14 @@ def _replacement_witness_shares(
     if not violated_sleeves or minimum_shares > maximum_shares:
         return None
 
-    sleeve_policy = {row.key: row for row in inputs.policy.allocation.sleeves if row.enabled}
+    sleeve_policy = {row.key: row for row in inputs.policy.allocation.sleeves}
     target_rows = {row.sleeve_key: row for row in evaluation.allocation.target.sleeves}
     current_values = dict(evaluation.current.sleeve_values_usd)
     proposed_values = dict(evaluation.proposed.sleeve_values_usd)
-    buy_path = set(buy.assignment_path)
+    buy_path = set(buy.sleeve_key)
     cash_resolution = resolve_cash(inputs.policy.allocation)
     cash_path = (
-        set(
-            assignment_path(
-                inputs.policy.allocation,
-                cash_resolution.assignment.sleeve_key,
-                cash_resolution.assignment.sub_sleeve_key,
-            )
-            or ()
-        )
+        {cash_resolution.assignment.sleeve_key}
         if cash_resolution.assignment is not None
         else set()
     )
@@ -277,8 +278,6 @@ def _replacement_witness_shares(
         if key in violated_sleeves
         or key in buy_path
         or key in cash_path
-        or sleeve.parent_key in buy_path
-        or sleeve.parent_key in cash_path
     }
     minimum = minimum_shares
     maximum = maximum_shares
@@ -291,38 +290,16 @@ def _replacement_witness_shares(
         target_row = target_rows.get(key)
         if sleeve is None or target_row is None:
             return None
-        parent_key = sleeve.parent_key
-        target = (
-            target_row.target_whole_portfolio_pct
-            if parent_key is None
-            else target_row.target_within_parent_pct
-        )
+        target = target_row.target_whole_portfolio_pct
         band = sleeve.drift_band_pp or _ZERO
-        current_parent = (
-            evaluation.current.portfolio_total_usd
-            if parent_key is None
-            else current_values.get(parent_key, _ZERO)
-        )
-        current_pct = (
-            percentage(current_values.get(key, _ZERO), current_parent)
-            if current_parent > _ZERO
-            else _ZERO
-        )
+        current_parent = evaluation.current.portfolio_total_usd
+        current_pct = percentage(current_values.get(key, _ZERO), current_parent) if current_parent > _ZERO else _ZERO
         lower_bound = min(current_pct, target - band)
         upper_bound = max(current_pct, target + band)
-        denominator = (
-            evaluation.proposed.portfolio_total_usd
-            if parent_key is None
-            else proposed_values.get(parent_key, _ZERO)
-        )
+        denominator = evaluation.proposed.portfolio_total_usd
         numerator = proposed_values.get(key, _ZERO) * _HUNDRED
         key_delta = buy_price * _HUNDRED * (int(key in buy_path) - int(key in cash_path))
-        parent_delta = (
-            buy_price * (int(parent_key in buy_path) - int(parent_key in cash_path))
-            if parent_key is not None
-            else _ZERO
-        )
-
+        parent_delta = _ZERO
         lower_coefficient = key_delta - lower_bound * parent_delta
         lower_required = lower_bound * denominator - numerator
         if lower_coefficient > _ZERO:
@@ -368,17 +345,9 @@ def _asset_flags(asset_type: str) -> tuple[bool, bool, bool]:
 
 
 def _validate_target_sums(inputs: FinancialInputs) -> tuple[str, ...]:
-    sleeves = tuple(row for row in inputs.policy.allocation.sleeves if row.enabled)
-    children: dict[str | None, list[AllocationSleeve]] = defaultdict(list)
-    for row in sleeves:
-        children[row.parent_key].append(row)
-    errors: list[str] = []
-    for parent_key, siblings in children.items():
-        total = exact_sum(row.target_pct or _ZERO for row in siblings)
-        if total != _HUNDRED:
-            label = "top_level" if parent_key is None else parent_key
-            errors.append(f"allocation_target_sum_not_100:{label}")
-    return tuple(errors)
+    sleeves = tuple(inputs.policy.allocation.sleeves)
+    total = exact_sum(row.target_pct or _ZERO for row in sleeves)
+    return () if total == _HUNDRED else ("allocation_target_sum_not_100:top_level",)
 
 
 def _configured_limits(
@@ -459,83 +428,102 @@ def _current_overweight_rank(
 ) -> tuple[Decimal, Decimal]:
     if position.assignment is None:
         return _ZERO, _ZERO
-    path = assignment_path(
-        inputs.policy.allocation, position.assignment.sleeve_key, position.assignment.sub_sleeve_key
-    )
-    if path is None:
+    key = position.assignment.sleeve_key
+    target_row = next((row for row in baseline.allocation.target.sleeves if row.sleeve_key == key), None)
+    sleeve = next((row for row in inputs.policy.allocation.sleeves if row.key == key), None)
+    if target_row is None or sleeve is None:
         return _ZERO, _ZERO
-    target_rows = {row.sleeve_key: row for row in baseline.allocation.target.sleeves}
-    values = dict(baseline.current.sleeve_values_usd)
-    band_bonus: list[Decimal] = []
-    allocation_bonus: list[Decimal] = []
     total = baseline.current.portfolio_total_usd
-    sale_pct = sale_notional * _HUNDRED / total if total else _ZERO
-    for key in path:
-        target_row = target_rows.get(key)
-        sleeve = next((item for item in inputs.policy.allocation.sleeves if item.key == key), None)
-        if target_row is None or sleeve is None:
-            continue
-        target = target_row.target_whole_portfolio_pct
-        band = sleeve.drift_band_pp or _ZERO
-        if sleeve.parent_key is not None:
-            parent = target_rows.get(sleeve.parent_key)
-            band = band * (parent.target_whole_portfolio_pct if parent else _ZERO) / _HUNDRED
-        current_pct = values.get(key, _ZERO) * _HUNDRED / total if total else _ZERO
-        band_excess = max(_ZERO, current_pct - target - band)
-        if band_excess:
-            band_bonus.append(min(band_excess, sale_pct) / _HUNDRED)
-        allocation_excess = max(_ZERO, current_pct - target)
-        if allocation_excess:
-            allocation_bonus.append(min(allocation_excess, sale_pct) / _HUNDRED)
-    return exact_sum(band_bonus), exact_sum(allocation_bonus)
+    current_value = dict(baseline.current.sleeve_values_usd).get(key, _ZERO)
+    current_pct = current_value / total * _HUNDRED if total else _ZERO
+    sale_pct = sale_notional / total * _HUNDRED if total else _ZERO
+    band_excess = max(_ZERO, current_pct - target_row.target_whole_portfolio_pct - (sleeve.drift_band_pp or _ZERO))
+    allocation_excess = max(_ZERO, current_pct - target_row.target_whole_portfolio_pct)
+    return min(band_excess, sale_pct) / _HUNDRED, min(allocation_excess, sale_pct) / _HUNDRED
+
 
 
 def _sleeve_cleanup_flags(
     inputs: FinancialInputs,
     baseline: PortfolioEvaluation,
     position: PositionInput,
-    is_equity: bool,
-    is_completion_etf: bool,
 ) -> tuple[bool, bool]:
-    if position.assignment is None:
+    assignment = position.assignment
+    if assignment is None:
         return False, False
-    path = assignment_path(
-        inputs.policy.allocation,
-        position.assignment.sleeve_key,
-        position.assignment.sub_sleeve_key,
+    sleeve = next((row for row in inputs.policy.allocation.sleeves if row.key == assignment.sleeve_key), None)
+    if sleeve is None:
+        return False, False
+    target = sleeve.target_pct or _ZERO
+    if sleeve.direct_index_container:
+        if assignment.us_bucket != "direct_index":
+            return target == _ZERO, False
+        us_value = dict(baseline.current.sleeve_values_usd).get(sleeve.key, _ZERO)
+        etf_value = dict(baseline.current.us_etf_values_usd).get(sleeve.key, _ZERO)
+        direct_index_value = exact_difference(us_value, etf_value)
+        direct_index_target_pct = exact_difference(
+            _HUNDRED, inputs.policy.allocation.us_etf_target_pct
+        )
+        direct_index_target_value = exact_percent_product(us_value, direct_index_target_pct)
+        return target == _ZERO, direct_index_value > direct_index_target_value
+    return target == _ZERO, False
+
+
+
+def _us_etf_mix_loss(us_value: Decimal, etf_value: Decimal, target_pct: Decimal) -> Decimal:
+    if us_value <= _ZERO:
+        return _ZERO
+    residual = exact_difference(etf_value, exact_percent_product(us_value, target_pct)) / us_value
+    return exact_product(residual, residual)
+
+
+def _us_mix_improvement_rank(
+    inputs: FinancialInputs,
+    baseline: PortfolioEvaluation,
+    position: PositionInput,
+    sale_shares: Decimal,
+) -> Decimal:
+    marked_position = next(
+        (
+            row
+            for row in baseline.current.positions
+            if row.ticker.upper() == position.ticker.upper()
+        ),
+        None,
     )
-    if not path:
-        return False, False
-    target_rows = {row.sleeve_key: row for row in baseline.allocation.target.sleeves}
-    current_values = dict(baseline.current.sleeve_values_usd)
-    sleeve_map = {row.key: row for row in inputs.policy.allocation.sleeves if row.enabled}
-    total = baseline.current.portfolio_total_usd
-    has_zero_target_sleeve = False
-    di_cleanup_active = False
-    for key in path:
-        sleeve = sleeve_map.get(key)
-        target_row = target_rows.get(key)
-        if sleeve is None or target_row is None:
-            continue
-        if sleeve.target_pct == _ZERO:
-            has_zero_target_sleeve = True
-        if sleeve.direct_index_sleeve and (is_equity or is_completion_etf):
-            if sleeve.parent_key is None:
-                current_pct = (
-                    percentage(current_values.get(key, _ZERO), total) if total > _ZERO else _ZERO
-                )
-                target_pct = target_row.target_whole_portfolio_pct
-            else:
-                parent_value = current_values.get(sleeve.parent_key, _ZERO)
-                current_pct = (
-                    percentage(current_values.get(key, _ZERO), parent_value)
-                    if parent_value > _ZERO
-                    else _ZERO
-                )
-                target_pct = target_row.target_within_parent_pct
-            if target_pct == _ZERO or current_pct > target_pct:
-                di_cleanup_active = True
-    return has_zero_target_sleeve, di_cleanup_active
+    if (
+        marked_position is None
+        or marked_position.assignment is None
+        or marked_position.shares <= _ZERO
+    ):
+        return _ZERO
+    assignment = marked_position.assignment
+    us_sleeve = next(
+        (row for row in inputs.policy.allocation.sleeves if row.direct_index_container), None
+    )
+    if (
+        us_sleeve is None
+        or assignment.sleeve_key != us_sleeve.key
+        or assignment.us_bucket not in {"direct_index", "etf"}
+    ):
+        return _ZERO
+
+    current_us_value = dict(baseline.current.sleeve_values_usd).get(us_sleeve.key, _ZERO)
+    current_etf_value = dict(baseline.current.us_etf_values_usd).get(us_sleeve.key, _ZERO)
+    target_pct = inputs.policy.allocation.us_etf_target_pct
+    before_loss = _us_etf_mix_loss(current_us_value, current_etf_value, target_pct)
+    marked_value_removed = _proportional_amount(
+        marked_position.market_value_usd, sale_shares, marked_position.shares
+    )
+    proposed_us_value = exact_difference(current_us_value, marked_value_removed)
+    proposed_etf_value = (
+        exact_difference(current_etf_value, marked_value_removed)
+        if assignment.us_bucket == "etf"
+        else current_etf_value
+    )
+    after_loss = _us_etf_mix_loss(proposed_us_value, proposed_etf_value, target_pct)
+    return exact_difference(before_loss, after_loss)
+
 
 
 def _screen(
@@ -615,11 +603,7 @@ def _screen(
             inputs, baseline, position, sale_notional
         )
         has_zero_target_sleeve, di_cleanup_active = _sleeve_cleanup_flags(
-            inputs,
-            baseline,
-            position,
-            is_equity,
-            security.identity.is_completion_etf,
+            inputs, baseline, position
         )
         meets_tlh_thresholds = False
         if gain_per_share < _ZERO:
@@ -660,12 +644,16 @@ def _screen(
         lt_gain = quantity_gain if term == "LT" else _ZERO
         tax_eval = evaluate_tax(inputs_profile, st_gain, lt_gain)
         tax_benefit = tax_eval.estimated_tax_benefit_usd or _ZERO
+        mix_improvement = _us_mix_improvement_rank(
+            inputs, baseline, position, whole_available
+        )
         cleanup_fraction = Decimal(1) / Decimal(max(1, len(inputs.lots)))
         rank = exact_sum(
             (
                 config.weight("objective_tax_weight") * tax_benefit / total if total else _ZERO,
                 config.weight("objective_band_weight") * band_bonus,
                 config.weight("objective_allocation_weight") * allocation_bonus,
+                config.weight("objective_allocation_weight") * mix_improvement,
                 config.weight("objective_cleanup_weight") * cleanup_fraction,
             )
         )
@@ -990,13 +978,7 @@ def _screen(
         resolution = resolve_holding(inputs.policy.allocation, security.identity)
         if resolution.assignment is None:
             continue
-        path = assignment_path(
-            inputs.policy.allocation,
-            resolution.assignment.sleeve_key,
-            resolution.assignment.sub_sleeve_key,
-        )
-        if path is None:
-            continue
+        sleeve_key = (resolution.assignment.sleeve_key,)
         buy_price = _mark_price(quote)
         if buy_price is None or buy_price <= 0:
             continue
@@ -1039,7 +1021,7 @@ def _screen(
             )
             continue
         buy_candidates.append(
-            _BuyCandidate(ticker, max_shares, buy_price, buy_price, path, priority)
+            _BuyCandidate(ticker, max_shares, buy_price, buy_price, sleeve_key, priority, resolution.assignment.us_bucket)
         )
     # Reserve a BUY order only when a fundable replacement repairs a hard boundary that an
     # actual screened sale would worsen. Keep this replacement with the reduced sale set so
@@ -1290,15 +1272,9 @@ def _model_region(
         sell_by_ticker[candidate.lot.ticker.upper()].append((index, candidate))
     current_positions = {row.ticker.upper(): row for row in inputs.positions}
     sleeve_deltas: dict[str, Any] = defaultdict(lambda: cp.Constant(0.0))
-    cash_path: tuple[str, ...] = ()
     cash_resolution = resolve_cash(inputs.policy.allocation)
-    if cash_resolution.assignment is not None:
-        resolved_path = assignment_path(
-            inputs.policy.allocation,
-            cash_resolution.assignment.sleeve_key,
-            cash_resolution.assignment.sub_sleeve_key,
-        )
-        cash_path = resolved_path or ()
+    cash_path = (cash_resolution.assignment.sleeve_key,) if cash_resolution.assignment is not None else ()
+    us_etf_delta: Any = cp.Constant(0.0)
     sell_proceeds: Any = cp.Constant(0.0)
     sell_turnover: Any = cp.Constant(0.0)
     buy_spend: Any = cp.Constant(0.0)
@@ -1314,14 +1290,7 @@ def _model_region(
         position = current_positions[ticker]
         if position.assignment is None:
             continue
-        path = (
-            assignment_path(
-                inputs.policy.allocation,
-                position.assignment.sleeve_key,
-                position.assignment.sub_sleeve_key,
-            )
-            or ()
-        )
+        path = (position.assignment.sleeve_key,)
         position_value_per_share = position.market_value_usd / position.shares
         total_ticker_shares: Any = cp.Constant(0.0)
         for index, candidate in rows:
@@ -1331,6 +1300,8 @@ def _model_region(
             sell_turnover += _cp_float(candidate.execution_price) * variable
             for key in path:
                 sleeve_deltas[key] -= _cp_float(position_value_per_share) * variable
+            if position.assignment.us_bucket == "etf":
+                us_etf_delta -= _cp_float(position_value_per_share) * variable
             gain = candidate.gain_per_share
             if candidate.term == "ST":
                 realized_st += _cp_float(gain) * variable
@@ -1352,8 +1323,10 @@ def _model_region(
         amount = _cp_float(candidate.execution_price) * variable
         buy_spend += amount
         buy_turnover += amount
-        for key in candidate.assignment_path:
+        for key in candidate.sleeve_key:
             sleeve_deltas[key] += amount
+        if candidate.us_bucket == "etf":
+            us_etf_delta += amount
         for key in cash_path:
             sleeve_deltas[key] -= amount
 
@@ -1436,7 +1409,7 @@ def _model_region(
             # Without complete rates the configured tax-cost cap cannot be independently proven.
             constraints.extend(variable == 0 for variable in (*sell_vars, *buy_vars))
 
-    sleeve_by_key = {row.key: row for row in inputs.policy.allocation.sleeves if row.enabled}
+    sleeve_by_key = {row.key: row for row in inputs.policy.allocation.sleeves}
     target_by_key = {row.sleeve_key: row for row in baseline.allocation.target.sleeves}
     current_values = dict(baseline.current.sleeve_values_usd)
     post_values = {
@@ -1447,56 +1420,48 @@ def _model_region(
     band_terms: list[Any] = []
     for key, target_row in target_by_key.items():
         current_value = current_values.get(key, _ZERO)
-        post_value = post_values[key]
         post_weight = post_weights[key]
         sleeve = sleeve_by_key[key]
+        target = target_row.target_whole_portfolio_pct
         band = sleeve.drift_band_pp or _ZERO
-        if sleeve.parent_key is None:
-            target = target_row.target_whole_portfolio_pct
-            current_weight = current_value * _HUNDRED / total if total else _ZERO
-            deviation = post_weight - _cp_float(target)
-            allocation_terms.append(cp.square(deviation / _cp_float(_HUNDRED)))
-            band_terms.append(cp.pos(cp.abs(deviation) - _cp_float(band)) / _cp_float(_HUNDRED))
-            lower_bound = min(current_weight, target - band)
-            upper_bound = max(current_weight, target + band)
-            constraints.append(post_weight >= _cp_float(lower_bound))
-            constraints.append(post_weight <= _cp_float(upper_bound))
-            continue
+        current_weight = current_value * _HUNDRED / total if total else _ZERO
+        deviation = post_weight - _cp_float(target)
+        allocation_terms.append(cp.square(deviation / _cp_float(_HUNDRED)))
+        band_terms.append(cp.pos(cp.abs(deviation) - _cp_float(band)) / _cp_float(_HUNDRED))
+        lower_bound = min(current_weight, target - band)
+        upper_bound = max(current_weight, target + band)
+        constraints.append(post_weight >= _cp_float(lower_bound))
+        constraints.append(post_weight <= _cp_float(upper_bound))
 
-        parent_row = target_by_key[sleeve.parent_key]
-        parent_current_value = current_values.get(sleeve.parent_key, _ZERO)
-        parent_post_value = post_values[sleeve.parent_key]
-        target_ratio = target_row.target_within_parent_pct
-        current_ratio = (
-            current_value * _HUNDRED / parent_current_value if parent_current_value > 0 else _ZERO
+    mix_terms: list[Any] = []
+    us_sleeve = next(
+        (row for row in inputs.policy.allocation.sleeves if row.direct_index_container), None
+    )
+    if us_sleeve is not None:
+        current_etf_value = dict(baseline.current.us_etf_values_usd).get(us_sleeve.key, _ZERO)
+        us_post_value = post_values[us_sleeve.key]
+        etf_post_value = _cp_float(current_etf_value) + us_etf_delta
+        target_etf_fraction = inputs.policy.allocation.us_etf_target_pct / _HUNDRED
+        total_weight = _cp_float(total)
+        mix_deviation = (
+            etf_post_value / total_weight
+            - _cp_float(target_etf_fraction) * us_post_value / total_weight
         )
-        lower_ratio = min(current_ratio, target_ratio - band)
-        upper_ratio = max(current_ratio, target_ratio + band)
-        constraints.append(post_value >= _cp_float(lower_ratio / _HUNDRED) * parent_post_value)
-        constraints.append(post_value <= _cp_float(upper_ratio / _HUNDRED) * parent_post_value)
-
-        parent_target_weight = parent_row.target_whole_portfolio_pct
-        parent_scale = parent_target_weight if parent_target_weight > 0 else _HUNDRED
-        ratio_deviation = (
-            post_weight - _cp_float(target_ratio / _HUNDRED) * post_weights[sleeve.parent_key]
+        strategic_fraction = target_by_key[us_sleeve.key].target_whole_portfolio_pct / _HUNDRED
+        mix_scale = (
+            max(strategic_fraction, Decimal("0.01"))
+            if strategic_fraction > _ZERO
+            else _ONE
         )
-        # The cross-multiplied convex surrogate equals the exact parent-relative drift
-        # when the parent is at its target weight; the Decimal owner score uses the exact ratio.
-        allocation_terms.append(cp.square(ratio_deviation / _cp_float(parent_scale)))
-        band_terms.append(
-            cp.pos(
-                cp.abs(ratio_deviation)
-                - _cp_float(band / _HUNDRED) * post_weights[sleeve.parent_key]
-            )
-            / _cp_float(parent_scale)
-        )
-
+        mix_terms.append(cp.square(mix_deviation / _cp_float(mix_scale)))
     cleanup_denominator = max(1, baseline.lot_count_before + baseline.position_count_before)
     cleanup_reward = (lot_cleanup + position_cleanup) / cleanup_denominator
     objective = cp.Minimize(
         _cp_float(config.weight("objective_band_weight")) * sum(band_terms, cp.Constant(0.0))
         + _cp_float(config.weight("objective_allocation_weight"))
         * sum(allocation_terms, cp.Constant(0.0))
+        + _cp_float(config.weight("objective_allocation_weight"))
+        * sum(mix_terms, cp.Constant(0.0))
         + _cp_float(config.weight("objective_tax_weight")) * incremental_tax / _cp_float(total)
         - _cp_float(config.weight("objective_cleanup_weight")) * cleanup_reward
     )

@@ -15,22 +15,22 @@ def test_policy_save_round_trip_preserves_configuration_and_roles(
     _, client = seeded_client
     payload = policy_payload_builder(client)
     payload["settings"]["max_sector_drift_pp"] = "5"
+    payload["settings"]["us_etf_target_pct"] = "12.34567890123456789"
     sleeves = {row["sleeve_key"]: row for row in payload["sleeves"]}
     assert sleeves["us_equities"]["is_direct_index_container"] is True
-    assert sleeves["direct_indexing"]["is_direct_index_sleeve"] is True
-    assert sleeves["us_etf"]["is_transition_destination"] is True
+    assert Decimal(payload["settings"]["us_etf_target_pct"]) == Decimal("12.34567890123456789")
     payload["allowed_securities"] = [
         {
             "ticker": "VTI",
             "sleeve_key": "us_equities",
-            "sub_sleeve_key": "us_etf",
+            "sub_sleeve_key": None,
             "priority": 4,
             "enabled": True,
         },
         {
             "ticker": "ITOT",
             "sleeve_key": "us_equities",
-            "sub_sleeve_key": "us_etf",
+            "sub_sleeve_key": None,
             "priority": 8,
             "enabled": False,
         },
@@ -51,6 +51,12 @@ def test_policy_save_round_trip_preserves_configuration_and_roles(
     assert replaced.status_code == 200, replaced.text
     assert replaced.json()["policy"]["settings"]["gain_budget_usd"] == "123.45"
     assert Decimal(replaced.json()["policy"]["settings"]["max_sector_drift_pp"]) == Decimal(5)
+    zero_target = dict(payload)
+    zero_target["settings"] = dict(payload["settings"])
+    zero_target["settings"]["us_etf_target_pct"] = "0"
+    zero_saved = client.put("/api/v1/policy", json=zero_target)
+    assert zero_saved.status_code == 200, zero_saved.text
+    assert zero_saved.json()["policy"]["settings"]["us_etf_target_pct"] == "0"
 
 
 def test_allowed_security_uniqueness_rejects_null_empty_and_repeated_ticker_assignments(

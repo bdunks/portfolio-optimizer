@@ -11,15 +11,7 @@ from dataclasses import dataclass
 from decimal import Decimal, localcontext
 from typing import Literal, cast
 
-from app.domain.allocation import (
-    AllocationPolicy,
-    SleeveAssignment,
-    accumulate_sleeve_value,
-    assignment_path,
-    resolve_cash,
-    resolve_holding,
-    transition_progress,
-)
+from app.domain.allocation import AllocationPolicy, SleeveAssignment, resolve_cash, resolve_holding
 from app.domain.decimal_math import (
     exact_difference,
     exact_percent_product,
@@ -78,6 +70,7 @@ class AccountSnapshot:
     positions: tuple[PositionBalance, ...]
     lots: tuple[LotBalance, ...]
     sleeve_values_usd: tuple[tuple[str, Decimal], ...]
+    us_etf_values_usd: tuple[tuple[str, Decimal], ...]
     sleeve_weights_pct: tuple[tuple[str, Decimal], ...]
 
 
@@ -126,9 +119,9 @@ class AllocationEvaluation:
 
 
 @dataclass(frozen=True, slots=True)
-class TransitionChild:
+class TransitionMetric:
     value_usd: Decimal
-    within_us_sleeve_pct: Decimal
+    within_us_sleeve_pct: Decimal | None
     whole_portfolio_pct: Decimal
 
 
@@ -136,12 +129,12 @@ class TransitionChild:
 class TransitionSnapshot:
     us_sleeve_value_usd: Decimal
     us_sleeve_whole_portfolio_pct: Decimal
-    etf_progress_pct: Decimal | None
-    children: tuple[tuple[str, TransitionChild], ...]
+    etf: TransitionMetric
+    direct_index: TransitionMetric
 
 
 @dataclass(frozen=True, slots=True)
-class TransitionTargetChild:
+class TransitionTargetMetric:
     within_us_sleeve_pct: Decimal
     whole_portfolio_pct: Decimal
 
@@ -149,17 +142,16 @@ class TransitionTargetChild:
 @dataclass(frozen=True, slots=True)
 class TransitionTarget:
     us_sleeve_whole_portfolio_pct: Decimal
-    children: tuple[tuple[str, TransitionTargetChild], ...]
+    etf: TransitionTargetMetric
+    direct_index: TransitionTargetMetric
 
 
 @dataclass(frozen=True, slots=True)
 class TransitionEvaluation:
     sleeve_key: str
-    destination_sleeve_key: str | None
     current: TransitionSnapshot
     proposed_basket: TransitionSnapshot
     target: TransitionTarget
-
 
 @dataclass(frozen=True, slots=True)
 class PortfolioEvaluation:
@@ -304,20 +296,14 @@ def _normalized_legs(legs: Sequence[ConsolidatedLeg]) -> tuple[ConsolidatedLeg, 
     return tuple(legs)
 
 
-def _assignment_path(
+def _assignment_sleeve_key(
     policy: AllocationPolicy, assignment: SleeveAssignment | None, ticker: str
-) -> tuple[str, ...]:
+) -> str:
     if assignment is None:
-        raise _invalid(
-            "unassigned_holding", f"Held security {ticker} has no policy sleeve assignment"
-        )
-    path = assignment_path(policy, assignment.sleeve_key, assignment.sub_sleeve_key)
-    if path is None:
-        raise _invalid(
-            "invalid_holding_assignment",
-            f"Held security {ticker} has invalid or disabled sleeve ancestry",
-        )
-    return path
+        raise _invalid("unassigned_holding", f"Held security {ticker} has no policy sleeve assignment")
+    if not any(sleeve.key == assignment.sleeve_key for sleeve in policy.sleeves):
+        raise _invalid("invalid_holding_assignment", f"Held security {ticker} has an unknown sleeve")
+    return assignment.sleeve_key
 
 
 def _snapshot(
@@ -326,135 +312,61 @@ def _snapshot(
     lots: Mapping[str, LotBalance],
     cash_usd: Decimal,
 ) -> AccountSnapshot:
-    position_values = [position.market_value_usd for position in positions.values()]
-    portfolio_total = exact_sum((*position_values, cash_usd))
+    portfolio_total = exact_sum((*[p.market_value_usd for p in positions.values()], cash_usd))
     sleeve_values: dict[str, Decimal] = {}
+    etf_values: dict[str, Decimal] = {}
     for position in positions.values():
-        if position.assignment is not None:
-            path = _assignment_path(policy, position.assignment, position.ticker)
-            accumulate_sleeve_value(sleeve_values, path, position.market_value_usd)
+        if position.assignment is None:
+            continue
+        key = _assignment_sleeve_key(policy, position.assignment, position.ticker)
+        sleeve_values[key] = exact_sum((sleeve_values.get(key, Decimal(0)), position.market_value_usd))
+        if position.assignment.us_bucket == "etf":
+            etf_values[key] = exact_sum((etf_values.get(key, Decimal(0)), position.market_value_usd))
     cash_resolution = resolve_cash(policy)
     if cash_resolution.assignment is not None:
-        cash_path = assignment_path(
-            policy, cash_resolution.assignment.sleeve_key, cash_resolution.assignment.sub_sleeve_key
-        )
-        if cash_path is None:
-            raise _invalid(
-                "invalid_cash_assignment", "Configured cash sleeve has invalid or disabled ancestry"
-            )
-        accumulate_sleeve_value(sleeve_values, cash_path, cash_usd)
-    elif cash_resolution.reason not in ("cash_sleeve_not_configured",):
+        key = cash_resolution.assignment.sleeve_key
+        sleeve_values[key] = exact_sum((sleeve_values.get(key, Decimal(0)), cash_usd))
+    elif cash_resolution.reason != "cash_sleeve_not_configured":
         raise _invalid("invalid_cash_assignment", "Configured cash sleeve is ambiguous or invalid")
 
-    enabled = [sleeve for sleeve in policy.sleeves if sleeve.enabled]
-    top_level = sorted(
-        (sleeve for sleeve in enabled if sleeve.parent_key is None),
-        key=lambda sleeve: (sleeve.sort_order, sleeve.key),
-    )
-    all_weights = tuple(
-        (sleeve.key, percentage(sleeve_values.get(sleeve.key, Decimal(0)), portfolio_total))
-        for sleeve in sorted(enabled, key=lambda item: (item.sort_order, item.key))
-    )
-    top_weights = tuple(
-        (sleeve.key, percentage(sleeve_values.get(sleeve.key, Decimal(0)), portfolio_total))
-        for sleeve in top_level
-    )
+    sleeves = sorted(policy.sleeves, key=lambda item: (item.sort_order, item.key))
     return AccountSnapshot(
         cash_usd=cash_usd,
         portfolio_total_usd=portfolio_total,
         positions=tuple(sorted(positions.values(), key=lambda item: item.ticker)),
         lots=tuple(sorted(lots.values(), key=lambda item: (item.ticker, item.broker_lot_id))),
-        sleeve_values_usd=tuple(
-            (sleeve.key, sleeve_values.get(sleeve.key, Decimal(0)))
-            for sleeve in sorted(enabled, key=lambda item: (item.sort_order, item.key))
-        ),
-        sleeve_weights_pct=top_weights if top_weights else all_weights,
+        sleeve_values_usd=tuple((s.key, sleeve_values.get(s.key, Decimal(0))) for s in sleeves),
+        us_etf_values_usd=tuple((s.key, etf_values.get(s.key, Decimal(0))) for s in sleeves if s.direct_index_container),
+        sleeve_weights_pct=tuple((s.key, percentage(sleeve_values.get(s.key, Decimal(0)), portfolio_total)) for s in sleeves),
     )
 
 
 def _allocation_target(policy: AllocationPolicy) -> AllocationTarget:
-    enabled = {sleeve.key: sleeve for sleeve in policy.sleeves if sleeve.enabled}
-    for sleeve in enabled.values():
-        if assignment_path(policy, sleeve.key) is None:
-            raise _invalid(
-                "invalid_policy_tree",
-                f"Enabled sleeve {sleeve.key} has missing, disabled, or cyclic ancestry",
-            )
-    children: dict[str | None, list[str]] = {}
-    for sleeve in enabled.values():
-        children.setdefault(sleeve.parent_key, []).append(sleeve.key)
-    for child_keys in children.values():
-        child_keys.sort(key=lambda key: (enabled[key].sort_order, key))
-
-    target_rows: dict[str, SleeveTarget] = {}
-    pending = list(children.get(None, []))
-    while pending:
-        key = pending.pop(0)
-        sleeve = enabled[key]
-        target = sleeve.target_pct or Decimal(0)
-        parent = enabled.get(sleeve.parent_key or "")
-        if sleeve.parent_key is not None and parent is None:
-            raise _invalid(
-                "invalid_policy_tree", f"Enabled sleeve {key} has a missing or disabled parent"
-            )
-        whole_portfolio_target = (
-            target
-            if parent is None
-            else exact_percent_product(target_rows[parent.key].target_whole_portfolio_pct, target)
-        )
-        target_rows[key] = SleeveTarget(key, target, whole_portfolio_target)
-        pending.extend(children.get(key, []))
-
-    top_targets = tuple(
-        (key, target_rows[key].target_whole_portfolio_pct) for key in children.get(None, [])
+    sleeves = sorted(policy.sleeves, key=lambda item: (item.sort_order, item.key))
+    targets = tuple(
+        SleeveTarget(sleeve.key, sleeve.target_pct or Decimal(0), sleeve.target_pct or Decimal(0))
+        for sleeve in sleeves
     )
-    ordered_targets = tuple(
-        target_rows[key]
-        for key in sorted(target_rows, key=lambda item: (enabled[item].sort_order, item))
-    )
-    return AllocationTarget(top_targets, ordered_targets)
+    top_weights = tuple((row.sleeve_key, row.target_whole_portfolio_pct) for row in targets)
+    return AllocationTarget(top_weights, targets)
 
 
 def _transition_snapshot(
-    policy: AllocationPolicy,
-    state: AccountSnapshot,
-    destination_key: str | None,
-    progress_pct: Decimal | None,
+    policy: AllocationPolicy, state: AccountSnapshot
 ) -> TransitionSnapshot:
-    sleeves = {sleeve.key: sleeve for sleeve in policy.sleeves if sleeve.enabled}
-    container = next(
-        (sleeve for sleeve in sleeves.values() if sleeve.direct_index_container),
-        None,
-    )
+    container = next((sleeve for sleeve in policy.sleeves if sleeve.direct_index_container), None)
     if container is None:
-        raise _invalid(
-            "transition_container_missing",
-            "Transition summary requires a direct-indexing container",
-        )
+        raise _invalid("transition_container_missing", "US transition summary requires a US sleeve")
     values = dict(state.sleeve_values_usd)
-    children = sorted(
-        (sleeve for sleeve in sleeves.values() if sleeve.parent_key == container.key),
-        key=lambda sleeve: (sleeve.sort_order, sleeve.key),
-    )
+    us_value = values.get(container.key, Decimal(0))
+    etf_value = dict(state.us_etf_values_usd).get(container.key, Decimal(0))
+    direct_value = exact_difference(us_value, etf_value)
+    denominator = us_value if us_value != 0 else None
     return TransitionSnapshot(
-        us_sleeve_value_usd=values.get(container.key, Decimal(0)),
-        us_sleeve_whole_portfolio_pct=percentage(
-            values.get(container.key, Decimal(0)), state.portfolio_total_usd
-        ),
-        etf_progress_pct=progress_pct,
-        children=tuple(
-            (
-                child.key,
-                TransitionChild(
-                    values.get(child.key, Decimal(0)),
-                    percentage(
-                        values.get(child.key, Decimal(0)), values.get(container.key, Decimal(0))
-                    ),
-                    percentage(values.get(child.key, Decimal(0)), state.portfolio_total_usd),
-                ),
-            )
-            for child in children
-        ),
+        us_sleeve_value_usd=us_value,
+        us_sleeve_whole_portfolio_pct=percentage(us_value, state.portfolio_total_usd),
+        etf=TransitionMetric(etf_value, percentage(etf_value, denominator) if denominator is not None else None, percentage(etf_value, state.portfolio_total_usd)),
+        direct_index=TransitionMetric(direct_value, percentage(direct_value, denominator) if denominator is not None else None, percentage(direct_value, state.portfolio_total_usd)),
     )
 
 
@@ -464,53 +376,20 @@ def _transition_evaluation(
     proposed: AccountSnapshot,
     target: AllocationTarget,
 ) -> TransitionEvaluation | None:
-    current_values = dict(current.sleeve_values_usd)
-    proposed_values = dict(proposed.sleeve_values_usd)
-    try:
-        current_progress = transition_progress(policy, current_values)
-        proposed_progress = transition_progress(policy, proposed_values)
-    except ValueError as exc:
-        reason = str(exc)
-        raise _invalid(reason, f"Invalid transition-destination configuration: {reason}") from exc
-    if current_progress.container_key is None:
+    container = next((sleeve for sleeve in policy.sleeves if sleeve.direct_index_container), None)
+    if container is None:
         return None
-    children_targets = {row.sleeve_key: row for row in target.sleeves}
-    container = next(
-        sleeve for sleeve in policy.sleeves if sleeve.key == current_progress.container_key
-    )
-    children = sorted(
-        (
-            sleeve
-            for sleeve in policy.sleeves
-            if sleeve.enabled and sleeve.parent_key == container.key
-        ),
-        key=lambda sleeve: (sleeve.sort_order, sleeve.key),
-    )
-    target_children = tuple(
-        (
-            child.key,
-            TransitionTargetChild(
-                child.target_pct or Decimal(0),
-                children_targets[child.key].target_whole_portfolio_pct,
-            ),
-        )
-        for child in children
-    )
+    us_target = next((row.target_whole_portfolio_pct for row in target.sleeves if row.sleeve_key == container.key), Decimal(0))
+    etf_target = policy.us_etf_target_pct
+    direct_target = exact_difference(Decimal(100), etf_target)
     return TransitionEvaluation(
         sleeve_key=container.key,
-        destination_sleeve_key=current_progress.destination_sleeve_key,
-        current=_transition_snapshot(
-            policy, current, current_progress.destination_sleeve_key, current_progress.progress_pct
-        ),
-        proposed_basket=_transition_snapshot(
-            policy,
-            proposed,
-            proposed_progress.destination_sleeve_key,
-            proposed_progress.progress_pct,
-        ),
+        current=_transition_snapshot(policy, current),
+        proposed_basket=_transition_snapshot(policy, proposed),
         target=TransitionTarget(
-            children_targets[container.key].target_whole_portfolio_pct,
-            target_children,
+            us_sleeve_whole_portfolio_pct=us_target,
+            etf=TransitionTargetMetric(etf_target, exact_percent_product(us_target, etf_target)),
+            direct_index=TransitionTargetMetric(direct_target, exact_percent_product(us_target, direct_target)),
         ),
     )
 
@@ -599,7 +478,7 @@ def evaluate_portfolio(
                     "unassigned_holding", f"Held security {ticker} has no policy sleeve assignment"
                 )
         else:
-            _assignment_path(policy, position.assignment, ticker)
+            _assignment_sleeve_key(policy, position.assignment, ticker)
         positions_by_ticker[ticker] = position
         position_assignments[ticker] = position.assignment
 

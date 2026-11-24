@@ -188,17 +188,16 @@ def _frozen_leg_input_errors(
 def _target_rows(
     inputs: FinancialInputs,
     evaluation: PortfolioEvaluation,
-) -> tuple[tuple[str, Decimal, Decimal, str | None], ...]:
-    sleeves = {row.key: row for row in inputs.policy.allocation.sleeves if row.enabled}
-    targets: list[tuple[str, Decimal, Decimal, str | None]] = []
-    for row in evaluation.allocation.target.sleeves:
-        sleeve = sleeves[row.sleeve_key]
-        parent_key = sleeve.parent_key
-        target = (
-            row.target_whole_portfolio_pct if parent_key is None else row.target_within_parent_pct
+) -> tuple[tuple[str, Decimal, Decimal], ...]:
+    sleeves = {row.key: row for row in inputs.policy.allocation.sleeves}
+    return tuple(
+        (
+            row.sleeve_key,
+            row.target_whole_portfolio_pct,
+            sleeves[row.sleeve_key].drift_band_pp or _ZERO,
         )
-        targets.append((row.sleeve_key, target, sleeve.drift_band_pp or _ZERO, parent_key))
-    return tuple(targets)
+        for row in evaluation.allocation.target.sleeves
+    )
 
 
 def _distance_sum(
@@ -215,23 +214,9 @@ def _distance_sum(
     allocation_distance: list[Decimal] = []
     band_distance: list[Decimal] = []
     errors: list[str] = []
-    for key, target, band, parent_key in targets:
-        current_parent = (
-            total_before if parent_key is None else current_values.get(parent_key, _ZERO)
-        )
-        proposed_parent = (
-            total_after if parent_key is None else proposed_values.get(parent_key, _ZERO)
-        )
-        current = (
-            percentage(current_values.get(key, _ZERO), current_parent)
-            if current_parent > 0
-            else _ZERO
-        )
-        proposed = (
-            percentage(proposed_values.get(key, _ZERO), proposed_parent)
-            if proposed_parent > 0
-            else _ZERO
-        )
+    for key, target, band in targets:
+        current = percentage(current_values.get(key, _ZERO), total_before)
+        proposed = percentage(proposed_values.get(key, _ZERO), total_after)
         proposed_distance = abs(proposed - target)
         normalized_distance = proposed_distance / _HUNDRED
         allocation_distance.append(exact_product(normalized_distance, normalized_distance))
@@ -240,6 +225,23 @@ def _distance_sum(
         upper_bound = max(current, target + band)
         if proposed < lower_bound or proposed > upper_bound:
             errors.append(f"sleeve_drift_worsened:{key}")
+
+    us_sleeve = next(
+        (row for row in inputs.policy.allocation.sleeves if row.direct_index_container), None
+    )
+    if us_sleeve is not None:
+        proposed_us_value = proposed_values.get(us_sleeve.key, _ZERO)
+        if proposed_us_value > _ZERO:
+            proposed_etf_value = dict(evaluation.proposed.us_etf_values_usd).get(
+                us_sleeve.key, _ZERO
+            )
+            target_etf_value = exact_percent_product(
+                proposed_us_value, inputs.policy.allocation.us_etf_target_pct
+            )
+            mix_residual = (
+                exact_difference(proposed_etf_value, target_etf_value) / proposed_us_value
+            )
+            allocation_distance.append(exact_product(mix_residual, mix_residual))
     return exact_sum(allocation_distance), exact_sum(band_distance), tuple(errors)
 
 

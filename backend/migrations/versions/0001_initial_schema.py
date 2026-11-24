@@ -28,7 +28,7 @@ def upgrade() -> None:
         "CREATE TABLE exposure_cache_state (\n\tticker VARCHAR(32) NOT NULL, \n\tprovider VARCHAR(24), \n\tas_of_date DATE, \n\tcached_at DATETIME, \n\tpublication_revision INTEGER NOT NULL, \n\tlast_attempted_at DATETIME, \n\tlast_attempt_provider VARCHAR(24), \n\tlast_attempt_status VARCHAR(16) NOT NULL, \n\tlast_error_code VARCHAR(64), \n\tlast_error_summary VARCHAR(500), \n\tPRIMARY KEY (ticker), \n\tCONSTRAINT ck_exposure_cache_revision_nonnegative CHECK (publication_revision >= 0), \n\tCONSTRAINT ck_exposure_cache_attempt_status CHECK (last_attempt_status IN ('success', 'failure')), \n\tCONSTRAINT ck_exposure_cache_provider CHECK (provider IS NULL OR provider IN ('vanguard', 'ishares', 'manual_csv')), \n\tCONSTRAINT ck_exposure_cache_attempt_provider CHECK (last_attempt_provider IS NULL OR last_attempt_provider IN ('vanguard', 'ishares', 'manual_csv'))\n)"
     )
     op.execute(
-        "CREATE TABLE policy (\n\tid INTEGER NOT NULL, \n\tsave_token VARCHAR(36) NOT NULL, \n\tsaved_at DATETIME NOT NULL, \n\tshort_term_tax_rate TEXT, \n\tlong_term_tax_rate TEXT, \n\tst_loss_carryforward_usd TEXT NOT NULL, \n\tlt_loss_carryforward_usd TEXT NOT NULL, \n\tytd_realized_st_usd TEXT NOT NULL, \n\tytd_realized_lt_usd TEXT NOT NULL, \n\ttarget_retained_net_loss_usd TEXT NOT NULL, \n\tordinary_income_deduction_limit_usd TEXT NOT NULL, \n\tcarryforward_loss_discount_factor TEXT NOT NULL, \n\tmin_tlh_loss_pct TEXT NOT NULL, \n\tmin_tlh_loss_usd TEXT NOT NULL, \n\tgain_budget_usd TEXT, \n\tmax_incremental_tax_cost_usd TEXT, \n\tst_gain_limit_usd TEXT, \n\tlt_gain_limit_usd TEXT, \n\tmax_sell_tickers_per_batch INTEGER NOT NULL, \n\tmax_sell_lots_per_batch INTEGER NOT NULL, \n\tmax_total_orders_per_batch INTEGER NOT NULL, \n\tmax_batch_turnover_pct TEXT NOT NULL, \n\tmax_sector_drift_pp TEXT, \n\tobjective_band_weight TEXT NOT NULL, \n\tobjective_allocation_weight TEXT NOT NULL, \n\tobjective_tax_weight TEXT NOT NULL, \n\tobjective_cleanup_weight TEXT NOT NULL, \n\tPRIMARY KEY (id), \n\tCONSTRAINT ck_policy_singleton CHECK (id = 1)\n)"
+        "CREATE TABLE policy (\n\tid INTEGER NOT NULL, \n\tus_etf_target_pct TEXT DEFAULT '100' NOT NULL, \n\tsave_token VARCHAR(36) NOT NULL, \n\tsaved_at DATETIME NOT NULL, \n\tshort_term_tax_rate TEXT, \n\tlong_term_tax_rate TEXT, \n\tst_loss_carryforward_usd TEXT NOT NULL, \n\tlt_loss_carryforward_usd TEXT NOT NULL, \n\tytd_realized_st_usd TEXT NOT NULL, \n\tytd_realized_lt_usd TEXT NOT NULL, \n\ttarget_retained_net_loss_usd TEXT NOT NULL, \n\tordinary_income_deduction_limit_usd TEXT NOT NULL, \n\tcarryforward_loss_discount_factor TEXT NOT NULL, \n\tmin_tlh_loss_pct TEXT NOT NULL, \n\tmin_tlh_loss_usd TEXT NOT NULL, \n\tgain_budget_usd TEXT, \n\tmax_incremental_tax_cost_usd TEXT, \n\tst_gain_limit_usd TEXT, \n\tlt_gain_limit_usd TEXT, \n\tmax_sell_tickers_per_batch INTEGER NOT NULL, \n\tmax_sell_lots_per_batch INTEGER NOT NULL, \n\tmax_total_orders_per_batch INTEGER NOT NULL, \n\tmax_batch_turnover_pct TEXT NOT NULL, \n\tmax_sector_drift_pp TEXT, \n\tobjective_band_weight TEXT NOT NULL, \n\tobjective_allocation_weight TEXT NOT NULL, \n\tobjective_tax_weight TEXT NOT NULL, \n\tobjective_cleanup_weight TEXT NOT NULL, \n\tPRIMARY KEY (id), \n\tCONSTRAINT ck_policy_singleton CHECK (id = 1)\n)"
     )
     op.execute(
         "CREATE TABLE activity_event (\n\tid VARCHAR(36) NOT NULL, \n\tcreated_at DATETIME NOT NULL, \n\tevent_type VARCHAR(48) NOT NULL, \n\tstatus VARCHAR(24) NOT NULL, \n\tcorrelation_id VARCHAR(64) NOT NULL, \n\tdetails JSON NOT NULL, \n\tPRIMARY KEY (id)\n)"
@@ -52,7 +52,7 @@ def upgrade() -> None:
         "CREATE TABLE exposure_dimension_coverage (\n\tticker VARCHAR(32) NOT NULL, \n\tdimension VARCHAR(32) NOT NULL, \n\tcovered_weight TEXT NOT NULL, \n\tcomplete BOOLEAN NOT NULL, \n\tobserved_item_count INTEGER NOT NULL, \n\tscope_item_count INTEGER NOT NULL, \n\tprovider_universe_verified BOOLEAN NOT NULL, \n\tPRIMARY KEY (ticker, dimension), \n\tCONSTRAINT fk_exposure_coverage_cache_state FOREIGN KEY(ticker) REFERENCES exposure_cache_state (ticker) ON DELETE CASCADE, \n\tCONSTRAINT ck_exposure_coverage_item_counts CHECK (observed_item_count >= 0 AND scope_item_count >= observed_item_count)\n)"
     )
     op.execute(
-        "CREATE TABLE policy_sleeve (\n\tid INTEGER NOT NULL, \n\tpolicy_id INTEGER NOT NULL, \n\tsleeve_key VARCHAR(64) NOT NULL, \n\tdisplay_name VARCHAR(120) NOT NULL, \n\tsort_order INTEGER NOT NULL, \n\tparent_sleeve_key VARCHAR(64), \n\ttarget_pct TEXT NOT NULL, \n\tdrift_band_pp TEXT NOT NULL, \n\tis_direct_index_container BOOLEAN NOT NULL, \n\tis_direct_index_sleeve BOOLEAN NOT NULL, \n\tis_transition_destination BOOLEAN NOT NULL, \n\tis_cash_sleeve BOOLEAN NOT NULL, \n\tenabled BOOLEAN NOT NULL, \n\tPRIMARY KEY (id), \n\tCONSTRAINT uq_policy_sleeve_key UNIQUE (policy_id, sleeve_key), \n\tCONSTRAINT fk_sleeve_parent FOREIGN KEY(policy_id, parent_sleeve_key) REFERENCES policy_sleeve (policy_id, sleeve_key), \n\tFOREIGN KEY(policy_id) REFERENCES policy (id) ON DELETE CASCADE\n)"
+        "CREATE TABLE policy_sleeve (\n\tid INTEGER NOT NULL, \n\tpolicy_id INTEGER NOT NULL, \n\tsleeve_key VARCHAR(64) NOT NULL, \n\tdisplay_name VARCHAR(120) NOT NULL, \n\tsort_order INTEGER NOT NULL, \n\ttarget_pct TEXT NOT NULL, \n\tdrift_band_pp TEXT NOT NULL, \n\tis_direct_index_container BOOLEAN NOT NULL, \n\tis_cash_sleeve BOOLEAN NOT NULL, \n\tPRIMARY KEY (id), \n\tCONSTRAINT uq_policy_sleeve_key UNIQUE (policy_id, sleeve_key), \n\tCONSTRAINT uq_policy_sleeve_order UNIQUE (policy_id, sort_order), \n\tFOREIGN KEY(policy_id) REFERENCES policy (id) ON DELETE CASCADE\n)"
     )
     op.execute(
         "CREATE TABLE optimizer_run (\n\tid VARCHAR(36) NOT NULL, \n\tpolicy_revision_id VARCHAR(36) NOT NULL, \n\tsource_generation INTEGER NOT NULL, \n\tas_of DATETIME NOT NULL, \n\tproposed_trade_date DATE, \n\tsolver_version VARCHAR(64), \n\tstatus VARCHAR(16) NOT NULL, \n\tbatch_settings JSON NOT NULL, \n\tmetrics JSON NOT NULL, \n\twarnings JSON NOT NULL, \n\tinput_fingerprint VARCHAR(128), \n\tfrozen_input_bundle JSON NOT NULL, \n\tPRIMARY KEY (id), \n\tCONSTRAINT ck_optimizer_run_status CHECK (status IN ('CREATED', 'COMPLETE', 'INFEASIBLE', 'TIMEOUT', 'FAILED'))\n)"
@@ -92,7 +92,14 @@ def upgrade() -> None:
     op.execute(
         "CREATE INDEX ix_exposure_security_dimension ON security_exposure (security_id, dimension)"
     )
-    op.execute("CREATE INDEX ix_policy_sleeve_order ON policy_sleeve (policy_id, sort_order)")
+    op.execute(
+        "CREATE UNIQUE INDEX uq_policy_sleeve_us_role "
+        "ON policy_sleeve (policy_id) WHERE is_direct_index_container = 1"
+    )
+    op.execute(
+        "CREATE UNIQUE INDEX uq_policy_sleeve_cash_role "
+        "ON policy_sleeve (policy_id) WHERE is_cash_sleeve = 1"
+    )
     op.execute(
         "CREATE INDEX ix_optimizer_run_policy_asof ON optimizer_run (policy_revision_id, as_of)"
     )
@@ -121,6 +128,8 @@ def downgrade() -> None:
 
     op.execute("DROP TABLE policy_allowed_security")
     op.execute("DROP TABLE optimizer_run")
+    op.execute("DROP INDEX uq_policy_sleeve_cash_role")
+    op.execute("DROP INDEX uq_policy_sleeve_us_role")
     op.execute("DROP TABLE policy_sleeve")
     op.execute("DROP TABLE exposure_dimension_coverage")
     op.execute("DROP TABLE security_exposure")

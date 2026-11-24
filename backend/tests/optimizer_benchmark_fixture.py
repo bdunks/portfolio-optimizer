@@ -80,8 +80,6 @@ def _apply_benchmark_scenario(inputs: FinancialInputs, scenario: str) -> Financi
         "us": Decimal(100),
         "intl": Decimal(0),
         "cash": Decimal(0),
-        "growth": Decimal(50),
-        "value": Decimal(50),
     }
     allocation = replace(
         inputs.policy.allocation,
@@ -91,7 +89,7 @@ def _apply_benchmark_scenario(inputs: FinancialInputs, scenario: str) -> Financi
             else sleeve
             for sleeve in inputs.policy.allocation.sleeves
         ),
-        allowed_securities=(AllowedSecurity("VTI", "direct", "value", 0, True),),
+        allowed_securities=(AllowedSecurity("VTI", "us", None, 0, True),),
     )
     transactions = inputs.transactions
     if scenario == "recent_loss":
@@ -120,7 +118,7 @@ def _apply_benchmark_scenario(inputs: FinancialInputs, scenario: str) -> Financi
             settings=PolicySettings.from_mapping(settings),
         ),
         positions=tuple(
-            replace(position, assignment=SleeveAssignment("direct", "growth"))
+            replace(position, assignment=SleeveAssignment("us", "direct_index"))
             for position in inputs.positions
         ),
         lots=tuple(lots),
@@ -140,51 +138,19 @@ def build_optimizer_benchmark_inputs(
         sleeves=(
             AllocationSleeve(
                 "us",
-                None,
-                True,
+                direct_index_container=True,
                 display_name="US equities",
                 target_pct=Decimal(60),
                 drift_band_pp=Decimal(5),
             ),
             AllocationSleeve(
-                "direct",
-                "us",
-                True,
-                direct_index_container=True,
-                display_name="Direct indexing",
-                target_pct=Decimal(100),
-                drift_band_pp=Decimal(10),
-            ),
-            AllocationSleeve(
-                "growth",
-                "direct",
-                True,
-                direct_index_sleeve=True,
-                display_name="Growth",
-                target_pct=Decimal(50),
-                drift_band_pp=Decimal(8),
-            ),
-            AllocationSleeve(
-                "value",
-                "direct",
-                True,
-                direct_index_sleeve=True,
-                display_name="Value",
-                target_pct=Decimal(50),
-                drift_band_pp=Decimal(8),
-            ),
-            AllocationSleeve(
                 "intl",
-                None,
-                True,
                 display_name="International",
                 target_pct=Decimal(30),
                 drift_band_pp=Decimal(5),
             ),
             AllocationSleeve(
                 "cash",
-                None,
-                True,
                 cash_sleeve=True,
                 display_name="Cash",
                 target_pct=Decimal(10),
@@ -192,7 +158,7 @@ def build_optimizer_benchmark_inputs(
             ),
         ),
         allowed_securities=tuple(
-            [AllowedSecurity("VTI", "us", "direct", i, True) for i in range(1)]
+            [AllowedSecurity("VTI", "us", None, i, True) for i in range(1)]
             + [AllowedSecurity("VXUS", "intl", None, 0, True)]
         ),
     )
@@ -248,7 +214,7 @@ def build_optimizer_benchmark_inputs(
     transactions: list[TransactionInput] = []
     for index, ticker in enumerate(tickers):
         price = prices[ticker]
-        assignment = SleeveAssignment("direct", "growth" if index % 2 == 0 else "value")
+        assignment = SleeveAssignment("us", "direct_index")
         position_shares = Decimal(2500) / price
         positions.append(
             PositionInput(

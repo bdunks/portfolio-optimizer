@@ -173,7 +173,7 @@ def test_negative_and_null_core_objective_parameters_are_rejected(
         assert null_response.status_code == 422
 
 
-def test_exact_top_and_nested_sums_beyond_default_decimal_precision_are_saved(
+def test_flat_top_level_targets_and_us_etf_target_are_exact_decimal(
     seeded_client: tuple[FastAPI, TestClient],
     policy_payload_builder: PolicyPayloadBuilder,
 ) -> None:
@@ -184,82 +184,18 @@ def test_exact_top_and_nested_sums_beyond_default_decimal_precision_are_saved(
     by_key = {sleeve["sleeve_key"]: sleeve for sleeve in sleeves}
     by_key["us_equities"]["target_pct"] = "60.0000000000000000000000000000001"
     by_key["international"]["target_pct"] = "29.9999999999999999999999999999999"
-    by_key["us_etf"]["target_pct"] = "0.0000000000000000000000000000001"
-    by_key["direct_indexing"]["target_pct"] = "99.9999999999999999999999999999999"
+    by_key["cash"]["target_pct"] = "10"
+    payload["settings"]["us_etf_target_pct"] = "12.3456789012345678901234567890123"
+
     saved = client.put("/api/v1/policy", json=payload)
     assert saved.status_code == 200, saved.text
-    assert saved.json()["policy"]["sleeves"]
+    revision = saved.json()["policy"]
+    assert revision["settings"]["us_etf_target_pct"] == payload["settings"]["us_etf_target_pct"]
+    assert Decimal(revision["settings"]["us_etf_target_pct"]) == Decimal(
+        "12.3456789012345678901234567890123"
+    )
+    assert sum((Decimal(row["target_pct"]) for row in revision["sleeves"]), Decimal(0)) == Decimal(100)
 
-
-@pytest.mark.parametrize("remove_container", [False, True])
-def test_disabling_or_removing_direct_index_container_strands_holdings(
-    seeded_client: tuple[FastAPI, TestClient],
-    policy_payload_builder: PolicyPayloadBuilder,
-    remove_container: bool,
-) -> None:
-    _, client = seeded_client
-    original_policy = client.get("/api/v1/policy").json()["policy"]
-    payload = policy_payload_builder(client)
-    sleeves = payload["sleeves"]
-    allowed = payload["allowed_securities"]
-    assert isinstance(sleeves, list)
-    assert isinstance(allowed, list)
-
-    container_key = "us_equities"
-    removed_keys = {container_key}
-    while True:
-        descendants: set[str] = set()
-        for sleeve in sleeves:
-            candidate_key = sleeve.get("sleeve_key")
-            if isinstance(candidate_key, str) and sleeve.get("parent_sleeve_key") in removed_keys:
-                descendants.add(candidate_key)
-
-        new_keys = descendants - removed_keys
-        if not new_keys:
-            break
-        removed_keys.update(new_keys)
-
-    if remove_container:
-        payload["sleeves"] = [
-            sleeve for sleeve in sleeves if sleeve["sleeve_key"] not in removed_keys
-        ]
-    else:
-        for sleeve in sleeves:
-            if sleeve["sleeve_key"] in removed_keys:
-                sleeve["enabled"] = False
-
-    # Keep the remaining enabled top-level targets normalized after removing the US branch.
-    for sleeve in sleeves:
-        if sleeve["sleeve_key"] == "international":
-            sleeve["target_pct"] = "90"
-        elif sleeve["sleeve_key"] == "cash":
-            sleeve["target_pct"] = "10"
-        elif sleeve["sleeve_key"] == container_key:
-            sleeve["target_pct"] = "0"
-
-    # Preserve a valid international destination mapping after removing the US branch.
-    international_mapping = next(row for row in allowed if row["ticker"] == "VTI")
-    international_mapping["sleeve_key"] = "international"
-    international_mapping["sub_sleeve_key"] = None
-    payload["allowed_securities"] = [
-        row
-        for row in allowed
-        if row["sleeve_key"] not in removed_keys and row.get("sub_sleeve_key") not in removed_keys
-    ]
-    assert any(row["sleeve_key"] == "international" for row in payload["allowed_securities"])
-
-    rejected = client.put("/api/v1/policy", json=payload)
-    assert rejected.status_code == 422
-    errors = rejected.json()["details"]["errors"]
-    stranded = [
-        error
-        for error in errors
-        if error["code"] == "unassigned_holding" and error.get("ticker") in {"AAPL", "VB"}
-    ]
-    assert stranded
-    assert all(error["section"] == "allowed_securities" for error in stranded)
-    assert all(error["field"] == "allowed_securities" for error in stranded)
-    assert client.get("/api/v1/policy").json()["policy"] == original_policy
 
 
 def test_default_direct_index_allowed_precedence(
@@ -283,10 +219,10 @@ def test_default_direct_index_allowed_precedence(
         vxf = Security(ticker="VXF", asset_type="ETF", is_completion_etf=True)
         session.add(vxf)
         session.flush()
-        assert resolved(aapl) == SleeveAssignment("us_equities", "direct_indexing")
-        assert resolved(vb) == SleeveAssignment("us_equities", "direct_indexing")
-        assert resolved(vxf) == SleeveAssignment("us_equities", "direct_indexing")
-        assert resolved(vti) == SleeveAssignment("us_equities", "us_etf")
+        assert resolved(aapl) == SleeveAssignment("us_equities", "direct_index")
+        assert resolved(vb) == SleeveAssignment("us_equities", "direct_index")
+        assert resolved(vxf) == SleeveAssignment("us_equities", "direct_index")
+        assert resolved(vti) == SleeveAssignment("us_equities", "etf")
 
 
 def test_sync_publication_is_atomic_for_failure_incomplete_and_duplicate_payloads(

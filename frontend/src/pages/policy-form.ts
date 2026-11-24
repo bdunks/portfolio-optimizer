@@ -13,57 +13,23 @@ export type EditableSleeve = Omit<SleeveInput, 'target_pct' | 'drift_band_pp'> &
   drift_band_pp: string;
 };
 
-export type SleeveRole =
-  | 'standard'
-  | 'direct_index_container'
-  | 'direct_index_sleeve'
-  | 'transition_destination'
-  | 'cash'
-  | 'multiple';
-
-export type EditableSleeveRole = Exclude<SleeveRole, 'multiple'>;
-
-export const SLEEVE_ROLE_OPTIONS: ReadonlyArray<{
-  value: EditableSleeveRole;
-  label: string;
-}> = [
-  { value: 'standard', label: 'Standard' },
-  { value: 'direct_index_container', label: 'US Equities Container' },
-  { value: 'direct_index_sleeve', label: 'Legacy Direct Indexing' },
-  { value: 'transition_destination', label: 'US Transition Destination' },
-  { value: 'cash', label: 'Cash' },
-];
-
-type SleeveRoleFlags = Required<
-  Pick<
-    EditableSleeve,
-    | 'is_direct_index_container'
-    | 'is_direct_index_sleeve'
-    | 'is_transition_destination'
-    | 'is_cash_sleeve'
-  >
->;
-
-/** Map the four persisted sleeve role booleans to a single UI Sleeve Role value. */
-export function getSleeveRole(sleeve: Partial<SleeveRoleFlags>): SleeveRole {
-  const active: EditableSleeveRole[] = [];
-  if (sleeve.is_direct_index_container === true) active.push('direct_index_container');
-  if (sleeve.is_direct_index_sleeve === true) active.push('direct_index_sleeve');
-  if (sleeve.is_transition_destination === true) active.push('transition_destination');
-  if (sleeve.is_cash_sleeve === true) active.push('cash');
-  if (active.length === 0) return 'standard';
-  if (active.length > 1) return 'multiple';
-  return active[0]!;
+export function compareSleeves(left: EditableSleeve, right: EditableSleeve): number {
+  const orderDifference = left.sort_order - right.sort_order;
+  if (orderDifference) return orderDifference;
+  if (left.sleeve_key < right.sleeve_key) return -1;
+  return left.sleeve_key > right.sleeve_key ? 1 : 0;
 }
 
-/** Normalize all four persisted sleeve role booleans for a single selected Sleeve Role. */
-export function sleeveRoleFlags(role: EditableSleeveRole): SleeveRoleFlags {
-  return {
-    is_direct_index_container: role === 'direct_index_container',
-    is_direct_index_sleeve: role === 'direct_index_sleeve',
-    is_transition_destination: role === 'transition_destination',
-    is_cash_sleeve: role === 'cash',
-  };
+export function compareReplacementCandidates(
+  left: AllowedSecurityInput,
+  right: AllowedSecurityInput,
+): number {
+  const priorityDifference = (left.priority ?? 0) - (right.priority ?? 0);
+  if (priorityDifference) return priorityDifference;
+  const leftTicker = left.ticker.trim().toUpperCase();
+  const rightTicker = right.ticker.trim().toUpperCase();
+  if (leftTicker < rightTicker) return -1;
+  return leftTicker > rightTicker ? 1 : 0;
 }
 
 type EditorSettingValue<T> =
@@ -103,6 +69,8 @@ const batchIntegerFields = [
   'max_total_orders_per_batch',
 ] as const;
 const requiredDecimalFields = [
+  ['US ETF target percent', 'us_etf_target_pct'],
+
   ['ST loss carryforward', 'st_loss_carryforward_usd'],
   ['LT loss carryforward', 'lt_loss_carryforward_usd'],
   ['YTD realized ST', 'ytd_realized_st_usd'],
@@ -185,6 +153,7 @@ export function createEmptyPolicySettings(
   if (defaults) return editableSettingsFromDocument(defaults);
   return {
     short_term_tax_rate: '',
+    us_etf_target_pct: '100',
     long_term_tax_rate: '',
     st_loss_carryforward_usd: '',
     lt_loss_carryforward_usd: '',
@@ -260,18 +229,21 @@ function decimalParts(value: string): { coefficient: bigint; scale: number } | n
   return { coefficient, scale: fraction.length };
 }
 
-export type USTransitionSelection = {
-  usKey: string;
-  legacyKey: string;
-  destinationKey: string;
-  destinationTarget: string;
-};
-
-export type USTransitionApplyResult = {
-  sleeves: EditableSleeve[] | null;
-  issues: string[];
-  ordinaryTwoChild: boolean;
-};
+export function decimalWithinBand(current: string, target: string, band: string): boolean | null {
+  const values = [current, target, band].map(decimalParts);
+  if (values.some((value) => value === null)) return null;
+  const [c, t, b] = values as [
+    { coefficient: bigint; scale: number },
+    { coefficient: bigint; scale: number },
+    { coefficient: bigint; scale: number },
+  ];
+  if (t.coefficient < 0n || b.coefficient < 0n) return null;
+  const scale = Math.max(c.scale, t.scale, b.scale);
+  const scaled = (value: { coefficient: bigint; scale: number }) =>
+    value.coefficient * 10n ** BigInt(scale - value.scale);
+  const difference = scaled(c) - scaled(t);
+  return (difference < 0n ? -difference : difference) <= scaled(b);
+}
 
 /** Return an exact 100-minus-target decimal string, preserving the input scale. */
 export function sumExactDecimals(values: readonly string[]): string | null {
@@ -305,144 +277,11 @@ export function exactHundredComplement(value: string): string | null {
   return `${whole}.${fraction}`;
 }
 
-function isEnabledSleeve(sleeve: EditableSleeve | undefined): sleeve is EditableSleeve {
-  return sleeve !== undefined && sleeve.enabled !== false;
-}
-
-export function isStrictDescendantOf(
-  sleeves: readonly EditableSleeve[],
-  sleeveKey: string,
-  ancestorKey: string,
-): boolean {
-  if (sleeveKey === ancestorKey) return false;
-  const visited = new Set<string>();
-  let current = sleeves.find((sleeve) => sleeve.sleeve_key === sleeveKey);
-  while (current?.parent_sleeve_key) {
-    const parentKey = current.parent_sleeve_key;
-    if (parentKey === ancestorKey) return true;
-    if (visited.has(parentKey)) return false;
-    visited.add(parentKey);
-    current = sleeves.find((sleeve) => sleeve.sleeve_key === parentKey);
-  }
-  return false;
-}
-
-export function isOrdinaryTwoChildUSTransition(
-  sleeves: readonly EditableSleeve[],
-  selection: Pick<USTransitionSelection, 'usKey' | 'legacyKey' | 'destinationKey'>,
-): boolean {
-  if (!selection.usKey || !selection.legacyKey || !selection.destinationKey) return false;
-  const children = sleeves.filter(
-    (sleeve) => sleeve.enabled !== false && sleeve.parent_sleeve_key === selection.usKey,
-  );
-  return (
-    children.length === 2 &&
-    children.some((sleeve) => sleeve.sleeve_key === selection.legacyKey) &&
-    children.some((sleeve) => sleeve.sleeve_key === selection.destinationKey) &&
-    selection.legacyKey !== selection.destinationKey
-  );
-}
-
-const unsupportedLegacyMappingMessage =
-  'Existing Legacy routing uses multiple sleeves or is not a direct child of one US allocation. Guided editing is unavailable; custom Legacy role mappings are preserved and read-only in guided settings. Existing explicit nested targets can still be edited in the allocation editor.';
-
-export function unsupportedLegacyMappingIssue(
-  sleeves: readonly EditableSleeve[],
-  selectedUsKey?: string,
-): string | null {
-  const legacySleeves = sleeves.filter((sleeve) => sleeve.is_direct_index_sleeve === true);
-  if (legacySleeves.length > 1) return unsupportedLegacyMappingMessage;
-  if (legacySleeves.length === 0) return null;
-
-  const containers = sleeves.filter((sleeve) => sleeve.is_direct_index_container === true);
-  if (containers.length > 1) return unsupportedLegacyMappingMessage;
-  if (containers.length === 1) {
-    return legacySleeves[0]?.parent_sleeve_key === containers[0]?.sleeve_key
-      ? null
-      : unsupportedLegacyMappingMessage;
-  }
-  if (selectedUsKey && legacySleeves[0]?.parent_sleeve_key !== selectedUsKey) {
-    return unsupportedLegacyMappingMessage;
-  }
-  return null;
-}
-
-export function applyExplicitUSTransitionSettings(
-  sleeves: readonly EditableSleeve[],
-  selection: USTransitionSelection,
-): USTransitionApplyResult {
-  const unsupported = unsupportedLegacyMappingIssue(sleeves, selection.usKey);
-  if (unsupported) return { sleeves: null, issues: [unsupported], ordinaryTwoChild: false };
-  const issues: string[] = [];
-  const uniqueSleeve = (key: string): EditableSleeve | undefined => {
-    const matches = sleeves.filter((sleeve) => sleeve.sleeve_key === key);
-    return matches.length === 1 ? matches[0] : undefined;
-  };
-  const us = uniqueSleeve(selection.usKey);
-  const legacy = uniqueSleeve(selection.legacyKey);
-  const destination = uniqueSleeve(selection.destinationKey);
-
-  if (!isEnabledSleeve(us)) issues.push('Choose one enabled US allocation.');
-  if (!isEnabledSleeve(legacy)) issues.push('Choose one enabled Legacy holdings sleeve.');
-  if (!isEnabledSleeve(destination)) issues.push('Choose one enabled New holdings sleeve.');
-  if (
-    isEnabledSleeve(us) &&
-    isEnabledSleeve(legacy) &&
-    legacy.parent_sleeve_key !== us.sleeve_key
-  ) {
-    issues.push(
-      'Legacy holdings must be a direct child of the US allocation for default equity and VB/VXF routing.',
-    );
-  }
-  if (
-    isEnabledSleeve(us) &&
-    isEnabledSleeve(destination) &&
-    !isStrictDescendantOf(sleeves, destination.sleeve_key, us.sleeve_key)
-  ) {
-    issues.push('New holdings must be a strict descendant of the US allocation.');
-  }
-  if (selection.legacyKey && selection.legacyKey === selection.destinationKey) {
-    issues.push('Legacy and New holdings must be different sleeves.');
-  } else if (
-    isEnabledSleeve(legacy) &&
-    isEnabledSleeve(destination) &&
-    (isStrictDescendantOf(sleeves, legacy.sleeve_key, destination.sleeve_key) ||
-      isStrictDescendantOf(sleeves, destination.sleeve_key, legacy.sleeve_key))
-  ) {
-    issues.push('Legacy and New holdings branches must not overlap.');
-  }
-
-  const ordinaryTwoChild = isOrdinaryTwoChildUSTransition(sleeves, selection);
-  const complement = ordinaryTwoChild ? exactHundredComplement(selection.destinationTarget) : null;
-  if (ordinaryTwoChild && complement === null) {
-    issues.push('New holdings target must be an exact decimal from 0 to 100.');
-  }
-  if (issues.length) return { sleeves: null, issues, ordinaryTwoChild };
-
-  const destinationTarget = selection.destinationTarget.trim();
-  const next = sleeves.map((sleeve) => {
-    const isContainer = sleeve.sleeve_key === selection.usKey;
-    const isLegacy = sleeve.sleeve_key === selection.legacyKey;
-    const isDestination = sleeve.sleeve_key === selection.destinationKey;
-    return {
-      ...sleeve,
-      is_direct_index_container: isContainer,
-      is_direct_index_sleeve: isLegacy,
-      is_transition_destination: isDestination,
-      ...(isContainer || isLegacy || isDestination ? { is_cash_sleeve: false } : {}),
-      ...(ordinaryTwoChild && isDestination ? { target_pct: destinationTarget } : {}),
-      ...(ordinaryTwoChild && isLegacy ? { target_pct: complement! } : {}),
-    };
-  });
-  return { sleeves: next, issues: [], ordinaryTwoChild };
-}
-
 function batchInteger(value: string, label: string): { value: number | null; issue?: string } {
   const parsed = parseSafeWholeInteger(value);
-  if (parsed === null) {
-    return { value: null, issue: `${label} must be a safe whole number.` };
-  }
-  return { value: parsed };
+  return parsed === null
+    ? { value: null, issue: `${label} must be a safe whole number.` }
+    : { value: parsed };
 }
 
 export function policySettingsValidationIssues(settings: EditablePolicySettings): string[] {
@@ -454,6 +293,9 @@ export function policySettingsValidationIssues(settings: EditablePolicySettings)
     } else if (!isValidDecimalSyntax(value)) {
       issues.push(`${label} must be an exact decimal string.`);
     }
+  }
+  if (exactHundredComplement(settings.us_etf_target_pct) === null) {
+    issues.push('US ETF target percent must be an exact decimal from 0 to 100.');
   }
   for (const [label, key] of nullableDecimalFields) {
     const value = settings[key];
@@ -483,6 +325,7 @@ export function policySettingsToInput(settings: EditablePolicySettings): {
   const integers = parsedIntegers.map((item) => item.value as number);
   const value: PolicySettingsInput = {
     short_term_tax_rate: nullable(settings.short_term_tax_rate),
+    us_etf_target_pct: required(settings.us_etf_target_pct),
     long_term_tax_rate: nullable(settings.long_term_tax_rate),
     st_loss_carryforward_usd: required(settings.st_loss_carryforward_usd),
     lt_loss_carryforward_usd: required(settings.lt_loss_carryforward_usd),
@@ -540,7 +383,7 @@ export function policyFormToPayload(form: EditablePolicyForm): {
   return {
     payload: {
       settings: settings.value,
-      sleeves: form.sleeves.map((sleeve, index) => ({
+      sleeves: [...form.sleeves].sort(compareSleeves).map((sleeve, index) => ({
         ...sleeve,
         sleeve_key: sleeve.sleeve_key.trim(),
         display_name: sleeve.display_name.trim(),

@@ -21,7 +21,7 @@ from tests.optimizer_quality_cases import CASE_FAMILIES, build_small_quality_cas
 
 
 def test_small_quality_families_have_stable_seeded_checksums() -> None:
-    assert len(CASE_FAMILIES) == 6
+    assert len(CASE_FAMILIES) == 5
     assert len(set(CASE_FAMILIES)) == len(CASE_FAMILIES)
     for index, family in enumerate(CASE_FAMILIES):
         seed = 20261113 + index

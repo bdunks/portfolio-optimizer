@@ -179,14 +179,14 @@ class SleeveInput(StrictModel):
     sleeve_key: str = Field(min_length=1, max_length=64)
     display_name: str = Field(min_length=1, max_length=120)
     sort_order: SQLiteInt
-    parent_sleeve_key: str | None
+
     target_pct: ExactDecimal
     drift_band_pp: ExactDecimal
     is_direct_index_container: bool
-    is_direct_index_sleeve: bool
-    is_transition_destination: bool
+
+
     is_cash_sleeve: bool
-    enabled: bool
+
 
 
 class AllowedSecurityInput(StrictModel):
@@ -211,6 +211,7 @@ class AllowedSecurityInput(StrictModel):
 
 class PolicySettingsInput(StrictModel):
     short_term_tax_rate: ExactDecimal | None
+    us_etf_target_pct: ExactDecimal
     long_term_tax_rate: ExactDecimal | None
     st_loss_carryforward_usd: ExactDecimal
     lt_loss_carryforward_usd: ExactDecimal
@@ -393,32 +394,32 @@ class AllocationResponse(StrictModel):
     target: AllocationTargetResponse | None
 
 
-class TransitionChildResponse(StrictModel):
+class TransitionMetricResponse(StrictModel):
     value_usd: str
-    within_us_sleeve_pct: str
+    within_us_sleeve_pct: str | None
     whole_portfolio_pct: str
 
 
 class TransitionSnapshotResponse(StrictModel):
     us_sleeve_value_usd: str
     us_sleeve_whole_portfolio_pct: str
-    etf_progress_pct: str | None
-    children: dict[str, TransitionChildResponse]
+    etf: TransitionMetricResponse
+    direct_index: TransitionMetricResponse
 
 
-class TransitionTargetChildResponse(StrictModel):
+class TransitionTargetMetricResponse(StrictModel):
     within_us_sleeve_pct: str
     whole_portfolio_pct: str
 
 
 class TransitionTargetResponse(StrictModel):
     us_sleeve_whole_portfolio_pct: str
-    children: dict[str, TransitionTargetChildResponse]
+    etf: TransitionTargetMetricResponse
+    direct_index: TransitionTargetMetricResponse
 
 
 class USTransitionResponse(StrictModel):
     sleeve_key: str
-    transition_destination_sleeve_key: str | None
     label: str
     current: TransitionSnapshotResponse
     proposed_basket: TransitionSnapshotResponse
@@ -551,6 +552,7 @@ class LotPageResponse(StrictModel):
 
 class PolicySettingsResponse(StrictModel):
     short_term_tax_rate: str | None
+    us_etf_target_pct: str
     long_term_tax_rate: str | None
     st_loss_carryforward_usd: str
     lt_loss_carryforward_usd: str
@@ -580,14 +582,10 @@ class PolicySleeveResponse(StrictModel):
     sleeve_key: str
     display_name: str
     sort_order: int
-    parent_sleeve_key: str | None
     target_pct: str
     drift_band_pp: str
     is_direct_index_container: bool
-    is_direct_index_sleeve: bool
-    is_transition_destination: bool
     is_cash_sleeve: bool
-    enabled: bool
 
 
 class AllowedSecurityResponse(StrictModel):
@@ -712,13 +710,9 @@ class RunPolicySleeveResponse(StrictModel):
     sleeve_key: str
     display_name: str
     sort_order: int
-    parent_sleeve_key: str | None
     target_pct: str | None
     drift_band_pp: str | None
-    enabled: bool
     is_direct_index_container: bool
-    is_direct_index_sleeve: bool
-    is_transition_destination: bool
     is_cash_sleeve: bool
 
 

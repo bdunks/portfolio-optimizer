@@ -270,22 +270,16 @@ def _allocation_drift_for_inputs(
     evaluation = validation.evaluation
     if evaluation is None:
         return None
-    sleeves = {row.key: row for row in inputs.policy.allocation.sleeves if row.enabled}
+    sleeves = {row.key: row for row in inputs.policy.allocation.sleeves}
     values = dict(evaluation.proposed.sleeve_values_usd)
     total = evaluation.proposed.portfolio_total_usd
     drifts: list[Decimal] = []
     for target in evaluation.allocation.target.sleeves:
         row = sleeves[target.sleeve_key]
-        if row.parent_key is None:
-            denominator = total
-            target_weight = target.target_whole_portfolio_pct
-        else:
-            denominator = values.get(row.parent_key, Decimal(0))
-            target_weight = target.target_within_parent_pct
-        if denominator <= 0:
+        if total <= 0:
             return None
-        observed = values.get(row.key, Decimal(0)) / denominator * Decimal(100)
-        drifts.append(abs(observed - target_weight))
+        observed = values.get(row.key, Decimal(0)) / total * Decimal(100)
+        drifts.append(abs(observed - target.target_whole_portfolio_pct))
     return max(drifts) if drifts else Decimal(0)
 
 

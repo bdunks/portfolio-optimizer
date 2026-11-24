@@ -21,6 +21,7 @@ from app.domain.allocation import (
     SecurityIdentity,
     SleeveAssignment,
 )
+from app.domain.decimal_math import exact_difference
 from app.domain.financial_inputs import (
     ExposureCacheInput,
     ExposureDimensionCoverageInput,
@@ -36,6 +37,7 @@ from app.domain.financial_inputs import (
 from app.domain.portfolio_accounting import (
     ConsolidatedLeg,
     LotAllocation,
+    PortfolioEvaluation,
     mark_price_from_quote,
 )
 from app.domain.tax import TaxAffineRegion, TaxProfile
@@ -115,77 +117,42 @@ def _buy_only_components_case() -> tuple[
     return inputs, baseline, screen, legs
 
 
-def _drift_test_inputs(
-    equity_value: int, cash_value: int, *, nested: bool = False
-) -> FinancialInputs:
+def _drift_test_inputs(equity_value: int, cash_value: int) -> FinancialInputs:
     inputs = _inputs()
     shares = Decimal(equity_value) / Decimal(50)
     sleeve_rows = (
-        (
-            AllocationSleeve(
-                "equity", None, True, target_pct=Decimal(50), drift_band_pp=Decimal(50)
-            ),
-            AllocationSleeve(
-                "cash",
-                None,
-                True,
-                cash_sleeve=True,
-                target_pct=Decimal(50),
-                drift_band_pp=Decimal(50),
-            ),
-            AllocationSleeve(
-                "child-one", "equity", True, target_pct=Decimal(50), drift_band_pp=Decimal(10)
-            ),
-            AllocationSleeve(
-                "child-two", "equity", True, target_pct=Decimal(50), drift_band_pp=Decimal(10)
-            ),
-        )
-        if nested
-        else (
-            AllocationSleeve(
-                "equity", None, True, target_pct=Decimal(50), drift_band_pp=Decimal(5)
-            ),
-            AllocationSleeve(
-                "cash",
-                None,
-                True,
-                cash_sleeve=True,
-                target_pct=Decimal(50),
-                drift_band_pp=Decimal(5),
-            ),
-        )
+        AllocationSleeve(
+            "equity",
+            direct_index_container=True,
+            target_pct=Decimal(50),
+            drift_band_pp=Decimal(5),
+        ),
+        AllocationSleeve(
+            "cash",
+            cash_sleeve=True,
+            target_pct=Decimal(50),
+            drift_band_pp=Decimal(5),
+        ),
     )
-    allocation = replace(inputs.policy.allocation, sleeves=sleeve_rows)
-    first_position_shares = shares / Decimal(2) if nested else shares
+    allocation = replace(
+        inputs.policy.allocation,
+        sleeves=sleeve_rows,
+        us_etf_target_pct=Decimal(0),
+    )
     first_position = replace(
         inputs.positions[0],
-        shares=first_position_shares,
-        market_value_usd=Decimal(equity_value) / Decimal(2) if nested else Decimal(equity_value),
-        assignment=SleeveAssignment("equity", "child-one" if nested else None),
+        shares=shares,
+        market_value_usd=Decimal(equity_value),
+        assignment=SleeveAssignment("equity", "direct_index"),
     )
-    positions = (first_position,)
     lots = (
         replace(
             inputs.lots[0],
-            shares=first_position_shares,
-            available_shares=first_position_shares,
+            shares=shares,
+            available_shares=shares,
             adjusted_unit_basis_usd=Decimal(55),
         ),
     )
-    if nested:
-        positions = (
-            *positions,
-            PositionInput(
-                "NEWETF",
-                "ETF",
-                False,
-                first_position_shares,
-                1,
-                NOW,
-                Decimal(equity_value) / Decimal(2),
-                SleeveAssignment("equity", "child-two"),
-            ),
-        )
     return replace(
         inputs,
         account=replace(
@@ -194,13 +161,186 @@ def _drift_test_inputs(
             settled_buying_power_usd=Decimal(cash_value),
         ),
         policy=replace(inputs.policy, allocation=allocation),
-        positions=positions,
+        positions=(first_position,),
         lots=lots,
-        quotes=tuple(
-            replace(quote, bid_usd=Decimal(50), ask_usd=Decimal(50)) for quote in inputs.quotes
+        quotes=tuple(replace(quote, bid_usd=Decimal(50), ask_usd=Decimal(50)) for quote in inputs.quotes),
+    )
+
+
+
+def _us_mix_sale_inputs(
+    *,
+    cash_usd: Decimal = Decimal(0),
+    min_tlh_loss_usd: Decimal = Decimal(0),
+    min_tlh_loss_pct: Decimal = Decimal(0),
+) -> FinancialInputs:
+    inputs = _inputs()
+    equity = replace(inputs.positions[0], shares=Decimal(3), market_value_usd=Decimal(300))
+    equity_lot = replace(
+        inputs.lots[0], shares=Decimal(1), available_shares=Decimal(1)
+    )
+    etf = replace(
+        equity,
+        ticker="VTI",
+        asset_type="ETF",
+        shares=Decimal(7),
+        market_value_usd=Decimal(700),
+        assignment=SleeveAssignment("equity", "etf"),
+    )
+    etf_lot = replace(
+        inputs.lots[0],
+        ticker="VTI",
+        broker_lot_id="vti-loss-lot",
+        shares=Decimal(1),
+        available_shares=Decimal(1),
+    )
+    allocation = replace(
+        inputs.policy.allocation,
+        us_etf_target_pct=Decimal(50),
+        allowed_securities=(
+            *inputs.policy.allocation.allowed_securities,
+            AllowedSecurity("VTI", "equity", None, 1, True),
+        ),
+    )
+    settings = dict(inputs.policy.settings.values)
+    settings.update(
+        {
+            "max_sell_tickers_per_batch": 1,
+            "max_batch_turnover_pct": Decimal(100),
+            "min_tlh_loss_usd": min_tlh_loss_usd,
+            "min_tlh_loss_pct": min_tlh_loss_pct,
+            "objective_band_weight": Decimal(0),
+            "objective_allocation_weight": Decimal(1),
+            "objective_tax_weight": Decimal(0),
+            "objective_cleanup_weight": Decimal(0),
+        }
+    )
+    return replace(
+        inputs,
+        account=replace(inputs.account, cash_usd=cash_usd),
+        policy=replace(
+            inputs.policy,
+            allocation=allocation,
+            settings=PolicySettings(tuple(sorted(settings.items()))),
+        ),
+        securities=(*inputs.securities, SecurityInput(SecurityIdentity("VTI", "ETF"))),
+        positions=(equity, etf),
+        lots=(equity_lot, etf_lot),
+        quotes=(
+            *inputs.quotes,
+            QuoteInput("VTI", Decimal(100), Decimal(100), None, "TEST", NOW, "good", 1),
+        ),
+        exposures=(
+            *inputs.exposures,
+            LookThroughExposureInput("VTI", "security", "US_MARKET", Decimal(1), "TEST", TRADE_DATE),
+            LookThroughExposureInput("VTI", "sector", "TEST", Decimal(1), "TEST", TRADE_DATE),
         ),
     )
 
+
+def test_screen_cutoff_prefers_eligible_sale_improving_us_etf_mix(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _install_objective_accessor(monkeypatch)
+    inputs = _us_mix_sale_inputs()
+    config, config_errors = read_objective_policy(inputs)
+    assert config is not None
+    assert config_errors == ()
+
+    screen, screen_errors = core_module._screen(
+        OptimizerRequest(inputs), config, time.monotonic() + 10
+    )
+
+    assert screen_errors == ()
+    assert screen is not None
+    assert {candidate.lot.ticker for candidate in screen.sales} == {"VTI"}
+
+
+def test_screen_cutoff_uses_marked_value_when_sale_quote_differs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _install_objective_accessor(monkeypatch)
+    inputs = _us_mix_sale_inputs()
+    equity, cash = inputs.policy.allocation.sleeves
+    allocation = replace(
+        inputs.policy.allocation,
+        sleeves=(
+            replace(equity, target_pct=Decimal(100)),
+            replace(cash, target_pct=Decimal(0)),
+        ),
+    )
+    inputs = replace(
+        inputs,
+        policy=replace(inputs.policy, allocation=allocation),
+        positions=(
+            replace(inputs.positions[0], shares=Decimal(30), market_value_usd=Decimal(30)),
+            replace(inputs.positions[1], shares=Decimal(70), market_value_usd=Decimal(70)),
+        ),
+        lots=(
+            replace(
+                inputs.lots[0],
+                shares=Decimal(30),
+                available_shares=Decimal(1),
+                adjusted_unit_basis_usd=Decimal(2),
+            ),
+            replace(
+                inputs.lots[1],
+                shares=Decimal(70),
+                available_shares=Decimal(56),
+                adjusted_unit_basis_usd=Decimal("2.04"),
+            ),
+        ),
+        quotes=tuple(
+            replace(quote, bid_usd=Decimal(1), ask_usd=Decimal(1))
+            if quote.ticker == "AAPL"
+            else replace(quote, bid_usd=Decimal("1.04"), ask_usd=Decimal("1.04"))
+            if quote.ticker == "VTI"
+            else quote
+            for quote in inputs.quotes
+        ),
+    )
+    config, config_errors = read_objective_policy(inputs)
+    assert config is not None
+    assert config_errors == ()
+
+    screen, screen_errors = core_module._screen(
+        OptimizerRequest(inputs), config, time.monotonic() + 10
+    )
+
+    assert screen_errors == ()
+    assert screen is not None
+    assert {candidate.lot.ticker for candidate in screen.sales} == {"VTI"}
+
+
+def test_immaterial_etf_loss_is_not_cleanup_eligible(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _install_objective_accessor(monkeypatch)
+    inputs = _us_mix_sale_inputs(
+        cash_usd=Decimal(100),
+        min_tlh_loss_usd=Decimal(100),
+        min_tlh_loss_pct=Decimal(3),
+    )
+    inputs = replace(
+        inputs,
+        lots=tuple(
+            replace(lot, adjusted_unit_basis_usd=Decimal("100.5"))
+            if lot.ticker == "VTI"
+            else lot
+            for lot in inputs.lots
+        ),
+    )
+    config, config_errors = read_objective_policy(inputs)
+    assert config is not None
+    assert config_errors == ()
+
+    screen, screen_errors = core_module._screen(
+        OptimizerRequest(inputs), config, time.monotonic() + 10
+    )
+
+    assert screen_errors == ()
+    assert screen is not None
+    assert all(candidate.lot.ticker != "VTI" for candidate in screen.sales)
 
 def _install_objective_accessor(monkeypatch: pytest.MonkeyPatch) -> None:
     def decimal_value(settings: PolicySettings, key: str) -> Decimal | None:
@@ -441,12 +581,20 @@ def test_buy_allowed_security_validation_preserves_unrelated_equity_and_cash_exa
     inputs = _inputs()
     cash = Decimal("500.000000000000000000000000001")
     sleeves = (
-        AllocationSleeve("equity", None, True, target_pct=Decimal(65), drift_band_pp=Decimal(50)),
         AllocationSleeve(
-            "international", None, True, target_pct=Decimal(15), drift_band_pp=Decimal(50)
+            "equity",
+            direct_index_container=True,
+            target_pct=Decimal(65),
+            drift_band_pp=Decimal(50),
         ),
         AllocationSleeve(
-            "cash", None, True, cash_sleeve=True, target_pct=Decimal(20), drift_band_pp=Decimal(50)
+            "international", target_pct=Decimal(15), drift_band_pp=Decimal(50)
+        ),
+        AllocationSleeve(
+            "cash",
+            cash_sleeve=True,
+            target_pct=Decimal(20),
+            drift_band_pp=Decimal(50),
         ),
     )
     allocation = replace(
@@ -653,29 +801,6 @@ def test_validator_enforces_asymmetric_sleeve_bounds_and_boundaries(
         assert "sleeve_drift_worsened:equity" in validation.reasons
 
 
-@pytest.mark.parametrize(("shares", "accepted"), [(2, True), (3, False)])
-def test_validator_scales_nested_band_to_actual_parent_ratio(
-    monkeypatch: pytest.MonkeyPatch, shares: int, accepted: bool
-) -> None:
-    _install_objective_accessor(monkeypatch)
-    inputs = _drift_test_inputs(700, 300, nested=True)
-    leg = ConsolidatedLeg(
-        "sell:AAPL",
-        "SELL",
-        "AAPL",
-        Decimal(shares),
-        Decimal(50),
-        (LotAllocation("loss-lot", Decimal(shares)),),
-        (),
-        0,
-        ("sale:AAPL",),
-    )
-
-    validation = validate_candidate(inputs, (leg,))
-
-    assert validation.accepted is accepted
-    if not accepted:
-        assert "sleeve_drift_worsened:child-one" in validation.reasons
 
 
 @pytest.mark.parametrize(
@@ -970,7 +1095,7 @@ def test_worker_uncapped_gain_budget_allows_positive_gain_cleanup(
                 1,
                 NOW,
                 Decimal(500),
-                SleeveAssignment("equity"),
+                SleeveAssignment("equity", "etf"),
             ),
         ),
         lots=(
@@ -1145,7 +1270,7 @@ def test_joint_loss_harvest_is_independently_validated_and_prioritized(
     assert any(
         "Funding and replacement BUYs included: NEWETF." in line for line in priority.rationale
     )
-    assert any("Configured candidate types: stock_tlh" in line for line in priority.rationale)
+    assert any("stock_tlh" in line for line in priority.rationale)
 
     tampered_sell = replace(
         sells[0], selected_lots=(LotAllocation("unknown-lot", sells[0].shares),)
@@ -1284,7 +1409,7 @@ def _add_msft_loss_candidate(inputs: FinancialInputs) -> FinancialInputs:
                 1,
                 NOW,
                 Decimal(1000),
-                SleeveAssignment("equity"),
+                SleeveAssignment("equity", "direct_index"),
             ),
         ),
         lots=(
@@ -1422,7 +1547,7 @@ def test_total_order_budget_keeps_fundable_replacement_ahead_of_unrelated_priori
         sleeves=(
             *inputs.policy.allocation.sleeves,
             AllocationSleeve(
-                "unrelated", None, True, target_pct=Decimal(0), drift_band_pp=Decimal(0)
+                "unrelated", target_pct=Decimal(0), drift_band_pp=Decimal(0)
             ),
         ),
         allowed_securities=(
@@ -1457,54 +1582,6 @@ def test_total_order_budget_keeps_fundable_replacement_ahead_of_unrelated_priori
     assert validate_candidate(inputs, result.legs).accepted
 
 
-def test_order_budget_recognizes_replacement_in_sibling_child_of_violated_parent(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _install_objective_accessor(monkeypatch)
-    inputs = _add_msft_loss_candidate(_inputs())
-    settings = tuple(
-        (key, 2 if key == "max_sell_tickers_per_batch" else value)
-        for key, value in inputs.policy.settings.values
-    )
-    allocation = replace(
-        inputs.policy.allocation,
-        sleeves=(
-            AllocationSleeve("us", None, True, target_pct=Decimal(100), drift_band_pp=Decimal(0)),
-            AllocationSleeve(
-                "cash",
-                None,
-                True,
-                cash_sleeve=True,
-                target_pct=Decimal(0),
-                drift_band_pp=Decimal(0),
-            ),
-            AllocationSleeve(
-                "legacy", "us", True, target_pct=Decimal(50), drift_band_pp=Decimal(50)
-            ),
-            AllocationSleeve("etf", "us", True, target_pct=Decimal(50), drift_band_pp=Decimal(50)),
-        ),
-        allowed_securities=(AllowedSecurity("NEWETF", "us", "etf", 0, True),),
-    )
-    inputs = replace(
-        inputs,
-        positions=tuple(
-            replace(row, assignment=SleeveAssignment("us", "legacy")) for row in inputs.positions
-        ),
-        policy=replace(
-            inputs.policy,
-            allocation=allocation,
-            settings=PolicySettings(settings),
-        ),
-    )
-
-    result = optimize_worker(OptimizerRequest(inputs), time.monotonic() + 10)
-
-    assert result.status == "ready"
-    assert len(result.legs) == 2
-    assert [leg.side for leg in result.legs].count("SELL") == 1
-    assert [leg.side for leg in result.legs].count("BUY") == 1
-    assert next(leg for leg in result.legs if leg.side == "BUY").ticker == "NEWETF"
-    assert validate_candidate(inputs, result.legs).accepted
 
 
 def test_order_budget_funds_minimum_buy_with_existing_cash_and_small_loss_sale(
@@ -1532,71 +1609,6 @@ def test_order_budget_funds_minimum_buy_with_existing_cash_and_small_loss_sale(
     assert validation.evaluation.proposed.cash_usd == Decimal(20)
 
 
-def test_replacement_reservation_rejects_buy_that_worsens_sibling_upper_bound(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _install_objective_accessor(monkeypatch)
-    inputs = _add_msft_loss_candidate(_inputs())
-    settings = dict(inputs.policy.settings.values)
-    settings["max_sell_tickers_per_batch"] = 2
-    allocation = replace(
-        inputs.policy.allocation,
-        sleeves=(
-            AllocationSleeve(
-                "equity", None, True, target_pct=Decimal(90), drift_band_pp=Decimal(10)
-            ),
-            AllocationSleeve(
-                "cash",
-                None,
-                True,
-                cash_sleeve=True,
-                target_pct=Decimal(10),
-                drift_band_pp=Decimal(10),
-            ),
-            AllocationSleeve(
-                "legacy", "equity", True, target_pct=Decimal(50), drift_band_pp=Decimal(0)
-            ),
-            AllocationSleeve(
-                "destination", "equity", True, target_pct=Decimal(50), drift_band_pp=Decimal(0)
-            ),
-            AllocationSleeve(
-                "old", "destination", True, target_pct=Decimal(100), drift_band_pp=Decimal(100)
-            ),
-        ),
-        allowed_securities=(AllowedSecurity("NEWETF", "equity", "destination", 0, True),),
-    )
-    inputs = replace(
-        inputs,
-        policy=replace(
-            inputs.policy,
-            allocation=allocation,
-            settings=PolicySettings(tuple(sorted(settings.items()))),
-        ),
-        positions=tuple(
-            replace(
-                row,
-                assignment=(
-                    SleeveAssignment("equity", "legacy")
-                    if row.ticker == "AAPL"
-                    else SleeveAssignment("destination", "old")
-                ),
-            )
-            for row in inputs.positions
-        ),
-        lots=tuple(
-            replace(row, shares=Decimal(1), available_shares=Decimal(1)) for row in inputs.lots
-        ),
-    )
-
-    result = optimize_worker(OptimizerRequest(inputs), time.monotonic() + 10)
-
-    sells = [leg for leg in result.legs if leg.side == "SELL"]
-    assert result.status == "ready", (result.metadata.warnings, result.legs)
-    assert {leg.ticker for leg in sells} == {"AAPL", "MSFT"}
-    assert all(leg.shares == Decimal(1) for leg in sells)
-    assert not any(leg.side == "BUY" for leg in result.legs)
-    validation = validate_candidate(inputs, result.legs)
-    assert validation.accepted, validation.reasons
 
 
 def test_replacement_reservation_respects_joint_turnover_budget(
@@ -1613,12 +1625,7 @@ def test_replacement_reservation_respects_joint_turnover_budget(
     )
     allocation = replace(
         inputs.policy.allocation,
-        sleeves=(
-            *inputs.policy.allocation.sleeves,
-            AllocationSleeve("A", "equity", True, target_pct=Decimal(50), drift_band_pp=Decimal(0)),
-            AllocationSleeve("B", "equity", True, target_pct=Decimal(50), drift_band_pp=Decimal(0)),
-        ),
-        allowed_securities=(AllowedSecurity("NEWETF", "equity", "A", 0, True),),
+        allowed_securities=(AllowedSecurity("NEWETF", "equity", None, 0, True),),
     )
     inputs = replace(
         inputs,
@@ -1637,7 +1644,7 @@ def test_replacement_reservation_respects_joint_turnover_budget(
                 row,
                 shares=Decimal(20),
                 market_value_usd=Decimal(400 if row.ticker == "AAPL" else 600),
-                assignment=SleeveAssignment("equity", "A" if row.ticker == "AAPL" else "B"),
+                assignment=SleeveAssignment("equity", "direct_index"),
             )
             for row in inputs.positions
         ),
@@ -1882,6 +1889,13 @@ def test_wash_blocked_sell_does_not_consume_sell_screen_slot(
 ) -> None:
     _install_objective_accessor(monkeypatch)
     inputs = _add_msft_loss_candidate(_inputs())
+    inputs = replace(
+        inputs,
+        policy=replace(
+            inputs.policy,
+            allocation=replace(inputs.policy.allocation, us_etf_target_pct=Decimal(0)),
+        ),
+    )
     recent_date = TRADE_DATE - timedelta(days=10)
     recent_lot = replace(
         inputs.lots[0],
@@ -1959,6 +1973,184 @@ def test_allocation_objective_uses_squared_decimal_drift(monkeypatch: pytest.Mon
     assert dict(result.objective_components)["objective_allocation_weight"] == Decimal("0.045")
 
 
+
+def test_us_etf_mix_objective_uses_exact_proposed_dollar_values() -> None:
+    inputs = _inputs()
+    allocation = replace(inputs.policy.allocation, us_etf_target_pct=Decimal(0))
+    inputs = replace(inputs, policy=replace(inputs.policy, allocation=allocation))
+    targets = tuple(
+        SimpleNamespace(
+            sleeve_key=sleeve.key,
+            target_whole_portfolio_pct=sleeve.target_pct,
+        )
+        for sleeve in allocation.sleeves
+    )
+
+    def distance(etf_value: Decimal) -> Decimal:
+        values = (("equity", Decimal(100_000)), ("cash", Decimal(0)))
+        evaluation = cast(
+            PortfolioEvaluation,
+            SimpleNamespace(
+                current=SimpleNamespace(
+                    sleeve_values_usd=values,
+                    portfolio_total_usd=Decimal(100_000),
+                ),
+                proposed=SimpleNamespace(
+                    sleeve_values_usd=values,
+                    portfolio_total_usd=Decimal(100_000),
+                    us_etf_values_usd=(("equity", etf_value),),
+                ),
+                allocation=SimpleNamespace(target=SimpleNamespace(sleeves=targets)),
+            ),
+        )
+        return validation_module._distance_sum(inputs, evaluation)[0]
+
+    no_etf_distance = distance(Decimal(0))
+    four_dollar_distance = distance(Decimal(4))
+    assert four_dollar_distance - no_etf_distance == Decimal("1.6e-9")
+
+
+def test_mix_term_handles_zero_current_us_value_and_positive_proposed_us(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _install_objective_accessor(monkeypatch)
+    inputs = _inputs()
+    settings = tuple(
+        (
+            key,
+            Decimal(1)
+            if key == "objective_allocation_weight"
+            else Decimal(0)
+            if key.startswith("objective_")
+            else value,
+        )
+        for key, value in inputs.policy.settings.values
+    )
+    inputs = replace(
+        inputs,
+        account=replace(
+            inputs.account,
+            cash_usd=Decimal(1000),
+            settled_buying_power_usd=Decimal(1000),
+        ),
+        positions=(),
+        lots=(),
+        policy=replace(inputs.policy, settings=PolicySettings(settings)),
+    )
+
+    result = optimize_worker(OptimizerRequest(inputs), time.monotonic() + 10)
+
+    assert result.status == "ready"
+    assert any(leg.side == "BUY" and leg.ticker == "NEWETF" for leg in result.legs)
+
+
+
+def test_zero_current_us_mix_term_changes_fixed_buy_objective(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _install_objective_accessor(monkeypatch)
+
+    def fixed_buy_objective(us_etf_target_pct: Decimal) -> float:
+        inputs = _inputs()
+        settings = tuple(
+            (
+                key,
+                Decimal(1)
+                if key == "objective_allocation_weight"
+                else Decimal(0)
+                if key.startswith("objective_")
+                else value,
+            )
+            for key, value in inputs.policy.settings.values
+        )
+        allocation = replace(
+            inputs.policy.allocation,
+            us_etf_target_pct=us_etf_target_pct,
+        )
+        inputs = replace(
+            inputs,
+            account=replace(
+                inputs.account,
+                cash_usd=Decimal(1000),
+                settled_buying_power_usd=Decimal(1000),
+            ),
+            positions=(),
+            lots=(),
+            policy=replace(
+                inputs.policy,
+                allocation=allocation,
+                settings=PolicySettings(settings),
+            ),
+        )
+        config, config_errors = read_objective_policy(inputs)
+        assert config is not None
+        assert config_errors == ()
+        screen, screen_errors = core_module._screen(
+            OptimizerRequest(inputs), config, time.monotonic() + 10
+        )
+        assert screen is not None
+        assert screen_errors == ()
+        assert screen.buys
+        limits = core_module._configured_limits(inputs)
+        assert limits is not None
+        problem, sell_vars, buy_vars = core_module._model_region(
+            OptimizerRequest(inputs),
+            screen,
+            config,
+            limits,
+            TaxProfile.from_policy_settings(inputs.policy.settings),
+            None,
+        )
+        assert sell_vars == ()
+        buy_vars[0].value = 1
+        objective = problem.objective.value
+        assert objective is not None
+        return float(objective)
+
+    zero_target_objective = fixed_buy_objective(Decimal(0))
+    full_target_objective = fixed_buy_objective(Decimal(100))
+
+    assert zero_target_objective - full_target_objective > 0.01
+
+def test_mix_term_conditions_tiny_positive_us_strategic_target(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _install_objective_accessor(monkeypatch)
+    inputs = _drift_test_inputs(50, 50)
+    equity, cash = inputs.policy.allocation.sleeves
+    tiny_target = Decimal("1e-400")
+    allocation = replace(
+        inputs.policy.allocation,
+        sleeves=(
+            replace(equity, target_pct=tiny_target),
+            replace(cash, target_pct=exact_difference(Decimal(100), tiny_target)),
+        ),
+    )
+    settings = tuple(
+        (
+            key,
+            Decimal(1)
+            if key == "objective_allocation_weight"
+            else Decimal(0)
+            if key.startswith("objective_")
+            else value,
+        )
+        for key, value in inputs.policy.settings.values
+    )
+    inputs = replace(
+        inputs,
+        policy=replace(
+            inputs.policy,
+            allocation=allocation,
+            settings=PolicySettings(settings),
+        ),
+    )
+
+    result = optimize_worker(OptimizerRequest(inputs), time.monotonic() + 10)
+
+    assert result.status == "ready"
+
+
 def test_buy_only_trade_group_is_ranked(monkeypatch: pytest.MonkeyPatch) -> None:
     _install_objective_accessor(monkeypatch)
     inputs = _inputs()
@@ -1978,7 +2170,8 @@ def test_buy_only_trade_group_is_ranked(monkeypatch: pytest.MonkeyPatch) -> None
         account=replace(
             inputs.account, cash_usd=Decimal(500), settled_buying_power_usd=Decimal(500)
         ),
-        lots=(replace(inputs.lots[0], adjusted_unit_basis_usd=Decimal(100)),),
+        positions=(),
+        lots=(),
         policy=replace(inputs.policy, settings=PolicySettings(settings)),
     )
 
@@ -2698,6 +2891,13 @@ def test_min_tlh_loss_thresholds_filter_small_losses_and_respect_zero_disabling(
 ) -> None:
     _install_objective_accessor(monkeypatch)
     base = _inputs()
+    base = replace(
+        base,
+        policy=replace(
+            base.policy,
+            allocation=replace(base.policy.allocation, us_etf_target_pct=Decimal(0)),
+        ),
+    )
     # Keep portfolio exactly on allocation target (90% equity / 10% cash) so band/0%-rebalancing does not apply.
     base = replace(
         base,
@@ -2767,6 +2967,73 @@ def test_min_tlh_loss_thresholds_filter_small_losses_and_respect_zero_disabling(
     assert "invalid_configuration:min_tlh_loss_pct" in res_invalid.metadata.warnings
 
 
+def test_sub_centipercentage_overweight_keeps_allocation_exit_eligible(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _install_objective_accessor(monkeypatch)
+    inputs = _inputs()
+    equity, cash = inputs.policy.allocation.sleeves
+    allocation = replace(
+        inputs.policy.allocation,
+        sleeves=(
+            replace(equity, target_pct=Decimal(50), drift_band_pp=Decimal(0)),
+            replace(cash, target_pct=Decimal(50), drift_band_pp=Decimal(0)),
+        ),
+        us_etf_target_pct=Decimal(0),
+    )
+    settings = dict(inputs.policy.settings.values)
+    settings.update(
+        {
+            "min_tlh_loss_pct": Decimal(100),
+            "min_tlh_loss_usd": Decimal(100),
+        }
+    )
+    quote_price = Decimal("0.50004")
+    inputs = replace(
+        inputs,
+        account=replace(
+            inputs.account,
+            cash_usd=Decimal("49.996"),
+            settled_buying_power_usd=Decimal("49.996"),
+        ),
+        policy=replace(
+            inputs.policy,
+            allocation=allocation,
+            settings=PolicySettings(tuple(sorted(settings.items()))),
+        ),
+        positions=(
+            replace(inputs.positions[0], shares=Decimal(100), market_value_usd=Decimal("50.004")),
+        ),
+        lots=(
+            replace(
+                inputs.lots[0],
+                shares=Decimal(100),
+                available_shares=Decimal(1),
+                adjusted_unit_basis_usd=Decimal("0.60004"),
+            ),
+        ),
+        quotes=tuple(
+            replace(quote, bid_usd=quote_price, ask_usd=quote_price)
+            if quote.ticker == "AAPL"
+            else quote
+            for quote in inputs.quotes
+        ),
+    )
+    config, config_errors = read_objective_policy(inputs)
+    assert config is not None
+    assert config_errors == ()
+
+    screen, screen_errors = core_module._screen(
+        OptimizerRequest(inputs), config, time.monotonic() + 10
+    )
+
+    assert screen_errors == ()
+    assert screen is not None
+    assert len(screen.sales) == 1
+    assert screen.sales[0].lot.broker_lot_id == "loss-lot"
+    assert "allocation_exit" in screen.sales[0].categories
+
+
 def test_tlh_thresholds_preserve_di_cleanup_rebalancing_etf_tlh_and_etf_only_buys(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -2775,55 +3042,27 @@ def test_tlh_thresholds_preserve_di_cleanup_rebalancing_etf_tlh_and_etf_only_buy
     allocation = AllocationPolicy(
         sleeves=(
             AllocationSleeve(
-                "direct",
-                None,
-                True,
+                "us_equities",
                 direct_index_container=True,
-                target_pct=Decimal(80),
+                target_pct=Decimal(90),
                 drift_band_pp=Decimal(10),
             ),
             AllocationSleeve(
-                "legacy_di",
-                "direct",
-                True,
-                direct_index_sleeve=True,
-                target_pct=Decimal(30),
-                drift_band_pp=Decimal(80),
-            ),
-            AllocationSleeve(
-                "us_etf",
-                "direct",
-                True,
-                transition_destination=True,
-                target_pct=Decimal(70),
-                drift_band_pp=Decimal(80),
-            ),
-            AllocationSleeve(
                 "muni",
-                None,
-                True,
                 target_pct=Decimal(0),
                 drift_band_pp=Decimal(0),
             ),
             AllocationSleeve(
-                "etf_sleeve",
-                None,
-                True,
-                target_pct=Decimal(10),
-                drift_band_pp=Decimal(5),
-            ),
-            AllocationSleeve(
                 "cash",
-                None,
-                True,
                 cash_sleeve=True,
                 target_pct=Decimal(10),
                 drift_band_pp=Decimal(5),
             ),
         ),
+        us_etf_target_pct=Decimal(70),
         allowed_securities=(
-            AllowedSecurity("NEWETF", "direct", "us_etf", 0, True),
-            AllowedSecurity("BADSTOCK", "direct", "legacy_di", 1, True),
+            AllowedSecurity("NEWETF", "us_equities", None, 0, True),
+            AllowedSecurity("BADSTOCK", "us_equities", None, 1, True),
         ),
     )
     inputs = replace(
@@ -2864,7 +3103,7 @@ def test_tlh_thresholds_preserve_di_cleanup_rebalancing_etf_tlh_and_etf_only_buy
                 1,
                 NOW,
                 Decimal(500),
-                SleeveAssignment("direct", "legacy_di"),
+                SleeveAssignment("us_equities", "direct_index"),
             ),
             PositionInput(
                 "MUNI",
@@ -2884,7 +3123,7 @@ def test_tlh_thresholds_preserve_di_cleanup_rebalancing_etf_tlh_and_etf_only_buy
                 1,
                 NOW,
                 Decimal(100),
-                SleeveAssignment("etf_sleeve"),
+                SleeveAssignment("us_equities", "etf"),
             ),
         ),
         lots=(
@@ -2970,10 +3209,10 @@ def test_sector_drift_handles_held_itot_unrepresented_sectors_staleness_and_inva
         positions=(
             replace(base.positions[0], shares=Decimal(2), market_value_usd=Decimal(200)),
             PositionInput(
-                "ITOT", "ETF", False, Decimal(6), 1, NOW, Decimal(600), SleeveAssignment("equity")
+                "ITOT", "ETF", False, Decimal(6), 1, NOW, Decimal(600), SleeveAssignment("equity", "etf")
             ),
             PositionInput(
-                "XLE", "ETF", False, Decimal(2), 1, NOW, Decimal(200), SleeveAssignment("equity")
+                "XLE", "ETF", False, Decimal(2), 1, NOW, Decimal(200), SleeveAssignment("equity", "etf")
             ),
         ),
         lots=(

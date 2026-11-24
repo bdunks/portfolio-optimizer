@@ -457,7 +457,10 @@ const drawerOpenState = reactive({
 
 const settingsSectionErrors = computed(() =>
   props.validationErrors.filter(
-    (error) => error.section === 'settings' && error.field !== 'max_sector_drift_pp',
+    (error) =>
+      error.section === 'settings' &&
+      error.field !== 'max_sector_drift_pp' &&
+      error.field !== 'us_etf_target_pct',
   ),
 );
 const objectiveWeightsSumErrors = computed(() =>
@@ -514,7 +517,8 @@ const formFieldMeta = settingsForm.useSelector((state) => state.fieldMeta);
 
 function sameSettings(left: EditablePolicySettings, right: EditablePolicySettings): boolean {
   return (Object.keys(left) as Array<keyof EditablePolicySettings>).every(
-    (key) => key === 'max_sector_drift_pp' || left[key] === right[key],
+    (key) =>
+      key === 'max_sector_drift_pp' || key === 'us_etf_target_pct' || left[key] === right[key],
   );
 }
 
@@ -604,6 +608,7 @@ watch(
       emit('update:settings', {
         ...nextWire,
         max_sector_drift_pp: props.settings.max_sector_drift_pp,
+        us_etf_target_pct: props.settings.us_etf_target_pct,
       });
     }
   },

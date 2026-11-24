@@ -45,11 +45,9 @@ TEST_TRADE_DATE = date(2026, 11, 5)
 def _allocation_policy() -> AllocationPolicy:
     return AllocationPolicy(
         sleeves=(
-            AllocationSleeve("us_equities", None, True, direct_index_container=True),
-            AllocationSleeve("direct_indexing", "us_equities", True, direct_index_sleeve=True),
-            AllocationSleeve("international", None, True),
-            AllocationSleeve("disabled", "us_equities", False),
-            AllocationSleeve("cash", None, True, cash_sleeve=True),
+            AllocationSleeve("us_equities", direct_index_container=True),
+            AllocationSleeve("international"),
+            AllocationSleeve("cash", cash_sleeve=True),
         ),
         allowed_securities=(AllowedSecurity("ABC", "international", None, 0, True),),
     )
@@ -62,13 +60,13 @@ def test_allocation_resolver_precedence_defaults_and_invalid_destinations() -> N
     )
     assert resolve_holding(
         policy, SecurityIdentity("XYZ", "EQUITY")
-    ).assignment == SleeveAssignment("us_equities", "direct_indexing")
+    ).assignment == SleeveAssignment("us_equities", "direct_index")
     assert resolve_holding(
         policy, SecurityIdentity("VB", "ETF", True)
-    ).assignment == SleeveAssignment("us_equities", "direct_indexing")
+    ).assignment == SleeveAssignment("us_equities", "direct_index")
     assert resolve_holding(
         policy, SecurityIdentity("VXF", "ETF", True)
-    ).assignment == SleeveAssignment("us_equities", "direct_indexing")
+    ).assignment == SleeveAssignment("us_equities", "direct_index")
     assert (
         resolve_holding(policy, SecurityIdentity("OTHER", "ETF")).reason == "no_policy_assignment"
     )
@@ -79,7 +77,7 @@ def test_allocation_resolver_precedence_defaults_and_invalid_destinations() -> N
         (*policy.allowed_securities, AllowedSecurity("BAD", "disabled", None, 0, True)),
     )
     assert resolve_holding(invalid_destination, SecurityIdentity("BAD", "ETF")).reason == (
-        "assignment_target_missing_disabled_or_invalid_ancestry"
+        "assignment_target_missing"
     )
     ambiguous = AllocationPolicy(
         policy.sleeves,
@@ -93,24 +91,23 @@ def test_allocation_resolver_precedence_defaults_and_invalid_destinations() -> N
     )
 
 
-def test_default_equity_and_vb_vxf_routing_uses_only_direct_legacy_child() -> None:
+def test_default_equities_and_completion_etfs_use_flat_us_buckets() -> None:
     policy = AllocationPolicy(
-        sleeves=(
-            AllocationSleeve("us_equities", None, True, direct_index_container=True),
-            AllocationSleeve("legacy", "us_equities", True, direct_index_sleeve=True),
-            AllocationSleeve("nested_legacy", "legacy", True, direct_index_sleeve=True),
-        ),
-        allowed_securities=(),
+        sleeves=(AllocationSleeve("us_equities", direct_index_container=True),),
+        allowed_securities=(AllowedSecurity("VTI", "us_equities", None, 0, True),),
     )
-
     for security in (
         SecurityIdentity("XYZ", "EQUITY"),
         SecurityIdentity("VB", "ETF", True),
         SecurityIdentity("VXF", "ETF", True),
     ):
         assert resolve_holding(policy, security).assignment == SleeveAssignment(
-            "us_equities", "legacy"
+            "us_equities", "direct_index"
         )
+    assert resolve_holding(policy, SecurityIdentity("VTI", "ETF")).assignment == SleeveAssignment(
+        "us_equities", "etf"
+    )
+
 
 
 def test_trade_date_defaults_timezone_anniversary_and_leap_day() -> None:
@@ -381,11 +378,8 @@ def test_large_portfolio_loads_and_round_trips_immutable_inputs(
             for row in frozen_allowed
         )
         assert isinstance(frozen_sleeves, list)
-        assert any(
-            row.get("is_transition_destination") is True
-            for row in frozen_sleeves
-            if isinstance(row, dict)
-        )
+        assert Decimal(frozen_settings["us_etf_target_pct"]) == Decimal(100)
+        assert restored_settings["us_etf_target_pct"] == Decimal(100)
         assert isinstance(restored.account.cash_usd, Decimal)
         assert isinstance(restored.positions[0].as_of, datetime)
         assert isinstance(restored.lots[0].acquired_date, date)

@@ -228,8 +228,8 @@ describe('shared workspace lifecycle selectors', () => {
     const configured = {
       ...activePolicy,
       sleeves: [
-        { sleeve_key: 'custom', display_name: 'Custom sleeve', sort_order: 2, enabled: true },
-        { sleeve_key: 'closed', display_name: 'Closed sleeve', sort_order: 1, enabled: false },
+        { sleeve_key: 'custom', display_name: 'Custom sleeve', sort_order: 2 },
+        { sleeve_key: 'closed', display_name: 'Closed sleeve', sort_order: 1 },
       ],
     } as unknown as PolicyDocument & { id: string };
     const staleSummary = selectPortfolioStructureSummary({
@@ -243,8 +243,8 @@ describe('shared workspace lifecycle selectors', () => {
       lotsPending: false,
     });
     expect(staleSummary.sleeves).toEqual([
-      { key: 'closed', name: 'Closed sleeve', enabled: false },
-      { key: 'custom', name: 'Custom sleeve', enabled: true },
+      { key: 'closed', name: 'Closed sleeve' },
+      { key: 'custom', name: 'Custom sleeve' },
     ]);
     expect(staleSummary.configurationAvailable).toBe(true);
     expect(

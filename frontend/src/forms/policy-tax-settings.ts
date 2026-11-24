@@ -132,6 +132,7 @@ function requiredBatchInteger(label: string) {
 }
 
 export const policyTaxSettingsSchema = z.object({
+  us_etf_target_pct: requiredDecimal('US ETF target percent'),
   short_term_tax_rate: nullableDecimal('ST tax rate'),
   long_term_tax_rate: nullableDecimal('LT tax rate'),
   st_loss_carryforward_usd: requiredDecimal('ST loss carryforward'),

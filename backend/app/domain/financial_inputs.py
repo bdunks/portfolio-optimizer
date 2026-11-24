@@ -20,6 +20,7 @@ type SettingValue = Decimal | date | bool | int | str | None
 _DECIMAL_SETTINGS = frozenset(
     {
         "short_term_tax_rate",
+        "us_etf_target_pct",
         "long_term_tax_rate",
         "st_loss_carryforward_usd",
         "lt_loss_carryforward_usd",
@@ -165,15 +166,9 @@ class PolicyInput:
                     "sleeve_key": row.key,
                     "display_name": row.display_name,
                     "sort_order": row.sort_order,
-                    "parent_sleeve_key": row.parent_key,
                     "target_pct": str(row.target_pct) if row.target_pct is not None else None,
-                    "drift_band_pp": str(row.drift_band_pp)
-                    if row.drift_band_pp is not None
-                    else None,
-                    "enabled": row.enabled,
+                    "drift_band_pp": str(row.drift_band_pp) if row.drift_band_pp is not None else None,
                     "is_direct_index_container": row.direct_index_container,
-                    "is_direct_index_sleeve": row.direct_index_sleeve,
-                    "is_transition_destination": row.transition_destination,
                     "is_cash_sleeve": row.cash_sleeve,
                 }
                 for row in self.allocation.sleeves
@@ -420,9 +415,7 @@ class FinancialInputs:
                     "as_of": _iso_datetime(row.as_of),
                     "market_value_usd": str(row.market_value_usd),
                     "sleeve_key": row.assignment.sleeve_key if row.assignment is not None else None,
-                    "sub_sleeve_key": row.assignment.sub_sleeve_key
-                    if row.assignment is not None
-                    else None,
+                    "sub_sleeve_key": None,
                 }
                 for row in self.positions
             ],
@@ -531,13 +524,7 @@ def financial_inputs_from_provenance(
     sleeves = tuple(
         AllocationSleeve(
             key=str(row["sleeve_key"]),
-            parent_key=str(row["parent_sleeve_key"])
-            if row.get("parent_sleeve_key") is not None
-            else None,
-            enabled=bool(row["enabled"]),
             direct_index_container=bool(row.get("is_direct_index_container", False)),
-            direct_index_sleeve=bool(row.get("is_direct_index_sleeve", False)),
-            transition_destination=bool(row.get("is_transition_destination", False)),
             cash_sleeve=bool(row.get("is_cash_sleeve", False)),
             display_name=str(row.get("display_name", "")),
             sort_order=int(row.get("sort_order", 0)),
@@ -560,9 +547,13 @@ def financial_inputs_from_provenance(
         for row in allowed_data
         if isinstance(row, dict)
     )
+    us_etf_target_pct = _decimal(settings_data.get("us_etf_target_pct"))
     policy = PolicyInput(
         revision_id=str(policy_data.get("id", "")),
-        allocation=AllocationPolicy(sleeves, allowed),
+        allocation=AllocationPolicy(
+            sleeves, allowed,
+            us_etf_target_pct if us_etf_target_pct is not None else Decimal(100),
+        ),
         settings=PolicySettings.from_mapping(settings_data),
         revision_number=policy_data.get("revision_number")
         if isinstance(policy_data.get("revision_number"), int)

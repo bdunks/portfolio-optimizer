@@ -191,7 +191,6 @@
             :labels="effectLabels"
             :snapshot-status="transitionSnapshotStatus"
             :basket-status="transitionBasketStatus"
-            :role-identity="transitionRoleIdentity"
             :provenance="transitionProvenance"
           />
         </CardContent>
@@ -539,31 +538,12 @@
                 <h3 id="direct-index-context-title" class="tw:m-0! tw:text-sm! tw:font-semibold!">
                   U.S. direct-index transition
                 </h3>
-                <p
-                  v-if="
-                    transitionRoleIdentity?.containerKey &&
-                    transitionRoleIdentity.legacyKey &&
-                    transitionRoleIdentity.destinationKey
-                  "
-                  class="tw:m-0! tw:text-sm"
-                >
-                  Individual equities, VB and VXF default to
-                  {{
-                    transitionRoleLabels[transitionRoleIdentity.containerKey] ??
-                    transitionRoleIdentity.containerKey
-                  }}. Legacy sleeve:
-                  {{
-                    transitionRoleLabels[transitionRoleIdentity.legacyKey] ??
-                    transitionRoleIdentity.legacyKey
-                  }}. Configured U.S. new destination:
-                  {{
-                    transitionRoleLabels[transitionRoleIdentity.destinationKey] ??
-                    transitionRoleIdentity.destinationKey
-                  }}.
-                </p>
-                <p v-else class="tw:m-0! tw:text-sm tw:text-muted-foreground">
-                  Direct-index roles are unavailable or unverified; no default destination or ETF is
-                  inferred.
+                <p class="tw:m-0! tw:text-sm">
+                  ETF membership is resolved before routing. Existing individual U.S. equities and
+                  VB/VXF positions route to direct indexing if no configured ETF membership matches.
+                  Configured ETF target: {{ activeSettings?.us_etf_target_pct ?? 'unavailable' }}%
+                  of the US sleeve. VB/VXF are reserved direct-index holdings, not replacement
+                  purchase candidates.
                 </p>
               </section>
               <section class="tw:grid tw:gap-2" aria-labelledby="policy-rules-title">
@@ -978,17 +958,7 @@ const portfolioLabelContext = computed(() => {
     ...Object.keys(allocation?.current?.sleeve_weights_pct ?? {}),
     ...Object.keys(allocation?.proposed?.sleeve_weights_pct ?? {}),
     ...Object.keys(allocation?.target?.sleeve_weights_pct ?? {}),
-    ...(transition
-      ? [
-          transition.sleeve_key,
-          ...(transition.transition_destination_sleeve_key
-            ? [transition.transition_destination_sleeve_key]
-            : []),
-          ...Object.keys(transition.current.children),
-          ...Object.keys(transition.proposed_basket.children),
-          ...Object.keys(transition.target.children),
-        ]
-      : []),
+    ...(transition ? [transition.sleeve_key] : []),
   ];
   return selectPortfolioLabelContext({
     portfolio: portfolio.value,
@@ -1007,17 +977,7 @@ const runContextLabels = computed(() => {
     ...Object.keys(allocation?.current?.sleeve_weights_pct ?? {}),
     ...Object.keys(allocation?.proposed?.sleeve_weights_pct ?? {}),
     ...Object.keys(allocation?.target?.sleeve_weights_pct ?? {}),
-    ...(transition
-      ? [
-          transition.sleeve_key,
-          ...(transition.transition_destination_sleeve_key
-            ? [transition.transition_destination_sleeve_key]
-            : []),
-          ...Object.keys(transition.current.children),
-          ...Object.keys(transition.proposed_basket.children),
-          ...Object.keys(transition.target.children),
-        ]
-      : []),
+    ...(transition ? [transition.sleeve_key] : []),
   ];
   return completeFrozenRunSleeveLabels(runDisplayContext.value, sleeveKeys);
 });
@@ -1089,32 +1049,6 @@ const transitionBasketStatus = computed(() => {
 const transitionProvenance = computed(() =>
   currentRunTransitionAvailable.value ? 'current_run' : 'current_portfolio',
 );
-const transitionRoleIdentity = computed(() => {
-  const sleeves = currentRunTransitionAvailable.value
-    ? (runDisplayContext.value?.sleeves ?? null)
-    : currentPortfolioTransitionStatus.value === 'confirmed'
-      ? (activePolicy.value?.sleeves ?? null)
-      : null;
-  if (!sleeves) return null;
-  const enabledRoleSleeves = sleeves.filter((sleeve) => sleeve.enabled);
-  const containers = enabledRoleSleeves.filter((sleeve) => sleeve.is_direct_index_container);
-  if (containers.length !== 1) return null;
-  const containerKey = containers[0]?.sleeve_key ?? null;
-  if (!containerKey) return null;
-  const children = enabledRoleSleeves.filter((sleeve) => sleeve.parent_sleeve_key === containerKey);
-  const legacy = children.filter((sleeve) => sleeve.is_direct_index_sleeve);
-  const destinations = children.filter((sleeve) => sleeve.is_transition_destination);
-  return {
-    containerKey,
-    legacyKey: legacy.length === 1 ? (legacy[0]?.sleeve_key ?? null) : null,
-    destinationKey: destinations.length === 1 ? (destinations[0]?.sleeve_key ?? null) : null,
-  };
-});
-const transitionRoleLabels = computed(() => {
-  if (currentRunTransitionAvailable.value) return runContextLabels.value;
-  if (currentPortfolioTransitionStatus.value === 'confirmed') return policyLabels.value;
-  return effectLabels.value;
-});
 const coverageEntries = computed(() => Object.entries(portfolio.value?.coverage ?? {}));
 const positionCount = computed(() => {
   const value = portfolio.value;
@@ -1131,9 +1065,7 @@ const portfolioStatusLabel = computed(() => {
   if (!value) return 'Loading';
   return value.status === 'ready' ? 'Snapshot ready' : 'Not synchronized';
 });
-const enabledSleeves = computed(() =>
-  (activePolicy.value?.sleeves ?? []).filter((sleeve) => sleeve.enabled),
-);
+const enabledSleeves = computed(() => activePolicy.value?.sleeves ?? []);
 const activeSettings = computed(() => activePolicy.value?.settings ?? null);
 const gainBudgetLabel = computed(() => {
   const budget = activeSettings.value?.gain_budget_usd;

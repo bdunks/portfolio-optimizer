@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
-from app.domain.portfolio_accounting import PortfolioEvaluation, TransitionSnapshot
+from app.domain.portfolio_accounting import (
+    PortfolioEvaluation,
+    TransitionMetric,
+    TransitionSnapshot,
+)
 
 
 def _snapshot_view(evaluation: PortfolioEvaluation, *, proposed: bool = False) -> dict[str, object]:
@@ -14,21 +18,22 @@ def _snapshot_view(evaluation: PortfolioEvaluation, *, proposed: bool = False) -
 
 
 def _transition_snapshot_view(state: TransitionSnapshot) -> dict[str, object]:
+    def metric_view(metric: TransitionMetric) -> dict[str, object]:
+        return {
+            "value_usd": str(metric.value_usd),
+            "within_us_sleeve_pct": str(metric.within_us_sleeve_pct)
+            if metric.within_us_sleeve_pct is not None
+            else None,
+            "whole_portfolio_pct": str(metric.whole_portfolio_pct),
+        }
+
     return {
         "us_sleeve_value_usd": str(state.us_sleeve_value_usd),
         "us_sleeve_whole_portfolio_pct": str(state.us_sleeve_whole_portfolio_pct),
-        "etf_progress_pct": str(state.etf_progress_pct)
-        if state.etf_progress_pct is not None
-        else None,
-        "children": {
-            key: {
-                "value_usd": str(child.value_usd),
-                "within_us_sleeve_pct": str(child.within_us_sleeve_pct),
-                "whole_portfolio_pct": str(child.whole_portfolio_pct),
-            }
-            for key, child in state.children
-        },
+        "etf": metric_view(state.etf),
+        "direct_index": metric_view(state.direct_index),
     }
+
 
 
 def present_portfolio_evaluation(
@@ -49,7 +54,7 @@ def present_portfolio_evaluation(
     else:
         transition_view = {
             "sleeve_key": transition.sleeve_key,
-            "transition_destination_sleeve_key": transition.destination_sleeve_key,
+
             "label": transition_label,
             "current": _transition_snapshot_view(transition.current),
             "proposed_basket": _transition_snapshot_view(transition.proposed_basket),
@@ -57,13 +62,14 @@ def present_portfolio_evaluation(
                 "us_sleeve_whole_portfolio_pct": str(
                     transition.target.us_sleeve_whole_portfolio_pct
                 ),
-                "children": {
-                    key: {
-                        "within_us_sleeve_pct": str(child.within_us_sleeve_pct),
-                        "whole_portfolio_pct": str(child.whole_portfolio_pct),
-                    }
-                    for key, child in transition.target.children
+                "etf": {
+                    "within_us_sleeve_pct": str(transition.target.etf.within_us_sleeve_pct),
+                    "whole_portfolio_pct": str(transition.target.etf.whole_portfolio_pct),
                 },
+                "direct_index": {
+                    "within_us_sleeve_pct": str(transition.target.direct_index.within_us_sleeve_pct),
+                    "whole_portfolio_pct": str(transition.target.direct_index.whole_portfolio_pct),
+                }
             },
         }
     return {"allocation": allocation, "us_transition": transition_view}

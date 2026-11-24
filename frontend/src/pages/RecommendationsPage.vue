@@ -256,7 +256,6 @@
               :labels="effectDisplay.labels"
               :snapshot-status="transitionSnapshotStatus"
               :basket-status="transitionBasketStatus"
-              :role-identity="transitionRoleIdentity"
               :provenance="effectDisplay.source"
             />
           </CardContent>
@@ -877,17 +876,7 @@ const runSleeveLabels = computed(() => {
     ...Object.keys(allocation?.current?.sleeve_weights_pct ?? {}),
     ...Object.keys(allocation?.proposed?.sleeve_weights_pct ?? {}),
     ...Object.keys(allocation?.target?.sleeve_weights_pct ?? {}),
-    ...(transition
-      ? [
-          transition.sleeve_key,
-          ...(transition.transition_destination_sleeve_key
-            ? [transition.transition_destination_sleeve_key]
-            : []),
-          ...Object.keys(transition.current.children),
-          ...Object.keys(transition.proposed_basket.children),
-          ...Object.keys(transition.target.children),
-        ]
-      : []),
+    ...(transition ? [transition.sleeve_key] : []),
   ]);
 });
 const portfolioLabelContext = computed(() => {
@@ -897,17 +886,7 @@ const portfolioLabelContext = computed(() => {
     ...Object.keys(allocation?.current?.sleeve_weights_pct ?? {}),
     ...Object.keys(allocation?.proposed?.sleeve_weights_pct ?? {}),
     ...Object.keys(allocation?.target?.sleeve_weights_pct ?? {}),
-    ...(transition
-      ? [
-          transition.sleeve_key,
-          ...(transition.transition_destination_sleeve_key
-            ? [transition.transition_destination_sleeve_key]
-            : []),
-          ...Object.keys(transition.current.children),
-          ...Object.keys(transition.proposed_basket.children),
-          ...Object.keys(transition.target.children),
-        ]
-      : []),
+    ...(transition ? [transition.sleeve_key] : []),
   ];
   return selectPortfolioLabelContext({
     portfolio: portfolio.value,
@@ -983,27 +962,6 @@ const transitionBasketStatus = computed(() => {
   if (runPresentation.value.state === 'stale') return 'stale';
   if (runPresentation.value.state === 'unverified') return 'unverified';
   return 'no-selection';
-});
-const transitionRoleIdentity = computed(() => {
-  const sleeves =
-    effectDisplay.value.source === 'current_run' || effectDisplay.value.source === 'saved_run'
-      ? (runDisplayContext.value?.sleeves ?? null)
-      : currentPortfolioTransitionStatus.value === 'confirmed'
-        ? (activePolicy.value?.sleeves ?? null)
-        : null;
-  if (!sleeves) return null;
-  const containers = sleeves.filter((sleeve) => sleeve.is_direct_index_container);
-  if (containers.length !== 1) return null;
-  const containerKey = containers[0]?.sleeve_key ?? null;
-  if (!containerKey) return null;
-  const children = sleeves.filter((sleeve) => sleeve.parent_sleeve_key === containerKey);
-  const legacy = children.filter((sleeve) => sleeve.is_direct_index_sleeve);
-  const destinations = children.filter((sleeve) => sleeve.is_transition_destination);
-  return {
-    containerKey,
-    legacyKey: legacy.length === 1 ? (legacy[0]?.sleeve_key ?? null) : null,
-    destinationKey: destinations.length === 1 ? (destinations[0]?.sleeve_key ?? null) : null,
-  };
 });
 const effectsDescription = computed(() => runPresentation.value.effectsDescription);
 const sleeveOptions = computed(() => {

@@ -63,12 +63,13 @@ def _inputs(
     allocation = AllocationPolicy(
         sleeves=(
             AllocationSleeve(
-                "equity", None, True, target_pct=Decimal(90), drift_band_pp=Decimal(100)
+                "equity",
+                direct_index_container=True,
+                target_pct=Decimal(90),
+                drift_band_pp=Decimal(100),
             ),
             AllocationSleeve(
                 "cash",
-                None,
-                True,
                 cash_sleeve=True,
                 target_pct=Decimal(10),
                 drift_band_pp=Decimal(100),

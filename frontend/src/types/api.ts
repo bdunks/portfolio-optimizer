@@ -313,6 +313,7 @@ export type PolicySaveResponse = {
 
 export type PolicySettingsInput = {
   "short_term_tax_rate": string | null;
+  "us_etf_target_pct": string;
   "long_term_tax_rate": string | null;
   "st_loss_carryforward_usd": string;
   "lt_loss_carryforward_usd": string;
@@ -340,6 +341,7 @@ export type PolicySettingsInput = {
 
 export type PolicySettingsResponse = {
   "short_term_tax_rate": string | null;
+  "us_etf_target_pct": string;
   "long_term_tax_rate": string | null;
   "st_loss_carryforward_usd": string;
   "lt_loss_carryforward_usd": string;
@@ -369,14 +371,10 @@ export type PolicySleeveResponse = {
   "sleeve_key": string;
   "display_name": string;
   "sort_order": number;
-  "parent_sleeve_key": string | null;
   "target_pct": string;
   "drift_band_pp": string;
   "is_direct_index_container": boolean;
-  "is_direct_index_sleeve": boolean;
-  "is_transition_destination": boolean;
   "is_cash_sleeve": boolean;
-  "enabled": boolean;
 };
 
 export type PolicyUpdateInput = {
@@ -492,13 +490,9 @@ export type RunPolicySleeveResponse = {
   "sleeve_key": string;
   "display_name": string;
   "sort_order": number;
-  "parent_sleeve_key": string | null;
   "target_pct": string | null;
   "drift_band_pp": string | null;
-  "enabled": boolean;
   "is_direct_index_container": boolean;
-  "is_direct_index_sleeve": boolean;
-  "is_transition_destination": boolean;
   "is_cash_sleeve": boolean;
 };
 
@@ -516,14 +510,10 @@ export type SleeveInput = {
   "sleeve_key": string;
   "display_name": string;
   "sort_order": number;
-  "parent_sleeve_key": string | null;
   "target_pct": string;
   "drift_band_pp": string;
   "is_direct_index_container": boolean;
-  "is_direct_index_sleeve": boolean;
-  "is_transition_destination": boolean;
   "is_cash_sleeve": boolean;
-  "enabled": boolean;
 };
 
 export type SyncResponseDTO = {
@@ -543,32 +533,32 @@ export type SyncStatusResponse = {
   "last_error_summary": string | null;
 };
 
-export type TransitionChildResponse = {
+export type TransitionMetricResponse = {
   "value_usd": string;
-  "within_us_sleeve_pct": string;
+  "within_us_sleeve_pct": string | null;
   "whole_portfolio_pct": string;
 };
 
 export type TransitionSnapshotResponse = {
   "us_sleeve_value_usd": string;
   "us_sleeve_whole_portfolio_pct": string;
-  "etf_progress_pct": string | null;
-  "children": Record<string, TransitionChildResponse>;
+  "etf": TransitionMetricResponse;
+  "direct_index": TransitionMetricResponse;
 };
 
-export type TransitionTargetChildResponse = {
+export type TransitionTargetMetricResponse = {
   "within_us_sleeve_pct": string;
   "whole_portfolio_pct": string;
 };
 
 export type TransitionTargetResponse = {
   "us_sleeve_whole_portfolio_pct": string;
-  "children": Record<string, TransitionTargetChildResponse>;
+  "etf": TransitionTargetMetricResponse;
+  "direct_index": TransitionTargetMetricResponse;
 };
 
 export type USTransitionResponse = {
   "sleeve_key": string;
-  "transition_destination_sleeve_key": string | null;
   "label": string;
   "current": TransitionSnapshotResponse;
   "proposed_basket": TransitionSnapshotResponse;

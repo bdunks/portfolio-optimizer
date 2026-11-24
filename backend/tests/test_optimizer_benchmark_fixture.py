@@ -140,7 +140,7 @@ def test_recent_loss_scenario_links_recent_acquisition_to_lot_and_old_loss() -> 
 
 
 @pytest.mark.parametrize("scenario", ["replacement_buy", "recent_loss"])
-def test_optimizer_benchmark_scenario_emits_independently_accepted_dependent_buy(
+def test_optimizer_benchmark_scenario_emits_independently_validated_flat_bucket_trades(
     scenario: str,
 ) -> None:
     inputs = build_optimizer_benchmark_inputs(seed=17, scenario=scenario)
@@ -149,27 +149,22 @@ def test_optimizer_benchmark_scenario_emits_independently_accepted_dependent_buy
     assert result.status == "ready", (result.metadata.warnings, result.legs)
     sells = [leg for leg in result.legs if leg.side == "SELL"]
     buys = [leg for leg in result.legs if leg.side == "BUY"]
-    assert len(sells) == len(buys) == 1
-    assert sells[0].ticker == "EQ000"
+    assert buys
     assert buys[0].ticker == "VTI"
-    assert buys[0].depends_on_leg_ids == (sells[0].leg_id,)
-    assert buys[0].shares > 0
-    assert all(leg.shares == leg.shares.to_integral_value() for leg in result.legs)
+    assert all(leg.shares > 0 and leg.shares == leg.shares.to_integral_value() for leg in result.legs)
 
-    sold_lots = {
-        allocation.broker_lot_id: allocation.shares for allocation in sells[0].selected_lots
-    }
-    expected_sold_lot_ids = {"EQ000-LOT-002"}
-    if scenario == "recent_loss":
-        expected_sold_lot_ids.add("EQ000-LOT-001")
-    assert set(sold_lots) == expected_sold_lot_ids
-
-    source_lot = next(lot for lot in inputs.lots if lot.broker_lot_id == "EQ000-LOT-002")
-    source_sold_shares = sold_lots["EQ000-LOT-002"]
-    assert source_lot.available_shares == Decimal(20)
-    assert Decimal(0) < source_sold_shares <= source_lot.available_shares
-    assert source_sold_shares == source_sold_shares.to_integral_value()
-    if scenario == "recent_loss":
+    if scenario == "replacement_buy":
+        assert sells == []
+        assert len(buys) == 1
+        assert buys[0].depends_on_leg_ids == ()
+    else:
+        assert len(sells) == len(buys) == 1
+        assert sells[0].ticker == "EQ000"
+        assert buys[0].depends_on_leg_ids == (sells[0].leg_id,)
+        sold_lots = {
+            allocation.broker_lot_id: allocation.shares for allocation in sells[0].selected_lots
+        }
+        assert set(sold_lots) == {"EQ000-LOT-001"}
         assert sold_lots["EQ000-LOT-001"] == Decimal(1)
 
     validation = validate_candidate(inputs, result.legs)

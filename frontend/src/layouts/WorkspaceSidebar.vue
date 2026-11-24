@@ -130,7 +130,7 @@ function closeOnMobileNavigation(): void {
           </p>
           <ul class="tw:mb-0 tw:mt-1 tw:list-none tw:space-y-0.5 tw:p-0">
             <li v-for="sleeve in portfolioStructure.sleeves" :key="sleeve.key">
-              {{ sleeve.name }} · {{ sleeve.enabled ? 'enabled' : 'disabled' }}
+              {{ sleeve.name }}
             </li>
           </ul>
         </template>

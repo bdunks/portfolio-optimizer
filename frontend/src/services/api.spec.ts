@@ -171,6 +171,7 @@ describe('typed local API transport', () => {
       defaults: {
         settings: {
           short_term_tax_rate: null,
+          us_etf_target_pct: '100',
           long_term_tax_rate: null,
           st_loss_carryforward_usd: '0',
           lt_loss_carryforward_usd: '0',

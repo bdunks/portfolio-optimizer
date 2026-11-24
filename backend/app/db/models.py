@@ -19,6 +19,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     func,
+    text,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 from sqlalchemy.types import TypeDecorator
@@ -344,6 +345,9 @@ class Policy(Base):
     __table_args__ = (CheckConstraint("id = 1", name="ck_policy_singleton"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
+    us_etf_target_pct: Mapped[Decimal] = mapped_column(
+        DecimalText(), nullable=False, default=Decimal(100), server_default=text("'100'")
+    )
     save_token: Mapped[str] = mapped_column(
         String(36), nullable=False, default=lambda: str(uuid4())
     )
@@ -408,12 +412,19 @@ class PolicySleeve(Base):
     __tablename__ = "policy_sleeve"
     __table_args__ = (
         UniqueConstraint("policy_id", "sleeve_key", name="uq_policy_sleeve_key"),
-        ForeignKeyConstraint(
-            ["policy_id", "parent_sleeve_key"],
-            ["policy_sleeve.policy_id", "policy_sleeve.sleeve_key"],
-            name="fk_sleeve_parent",
+        UniqueConstraint("policy_id", "sort_order", name="uq_policy_sleeve_order"),
+        Index(
+            "uq_policy_sleeve_us_role",
+            "policy_id",
+            unique=True,
+            sqlite_where=text("is_direct_index_container = 1"),
         ),
-        Index("ix_policy_sleeve_order", "policy_id", "sort_order"),
+        Index(
+            "uq_policy_sleeve_cash_role",
+            "policy_id",
+            unique=True,
+            sqlite_where=text("is_cash_sleeve = 1"),
+        ),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -423,14 +434,10 @@ class PolicySleeve(Base):
     sleeve_key: Mapped[str] = mapped_column(String(64), nullable=False)
     display_name: Mapped[str] = mapped_column(String(120), nullable=False)
     sort_order: Mapped[int] = mapped_column(Integer, nullable=False)
-    parent_sleeve_key: Mapped[str | None] = mapped_column(String(64))
     target_pct: Mapped[Decimal] = mapped_column(DecimalText(), nullable=False)
     drift_band_pp: Mapped[Decimal] = mapped_column(DecimalText(), nullable=False)
     is_direct_index_container: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
-    is_direct_index_sleeve: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
-    is_transition_destination: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     is_cash_sleeve: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
-    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
 
 
 class PolicyAllowedSecurity(Base):

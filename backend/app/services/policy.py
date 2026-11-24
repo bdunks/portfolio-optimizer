@@ -23,8 +23,7 @@ from app.domain.allocation import (
     AllowedSecurity,
     SecurityIdentity,
     resolve_holding,
-    resolve_transition_destination,
-)
+ )
 from app.domain.decimal_math import exact_sum
 from app.schemas import PolicySettingsInput, PolicyUpdateInput, SleeveInput
 from app.services.errors import AppError
@@ -53,15 +52,10 @@ class _SleeveState:
     sleeve_key: str
     display_name: str
     sort_order: int
-    parent_sleeve_key: str | None
     target_pct: Decimal
     drift_band_pp: Decimal
     is_direct_index_container: bool
-    is_direct_index_sleeve: bool
-    is_transition_destination: bool
     is_cash_sleeve: bool
-    enabled: bool
-
 
 @dataclass(frozen=True, slots=True)
 class _AllowedState:
@@ -74,6 +68,7 @@ class _AllowedState:
 
 _CANONICAL_POLICY_DEFAULTS = PolicySettingsInput(
     short_term_tax_rate=None,
+    us_etf_target_pct=Decimal(100),
     long_term_tax_rate=None,
     st_loss_carryforward_usd=Decimal(0),
     lt_loss_carryforward_usd=Decimal(0),
@@ -123,21 +118,6 @@ _OBJECTIVE_WEIGHT_FIELDS = (
     "objective_cleanup_weight",
 )
 
-_TRANSITION_DESTINATION_MESSAGES = {
-    "multiple_transition_destinations": "Only one enabled transition destination sleeve is allowed",
-    "transition_destination_requires_unique_direct_index_container": (
-        "An enabled transition destination requires exactly one enabled direct-indexing container"
-    ),
-    "transition_destination_has_invalid_container_ancestry": (
-        "The direct-indexing container must have valid enabled ancestry"
-    ),
-    "transition_destination_outside_direct_index_container": (
-        "The transition destination must be a strict descendant of the direct-indexing container"
-    ),
-    "transition_destination_overlaps_direct_index_branch": (
-        "The transition destination cannot overlap the legacy direct-indexing branch"
-    ),
-}
 
 
 def _policy_error(
@@ -205,90 +185,38 @@ def _validate_structural_sleeves(
     sleeves: Sequence[_SleeveState],
 ) -> tuple[list[PolicyValidationError], dict[str, _SleeveState], list[_SleeveState]]:
     errors: list[PolicyValidationError] = []
-    seen_keys: set[str] = set()
-    reported_duplicates: set[str] = set()
     sleeves_by_key: dict[str, _SleeveState] = {}
-
+    sleeves_by_order: dict[int, _SleeveState] = {}
     for sleeve in sleeves:
-        if sleeve.sleeve_key in seen_keys:
-            if sleeve.sleeve_key not in reported_duplicates:
-                reported_duplicates.add(sleeve.sleeve_key)
-                errors.append(
-                    _policy_error(
-                        code="duplicate_sleeve",
-                        message="Sleeve keys must be unique",
-                        section="sleeves",
-                        field="sleeve_key",
-                        sleeve_key=sleeve.sleeve_key,
-                    )
+        previous_order = sleeves_by_order.get(sleeve.sort_order)
+        if previous_order is not None:
+            errors.append(
+                _policy_error(
+                    code="duplicate_sleeve_sort_order",
+                    message="Sleeve sort orders must be unique",
+                    section="sleeves",
+                    field="sort_order",
+                    sleeve_key=sleeve.sleeve_key,
                 )
+            )
         else:
-            seen_keys.add(sleeve.sleeve_key)
+            sleeves_by_order[sleeve.sort_order] = sleeve
+        if sleeve.sleeve_key in sleeves_by_key:
+            errors.append(
+                _policy_error(
+                    code="duplicate_sleeve",
+                    message="Sleeve keys must be unique",
+                    section="sleeves",
+                    field="sleeve_key",
+                    sleeve_key=sleeve.sleeve_key,
+                )
+            )
+        else:
             sleeves_by_key[sleeve.sleeve_key] = sleeve
-
     unique_sleeves = sorted(sleeves_by_key.values(), key=lambda s: (s.sort_order, s.sleeve_key))
-    eligible_for_cycle_check: list[_SleeveState] = []
-    for sleeve in unique_sleeves:
-        if sleeve.parent_sleeve_key == sleeve.sleeve_key:
-            errors.append(
-                _policy_error(
-                    code="invalid_sleeve_tree",
-                    message="A sleeve cannot be its own parent",
-                    section="sleeves",
-                    field="parent_sleeve_key",
-                    sleeve_key=sleeve.sleeve_key,
-                )
-            )
-        elif (
-            sleeve.parent_sleeve_key is not None and sleeve.parent_sleeve_key not in sleeves_by_key
-        ):
-            errors.append(
-                _policy_error(
-                    code="invalid_sleeve_tree",
-                    message="Every nested sleeve must reference a sleeve in the policy",
-                    section="sleeves",
-                    field="parent_sleeve_key",
-                    sleeve_key=sleeve.sleeve_key,
-                )
-            )
-        else:
-            eligible_for_cycle_check.append(sleeve)
-
-    pending = list(eligible_for_cycle_check)
-    inserted_keys: set[str] = set()
-    while pending:
-        ready = [
-            sleeve
-            for sleeve in pending
-            if sleeve.parent_sleeve_key is None or sleeve.parent_sleeve_key in inserted_keys
-        ]
-        if not ready:
-            pending_by_key = {sleeve.sleeve_key: sleeve for sleeve in pending}
-            for sleeve in pending:
-                visited: set[str] = set()
-                current: str | None = sleeve.sleeve_key
-                on_cycle = False
-                while current is not None and current in pending_by_key:
-                    if current in visited:
-                        on_cycle = current == sleeve.sleeve_key
-                        break
-                    visited.add(current)
-                    current = pending_by_key[current].parent_sleeve_key
-                if on_cycle:
-                    errors.append(
-                        _policy_error(
-                            code="invalid_sleeve_tree",
-                            message="Sleeve hierarchy cannot contain a cycle",
-                            section="sleeves",
-                            field="parent_sleeve_key",
-                            sleeve_key=sleeve.sleeve_key,
-                        )
-                    )
-            break
-        inserted_keys.update(sleeve.sleeve_key for sleeve in ready)
-        pending = [sleeve for sleeve in pending if sleeve not in ready]
-
     return errors, sleeves_by_key, unique_sleeves
+
+
 
 
 def _validate_duplicate_allowed(
@@ -337,66 +265,37 @@ def _validate_structural_allowed(
 ) -> list[PolicyValidationError]:
     errors: list[PolicyValidationError] = []
     for item in allowed_securities:
+        if item.sub_sleeve_key is not None:
+            errors.append(_policy_error(
+                code="invalid_allowed_security",
+                message="ETF candidates must use a top-level sleeve",
+                section="allowed_securities", field="sub_sleeve_key",
+                sleeve_key=item.sleeve_key, ticker=item.ticker,
+            ))
         if item.sleeve_key not in enabled_targets:
-            errors.append(
-                _policy_error(
-                    code="invalid_allowed_security",
-                    message="Allowed ETFs must reference enabled policy sleeves",
-                    section="allowed_securities",
-                    field="sleeve_key",
-                    sleeve_key=item.sleeve_key,
-                    ticker=item.ticker,
-                )
-            )
-        elif item.sub_sleeve_key and item.sub_sleeve_key not in enabled_targets:
-            errors.append(
-                _policy_error(
-                    code="invalid_allowed_security",
-                    message="Allowed ETFs must reference enabled policy sleeves",
-                    section="allowed_securities",
-                    field="sub_sleeve_key",
-                    sleeve_key=item.sleeve_key,
-                    ticker=item.ticker,
-                )
-            )
-        elif item.sub_sleeve_key:
-            sub_sleeve = sleeves_by_key.get(item.sub_sleeve_key)
-            if sub_sleeve is not None and sub_sleeve.parent_sleeve_key != item.sleeve_key:
-                errors.append(
-                    _policy_error(
-                        code="invalid_allowed_security",
-                        message="An ETF sub-sleeve must be a direct child of its assigned sleeve",
-                        section="allowed_securities",
-                        field="sub_sleeve_key",
-                        sleeve_key=item.sleeve_key,
-                        ticker=item.ticker,
-                    )
-                )
+            errors.append(_policy_error(
+                code="invalid_allowed_security",
+                message="Allowed ETFs must reference a policy sleeve",
+                section="allowed_securities", field="sleeve_key",
+                sleeve_key=item.sleeve_key, ticker=item.ticker,
+            ))
         security = securities_by_ticker.get(item.ticker.upper())
         if item.ticker in {"VB", "VXF"} or (security is not None and security.is_completion_etf):
-            errors.append(
-                _policy_error(
-                    code="reserved_direct_index_security",
-                    message="VB and VXF are reserved for direct indexing and cannot be replacement candidates",
-                    section="allowed_securities",
-                    field="ticker",
-                    sleeve_key=item.sleeve_key,
-                    ticker=item.ticker,
-                )
-            )
+            errors.append(_policy_error(
+                code="reserved_direct_index_security",
+                message="VB and VXF are reserved for direct indexing and cannot be replacement candidates",
+                section="allowed_securities", field="ticker",
+                sleeve_key=item.sleeve_key, ticker=item.ticker,
+            ))
         elif security is not None and security.asset_type != "ETF":
-            errors.append(
-                _policy_error(
-                    code="invalid_allowed_security",
-                    message="Allowed replacement candidates must be ETFs",
-                    section="allowed_securities",
-                    field="ticker",
-                    sleeve_key=item.sleeve_key,
-                    ticker=item.ticker,
-                )
-            )
-
+            errors.append(_policy_error(
+                code="invalid_allowed_security",
+                message="Allowed replacement candidates must be ETFs",
+                section="allowed_securities", field="ticker",
+                sleeve_key=item.sleeve_key, ticker=item.ticker,
+            ))
     return errors
+
 
 
 def _validate_sleeves(
@@ -404,81 +303,67 @@ def _validate_sleeves(
     sleeves_by_key: Mapping[str, _SleeveState],
 ) -> list[PolicyValidationError]:
     errors: list[PolicyValidationError] = []
-    enabled = [s for s in unique_sleeves if s.enabled]
-    top = [s for s in enabled if s.parent_sleeve_key is None]
-    if not top:
+    if not unique_sleeves:
         errors.append(
             _policy_error(
                 code="missing_top_level_sleeves",
-                message="At least one enabled top-level sleeve is required",
+                message="At least one top-level sleeve is required",
                 section="sleeves",
                 field="sleeves",
             )
         )
-    elif (
-        all(s.target_pct.is_finite() for s in top)
-        and exact_sum(s.target_pct for s in top) != ONE_HUNDRED
-    ):
+    elif all(s.target_pct.is_finite() for s in unique_sleeves) and exact_sum(
+        s.target_pct for s in unique_sleeves
+    ) != ONE_HUNDRED:
         errors.append(
             _policy_error(
                 code="top_level_target_sum",
-                message="Enabled top-level targets must sum exactly to 100%",
+                message="Top-level targets must sum exactly to 100%",
                 section="sleeves",
                 field="target_pct",
             )
         )
 
-    for parent in enabled:
-        children = [s for s in enabled if s.parent_sleeve_key == parent.sleeve_key]
-        if (
-            children
-            and all(s.target_pct.is_finite() for s in children)
-            and exact_sum(s.target_pct for s in children) != ONE_HUNDRED
-        ):
-            errors.append(
-                _policy_error(
-                    code="nested_target_sum",
-                    message=f"Enabled child targets of '{parent.sleeve_key}' must sum exactly to 100%",
-                    section="sleeves",
-                    field="target_pct",
-                    sleeve_key=parent.sleeve_key,
-                )
-            )
-
-    for sleeve in enabled:
+    direct_index_count = sum(s.is_direct_index_container for s in unique_sleeves)
+    cash_count = sum(s.is_cash_sleeve for s in unique_sleeves)
+    if direct_index_count != 1:
+        errors.append(_policy_error(
+            code="direct_index_container_count",
+            message="Exactly one sleeve must be the US sleeve",
+            section="sleeves",
+            field="is_direct_index_container",
+        ))
+    if cash_count > 1:
+        errors.append(_policy_error(
+            code="cash_sleeve_count",
+            message="At most one cash sleeve is allowed",
+            section="sleeves",
+            field="is_cash_sleeve",
+        ))
+    for sleeve in unique_sleeves:
+        if sleeve.is_direct_index_container and sleeve.is_cash_sleeve:
+            errors.append(_policy_error(
+                code="conflicting_sleeve_roles",
+                message="The US sleeve cannot also be the cash sleeve",
+                section="sleeves",
+                field="is_cash_sleeve",
+                sleeve_key=sleeve.sleeve_key,
+            ))
         if not sleeve.target_pct.is_finite() or sleeve.target_pct < 0:
-            errors.append(
-                _policy_error(
-                    code="negative_sleeve_value",
-                    message=f"Sleeve '{sleeve.sleeve_key}' has a negative target",
-                    section="sleeves",
-                    field="target_pct",
-                    sleeve_key=sleeve.sleeve_key,
-                )
-            )
+            errors.append(_policy_error(
+                code="negative_sleeve_value",
+                message=f"Sleeve '{sleeve.sleeve_key}' has a negative target",
+                section="sleeves", field="target_pct", sleeve_key=sleeve.sleeve_key,
+            ))
         if not sleeve.drift_band_pp.is_finite() or sleeve.drift_band_pp < 0:
-            errors.append(
-                _policy_error(
-                    code="negative_sleeve_value",
-                    message=f"Sleeve '{sleeve.sleeve_key}' has a negative drift band",
-                    section="sleeves",
-                    field="drift_band_pp",
-                    sleeve_key=sleeve.sleeve_key,
-                )
-            )
-        parent = sleeves_by_key.get(sleeve.parent_sleeve_key or "")
-        if sleeve.parent_sleeve_key and parent is not None and not parent.enabled:
-            errors.append(
-                _policy_error(
-                    code="disabled_parent",
-                    message=f"Enabled sleeve '{sleeve.sleeve_key}' has no enabled parent",
-                    section="sleeves",
-                    field="parent_sleeve_key",
-                    sleeve_key=sleeve.sleeve_key,
-                )
-            )
-
+            errors.append(_policy_error(
+                code="negative_sleeve_value",
+                message=f"Sleeve '{sleeve.sleeve_key}' has a negative drift band",
+                section="sleeves", field="drift_band_pp", sleeve_key=sleeve.sleeve_key,
+            ))
     return errors
+
+
 
 
 def _validate_settings(
@@ -487,6 +372,14 @@ def _validate_settings(
     errors: list[PolicyValidationError] = []
     try:
         st_rate = settings.short_term_tax_rate
+        etf_target = settings.us_etf_target_pct
+        if not etf_target.is_finite() or etf_target < 0 or etf_target > ONE_HUNDRED:
+            errors.append(_policy_error(
+                code="invalid_us_etf_target_pct",
+                message="US ETF target must be finite and between 0 and 100",
+                section="settings",
+                field="us_etf_target_pct",
+            ))
         lt_rate = settings.long_term_tax_rate
         if st_rate is not None and (not st_rate.is_finite() or st_rate < 0 or st_rate > 1):
             errors.append(
@@ -673,89 +566,34 @@ def _validate_holding_resolution(
     allowed_securities: Sequence[_AllowedState],
     held_securities: Sequence[SecurityIdentity],
 ) -> list[PolicyValidationError]:
-    errors: list[PolicyValidationError] = []
-    enabled = [s for s in unique_sleeves if s.enabled]
-    if sum(1 for s in enabled if s.is_direct_index_container) > 1:
-        errors.append(
-            _policy_error(
-                code="multiple_direct_index_containers",
-                message="Only one enabled direct-indexing container is allowed",
-                section="sleeves",
-                field="role",
-            )
-        )
-    if sum(1 for s in enabled if s.is_cash_sleeve) > 1:
-        errors.append(
-            _policy_error(
-                code="multiple_cash_sleeves",
-                message="Only one enabled cash sleeve is allowed",
-                section="sleeves",
-                field="role",
-            )
-        )
-
     allocation = AllocationPolicy(
         sleeves=tuple(
             AllocationSleeve(
                 key=s.sleeve_key,
-                parent_key=s.parent_sleeve_key,
-                enabled=s.enabled,
                 direct_index_container=s.is_direct_index_container,
-                direct_index_sleeve=s.is_direct_index_sleeve,
-                transition_destination=s.is_transition_destination,
                 cash_sleeve=s.is_cash_sleeve,
                 display_name=s.display_name,
                 sort_order=s.sort_order,
                 target_pct=s.target_pct,
                 drift_band_pp=s.drift_band_pp,
-            )
-            for s in unique_sleeves
+            ) for s in unique_sleeves
         ),
         allowed_securities=tuple(
-            AllowedSecurity(
-                ticker=a.ticker,
-                sleeve_key=a.sleeve_key,
-                sub_sleeve_key=a.sub_sleeve_key or None,
-                priority=a.priority,
-                enabled=a.enabled,
-            )
+            AllowedSecurity(a.ticker, a.sleeve_key, a.sub_sleeve_key, a.priority, a.enabled)
             for a in allowed_securities
         ),
     )
-
-    destination_resolution = resolve_transition_destination(allocation)
-    if destination_resolution.reason is not None:
-        errors.append(
-            _policy_error(
-                code=destination_resolution.reason,
-                message=_TRANSITION_DESTINATION_MESSAGES[destination_resolution.reason],
-                section="sleeves",
-                field="role",
-                sleeve_key=(
-                    destination_resolution.destination.key
-                    if destination_resolution.destination is not None
-                    else None
-                ),
-            )
-        )
-
+    errors: list[PolicyValidationError] = []
     for identity in held_securities:
         resolution = resolve_holding(allocation, identity)
         if resolution.assignment is None:
-            errors.append(
-                _policy_error(
-                    code="unassigned_holding",
-                    message=(
-                        f"Held security '{identity.ticker}' has no enabled policy sleeve "
-                        f"({resolution.reason})"
-                    ),
-                    section="allowed_securities",
-                    field="allowed_securities",
-                    ticker=identity.ticker,
-                )
-            )
-
+            errors.append(_policy_error(
+                code="unassigned_holding",
+                message=f"Held security '{identity.ticker}' has no policy sleeve ({resolution.reason})",
+                section="allowed_securities", field="allowed_securities", ticker=identity.ticker,
+            ))
     return errors
+
 
 
 def _validate_policy_state(
@@ -771,7 +609,7 @@ def _validate_policy_state(
     sleeve_errors, sleeves_by_key, unique_sleeves = _validate_structural_sleeves(sleeves)
     errors.extend(sleeve_errors)
     errors.extend(_validate_duplicate_allowed(allowed_securities))
-    enabled_targets = {s.sleeve_key for s in unique_sleeves if s.enabled}
+    enabled_targets = {s.sleeve_key for s in unique_sleeves}
     objective_weight_errors, objective_sum_errors = _validate_objective_weights(settings)
     errors.extend(
         _validate_structural_allowed(
@@ -819,14 +657,10 @@ def _policy_states(payload: PolicyUpdateInput) -> tuple[list[_SleeveState], list
             sleeve_key=item.sleeve_key,
             display_name=item.display_name,
             sort_order=item.sort_order,
-            parent_sleeve_key=item.parent_sleeve_key,
             target_pct=item.target_pct,
             drift_band_pp=item.drift_band_pp,
             is_direct_index_container=item.is_direct_index_container,
-            is_direct_index_sleeve=item.is_direct_index_sleeve,
-            is_transition_destination=item.is_transition_destination,
             is_cash_sleeve=item.is_cash_sleeve,
-            enabled=item.enabled,
         )
         for item in payload.sleeves
     ]
@@ -844,23 +678,7 @@ def _policy_states(payload: PolicyUpdateInput) -> tuple[list[_SleeveState], list
 
 
 def _order_sleeves_for_persistence(sleeves: Sequence[SleeveInput]) -> list[SleeveInput]:
-    ordered: list[SleeveInput] = []
-    pending = list(sleeves)
-    inserted_keys: set[str] = set()
-    while pending:
-        ready = [
-            s
-            for s in pending
-            if s.parent_sleeve_key is None or s.parent_sleeve_key in inserted_keys
-        ]
-        if not ready:
-            raise AppError(
-                "invalid_sleeve_tree", "Sleeve hierarchy cannot contain a cycle", status_code=422
-            )
-        ordered.extend(ready)
-        inserted_keys.update(s.sleeve_key for s in ready)
-        pending = [s for s in pending if s not in ready]
-    return ordered
+    return sorted(sleeves, key=lambda item: (item.sort_order, item.sleeve_key))
 
 
 def validate_and_save_policy(session: Session, payload: PolicyUpdateInput) -> Policy:
@@ -879,22 +697,7 @@ def validate_and_save_policy(session: Session, payload: PolicyUpdateInput) -> Po
         session.flush()
     # Child rows are replaced in dependency order while preserving the singleton FK.
     session.execute(delete(PolicyAllowedSecurity).where(PolicyAllowedSecurity.policy_id == 1))
-    remaining = {
-        row.sleeve_key: row
-        for row in session.scalars(select(PolicySleeve).where(PolicySleeve.policy_id == 1)).all()
-    }
-    while remaining:
-        leaves = [
-            row
-            for row in remaining.values()
-            if not any(child.parent_sleeve_key == row.sleeve_key for child in remaining.values())
-        ]
-        if not leaves:
-            leaves = list(remaining.values())
-        for row in leaves:
-            session.delete(row)
-            remaining.pop(row.sleeve_key)
-        session.flush()
+    session.execute(delete(PolicySleeve).where(PolicySleeve.policy_id == 1))
     for name, value in payload.settings.model_dump().items():
         setattr(policy, name, value)
     policy.save_token = str(uuid4())
@@ -907,14 +710,10 @@ def validate_and_save_policy(session: Session, payload: PolicyUpdateInput) -> Po
                 sleeve_key=item.sleeve_key,
                 display_name=item.display_name,
                 sort_order=item.sort_order,
-                parent_sleeve_key=item.parent_sleeve_key,
                 target_pct=item.target_pct,
                 drift_band_pp=item.drift_band_pp,
                 is_direct_index_container=item.is_direct_index_container,
-                is_direct_index_sleeve=item.is_direct_index_sleeve,
-                is_transition_destination=item.is_transition_destination,
                 is_cash_sleeve=item.is_cash_sleeve,
-                enabled=item.enabled,
             )
         )
     session.flush()
@@ -967,14 +766,10 @@ def validate_saved_policy(session: Session, policy: Policy) -> list[PolicyValida
                     "sleeve_key": r.sleeve_key,
                     "display_name": r.display_name,
                     "sort_order": r.sort_order,
-                    "parent_sleeve_key": r.parent_sleeve_key,
                     "target_pct": r.target_pct,
                     "drift_band_pp": r.drift_band_pp,
                     "is_direct_index_container": r.is_direct_index_container,
-                    "is_direct_index_sleeve": r.is_direct_index_sleeve,
-                    "is_transition_destination": r.is_transition_destination,
                     "is_cash_sleeve": r.is_cash_sleeve,
-                    "enabled": r.enabled,
                 }
             )
             for r in sleeves_rows
@@ -1019,14 +814,10 @@ def policy_to_dict(session: Session, policy: Policy) -> dict[str, object]:
                 "sleeve_key": s.sleeve_key,
                 "display_name": s.display_name,
                 "sort_order": s.sort_order,
-                "parent_sleeve_key": s.parent_sleeve_key,
                 "target_pct": str(s.target_pct),
                 "drift_band_pp": str(s.drift_band_pp),
                 "is_direct_index_container": s.is_direct_index_container,
-                "is_direct_index_sleeve": s.is_direct_index_sleeve,
-                "is_transition_destination": s.is_transition_destination,
                 "is_cash_sleeve": s.is_cash_sleeve,
-                "enabled": s.enabled,
             }
             for s in sleeves
         ],

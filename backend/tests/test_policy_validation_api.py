@@ -73,6 +73,35 @@ def test_policy_put_round_trips_and_replaces_singleton(
         assert len(session.scalars(select(Policy)).all()) == 1
 
 
+
+def test_policy_put_requires_us_etf_target_pct_without_mutation(
+    seeded_client: tuple[FastAPI, TestClient],
+) -> None:
+    app, client = seeded_client
+    original = _saved_policy(client)
+    nondefault_payload = deepcopy(original)
+    nondefault_payload["settings"]["us_etf_target_pct"] = "35"
+    saved = client.put("/api/v1/policy", json=nondefault_payload)
+    assert saved.status_code == 200, saved.text
+    saved_policy = _saved_policy(client)
+    saved_etag = client.get("/api/v1/policy").headers["ETag"]
+    with app.state.session_factory() as session:
+        saved_token = session.get(Policy, 1).save_token
+
+    incomplete_payload = deepcopy(saved_policy)
+    del incomplete_payload["settings"]["us_etf_target_pct"]
+    rejected = client.put("/api/v1/policy", json=incomplete_payload)
+
+    assert rejected.status_code == 422
+    assert rejected.json()["code"] == "policy_validation_failed"
+    assert _saved_policy(client) == saved_policy
+    assert client.get("/api/v1/policy").headers["ETag"] == saved_etag
+    with app.state.session_factory() as session:
+        policy = session.get(Policy, 1)
+        assert policy is not None
+        assert policy.us_etf_target_pct == 35
+        assert policy.save_token == saved_token
+
 @pytest.mark.parametrize(
     ("section", "index", "field", "value"),
     [
@@ -137,6 +166,33 @@ def test_invalid_put_has_field_errors_and_preserves_saved_policy_rows(
         assert len(session.scalars(select(PolicySleeve.id)).all()) == prior_sleeves
         assert len(session.scalars(select(PolicyAllowedSecurity.id)).all()) == prior_allowed
         assert len(session.scalars(select(Security.id)).all()) == prior_securities
+def test_duplicate_sleeve_sort_order_is_rejected_atomically(
+    seeded_client: tuple[FastAPI, TestClient],
+) -> None:
+    app, client = seeded_client
+    original = _saved_policy(client)
+    original_etag = client.get("/api/v1/policy").headers["ETag"]
+    with app.state.session_factory() as session:
+        original_token = session.get(Policy, 1).save_token
+
+    invalid = deepcopy(original)
+    invalid["sleeves"][1]["sort_order"] = invalid["sleeves"][0]["sort_order"]
+    response = client.put("/api/v1/policy", json=invalid)
+
+    assert response.status_code == 422
+    errors = response.json()["details"]["errors"]
+    assert any(
+        error["section"] == "sleeves"
+        and error["field"] == "sort_order"
+        and error["code"] == "duplicate_sleeve_sort_order"
+        for error in errors
+    )
+    assert _saved_policy(client) == original
+    assert client.get("/api/v1/policy").headers["ETag"] == original_etag
+    with app.state.session_factory() as session:
+        assert session.get(Policy, 1).save_token == original_token
+
+
 
 
 @pytest.mark.parametrize(
@@ -184,8 +240,6 @@ def test_parse_errors_use_policy_error_contract(seeded_client: tuple[FastAPI, Te
     ("section", "row_index", "field"),
     [
         ("settings", None, "gain_budget_usd"),
-        ("sleeves", 0, "parent_sleeve_key"),
-        ("sleeves", 0, "enabled"),
         ("allowed_securities", 0, "sub_sleeve_key"),
         ("allowed_securities", 0, "priority"),
         ("allowed_securities", 0, "enabled"),
@@ -234,10 +288,11 @@ def test_policy_put_accepts_explicit_null_and_empty_security_list(
     [
         ("setting", "min_tlh_loss_pct", "-0.01", "invalid_min_tlh_loss_pct"),
         ("setting", "min_tlh_loss_pct", "100.01", "invalid_min_tlh_loss_pct"),
+        ("setting", "us_etf_target_pct", "-0.01", "invalid_us_etf_target_pct"),
+        ("setting", "us_etf_target_pct", "100.01", "invalid_us_etf_target_pct"),
         ("setting", "min_tlh_loss_usd", "-0.01", "invalid_min_tlh_loss_usd"),
         ("weight_sum", "objective_weights", "0", "invalid_objective_weight_sum"),
         ("top_sum", "target_pct", "99", "top_level_target_sum"),
-        ("nested_sum", "target_pct", "99", "nested_target_sum"),
     ],
 )
 def test_policy_put_rejects_invalid_rules_without_mutation(
@@ -261,9 +316,7 @@ def test_policy_put_rejects_invalid_rules_without_mutation(
         ):
             payload["settings"][name] = value
     elif kind == "top_sum":
-        payload["sleeves"][3][field] = value
-    else:
-        payload["sleeves"][1][field] = value
+        payload["sleeves"][0][field] = value
 
     response = client.put("/api/v1/policy", json=payload)
     assert response.status_code == 422

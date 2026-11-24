@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 from datetime import date, datetime
+from decimal import Decimal
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -119,15 +120,12 @@ def load_allocation_policy(session: Session, revision_id: int) -> AllocationPoli
             PolicyAllowedSecurity.ticker, PolicyAllowedSecurity.priority, PolicyAllowedSecurity.id
         )
     ).all()
+    policy = session.get(Policy, revision_id)
     return AllocationPolicy(
         sleeves=tuple(
             AllocationSleeve(
                 key=row.sleeve_key,
-                parent_key=row.parent_sleeve_key,
-                enabled=row.enabled,
                 direct_index_container=row.is_direct_index_container,
-                direct_index_sleeve=row.is_direct_index_sleeve,
-                transition_destination=row.is_transition_destination,
                 cash_sleeve=row.is_cash_sleeve,
                 display_name=row.display_name,
                 sort_order=row.sort_order,
@@ -146,6 +144,7 @@ def load_allocation_policy(session: Session, revision_id: int) -> AllocationPoli
             )
             for row in allowed
         ),
+        us_etf_target_pct=policy.us_etf_target_pct if policy is not None else Decimal(100),
     )
 
 

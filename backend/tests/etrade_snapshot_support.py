@@ -387,18 +387,7 @@ def _seed_policy(
                 sort_order=0,
                 target_pct=Decimal(100),
                 drift_band_pp=Decimal(0),
-            )
-        )
-        session.flush()
-        session.add(
-            PolicySleeve(
-                policy_id=1,
-                sleeve_key="sub-sleeve",
-                parent_sleeve_key="replacement-sleeve",
-                display_name="Sub sleeve",
-                sort_order=1,
-                target_pct=Decimal(100),
-                drift_band_pp=Decimal(0),
+                is_direct_index_container=True,
             )
         )
         session.flush()

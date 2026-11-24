@@ -49,12 +49,10 @@ def _coupled_sector_inputs() -> FinancialInputs:
     sleeves = tuple(
         AllocationSleeve(
             sleeve.key,
-            sleeve.parent_key,
-            sleeve.enabled,
             direct_index_container=sleeve.direct_index_container,
-            direct_index_sleeve=sleeve.direct_index_sleeve,
             cash_sleeve=sleeve.cash_sleeve,
             display_name=sleeve.display_name,
+            sort_order=sleeve.sort_order,
             target_pct=Decimal(0) if sleeve.cash_sleeve else Decimal(100),
             drift_band_pp=Decimal(0),
         )

@@ -50,6 +50,7 @@ from app.domain.portfolio_accounting import (
     LotAllocation,
     LotEffect,
     PortfolioEvaluation,
+    TransitionMetric,
     TransitionSnapshot,
 )
 from app.domain.trade_dates import resolve_proposed_trade_date
@@ -540,18 +541,18 @@ def _account_snapshot_payload(snapshot: AccountSnapshot) -> dict[str, object]:
 
 
 def _transition_snapshot_payload(snapshot: TransitionSnapshot) -> dict[str, object]:
+    def metric_payload(metric: TransitionMetric) -> dict[str, object]:
+        return {
+            "value_usd": str(metric.value_usd),
+            "within_us_sleeve_pct": _decimal_string(metric.within_us_sleeve_pct),
+            "whole_portfolio_pct": str(metric.whole_portfolio_pct),
+        }
+
     return {
         "us_sleeve_value_usd": str(snapshot.us_sleeve_value_usd),
         "us_sleeve_whole_portfolio_pct": str(snapshot.us_sleeve_whole_portfolio_pct),
-        "etf_progress_pct": _decimal_string(snapshot.etf_progress_pct),
-        "children": {
-            key: {
-                "value_usd": str(child.value_usd),
-                "within_us_sleeve_pct": str(child.within_us_sleeve_pct),
-                "whole_portfolio_pct": str(child.whole_portfolio_pct),
-            }
-            for key, child in snapshot.children
-        },
+        "etf": metric_payload(snapshot.etf),
+        "direct_index": metric_payload(snapshot.direct_index),
     }
 
 
@@ -571,7 +572,7 @@ def _portfolio_effects_payload(
         )
         us_transition = {
             "sleeve_key": transition.sleeve_key,
-            "transition_destination_sleeve_key": transition.destination_sleeve_key,
+
             "label": sleeve.display_name if sleeve else transition.sleeve_key,
             "current": _transition_snapshot_payload(transition.current),
             "proposed_basket": _transition_snapshot_payload(transition.proposed_basket),
@@ -579,13 +580,14 @@ def _portfolio_effects_payload(
                 "us_sleeve_whole_portfolio_pct": str(
                     transition.target.us_sleeve_whole_portfolio_pct
                 ),
-                "children": {
-                    key: {
-                        "within_us_sleeve_pct": str(child.within_us_sleeve_pct),
-                        "whole_portfolio_pct": str(child.whole_portfolio_pct),
-                    }
-                    for key, child in transition.target.children
+                "etf": {
+                    "within_us_sleeve_pct": str(transition.target.etf.within_us_sleeve_pct),
+                    "whole_portfolio_pct": str(transition.target.etf.whole_portfolio_pct),
                 },
+                "direct_index": {
+                    "within_us_sleeve_pct": str(transition.target.direct_index.within_us_sleeve_pct),
+                    "whole_portfolio_pct": str(transition.target.direct_index.whole_portfolio_pct),
+                }
             },
         }
     return {

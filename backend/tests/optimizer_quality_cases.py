@@ -42,7 +42,7 @@ CASE_FAMILIES = (
     "reserve-repair",
     "loss-gain-offset",
     "tiny-replacement-buy",
-    "nested-allocation",
+
     "sector-constraints",
 )
 
@@ -61,46 +61,22 @@ class SmallQualityCase:
 def _inputs_for_case(family: str, seed: int) -> FinancialInputs:
     rng = random.Random(seed)
     cent_jitter = Decimal(rng.randrange(-2, 3)) / Decimal(100)
-    nested = family == "nested-allocation"
+
     cash = Decimal(0) if family == "reserve-repair" else Decimal(20)
     allow_gain_sales = family == "loss-gain-offset"
     gain_budget = Decimal(100) if allow_gain_sales else Decimal(0)
     max_sector_drift = Decimal(5) if family == "sector-constraints" else None
 
-    if nested:
-        sleeves = (
-            AllocationSleeve(
-                "equity", None, True, target_pct=Decimal(70), drift_band_pp=Decimal(10)
-            ),
-            AllocationSleeve(
-                "cash",
-                None,
-                True,
-                cash_sleeve=True,
-                target_pct=Decimal(30),
-                drift_band_pp=Decimal(10),
-            ),
-            AllocationSleeve(
-                "growth", "equity", True, target_pct=Decimal(50), drift_band_pp=Decimal(10)
-            ),
-            AllocationSleeve(
-                "value", "equity", True, target_pct=Decimal(50), drift_band_pp=Decimal(10)
-            ),
-        )
-    else:
-        band = Decimal(5) if family == "sector-constraints" else Decimal(100)
-        sleeves = (
-            AllocationSleeve("equity", None, True, target_pct=Decimal(70), drift_band_pp=band),
-            AllocationSleeve(
-                "cash", None, True, cash_sleeve=True, target_pct=Decimal(30), drift_band_pp=band
-            ),
-        )
-
+    band = Decimal(5) if family == "sector-constraints" else Decimal(100)
+    sleeves = (
+        AllocationSleeve("equity", direct_index_container=True, target_pct=Decimal(70), drift_band_pp=band),
+        AllocationSleeve("cash", cash_sleeve=True, target_pct=Decimal(30), drift_band_pp=band),
+    )
     allocation = AllocationPolicy(
         sleeves=sleeves,
         allowed_securities=(
-            AllowedSecurity("ETF_A", "equity", "growth" if nested else None, 0, True),
-            AllowedSecurity("ETF_B", "equity", "value" if nested else None, 1, True),
+            AllowedSecurity("ETF_A", "equity", None, 0, True),
+            AllowedSecurity("ETF_B", "equity", None, 1, True),
         ),
     )
     ytd_st = Decimal(0)
@@ -160,7 +136,7 @@ def _inputs_for_case(family: str, seed: int) -> FinancialInputs:
             1,
             AS_OF,
             Decimal(20),
-            SleeveAssignment("equity", "growth" if nested else None),
+            SleeveAssignment("equity", "direct_index"),
         ),
         PositionInput(
             "EQ2",
@@ -170,7 +146,7 @@ def _inputs_for_case(family: str, seed: int) -> FinancialInputs:
             1,
             AS_OF,
             Decimal(20),
-            SleeveAssignment("equity", "value" if nested else None),
+            SleeveAssignment("equity", "direct_index"),
         ),
     )
     basis_by_family = {
@@ -178,7 +154,7 @@ def _inputs_for_case(family: str, seed: int) -> FinancialInputs:
         "reserve-repair": (Decimal(12), Decimal(12), Decimal(12)),
         "loss-gain-offset": (Decimal(12), Decimal(8), Decimal(8)),
         "tiny-replacement-buy": (Decimal(12), Decimal(12), Decimal(12)),
-        "nested-allocation": (Decimal(12), Decimal(12), Decimal(12)),
+
         "sector-constraints": (Decimal(12), Decimal(12), Decimal(12)),
     }
     bases = tuple(value + cent_jitter for value in basis_by_family[family])
@@ -347,7 +323,7 @@ def build_small_quality_case(family: str, seed: int) -> SmallQualityCase:
             "reserve-repair": "An unfunded frozen cash reserve requires a small whole-share sale to restore feasibility.",
             "loss-gain-offset": "Short- and long-term gain/loss lots plus frozen YTD realized values exercise tax netting.",
             "tiny-replacement-buy": "A one-share $5 ETF candidate tests a small whole-share replacement purchase at the configured notional floor.",
-            "nested-allocation": "Two child sleeves under an equity parent make nested allocation drift part of the comparison.",
+
             "sector-constraints": "Two-sector holdings and replacement ETFs exercise frozen sector look-through bands.",
         }[family],
     )

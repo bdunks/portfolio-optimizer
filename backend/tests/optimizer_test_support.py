@@ -60,12 +60,13 @@ def _inputs(*, objective_settings: bool = True) -> FinancialInputs:
     allocation = AllocationPolicy(
         sleeves=(
             AllocationSleeve(
-                "equity", None, True, target_pct=Decimal(90), drift_band_pp=Decimal(10)
+                "equity",
+                direct_index_container=True,
+                target_pct=Decimal(90),
+                drift_band_pp=Decimal(10),
             ),
             AllocationSleeve(
                 "cash",
-                None,
-                True,
                 cash_sleeve=True,
                 target_pct=Decimal(10),
                 drift_band_pp=Decimal(10),
@@ -98,7 +99,7 @@ def _inputs(*, objective_settings: bool = True) -> FinancialInputs:
                 1,
                 NOW,
                 Decimal(1000),
-                SleeveAssignment("equity"),
+                SleeveAssignment("equity", "direct_index"),
             ),
         ),
         lots=(
@@ -159,7 +160,7 @@ def _shared_funding_case() -> tuple[
     )
     msft = SecurityInput(SecurityIdentity("MSFT", "EQUITY"))
     msft_position = PositionInput(
-        "MSFT", "EQUITY", False, Decimal(10), 1, NOW, Decimal(1000), SleeveAssignment("equity")
+        "MSFT", "EQUITY", False, Decimal(10), 1, NOW, Decimal(1000), SleeveAssignment("equity", "direct_index")
     )
     msft_lot = LotInput(
         "MSFT",

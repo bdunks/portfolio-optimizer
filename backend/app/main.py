@@ -497,7 +497,7 @@ def create_app(
                     "quote_source": quote.source if quote else None,
                     "quote_as_of": quote.as_of if quote else None,
                     "sleeve_key": assignment.sleeve_key if assignment is not None else None,
-                    "sub_sleeve_key": assignment.sub_sleeve_key if assignment is not None else None,
+                    "sub_sleeve_key": None,
                 }
             )
 
@@ -709,7 +709,7 @@ def create_app(
                 "as_of": lot.as_of,
                 "term": lot_term,
                 "sleeve_key": sleeve.sleeve_key if sleeve else None,
-                "sub_sleeve_key": sleeve.sub_sleeve_key if sleeve else None,
+                "sub_sleeve_key": None,
                 "quality_flags": lot.quality_flags,
                 "small_lot_cleanup_candidate": shares < 1,
                 "position_cleanup_candidate": position_lot_counts[security.id] == 1,

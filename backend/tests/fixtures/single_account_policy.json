@@ -1,6 +1,7 @@
 {
   "settings": {
     "short_term_tax_rate": null,
+    "us_etf_target_pct": "100",
     "long_term_tax_rate": null,
     "st_loss_carryforward_usd": "0",
     "lt_loss_carryforward_usd": "0",
@@ -30,80 +31,42 @@
       "sleeve_key": "us_equities",
       "display_name": "DEMO US Equities",
       "sort_order": 0,
-      "parent_sleeve_key": null,
       "target_pct": "60",
       "drift_band_pp": "5",
       "is_direct_index_container": true,
-      "is_direct_index_sleeve": false,
-      "is_transition_destination": false,
-      "is_cash_sleeve": false,
-      "enabled": true
-    },
-    {
-      "sleeve_key": "us_etf",
-      "display_name": "DEMO Broad-market ETFs",
-      "sort_order": 0,
-      "parent_sleeve_key": "us_equities",
-      "target_pct": "0",
-      "drift_band_pp": "5",
-      "is_direct_index_container": false,
-      "is_direct_index_sleeve": false,
-      "is_transition_destination": true,
-      "is_cash_sleeve": false,
-      "enabled": true
-    },
-    {
-      "sleeve_key": "direct_indexing",
-      "display_name": "DEMO Direct indexing",
-      "sort_order": 1,
-      "parent_sleeve_key": "us_equities",
-      "target_pct": "100",
-      "drift_band_pp": "5",
-      "is_direct_index_container": false,
-      "is_direct_index_sleeve": true,
-      "is_transition_destination": false,
-      "is_cash_sleeve": false,
-      "enabled": true
+      "is_cash_sleeve": false
     },
     {
       "sleeve_key": "international",
       "display_name": "DEMO International equities",
       "sort_order": 1,
-      "parent_sleeve_key": null,
       "target_pct": "30",
       "drift_band_pp": "5",
       "is_direct_index_container": false,
-      "is_direct_index_sleeve": false,
-      "is_transition_destination": false,
-      "is_cash_sleeve": false,
-      "enabled": true
+      "is_cash_sleeve": false
     },
     {
       "sleeve_key": "cash",
       "display_name": "DEMO Cash",
       "sort_order": 2,
-      "parent_sleeve_key": null,
       "target_pct": "10",
       "drift_band_pp": "2",
       "is_direct_index_container": false,
-      "is_direct_index_sleeve": false,
-      "is_transition_destination": false,
-      "is_cash_sleeve": true,
-      "enabled": true
+      "is_cash_sleeve": true
     }
   ],
   "allowed_securities": [
     {
       "ticker": "VTI",
       "sleeve_key": "us_equities",
-      "sub_sleeve_key": "us_etf",
+      "sub_sleeve_key": null,
       "priority": 1,
       "enabled": true
     },
     {
       "ticker": "ITOT",
       "sleeve_key": "us_equities",
-      "sub_sleeve_key": "us_etf",
+      "sub_sleeve_key": null,
       "priority": 2,
       "enabled": true
     }

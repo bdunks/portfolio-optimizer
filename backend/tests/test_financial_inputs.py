@@ -109,7 +109,6 @@ def test_default_equities_and_completion_etfs_use_flat_us_buckets() -> None:
     )
 
 
-
 def test_trade_date_defaults_timezone_anniversary_and_leap_day() -> None:
     assert resolve_proposed_trade_date(None, now=datetime(2026, 11, 6, 0, 30, tzinfo=UTC)) == date(
         2026, 11, 5
@@ -369,7 +368,6 @@ def test_large_portfolio_loads_and_round_trips_immutable_inputs(
         assert restored_settings["objective_band_weight"] == Decimal("1.0")
         assert restored_settings["min_tlh_loss_pct"] == Decimal("3.0")
         assert restored_settings["min_tlh_loss_usd"] == Decimal("100.00")
-        assert restored_settings["max_sector_drift_pp"] is None
         frozen_allowed = cast(
             list[dict[str, object]], frozen_policy_provenance["allowed_securities"]
         )

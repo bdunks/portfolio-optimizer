@@ -370,12 +370,6 @@ class Policy(Base):
     target_retained_net_loss_usd: Mapped[Decimal] = mapped_column(
         DecimalText(), nullable=False, default=Decimal(3000)
     )
-    ordinary_income_deduction_limit_usd: Mapped[Decimal] = mapped_column(
-        DecimalText(), nullable=False, default=Decimal(3000)
-    )
-    carryforward_loss_discount_factor: Mapped[Decimal] = mapped_column(
-        DecimalText(), nullable=False, default=Decimal("0.50")
-    )
     min_tlh_loss_pct: Mapped[Decimal] = mapped_column(
         DecimalText(), nullable=False, default=Decimal("3.0")
     )
@@ -384,15 +378,9 @@ class Policy(Base):
     )
     gain_budget_usd: Mapped[Decimal | None] = mapped_column(DecimalText())
     max_incremental_tax_cost_usd: Mapped[Decimal | None] = mapped_column(DecimalText())
-    st_gain_limit_usd: Mapped[Decimal | None] = mapped_column(DecimalText())
-    lt_gain_limit_usd: Mapped[Decimal | None] = mapped_column(DecimalText())
     max_sell_tickers_per_batch: Mapped[int] = mapped_column(Integer, nullable=False, default=10)
     max_sell_lots_per_batch: Mapped[int] = mapped_column(Integer, nullable=False, default=20)
     max_total_orders_per_batch: Mapped[int] = mapped_column(Integer, nullable=False, default=12)
-    max_batch_turnover_pct: Mapped[Decimal] = mapped_column(
-        DecimalText(), nullable=False, default=Decimal("5.0")
-    )
-    max_sector_drift_pp: Mapped[Decimal | None] = mapped_column(DecimalText(), nullable=True)
     objective_band_weight: Mapped[Decimal] = mapped_column(
         DecimalText(), nullable=False, default=Decimal("1.0")
     )
@@ -469,6 +457,7 @@ class PolicyAllowedSecurity(Base):
             unique=True,
         ),
     )
+
 
 class OptimizerRun(Base):
     __tablename__ = "optimizer_run"

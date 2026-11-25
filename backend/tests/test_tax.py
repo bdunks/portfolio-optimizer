@@ -24,48 +24,42 @@ def profile(
     *,
     st_rate: str = "0.40",
     lt_rate: str = "0.15",
-    deduction: str = "3000",
     retained: str = "3000",
-    discount: str = "0.50",
     **kwargs: Decimal,
 ) -> TaxProfile:
     return TaxProfile(
         short_term_tax_rate=dec(st_rate),
         long_term_tax_rate=dec(lt_rate),
-        ordinary_income_deduction_limit_usd=dec(deduction),
         target_retained_net_loss_usd=dec(retained),
-        carryforward_loss_discount_factor=dec(discount),
         **kwargs,
     )
 
 
 def test_exact_irs_sign_and_cross_netting_cases() -> None:
-    assumptions = profile(deduction="1000", retained="4000")
+    assumptions = profile(retained="4000")
 
     assert tax_value(assumptions, dec("100"), dec("50")) == dec("47.50")
     assert tax_value(assumptions, dec("100"), dec("-40")) == dec("24.00")
     assert tax_value(assumptions, dec("-30"), dec("100")) == dec("10.50")
     assert tax_value(assumptions, dec("-500"), dec("-500")) == dec("-400.00")
-    assert tax_value(assumptions, dec("-1250"), dec("-1250")) == dec("-512.5000")
-    assert tax_value(assumptions, dec("-2500"), dec("-2500")) == dec("-625.000")
-    assert tax_value(assumptions, dec("-5000"), dec("-5000")) == dec("-625.000")
+    assert tax_value(assumptions, dec("-1250"), dec("-1250")) == dec("-1000.00")
+    assert tax_value(assumptions, dec("-2500"), dec("-2500")) == dec("-1275.00")
+    assert tax_value(assumptions, dec("-5000"), dec("-5000")) == dec("-1275.00")
 
 
 def test_exact_tax_boundaries_and_zero_or_equal_limits() -> None:
     profiles = (
-        profile(deduction="0", retained="0"),
-        profile(deduction="0", retained="3000"),
-        profile(deduction="3000", retained="0"),
-        profile(deduction="2500", retained="2500"),
-        profile(deduction="3000", retained="6000"),
-        profile(deduction="6000", retained="3000"),
+        profile(retained="3000"),
+        profile(retained="0"),
+        profile(retained="2500"),
+        profile(retained="6000"),
     )
     for assumptions in profiles:
         regions = enumerate_tax_regions(assumptions)
         assert regions is not None
         for loss in {
             dec("0"),
-            assumptions.ordinary_income_deduction_limit_usd,
+            dec("3000"),
             assumptions.target_retained_net_loss_usd,
         }:
             for magnitude in (max(dec("0"), loss - dec("1")), loss, loss + dec("1")):
@@ -93,7 +87,6 @@ def test_exact_tax_boundaries_and_zero_or_equal_limits() -> None:
 
 def test_tax_profile_baseline_carryforwards_and_incremental_benefit() -> None:
     assumptions = profile(
-        deduction="50",
         retained="100",
         st_loss_carryforward_usd=dec("500"),
         lt_loss_carryforward_usd=dec("100"),
@@ -109,9 +102,9 @@ def test_tax_profile_baseline_carryforwards_and_incremental_benefit() -> None:
     assert result.realized_st_usd == dec("-300")
     assert result.realized_lt_usd == dec("0")
     assert result.baseline_tax_usd == dec("80.00")
-    assert result.post_trade_tax_usd == dec("-23.7500")
-    assert result.incremental_tax_cost_usd == dec("-103.7500")
-    assert result.estimated_tax_benefit_usd == dec("103.7500")
+    assert result.post_trade_tax_usd == dec("-40.00")
+    assert result.incremental_tax_cost_usd == dec("-120.00")
+    assert result.estimated_tax_benefit_usd == dec("120.00")
     assert result.status == "tax_profile_complete"
 
 
@@ -148,8 +141,6 @@ def test_policy_settings_conversion_preserves_nullable_rates_and_configured_targ
             "ytd_realized_st_usd": "-50",
             "ytd_realized_lt_usd": "750",
             "target_retained_net_loss_usd": "4500",
-            "ordinary_income_deduction_limit_usd": "1500",
-            "carryforward_loss_discount_factor": "0.25",
         }
     )
     assumptions = TaxProfile.from_policy_settings(settings)
@@ -161,14 +152,17 @@ def test_policy_settings_conversion_preserves_nullable_rates_and_configured_targ
     assert assumptions.ytd_realized_st_usd == dec("-50")
     assert assumptions.ytd_realized_lt_usd == dec("750")
     assert assumptions.target_retained_net_loss_usd == dec("4500")
-    assert assumptions.ordinary_income_deduction_limit_usd == dec("1500")
-    assert assumptions.carryforward_loss_discount_factor == dec("0.25")
 
     defaults = TaxProfile.from_policy_settings(PolicySettings.from_mapping({}))
     assert defaults.target_retained_net_loss_usd == dec("3000")
-    assert defaults.ordinary_income_deduction_limit_usd == dec("3000")
-    assert defaults.carryforward_loss_discount_factor == dec("0.50")
     assert defaults.st_loss_carryforward_usd == dec("0")
+
+
+def test_fixed_ordinary_deduction_and_carryforward_discount() -> None:
+    assert tax_value(profile(), dec("-3000"), dec("0")) == dec("-1200.00")
+    assert tax_value(profile(retained="4000"), dec("-5000"), dec("0")) == dec("-1275.00")
+    discounted = profile(lt_rate="0.20")
+    assert discounted.carryforward_tax_rate == dec("0.10")
 
 
 @pytest.mark.parametrize(
@@ -181,16 +175,6 @@ def test_policy_settings_conversion_preserves_nullable_rates_and_configured_targ
             "target_retained_net_loss_usd",
             dec("-1"),
             "target_retained_net_loss_usd cannot be negative",
-        ),
-        (
-            "ordinary_income_deduction_limit_usd",
-            dec("-1"),
-            "ordinary_income_deduction_limit_usd cannot be negative",
-        ),
-        (
-            "carryforward_loss_discount_factor",
-            dec("1.01"),
-            "carryforward_loss_discount_factor must be between 0 and 1",
         ),
     ],
 )
@@ -211,7 +195,7 @@ def test_invalid_rate_order_and_nonfinite_values_are_rejected() -> None:
 
 
 def test_affine_region_grid_covers_plane_and_matches_direct_decimal_value() -> None:
-    assumptions = profile(deduction="125", retained="500")
+    assumptions = profile(retained="500")
     regions = enumerate_tax_regions(assumptions)
     assert regions is not None
     values = tuple(map(dec, ("-700", "-500", "-125", "-1", "0", "1", "125", "500", "700")))
@@ -232,7 +216,7 @@ def test_affine_region_grid_covers_plane_and_matches_direct_decimal_value() -> N
 def test_hypothesis_region_coverage_and_exact_formula_agreement(
     short_term: Decimal, long_term: Decimal
 ) -> None:
-    assumptions = profile(deduction="101.25", retained="550.75")
+    assumptions = profile(retained="550.75")
     regions = enumerate_tax_regions(assumptions)
     assert regions is not None
     matching = matching_tax_regions(regions, short_term, long_term)

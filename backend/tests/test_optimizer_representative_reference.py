@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import random
+import time
 from dataclasses import replace
 from decimal import Decimal
 
@@ -8,7 +10,11 @@ from app.domain.financial_inputs import FinancialInputs, PolicySettings
 from app.domain.portfolio_accounting import ConsolidatedLeg, LotAllocation
 from app.optimizer.validation import validate_candidate
 from tests.optimizer_quality_cases import build_small_quality_case
-from tests.optimizer_representative_reference import search_representative_best_known
+from tests.optimizer_representative_reference import (
+    _build_pool,
+    _random_basket,
+    search_representative_best_known,
+)
 
 
 def _multi_lot_incumbent(inputs: FinancialInputs) -> tuple[ConsolidatedLeg, ...]:
@@ -29,8 +35,8 @@ def _multi_lot_incumbent(inputs: FinancialInputs) -> tuple[ConsolidatedLeg, ...]
     )
 
 
-def _coupled_sector_inputs() -> FinancialInputs:
-    inputs = build_small_quality_case("sector-constraints", 20261120).inputs
+def _coupled_trade_inputs() -> FinancialInputs:
+    inputs = build_small_quality_case("sector-lookthrough", 20261120).inputs
     positions = tuple(
         replace(
             row,
@@ -45,7 +51,6 @@ def _coupled_sector_inputs() -> FinancialInputs:
         replace(inputs.lots[2], shares=Decimal(3), available_shares=Decimal(3)),
     )
     settings: dict[str, object] = dict(inputs.policy.settings.values)
-    settings["max_sector_drift_pp"] = Decimal(0)
     sleeves = tuple(
         AllocationSleeve(
             sleeve.key,
@@ -94,7 +99,7 @@ def test_reference_consolidates_multiple_lots_and_charges_one_sell_fee() -> None
 
 
 def test_seeded_search_finds_funded_coupled_trade_when_isolated_legs_fail() -> None:
-    inputs = _coupled_sector_inputs()
+    inputs = _coupled_trade_inputs()
     result = search_representative_best_known(
         inputs, (), seed=0, max_candidate_count=120, time_limit_seconds=8
     )
@@ -104,14 +109,68 @@ def test_seeded_search_finds_funded_coupled_trade_when_isolated_legs_fail() -> N
     assert coupled.feasible
     sell = next(leg for leg in coupled.legs if leg.side == "SELL")
     buy = next(leg for leg in coupled.legs if leg.side == "BUY")
-    assert sell.ticker == "EQ1"
-    assert buy.ticker == "ETF_A"
+    assert sell.ticker == "EQ2"
+    assert buy.ticker == "ETF_B"
     assert buy.depends_on_leg_ids == (sell.leg_id,)
     assert validate_candidate(inputs, (sell,)).accepted is False
 
     isolated_buy = replace(buy, depends_on_leg_ids=(), sequence=0)
     assert validate_candidate(inputs, (isolated_buy,)).accepted is False
     assert validate_candidate(inputs, coupled.legs).accepted
+
+
+def test_coupled_sample_funding_uses_cash_settled_min_plus_sampled_proceeds() -> None:
+    inputs = _coupled_trade_inputs()
+    settings: dict[str, object] = dict(inputs.policy.settings.values)
+    settings.update(
+        {
+            "max_sell_tickers_per_batch": 1,
+            "max_sell_lots_per_batch": 1,
+            "max_total_orders_per_batch": 2,
+        }
+    )
+    sale_price = Decimal(100)
+    inputs = replace(
+        inputs,
+        account=replace(
+            inputs.account,
+            cash_usd=Decimal(0),
+            settled_buying_power_usd=Decimal(100),
+        ),
+        positions=(replace(inputs.positions[0], shares=Decimal(2), market_value_usd=Decimal(200)),),
+        lots=tuple(
+            replace(lot, shares=Decimal(1), available_shares=Decimal(1))
+            for lot in inputs.lots
+            if lot.ticker == "EQ1"
+        ),
+        quotes=tuple(
+            replace(quote, bid_usd=sale_price, ask_usd=sale_price, last_usd=sale_price)
+            if quote.ticker in {"EQ1", "ETF_A", "ETF_B"}
+            else quote
+            for quote in inputs.quotes
+        ),
+        policy=replace(
+            inputs.policy,
+            settings=PolicySettings.from_mapping(settings),
+        ),
+    )
+
+    deadline = time.monotonic() + 10
+    built = _build_pool(inputs, deadline)
+    assert built.pool.starting_buying_power == Decimal(0)
+    assert len(built.pool.sells) == 2
+    assert all(option.price == sale_price for option in built.pool.sells)
+    assert all(option.max_shares == 2 for option in built.pool.buys)
+    assert built.objective_policy is not None
+
+    candidate = _random_basket(
+        "coupled", built.pool, built.objective_policy, random.Random(0), deadline
+    )
+    assert candidate is not None
+    sell = next(leg for leg in candidate if leg.side == "SELL")
+    buy = next(leg for leg in candidate if leg.side == "BUY")
+    assert sell.shares == Decimal(1)
+    assert buy.shares == Decimal(1)
 
 
 def test_incumbent_is_revalidated_and_kept_when_search_budget_stops() -> None:

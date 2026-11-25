@@ -50,8 +50,6 @@ class TaxProfile:
     ytd_realized_st_usd: Decimal = _ZERO
     ytd_realized_lt_usd: Decimal = _ZERO
     target_retained_net_loss_usd: Decimal = _DEFAULT_RETAINED_LOSS
-    ordinary_income_deduction_limit_usd: Decimal = _DEFAULT_ORDINARY_DEDUCTION
-    carryforward_loss_discount_factor: Decimal = _DEFAULT_CARRYFORWARD_DISCOUNT
 
     def __post_init__(self) -> None:
         for name in ("short_term_tax_rate", "long_term_tax_rate"):
@@ -73,18 +71,12 @@ class TaxProfile:
             "ytd_realized_st_usd",
             "ytd_realized_lt_usd",
             "target_retained_net_loss_usd",
-            "ordinary_income_deduction_limit_usd",
-            "carryforward_loss_discount_factor",
         ):
             _finite_decimal(getattr(self, name), name)
         if self.st_loss_carryforward_usd < 0 or self.lt_loss_carryforward_usd < 0:
             raise ValueError("loss carryforwards cannot be negative")
         if self.target_retained_net_loss_usd < 0:
             raise ValueError("target_retained_net_loss_usd cannot be negative")
-        if self.ordinary_income_deduction_limit_usd < 0:
-            raise ValueError("ordinary_income_deduction_limit_usd cannot be negative")
-        if not _ZERO <= self.carryforward_loss_discount_factor <= _ONE:
-            raise ValueError("carryforward_loss_discount_factor must be between 0 and 1")
 
     @classmethod
     def from_policy_settings(cls, settings: PolicySettings) -> TaxProfile:
@@ -111,12 +103,6 @@ class TaxProfile:
             target_retained_net_loss_usd=required_setting(
                 "target_retained_net_loss_usd", _DEFAULT_RETAINED_LOSS
             ),
-            ordinary_income_deduction_limit_usd=required_setting(
-                "ordinary_income_deduction_limit_usd", _DEFAULT_ORDINARY_DEDUCTION
-            ),
-            carryforward_loss_discount_factor=required_setting(
-                "carryforward_loss_discount_factor", _DEFAULT_CARRYFORWARD_DISCOUNT
-            ),
         )
 
     @property
@@ -135,7 +121,7 @@ class TaxProfile:
     def carryforward_tax_rate(self) -> Decimal | None:
         if self.long_term_tax_rate is None:
             return None
-        return exact_product(self.carryforward_loss_discount_factor, self.long_term_tax_rate)
+        return exact_product(_DEFAULT_CARRYFORWARD_DISCOUNT, self.long_term_tax_rate)
 
 
 @dataclass(frozen=True, slots=True)
@@ -196,7 +182,7 @@ def tax_value(
         )
 
     net_loss = net_capital.copy_negate()
-    ordinary_loss = min(net_loss, profile.ordinary_income_deduction_limit_usd)
+    ordinary_loss = min(net_loss, _DEFAULT_ORDINARY_DEDUCTION)
     retained_loss = min(net_loss, profile.target_retained_net_loss_usd)
     carryforward_loss = max(_ZERO, exact_difference(retained_loss, ordinary_loss))
     tax_credit = exact_sum(
@@ -324,7 +310,7 @@ def _loss_region_affine(
     else:
         sample = exact_product(exact_sum((lower_loss, upper_loss)), Decimal("0.5"))
 
-    deduction = profile.ordinary_income_deduction_limit_usd
+    deduction = _DEFAULT_ORDINARY_DEDUCTION
     retained = profile.target_retained_net_loss_usd
     ordinary_slope, ordinary_intercept = (1, _ZERO) if sample < deduction else (0, deduction)
     capped_slope, capped_intercept = (1, _ZERO) if sample < retained else (0, retained)
@@ -409,7 +395,7 @@ def enumerate_tax_regions(profile: TaxProfile) -> tuple[TaxAffineRegion, ...] | 
             value
             for value in (
                 _ZERO,
-                profile.ordinary_income_deduction_limit_usd,
+                _DEFAULT_ORDINARY_DEDUCTION,
                 profile.target_retained_net_loss_usd,
             )
             if value >= 0

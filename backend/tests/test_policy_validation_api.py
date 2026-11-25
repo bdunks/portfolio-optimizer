@@ -74,7 +74,6 @@ def test_policy_put_round_trips_and_replaces_singleton(
         assert len(session.scalars(select(Policy)).all()) == 1
 
 
-
 def test_policy_put_requires_us_etf_target_pct_without_mutation(
     seeded_client: tuple[FastAPI, TestClient],
 ) -> None:
@@ -102,6 +101,7 @@ def test_policy_put_requires_us_etf_target_pct_without_mutation(
         assert policy is not None
         assert policy.us_etf_target_pct == 35
         assert policy.save_token == saved_token
+
 
 @pytest.mark.parametrize(
     ("section", "index", "field", "value"),
@@ -157,7 +157,7 @@ def test_invalid_put_has_field_errors_and_preserves_saved_policy_rows(
     assert envelope["details"]["errors"]
     first_error = envelope["details"]["errors"][0]
     assert {"code", "message", "section", "field"} <= set(first_error)
-    assert first_error["section"] in {"settings", "sleeves", "allowed_securities", "sector_drift"}
+    assert first_error["section"] in {"settings", "sleeves", "allowed_securities"}
     assert _saved_policy(client) == original
     assert client.get("/api/v1/policy").headers["ETag"] == prior_etag
     with _app.state.session_factory() as session:
@@ -165,6 +165,8 @@ def test_invalid_put_has_field_errors_and_preserves_saved_policy_rows(
         assert len(session.scalars(select(PolicySleeve.id)).all()) == prior_sleeves
         assert len(session.scalars(select(PolicyAllowedSecurity.id)).all()) == prior_allowed
         assert len(session.scalars(select(Security.id)).all()) == prior_securities
+
+
 def test_duplicate_sleeve_sort_order_is_rejected_atomically(
     seeded_client: tuple[FastAPI, TestClient],
 ) -> None:
@@ -190,8 +192,6 @@ def test_duplicate_sleeve_sort_order_is_rejected_atomically(
     assert client.get("/api/v1/policy").headers["ETag"] == original_etag
     with app.state.session_factory() as session:
         assert session.get(Policy, 1).save_token == original_token
-
-
 
 
 @pytest.mark.parametrize(
@@ -264,7 +264,6 @@ def test_policy_put_rejects_omitted_required_fields_without_mutation(
     assert _saved_policy(client) == original
 
 
-
 def test_policy_put_escaped_lone_surrogate_missing_etfs_returns_utf8_safe_error_without_mutation(
     seeded_client: tuple[FastAPI, TestClient],
 ) -> None:
@@ -288,6 +287,7 @@ def test_policy_put_escaped_lone_surrogate_missing_etfs_returns_utf8_safe_error_
         for error in envelope["details"]["errors"]
     )
     assert _saved_policy(client) == original
+
 
 def test_policy_put_accepts_explicit_null_and_empty_security_list(
     seeded_client: tuple[FastAPI, TestClient],

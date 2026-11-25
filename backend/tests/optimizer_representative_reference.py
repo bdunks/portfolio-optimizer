@@ -16,7 +16,7 @@ from decimal import ROUND_FLOOR, Decimal
 from time import monotonic
 from typing import Literal
 
-from app.domain.decimal_math import exact_product, exact_sum
+from app.domain.decimal_math import exact_product, exact_sum, whole_share_floor
 from app.domain.financial_inputs import FinancialInputs, PositionInput, QuoteInput, SecurityInput
 from app.domain.portfolio_accounting import ConsolidatedLeg, LotAllocation, mark_price_from_quote
 from app.optimizer.validation import (
@@ -121,7 +121,7 @@ class _Pool:
     max_sell_tickers: int | None
     max_sell_lots: int | None
     max_total_orders: int | None
-    settled_buying_power: Decimal
+    starting_buying_power: Decimal
     scan_count: int
     fractional_lots_skipped: int
     other_lots_skipped: int
@@ -222,7 +222,6 @@ def _build_pool(inputs: FinancialInputs, deadline: float) -> _PoolBuild:
             securities.setdefault(row.identity.ticker.upper(), row)
 
         position_caps: dict[str, int] = {}
-        portfolio_values = [inputs.account.cash_usd]
         for ticker, row in positions.items():
             _check_deadline(deadline)
             try:
@@ -236,7 +235,6 @@ def _build_pool(inputs: FinancialInputs, deadline: float) -> _PoolBuild:
             except AttributeError, TypeError, ValueError:
                 valid = False
             position_caps[ticker] = _whole_floor(row.shares) if valid else 0
-            portfolio_values.append(row.market_value_usd)
 
         sells: list[_SellOption] = []
         remaining_caps = dict(position_caps)
@@ -285,25 +283,23 @@ def _build_pool(inputs: FinancialInputs, deadline: float) -> _PoolBuild:
                 seen_allowed.add(ticker)
                 allowed_tickers.append(ticker)
 
-        turnover_pct = inputs.policy.settings.get("max_batch_turnover_pct")
         settled = inputs.account.settled_buying_power_usd
+        cash = inputs.account.cash_usd
         buy_capacity: Decimal | None = None
-        if (
-            isinstance(turnover_pct, Decimal)
-            and turnover_pct.is_finite()
-            and Decimal(0) <= turnover_pct <= Decimal(100)
-            and settled.is_finite()
-            and settled >= 0
-            and all(value.is_finite() for value in portfolio_values)
-        ):
-            portfolio_value = exact_sum(portfolio_values)
-            if portfolio_value > 0:
-                buy_capacity = exact_sum(
-                    (
-                        settled,
-                        exact_product(portfolio_value, turnover_pct / Decimal(100)),
-                    )
-                )
+        starting_balance_available = (
+            settled.is_finite() and settled >= 0 and cash.is_finite() and cash >= 0
+        )
+        starting_buying_power = min(cash, settled) if starting_balance_available else Decimal(0)
+        if starting_balance_available and all(option.price.is_finite() for option in sells):
+            unique_sale_options = {option.lot_id: option for option in sells}
+            maximum_sale_proceeds = exact_sum(
+                exact_product(option.price, Decimal(option.max_shares))
+                for option in unique_sale_options.values()
+            )
+            buy_capacity = min(
+                exact_sum((cash, maximum_sale_proceeds)),
+                exact_sum((settled, maximum_sale_proceeds)),
+            )
 
         buys: list[_BuyOption] = []
         for ticker in allowed_tickers:
@@ -322,7 +318,9 @@ def _build_pool(inputs: FinancialInputs, deadline: float) -> _PoolBuild:
             ):
                 continue
             price = _quote_mark(quote, inputs, ticker) or Decimal(0)
-            shares = _whole_floor(buy_capacity / price) if price > 0 else 0
+            shares = (
+                int(whole_share_floor(buy_capacity, price)) if price > 0 and buy_capacity > 0 else 0
+            )
             if shares > 0:
                 buys.append(_BuyOption(ticker, shares, price))
 
@@ -339,13 +337,15 @@ def _build_pool(inputs: FinancialInputs, deadline: float) -> _PoolBuild:
             {row.ticker: row for row in buys},
             position_caps,
             *limits,
-            settled,
+            starting_buying_power,
             scan_count,
             fractional_count,
             ineligible_count,
             True,
             "SELL: whole shares from 1 through each frozen lot's available/position capacity; "
-            "BUY: whole shares from 1 through settled buying power plus the turnover ceiling",
+            "BUY: per-ticker maximum uses starting cash/settled buying power plus all eligible "
+            "sale proceeds as an upper bound; coupled samples use starting buying power plus "
+            "sampled gross sale proceeds",
         )
         return _PoolBuild(pool, objective_policy, False)
     except _DeadlineExpired:
@@ -578,8 +578,8 @@ def _random_basket(
             gross = exact_sum(
                 (gross, exact_product(Decimal(quantity), pool.sells_by_key[key].price))
             )
-        funds = exact_sum((pool.settled_buying_power, gross))
-        shares = min(buy.max_shares, _whole_floor(funds / buy.price)) if funds > 0 else 0
+        funds = exact_sum((pool.starting_buying_power, gross))
+        shares = min(buy.max_shares, int(whole_share_floor(funds, buy.price))) if funds > 0 else 0
         return (
             _candidate_legs(pool, policy, sells, {buy.ticker: shares}, deadline) if shares else None
         )

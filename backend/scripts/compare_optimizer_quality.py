@@ -16,6 +16,7 @@ import subprocess
 import sys
 import time
 from collections import defaultdict
+from dataclasses import replace
 from datetime import UTC, datetime
 from decimal import Decimal
 from importlib.metadata import PackageNotFoundError, version
@@ -25,6 +26,7 @@ from typing import Any
 import cvxpy
 
 from app.domain.decimal_math import exact_sum
+from app.domain.exposure import aggregate_lookthrough_exposure
 from app.domain.financial_inputs import FinancialInputs
 from app.optimizer.core import (
     OPTIMIZER_IMPLEMENTATION_VERSION,
@@ -35,8 +37,6 @@ from app.optimizer.core import (
 from app.optimizer.runtime import ProcessSupervisor
 from app.optimizer.validation import (
     CandidateValidation,
-    read_itot_sector_targets,
-    read_unit_sector_weights,
     validate_candidate,
 )
 from tests.optimizer_quality_cases import (
@@ -283,20 +283,48 @@ def _allocation_drift_for_inputs(
     return max(drifts) if drifts else Decimal(0)
 
 
+def _unit_sector_weights(
+    inputs: FinancialInputs, ticker: str
+) -> tuple[tuple[str, Decimal], ...] | None:
+    ticker_key = ticker.upper()
+    unit_inputs = replace(
+        inputs,
+        positions=tuple(row for row in inputs.positions if row.ticker.upper() != ticker_key),
+    )
+    try:
+        exposure = aggregate_lookthrough_exposure(
+            unit_inputs, tickers=(ticker_key,), dimension="sector"
+        )
+    except ArithmeticError, TypeError, ValueError:
+        return None
+    if exposure.coverage.complete is not True:
+        return None
+    weights = tuple(
+        sorted(
+            (row.exposure_key, row.value_usd)
+            for row in exposure.values
+            if row.dimension == "sector" and row.value_usd != Decimal(0)
+        )
+    )
+    if not weights or exact_sum(value for _, value in weights) != Decimal(1):
+        return None
+    return weights
+
+
 def _sector_drift_pp(inputs: FinancialInputs, validation: CandidateValidation) -> Decimal | None:
     evaluation = validation.evaluation
     if evaluation is None:
         return None
-    target_rows, _tolerance, target_errors = read_itot_sector_targets(inputs)
-    if target_errors or target_rows is None:
+    target_rows = _unit_sector_weights(inputs, "ITOT")
+    if target_rows is None:
         return None
     invested = exact_sum(row.market_value_usd for row in evaluation.proposed.positions)
     if invested <= 0:
         return None
     sector_values: dict[str, list[Decimal]] = defaultdict(list)
     for position in evaluation.proposed.positions:
-        weights, sector_err = read_unit_sector_weights(inputs, position.ticker)
-        if weights is None or sector_err is not None:
+        weights = _unit_sector_weights(inputs, position.ticker)
+        if weights is None:
             return None
         for sector_key, weight in weights:
             sector_values[sector_key].append(position.market_value_usd * weight)

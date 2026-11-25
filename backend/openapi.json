@@ -1948,10 +1948,6 @@
       "PolicySettingsInput": {
         "additionalProperties": false,
         "properties": {
-          "carryforward_loss_discount_factor": {
-            "title": "Carryforward Loss Discount Factor",
-            "type": "string"
-          },
           "gain_budget_usd": {
             "anyOf": [
               {
@@ -1974,23 +1970,8 @@
             ],
             "title": "Long Term Tax Rate"
           },
-          "lt_gain_limit_usd": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Lt Gain Limit Usd"
-          },
           "lt_loss_carryforward_usd": {
             "title": "Lt Loss Carryforward Usd",
-            "type": "string"
-          },
-          "max_batch_turnover_pct": {
-            "title": "Max Batch Turnover Pct",
             "type": "string"
           },
           "max_incremental_tax_cost_usd": {
@@ -2003,17 +1984,6 @@
               }
             ],
             "title": "Max Incremental Tax Cost Usd"
-          },
-          "max_sector_drift_pp": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Max Sector Drift Pp"
           },
           "max_sell_lots_per_batch": {
             "maximum": 9223372036854775807,
@@ -2057,10 +2027,6 @@
             "title": "Objective Tax Weight",
             "type": "string"
           },
-          "ordinary_income_deduction_limit_usd": {
-            "title": "Ordinary Income Deduction Limit Usd",
-            "type": "string"
-          },
           "short_term_tax_rate": {
             "anyOf": [
               {
@@ -2071,17 +2037,6 @@
               }
             ],
             "title": "Short Term Tax Rate"
-          },
-          "st_gain_limit_usd": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "St Gain Limit Usd"
           },
           "st_loss_carryforward_usd": {
             "title": "St Loss Carryforward Usd",
@@ -2113,19 +2068,13 @@
           "ytd_realized_st_usd",
           "ytd_realized_lt_usd",
           "target_retained_net_loss_usd",
-          "ordinary_income_deduction_limit_usd",
-          "carryforward_loss_discount_factor",
           "min_tlh_loss_pct",
           "min_tlh_loss_usd",
           "gain_budget_usd",
           "max_incremental_tax_cost_usd",
-          "st_gain_limit_usd",
-          "lt_gain_limit_usd",
           "max_sell_tickers_per_batch",
           "max_sell_lots_per_batch",
           "max_total_orders_per_batch",
-          "max_batch_turnover_pct",
-          "max_sector_drift_pp",
           "objective_band_weight",
           "objective_allocation_weight",
           "objective_tax_weight",
@@ -2137,10 +2086,6 @@
       "PolicySettingsResponse": {
         "additionalProperties": false,
         "properties": {
-          "carryforward_loss_discount_factor": {
-            "title": "Carryforward Loss Discount Factor",
-            "type": "string"
-          },
           "gain_budget_usd": {
             "anyOf": [
               {
@@ -2163,23 +2108,8 @@
             ],
             "title": "Long Term Tax Rate"
           },
-          "lt_gain_limit_usd": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Lt Gain Limit Usd"
-          },
           "lt_loss_carryforward_usd": {
             "title": "Lt Loss Carryforward Usd",
-            "type": "string"
-          },
-          "max_batch_turnover_pct": {
-            "title": "Max Batch Turnover Pct",
             "type": "string"
           },
           "max_incremental_tax_cost_usd": {
@@ -2192,17 +2122,6 @@
               }
             ],
             "title": "Max Incremental Tax Cost Usd"
-          },
-          "max_sector_drift_pp": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Max Sector Drift Pp"
           },
           "max_sell_lots_per_batch": {
             "title": "Max Sell Lots Per Batch",
@@ -2240,10 +2159,6 @@
             "title": "Objective Tax Weight",
             "type": "string"
           },
-          "ordinary_income_deduction_limit_usd": {
-            "title": "Ordinary Income Deduction Limit Usd",
-            "type": "string"
-          },
           "short_term_tax_rate": {
             "anyOf": [
               {
@@ -2254,17 +2169,6 @@
               }
             ],
             "title": "Short Term Tax Rate"
-          },
-          "st_gain_limit_usd": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "St Gain Limit Usd"
           },
           "st_loss_carryforward_usd": {
             "title": "St Loss Carryforward Usd",
@@ -2296,19 +2200,13 @@
           "ytd_realized_st_usd",
           "ytd_realized_lt_usd",
           "target_retained_net_loss_usd",
-          "ordinary_income_deduction_limit_usd",
-          "carryforward_loss_discount_factor",
           "min_tlh_loss_pct",
           "min_tlh_loss_usd",
           "gain_budget_usd",
           "max_incremental_tax_cost_usd",
-          "st_gain_limit_usd",
-          "lt_gain_limit_usd",
           "max_sell_tickers_per_batch",
           "max_sell_lots_per_batch",
           "max_total_orders_per_batch",
-          "max_batch_turnover_pct",
-          "max_sector_drift_pp",
           "objective_band_weight",
           "objective_allocation_weight",
           "objective_tax_weight",

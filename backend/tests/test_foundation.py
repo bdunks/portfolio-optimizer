@@ -105,7 +105,6 @@ def test_policy_settings_are_typed_lossless_and_nested_api_shape_persists(
             "max_sell_tickers_per_batch": 3,
             "max_sell_lots_per_batch": 7,
             "max_total_orders_per_batch": 5,
-            "max_sector_drift_pp": "4.5",
             "objective_band_weight": "1.2500000000000000000000000000001",
             "objective_allocation_weight": "0.50",
             "objective_tax_weight": "0.75",
@@ -123,7 +122,6 @@ def test_policy_settings_are_typed_lossless_and_nested_api_shape_persists(
     assert revision["settings"]["min_tlh_loss_pct"] == settings["min_tlh_loss_pct"]
     assert revision["settings"]["min_tlh_loss_usd"] == settings["min_tlh_loss_usd"]
     assert revision["settings"]["gain_budget_usd"] == "250.50"
-    assert revision["settings"]["max_sector_drift_pp"] == "4.5"
     assert revision["settings"]["max_sell_lots_per_batch"] == 7
     assert revision["settings"]["objective_band_weight"] == settings["objective_band_weight"]
     assert (
@@ -145,7 +143,6 @@ def test_policy_settings_are_typed_lossless_and_nested_api_shape_persists(
         assert persisted.min_tlh_loss_pct == Decimal(settings["min_tlh_loss_pct"])
         assert persisted.min_tlh_loss_usd == Decimal("125.50")
         assert persisted.gain_budget_usd == Decimal("250.50")
-        assert persisted.max_sector_drift_pp == Decimal("4.5")
         assert persisted.max_sell_lots_per_batch == 7
         assert persisted.objective_band_weight == Decimal(settings["objective_band_weight"])
         assert persisted.objective_allocation_weight == Decimal("0.50")
@@ -194,8 +191,9 @@ def test_flat_top_level_targets_and_us_etf_target_are_exact_decimal(
     assert Decimal(revision["settings"]["us_etf_target_pct"]) == Decimal(
         "12.3456789012345678901234567890123"
     )
-    assert sum((Decimal(row["target_pct"]) for row in revision["sleeves"]), Decimal(0)) == Decimal(100)
-
+    assert sum((Decimal(row["target_pct"]) for row in revision["sleeves"]), Decimal(0)) == Decimal(
+        100
+    )
 
 
 def test_default_direct_index_allowed_precedence(

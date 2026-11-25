@@ -8,7 +8,7 @@ import {
 } from '../pages/policy-form';
 
 export type PolicyFieldError = {
-  section: 'sleeves' | 'allowed_securities' | 'settings' | 'sector_drift';
+  section: 'sleeves' | 'allowed_securities' | 'settings';
   field: string;
   sleeve_key?: string;
   ticker?: string;
@@ -81,9 +81,7 @@ export function createWorkspacePolicyEditor(
             typeof item.section !== 'string'
           )
             return false;
-          return ['sleeves', 'allowed_securities', 'settings', 'sector_drift'].includes(
-            item.section,
-          );
+          return ['sleeves', 'allowed_securities', 'settings'].includes(item.section);
         });
       }
       return false;

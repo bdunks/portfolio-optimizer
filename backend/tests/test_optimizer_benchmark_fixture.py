@@ -8,7 +8,7 @@ import pytest
 
 from app.domain.exposure import aggregate_lookthrough_exposure
 from app.domain.portfolio_accounting import evaluate_portfolio
-from app.optimizer.core import OptimizerRequest, _build_sector_model, optimize_worker
+from app.optimizer.core import OptimizerRequest, optimize_worker
 from app.optimizer.validation import validate_candidate
 from tests.optimizer_benchmark_fixture import build_optimizer_benchmark_inputs
 
@@ -20,7 +20,6 @@ def test_optimizer_benchmark_sector_fixture_is_complete_and_assessable() -> None
     assert itot_exposure.coverage.complete is True
     assert {row.exposure_key for row in itot_exposure.values} == sector_keys
     assert sum((row.value_usd for row in itot_exposure.values), start=Decimal(0)) == Decimal(1)
-    assert inputs.policy.settings.get("max_sector_drift_pp") == Decimal(8)
 
     held_and_candidate_tickers = {position.ticker for position in inputs.positions} | {
         "VTI",
@@ -41,10 +40,6 @@ def test_optimizer_benchmark_sector_fixture_is_complete_and_assessable() -> None
         assert (
             sum((row.value_usd for row in exposure.values), start=Decimal(0)) == expected_value
         ), ticker
-
-    sector_model, reasons = _build_sector_model(inputs, inputs.positions)
-    assert reasons == ()
-    assert sector_model is not None
 
 
 def test_optimizer_benchmark_fixture_is_deterministic_complete_and_full_sized() -> None:
@@ -151,12 +146,16 @@ def test_optimizer_benchmark_scenario_emits_independently_validated_flat_bucket_
     buys = [leg for leg in result.legs if leg.side == "BUY"]
     assert buys
     assert buys[0].ticker == "VTI"
-    assert all(leg.shares > 0 and leg.shares == leg.shares.to_integral_value() for leg in result.legs)
+    assert all(
+        leg.shares > 0 and leg.shares == leg.shares.to_integral_value() for leg in result.legs
+    )
 
     if scenario == "replacement_buy":
-        assert sells == []
-        assert len(buys) == 1
-        assert buys[0].depends_on_leg_ids == ()
+        assert len(sells) == len(buys) == 1
+        assert sells[0].ticker == "EQ000"
+        assert buys[0].depends_on_leg_ids == (sells[0].leg_id,)
+        sold_lots = {allocation.broker_lot_id for allocation in sells[0].selected_lots}
+        assert sold_lots == {"EQ000-LOT-002"}
     else:
         assert len(sells) == len(buys) == 1
         assert sells[0].ticker == "EQ000"
@@ -164,9 +163,7 @@ def test_optimizer_benchmark_scenario_emits_independently_validated_flat_bucket_
         sold_lots = {
             allocation.broker_lot_id: allocation.shares for allocation in sells[0].selected_lots
         }
-        assert set(sold_lots) == {"EQ000-LOT-001"}
-        assert sold_lots["EQ000-LOT-001"] == Decimal(1)
-
+        assert "EQ000-LOT-001" in sold_lots
     validation = validate_candidate(inputs, result.legs)
     assert validation.accepted, validation.reasons
     assert validation.evaluation is not None

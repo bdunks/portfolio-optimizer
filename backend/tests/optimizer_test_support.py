@@ -40,10 +40,6 @@ def _inputs(*, objective_settings: bool = True) -> FinancialInputs:
         "min_tlh_loss_usd": Decimal(0),
         "gain_budget_usd": Decimal(0),
         "max_incremental_tax_cost_usd": Decimal(0),
-        "st_gain_limit_usd": Decimal(0),
-        "lt_gain_limit_usd": Decimal(0),
-        "max_batch_turnover_pct": Decimal(100),
-        "max_sector_drift_pp": None,
         "max_sell_tickers_per_batch": 1,
         "max_sell_lots_per_batch": 2,
         "max_total_orders_per_batch": 2,
@@ -160,7 +156,14 @@ def _shared_funding_case() -> tuple[
     )
     msft = SecurityInput(SecurityIdentity("MSFT", "EQUITY"))
     msft_position = PositionInput(
-        "MSFT", "EQUITY", False, Decimal(10), 1, NOW, Decimal(1000), SleeveAssignment("equity", "direct_index")
+        "MSFT",
+        "EQUITY",
+        False,
+        Decimal(10),
+        1,
+        NOW,
+        Decimal(1000),
+        SleeveAssignment("equity", "direct_index"),
     )
     msft_lot = LotInput(
         "MSFT",
@@ -271,8 +274,6 @@ def _wash_clearance_inputs(
         {
             "gain_budget_usd": Decimal(100),
             "max_incremental_tax_cost_usd": Decimal(100),
-            "st_gain_limit_usd": Decimal(100),
-            "lt_gain_limit_usd": Decimal(100),
             "max_sell_lots_per_batch": lot_limit,
             "max_sell_tickers_per_batch": 1,
             "max_total_orders_per_batch": 2,

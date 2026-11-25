@@ -226,12 +226,6 @@
       remain constrained by tax, wash-sale, gain-budget, batch, and risk considerations; a 0% target
       does not mean sell immediately. Every order still requires individual user approval.
     </p>
-    <PolicySectorDriftSettings
-      v-if="initialized"
-      :max-sector-drift-pp="settings.max_sector_drift_pp"
-      :validation-errors="validationErrors"
-      @update:max-sector-drift-pp="updateMaxSectorDriftPp"
-    />
     <PolicyTaxBatchSettings
       v-if="initialized"
       :settings="settings"
@@ -247,7 +241,6 @@ import ApiActionError from '@/components/ApiActionError.vue';
 import WorkspacePageHeader from '@/components/WorkspacePageHeader.vue';
 import ResourceFreshnessNotice from '@/components/ResourceFreshnessNotice.vue';
 import PolicyReplacementSetsEditor from '@/components/PolicyReplacementSetsEditor.vue';
-import PolicySectorDriftSettings from '@/components/PolicySectorDriftSettings.vue';
 import PolicySleevesEditor from '@/components/PolicySleevesEditor.vue';
 import PolicyTaxBatchSettings from '@/components/PolicyTaxBatchSettings.vue';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
@@ -365,7 +358,6 @@ const sectionLabels: Record<string, string> = {
   sleeves: 'Sleeves',
   allowed_securities: 'Replacement ETFs',
   settings: 'Tax & batch settings',
-  sector_drift: 'Sector drift',
 };
 function formatValidationContext(issue: PolicyValidationErrorResponse): string {
   return [
@@ -400,10 +392,6 @@ function updateSettings(value: EditablePolicySettings): void {
 }
 function updateEtfTarget(value: string): void {
   editorState.form.settings.us_etf_target_pct = value;
-  markDirty();
-}
-function updateMaxSectorDriftPp(value: string | null): void {
-  editorState.form.settings.max_sector_drift_pp = value;
   markDirty();
 }
 async function savePolicy(): Promise<void> {

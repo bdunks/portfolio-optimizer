@@ -233,7 +233,7 @@ def test_checksum_mismatch_and_actual_out_of_domain_output_remain_excluded() -> 
 
 
 def test_sector_fixture_security_and_sector_dimensions_are_consistent() -> None:
-    case = build_small_quality_case("sector-constraints", 20261113)
+    case = build_small_quality_case("sector-lookthrough", 20261113)
     for ticker in ("ETF_A", "ETF_B"):
         exposure = [row for row in case.inputs.exposures if row.ticker == ticker]
         sectors = {row.exposure_key: row.weight for row in exposure if row.dimension == "sector"}

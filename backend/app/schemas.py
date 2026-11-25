@@ -177,10 +177,14 @@ class BrokerSnapshot(StrictModel):
 
 def _normalize_replacement_ticker(value: str) -> str:
     value = value.strip().upper()
-    if len(value) > 32 or not value or any(
-        char == "," or char.isspace() or ord(char) < 32 for char in value
+    if (
+        len(value) > 32
+        or not value
+        or any(char == "," or char.isspace() or ord(char) < 32 for char in value)
     ):
-        raise ValueError("ticker must be 1 to 32 characters without commas, whitespace, or controls")
+        raise ValueError(
+            "ticker must be 1 to 32 characters without commas, whitespace, or controls"
+        )
     return value
 
 
@@ -198,6 +202,8 @@ class SleeveInput(StrictModel):
     @classmethod
     def normalize_etfs(cls, values: list[str]) -> list[str]:
         return [_normalize_replacement_ticker(value) for value in values]
+
+
 class PolicySettingsInput(StrictModel):
     short_term_tax_rate: ExactDecimal | None
     us_etf_target_pct: ExactDecimal
@@ -207,19 +213,13 @@ class PolicySettingsInput(StrictModel):
     ytd_realized_st_usd: ExactDecimal
     ytd_realized_lt_usd: ExactDecimal
     target_retained_net_loss_usd: ExactDecimal
-    ordinary_income_deduction_limit_usd: ExactDecimal
-    carryforward_loss_discount_factor: ExactDecimal
     min_tlh_loss_pct: ExactDecimal
     min_tlh_loss_usd: ExactDecimal
     gain_budget_usd: ExactDecimal | None
     max_incremental_tax_cost_usd: ExactDecimal | None
-    st_gain_limit_usd: ExactDecimal | None
-    lt_gain_limit_usd: ExactDecimal | None
     max_sell_tickers_per_batch: SQLiteInt
     max_sell_lots_per_batch: SQLiteInt
     max_total_orders_per_batch: SQLiteInt
-    max_batch_turnover_pct: ExactDecimal
-    max_sector_drift_pp: ExactDecimal | None
     objective_band_weight: ExactDecimal
     objective_allocation_weight: ExactDecimal
     objective_tax_weight: ExactDecimal
@@ -547,19 +547,13 @@ class PolicySettingsResponse(StrictModel):
     ytd_realized_st_usd: str
     ytd_realized_lt_usd: str
     target_retained_net_loss_usd: str
-    ordinary_income_deduction_limit_usd: str
-    carryforward_loss_discount_factor: str
     min_tlh_loss_pct: str
     min_tlh_loss_usd: str
     gain_budget_usd: str | None
     max_incremental_tax_cost_usd: str | None
-    st_gain_limit_usd: str | None
-    lt_gain_limit_usd: str | None
     max_sell_tickers_per_batch: int
     max_sell_lots_per_batch: int
     max_total_orders_per_batch: int
-    max_batch_turnover_pct: str
-    max_sector_drift_pp: str | None
     objective_band_weight: str
     objective_allocation_weight: str
     objective_tax_weight: str
@@ -577,13 +571,10 @@ class PolicySleeveResponse(StrictModel):
     etfs: list[str]
 
 
-
-
 PolicyValidationSection = Literal[
     "sleeves",
     "allowed_securities",
     "settings",
-    "sector_drift",
 ]
 
 

@@ -23,7 +23,7 @@ from app.domain.allocation import (
     AllowedSecurity,
     SecurityIdentity,
     resolve_holding,
- )
+)
 from app.domain.decimal_math import exact_sum
 from app.schemas import PolicySettingsInput, PolicyUpdateInput, SleeveInput
 from app.services.errors import AppError
@@ -34,7 +34,6 @@ PolicyValidationSection = Literal[
     "sleeves",
     "allowed_securities",
     "settings",
-    "sector_drift",
 ]
 
 
@@ -57,11 +56,13 @@ class _SleeveState:
     is_direct_index_container: bool
     is_cash_sleeve: bool
 
+
 @dataclass(frozen=True, slots=True)
 class _AllowedState:
     ticker: str
     sleeve_key: str
     priority: int
+
 
 _CANONICAL_POLICY_DEFAULTS = PolicySettingsInput(
     short_term_tax_rate=None,
@@ -72,19 +73,13 @@ _CANONICAL_POLICY_DEFAULTS = PolicySettingsInput(
     ytd_realized_st_usd=Decimal(0),
     ytd_realized_lt_usd=Decimal(0),
     target_retained_net_loss_usd=Decimal("3000.00"),
-    ordinary_income_deduction_limit_usd=Decimal("3000.00"),
-    carryforward_loss_discount_factor=Decimal("0.50"),
     min_tlh_loss_pct=Decimal("3.0"),
     min_tlh_loss_usd=Decimal("100.00"),
     gain_budget_usd=Decimal(0),
     max_incremental_tax_cost_usd=None,
-    st_gain_limit_usd=None,
-    lt_gain_limit_usd=None,
     max_sell_tickers_per_batch=10,
     max_sell_lots_per_batch=20,
     max_total_orders_per_batch=12,
-    max_batch_turnover_pct=Decimal("5.0"),
-    max_sector_drift_pp=None,
     objective_band_weight=Decimal("1.0"),
     objective_allocation_weight=Decimal("1.0"),
     objective_tax_weight=Decimal("1.0"),
@@ -95,11 +90,8 @@ _NONNEGATIVE_SETTING_FIELDS = (
     "st_loss_carryforward_usd",
     "lt_loss_carryforward_usd",
     "target_retained_net_loss_usd",
-    "ordinary_income_deduction_limit_usd",
     "gain_budget_usd",
     "max_incremental_tax_cost_usd",
-    "st_gain_limit_usd",
-    "lt_gain_limit_usd",
 )
 
 _BATCH_LIMIT_FIELDS = (
@@ -114,7 +106,6 @@ _OBJECTIVE_WEIGHT_FIELDS = (
     "objective_tax_weight",
     "objective_cleanup_weight",
 )
-
 
 
 def _policy_error(
@@ -154,7 +145,6 @@ def canonical_policy_defaults() -> dict[str, object]:
     return {
         "settings": _format_policy_settings(_CANONICAL_POLICY_DEFAULTS),
         "sleeves": [],
-
     }
 
 
@@ -214,7 +204,6 @@ def _validate_structural_sleeves(
     return errors, sleeves_by_key, unique_sleeves
 
 
-
 def _validate_duplicate_allowed(
     allowed_securities: Sequence[_AllowedState],
 ) -> list[PolicyValidationError]:
@@ -224,19 +213,27 @@ def _validate_duplicate_allowed(
     for item in allowed_securities:
         key = (item.sleeve_key, item.ticker)
         if key in seen:
-            errors.append(_policy_error(
-                code="duplicate_allowed_security",
-                message="ETF candidate entries must be unique per sleeve and ticker",
-                section="allowed_securities", field="etfs",
-                sleeve_key=item.sleeve_key, ticker=item.ticker,
-            ))
+            errors.append(
+                _policy_error(
+                    code="duplicate_allowed_security",
+                    message="ETF candidate entries must be unique per sleeve and ticker",
+                    section="allowed_securities",
+                    field="etfs",
+                    sleeve_key=item.sleeve_key,
+                    ticker=item.ticker,
+                )
+            )
         elif item.ticker in assignments and assignments[item.ticker] != item.sleeve_key:
-            errors.append(_policy_error(
-                code="ambiguous_allowed_security",
-                message="A replacement ETF cannot be assigned to multiple policy sleeves",
-                section="allowed_securities", field="etfs",
-                sleeve_key=item.sleeve_key, ticker=item.ticker,
-            ))
+            errors.append(
+                _policy_error(
+                    code="ambiguous_allowed_security",
+                    message="A replacement ETF cannot be assigned to multiple policy sleeves",
+                    section="allowed_securities",
+                    field="etfs",
+                    sleeve_key=item.sleeve_key,
+                    ticker=item.ticker,
+                )
+            )
         else:
             assignments[item.ticker] = item.sleeve_key
         seen.add(key)
@@ -246,26 +243,33 @@ def _validate_duplicate_allowed(
 def _validate_structural_allowed(
     *,
     allowed_securities: Sequence[_AllowedState],
-
     securities_by_ticker: Mapping[str, SecurityIdentity],
 ) -> list[PolicyValidationError]:
     errors: list[PolicyValidationError] = []
     for item in allowed_securities:
         security = securities_by_ticker.get(item.ticker.upper())
         if item.ticker in {"VB", "VXF"} or (security is not None and security.is_completion_etf):
-            errors.append(_policy_error(
-                code="reserved_direct_index_security",
-                message="VB and VXF are reserved for direct indexing and cannot be replacement candidates",
-                section="allowed_securities", field="etfs",
-                sleeve_key=item.sleeve_key, ticker=item.ticker,
-            ))
+            errors.append(
+                _policy_error(
+                    code="reserved_direct_index_security",
+                    message="VB and VXF are reserved for direct indexing and cannot be replacement candidates",
+                    section="allowed_securities",
+                    field="etfs",
+                    sleeve_key=item.sleeve_key,
+                    ticker=item.ticker,
+                )
+            )
         elif security is not None and security.asset_type != "ETF":
-            errors.append(_policy_error(
-                code="invalid_allowed_security",
-                message="Allowed replacement candidates must be ETFs",
-                section="allowed_securities", field="etfs",
-                sleeve_key=item.sleeve_key, ticker=item.ticker,
-            ))
+            errors.append(
+                _policy_error(
+                    code="invalid_allowed_security",
+                    message="Allowed replacement candidates must be ETFs",
+                    section="allowed_securities",
+                    field="etfs",
+                    sleeve_key=item.sleeve_key,
+                    ticker=item.ticker,
+                )
+            )
     return errors
 
 
@@ -283,9 +287,10 @@ def _validate_sleeves(
                 field="sleeves",
             )
         )
-    elif all(s.target_pct.is_finite() for s in unique_sleeves) and exact_sum(
-        s.target_pct for s in unique_sleeves
-    ) != ONE_HUNDRED:
+    elif (
+        all(s.target_pct.is_finite() for s in unique_sleeves)
+        and exact_sum(s.target_pct for s in unique_sleeves) != ONE_HUNDRED
+    ):
         errors.append(
             _policy_error(
                 code="top_level_target_sum",
@@ -298,43 +303,55 @@ def _validate_sleeves(
     direct_index_count = sum(s.is_direct_index_container for s in unique_sleeves)
     cash_count = sum(s.is_cash_sleeve for s in unique_sleeves)
     if direct_index_count != 1:
-        errors.append(_policy_error(
-            code="direct_index_container_count",
-            message="Exactly one sleeve must be the US sleeve",
-            section="sleeves",
-            field="is_direct_index_container",
-        ))
+        errors.append(
+            _policy_error(
+                code="direct_index_container_count",
+                message="Exactly one sleeve must be the US sleeve",
+                section="sleeves",
+                field="is_direct_index_container",
+            )
+        )
     if cash_count > 1:
-        errors.append(_policy_error(
-            code="cash_sleeve_count",
-            message="At most one cash sleeve is allowed",
-            section="sleeves",
-            field="is_cash_sleeve",
-        ))
-    for sleeve in unique_sleeves:
-        if sleeve.is_direct_index_container and sleeve.is_cash_sleeve:
-            errors.append(_policy_error(
-                code="conflicting_sleeve_roles",
-                message="The US sleeve cannot also be the cash sleeve",
+        errors.append(
+            _policy_error(
+                code="cash_sleeve_count",
+                message="At most one cash sleeve is allowed",
                 section="sleeves",
                 field="is_cash_sleeve",
-                sleeve_key=sleeve.sleeve_key,
-            ))
+            )
+        )
+    for sleeve in unique_sleeves:
+        if sleeve.is_direct_index_container and sleeve.is_cash_sleeve:
+            errors.append(
+                _policy_error(
+                    code="conflicting_sleeve_roles",
+                    message="The US sleeve cannot also be the cash sleeve",
+                    section="sleeves",
+                    field="is_cash_sleeve",
+                    sleeve_key=sleeve.sleeve_key,
+                )
+            )
         if not sleeve.target_pct.is_finite() or sleeve.target_pct < 0:
-            errors.append(_policy_error(
-                code="negative_sleeve_value",
-                message=f"Sleeve '{sleeve.sleeve_key}' has a negative target",
-                section="sleeves", field="target_pct", sleeve_key=sleeve.sleeve_key,
-            ))
+            errors.append(
+                _policy_error(
+                    code="negative_sleeve_value",
+                    message=f"Sleeve '{sleeve.sleeve_key}' has a negative target",
+                    section="sleeves",
+                    field="target_pct",
+                    sleeve_key=sleeve.sleeve_key,
+                )
+            )
         if not sleeve.drift_band_pp.is_finite() or sleeve.drift_band_pp < 0:
-            errors.append(_policy_error(
-                code="negative_sleeve_value",
-                message=f"Sleeve '{sleeve.sleeve_key}' has a negative drift band",
-                section="sleeves", field="drift_band_pp", sleeve_key=sleeve.sleeve_key,
-            ))
+            errors.append(
+                _policy_error(
+                    code="negative_sleeve_value",
+                    message=f"Sleeve '{sleeve.sleeve_key}' has a negative drift band",
+                    section="sleeves",
+                    field="drift_band_pp",
+                    sleeve_key=sleeve.sleeve_key,
+                )
+            )
     return errors
-
-
 
 
 def _validate_settings(
@@ -345,12 +362,14 @@ def _validate_settings(
         st_rate = settings.short_term_tax_rate
         etf_target = settings.us_etf_target_pct
         if not etf_target.is_finite() or etf_target < 0 or etf_target > ONE_HUNDRED:
-            errors.append(_policy_error(
-                code="invalid_us_etf_target_pct",
-                message="US ETF target must be finite and between 0 and 100",
-                section="settings",
-                field="us_etf_target_pct",
-            ))
+            errors.append(
+                _policy_error(
+                    code="invalid_us_etf_target_pct",
+                    message="US ETF target must be finite and between 0 and 100",
+                    section="settings",
+                    field="us_etf_target_pct",
+                )
+            )
         lt_rate = settings.long_term_tax_rate
         if st_rate is not None and (not st_rate.is_finite() or st_rate < 0 or st_rate > 1):
             errors.append(
@@ -410,17 +429,6 @@ def _validate_settings(
                     )
                 )
 
-        factor = settings.carryforward_loss_discount_factor
-        if not factor.is_finite() or not Decimal(0) <= factor <= Decimal(1):
-            errors.append(
-                _policy_error(
-                    code="invalid_discount_factor",
-                    message="Carryforward discount factor must be between 0 and 1",
-                    section="settings",
-                    field="carryforward_loss_discount_factor",
-                )
-            )
-
         min_tlh_pct = settings.min_tlh_loss_pct
         if not min_tlh_pct.is_finite() or not Decimal(0) <= min_tlh_pct <= ONE_HUNDRED:
             errors.append(
@@ -440,30 +448,6 @@ def _validate_settings(
                     message="Minimum TLH loss USD must be finite and nonnegative",
                     section="settings",
                     field="min_tlh_loss_usd",
-                )
-            )
-
-        max_sector_drift = settings.max_sector_drift_pp
-        if max_sector_drift is not None and (
-            not max_sector_drift.is_finite() or not Decimal(0) <= max_sector_drift <= ONE_HUNDRED
-        ):
-            errors.append(
-                _policy_error(
-                    code="invalid_max_sector_drift_pp",
-                    message="Maximum sector drift percentage points must be finite and between 0 and 100",
-                    section="sector_drift",
-                    field="max_sector_drift_pp",
-                )
-            )
-
-        turnover = settings.max_batch_turnover_pct
-        if not turnover.is_finite() or not Decimal(0) <= turnover <= ONE_HUNDRED:
-            errors.append(
-                _policy_error(
-                    code="invalid_turnover",
-                    message="Batch turnover percent must be between 0 and 100",
-                    section="settings",
-                    field="max_batch_turnover_pct",
                 )
             )
 
@@ -547,24 +531,27 @@ def _validate_holding_resolution(
                 sort_order=s.sort_order,
                 target_pct=s.target_pct,
                 drift_band_pp=s.drift_band_pp,
-            ) for s in unique_sleeves
+            )
+            for s in unique_sleeves
         ),
         allowed_securities=tuple(
-            AllowedSecurity(a.ticker, a.sleeve_key, a.priority)
-            for a in allowed_securities
+            AllowedSecurity(a.ticker, a.sleeve_key, a.priority) for a in allowed_securities
         ),
     )
     errors: list[PolicyValidationError] = []
     for identity in held_securities:
         resolution = resolve_holding(allocation, identity)
         if resolution.assignment is None:
-            errors.append(_policy_error(
-                code="unassigned_holding",
-                message=f"Held security '{identity.ticker}' has no policy sleeve ({resolution.reason})",
-                section="allowed_securities", field="etfs", ticker=identity.ticker,
-            ))
+            errors.append(
+                _policy_error(
+                    code="unassigned_holding",
+                    message=f"Held security '{identity.ticker}' has no policy sleeve ({resolution.reason})",
+                    section="allowed_securities",
+                    field="etfs",
+                    ticker=identity.ticker,
+                )
+            )
     return errors
-
 
 
 def _validate_policy_state(
@@ -585,8 +572,6 @@ def _validate_policy_state(
     errors.extend(
         _validate_structural_allowed(
             allowed_securities=allowed_securities,
-
-
             securities_by_ticker=securities_by_ticker,
         )
     )
@@ -685,10 +670,15 @@ def validate_and_save_policy(session: Session, payload: PolicyUpdateInput) -> Po
     session.flush()
     known = {s.ticker.upper(): s for s in session.scalars(select(Security)).all()}
     for item in sorted(
-        (item for sleeve in payload.sleeves for item in (
-            _AllowedState(ticker=ticker, sleeve_key=sleeve.sleeve_key, priority=priority)
-            for priority, ticker in enumerate(sleeve.etfs)
-        )), key=lambda item: (item.sleeve_key, item.priority)
+        (
+            item
+            for sleeve in payload.sleeves
+            for item in (
+                _AllowedState(ticker=ticker, sleeve_key=sleeve.sleeve_key, priority=priority)
+                for priority, ticker in enumerate(sleeve.etfs)
+            )
+        ),
+        key=lambda item: (item.sleeve_key, item.priority),
     ):
         security = known.get(item.ticker.upper())
         if security is None:
@@ -702,10 +692,8 @@ def validate_and_save_policy(session: Session, payload: PolicyUpdateInput) -> Po
             PolicyAllowedSecurity(
                 policy_id=1,
                 sleeve_key=item.sleeve_key,
-
                 ticker=item.ticker,
                 priority=item.priority,
-
             )
         )
     session.flush()

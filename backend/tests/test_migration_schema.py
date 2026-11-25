@@ -54,21 +54,17 @@ def test_fresh_migration_schema_matches_current_sqlalchemy_metadata(tmp_path: Pa
                     "id, save_token, saved_at, short_term_tax_rate, long_term_tax_rate, "
                     "st_loss_carryforward_usd, lt_loss_carryforward_usd, "
                     "ytd_realized_st_usd, ytd_realized_lt_usd, target_retained_net_loss_usd, "
-                    "ordinary_income_deduction_limit_usd, carryforward_loss_discount_factor, "
                     "min_tlh_loss_pct, min_tlh_loss_usd, gain_budget_usd, "
-                    "max_incremental_tax_cost_usd, st_gain_limit_usd, lt_gain_limit_usd, "
                     "max_sell_tickers_per_batch, max_sell_lots_per_batch, "
-                    "max_total_orders_per_batch, max_batch_turnover_pct, max_sector_drift_pp, "
+                    "max_incremental_tax_cost_usd, max_total_orders_per_batch, "
                     "objective_band_weight, objective_allocation_weight, objective_tax_weight, "
                     "objective_cleanup_weight) VALUES ("
                     ":id, :save_token, :saved_at, :short_term_tax_rate, :long_term_tax_rate, "
                     ":st_loss_carryforward_usd, :lt_loss_carryforward_usd, "
                     ":ytd_realized_st_usd, :ytd_realized_lt_usd, :target_retained_net_loss_usd, "
-                    ":ordinary_income_deduction_limit_usd, :carryforward_loss_discount_factor, "
                     ":min_tlh_loss_pct, :min_tlh_loss_usd, :gain_budget_usd, "
-                    ":max_incremental_tax_cost_usd, :st_gain_limit_usd, :lt_gain_limit_usd, "
                     ":max_sell_tickers_per_batch, :max_sell_lots_per_batch, "
-                    ":max_total_orders_per_batch, :max_batch_turnover_pct, :max_sector_drift_pp, "
+                    ":max_incremental_tax_cost_usd, :max_total_orders_per_batch, "
                     ":objective_band_weight, :objective_allocation_weight, :objective_tax_weight, "
                     ":objective_cleanup_weight)"
                 ),
@@ -83,19 +79,13 @@ def test_fresh_migration_schema_matches_current_sqlalchemy_metadata(tmp_path: Pa
                     "ytd_realized_st_usd": "0",
                     "ytd_realized_lt_usd": "0",
                     "target_retained_net_loss_usd": "3000",
-                    "ordinary_income_deduction_limit_usd": "3000",
-                    "carryforward_loss_discount_factor": "0.5",
                     "min_tlh_loss_pct": "3",
                     "min_tlh_loss_usd": "100",
                     "gain_budget_usd": None,
                     "max_incremental_tax_cost_usd": None,
-                    "st_gain_limit_usd": None,
-                    "lt_gain_limit_usd": None,
                     "max_sell_tickers_per_batch": 10,
                     "max_sell_lots_per_batch": 20,
                     "max_total_orders_per_batch": 12,
-                    "max_batch_turnover_pct": "5",
-                    "max_sector_drift_pp": None,
                     "objective_band_weight": "1",
                     "objective_allocation_weight": "1",
                     "objective_tax_weight": "1",
@@ -145,10 +135,16 @@ def test_allowed_security_constraints_match_migration_and_metadata(tmp_path: Pat
             session.flush()
             session.add_all(
                 [
-                    PolicyAllowedSecurity(policy_id=1, sleeve_key="sleeve", ticker="AAA", priority=0),
-                    PolicyAllowedSecurity(policy_id=1, sleeve_key="sleeve", ticker="BBB", priority=1),
+                    PolicyAllowedSecurity(
+                        policy_id=1, sleeve_key="sleeve", ticker="AAA", priority=0
+                    ),
+                    PolicyAllowedSecurity(
+                        policy_id=1, sleeve_key="sleeve", ticker="BBB", priority=1
+                    ),
                     # Another sleeve may use the same rank for a different ticker.
-                    PolicyAllowedSecurity(policy_id=1, sleeve_key="other", ticker="CCC", priority=0),
+                    PolicyAllowedSecurity(
+                        policy_id=1, sleeve_key="other", ticker="CCC", priority=0
+                    ),
                 ]
             )
             session.flush()
@@ -240,8 +236,6 @@ def test_policy_sleeve_order_and_role_uniqueness_constraints(tmp_path: Path) -> 
                         session.flush()
     finally:
         engine.dispose()
-
-
 
 
 def test_alembic_cli_uses_private_protected_engine_and_environment_url(tmp_path: Path) -> None:

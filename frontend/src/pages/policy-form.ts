@@ -32,7 +32,7 @@ export type EditablePolicySettings = {
 };
 export type PolicyValidationErrorResponse = {
   code?: string;
-  section: 'sleeves' | 'allowed_securities' | 'settings' | 'sector_drift';
+  section: 'sleeves' | 'allowed_securities' | 'settings';
   field: string;
   sleeve_key?: string;
   ticker?: string;
@@ -61,11 +61,8 @@ const requiredDecimalFields = [
   ['YTD realized ST', 'ytd_realized_st_usd'],
   ['YTD realized LT', 'ytd_realized_lt_usd'],
   ['retained net loss target', 'target_retained_net_loss_usd'],
-  ['ordinary-income deduction limit', 'ordinary_income_deduction_limit_usd'],
-  ['carryforward discount factor', 'carryforward_loss_discount_factor'],
   ['minimum TLH loss percent', 'min_tlh_loss_pct'],
   ['minimum TLH loss USD', 'min_tlh_loss_usd'],
-  ['maximum batch turnover', 'max_batch_turnover_pct'],
   ['band objective weight', 'objective_band_weight'],
   ['allocation objective weight', 'objective_allocation_weight'],
   ['tax objective weight', 'objective_tax_weight'],
@@ -76,9 +73,6 @@ const nullableDecimalFields = [
   ['LT tax rate', 'long_term_tax_rate'],
   ['gain budget', 'gain_budget_usd'],
   ['maximum tax cost', 'max_incremental_tax_cost_usd'],
-  ['ST gain limit', 'st_gain_limit_usd'],
-  ['LT gain limit', 'lt_gain_limit_usd'],
-  ['maximum sector drift', 'max_sector_drift_pp'],
 ] as const satisfies ReadonlyArray<[string, keyof EditablePolicySettings]>;
 const decimalSettingKeys = new Set<keyof EditablePolicySettings>([
   ...requiredDecimalFields.map(([, key]) => key),
@@ -145,19 +139,13 @@ export function createEmptyPolicySettings(
     ytd_realized_st_usd: '',
     ytd_realized_lt_usd: '',
     target_retained_net_loss_usd: '',
-    ordinary_income_deduction_limit_usd: '',
-    carryforward_loss_discount_factor: '',
     min_tlh_loss_pct: '',
     min_tlh_loss_usd: '',
     gain_budget_usd: '',
     max_incremental_tax_cost_usd: '',
-    st_gain_limit_usd: '',
-    lt_gain_limit_usd: '',
     max_sell_tickers_per_batch: '',
     max_sell_lots_per_batch: '',
     max_total_orders_per_batch: '',
-    max_batch_turnover_pct: '',
-    max_sector_drift_pp: '',
     objective_band_weight: '',
     objective_allocation_weight: '',
     objective_tax_weight: '',
@@ -317,19 +305,13 @@ export function policySettingsToInput(settings: EditablePolicySettings): {
     ytd_realized_st_usd: required(settings.ytd_realized_st_usd),
     ytd_realized_lt_usd: required(settings.ytd_realized_lt_usd),
     target_retained_net_loss_usd: required(settings.target_retained_net_loss_usd),
-    ordinary_income_deduction_limit_usd: required(settings.ordinary_income_deduction_limit_usd),
-    carryforward_loss_discount_factor: required(settings.carryforward_loss_discount_factor),
     min_tlh_loss_pct: required(settings.min_tlh_loss_pct),
     min_tlh_loss_usd: required(settings.min_tlh_loss_usd),
     gain_budget_usd: nullable(settings.gain_budget_usd),
     max_incremental_tax_cost_usd: nullable(settings.max_incremental_tax_cost_usd),
-    st_gain_limit_usd: nullable(settings.st_gain_limit_usd),
-    lt_gain_limit_usd: nullable(settings.lt_gain_limit_usd),
     max_sell_tickers_per_batch: integers[0]!,
     max_sell_lots_per_batch: integers[1]!,
     max_total_orders_per_batch: integers[2]!,
-    max_batch_turnover_pct: required(settings.max_batch_turnover_pct),
-    max_sector_drift_pp: nullable(settings.max_sector_drift_pp),
     objective_band_weight: required(settings.objective_band_weight),
     objective_allocation_weight: required(settings.objective_allocation_weight),
     objective_tax_weight: required(settings.objective_tax_weight),

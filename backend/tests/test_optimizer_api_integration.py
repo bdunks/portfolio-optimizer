@@ -164,6 +164,10 @@ def test_real_optimizer_http_pipeline_persists_fee_adjusted_reviewed_lots_and_re
 
         sell_notional = _decimal(sell["shares"]) * _decimal(sell["estimated_unit_price_usd"])
         buy_notional = _decimal(buy["shares"]) * _decimal(buy["estimated_unit_price_usd"])
+        portfolio_market_value = sum(
+            (position.market_value_usd for position in snapshot.positions), Decimal(0)
+        )
+        assert sell_notional + buy_notional > portfolio_market_value * Decimal("0.05")
         expected_cash_after = _decimal(initial["cash_before_usd"]) + sell_notional - buy_notional
         assert _decimal(initial["cash_after_usd"]) == expected_cash_after
         assert _decimal(initial["optimizer_metrics"]["estimated_trading_cost_usd"]) == Decimal(0)

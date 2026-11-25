@@ -199,6 +199,10 @@ test('flat allocation policy and exact ETF split save through the real policy en
   await expect(page.locator('[data-policy-tax-settings-root]').getByText(etfRejection)).toHaveCount(
     0,
   );
+  const advancedSettingsTrigger = page.getByRole('button', { name: 'Advanced Optimizer Settings' });
+  await expect(advancedSettingsTrigger).toHaveAttribute('aria-expanded', 'false');
+  await advancedSettingsTrigger.click();
+  await page.getByRole('textbox', { name: 'Minimum TLH loss (%)' }).fill('4.5');
   const saveResponse = page.waitForResponse(
     (response) =>
       response.url().includes('/api/v1/policy') && response.request().method() === 'PUT',
@@ -210,6 +214,7 @@ test('flat allocation policy and exact ETF split save through the real policy en
   const body = (await saved.json()) as PolicySaveResponse;
   expect(body.policy.settings.target_retained_net_loss_usd).toBe('2345.670000000000001');
   expect(body.policy.settings.us_etf_target_pct).toBe('65.00000000000000000001');
+  expect(body.policy.settings.min_tlh_loss_pct).toBe('4.5');
 
   await page.reload();
   await expect(page.getByRole('textbox', { name: 'Target retained net loss (USD)' })).toHaveValue(
@@ -218,6 +223,12 @@ test('flat allocation policy and exact ETF split save through the real policy en
   await expect(page.getByRole('textbox', { name: 'ETF target within US sleeve' })).toHaveValue(
     '65.00000000000000000001',
   );
+  await expect(page.getByRole('button', { name: 'Advanced Optimizer Settings' })).toHaveAttribute(
+    'aria-expanded',
+    'false',
+  );
+  await advancedSettingsTrigger.click();
+  await expect(page.getByRole('textbox', { name: 'Minimum TLH loss (%)' })).toHaveValue('4.5');
   const allocationRegion = page.getByRole('region', { name: 'Top-level allocation targets' });
   const replacementCardBox = await page.locator('#replacement-sets').boundingBox();
   const allocationRegionBox = await allocationRegion.boundingBox();

@@ -314,7 +314,6 @@ def apply_run_batch_limits(
     limited_inputs = replace(inputs, policy=limited_policy)
     batch_settings: dict[str, int | str] = {
         **effective,
-        "max_batch_turnover_pct": str(settings.get("max_batch_turnover_pct")),
     }
     return limited_inputs, batch_settings
 
@@ -572,7 +571,6 @@ def _portfolio_effects_payload(
         )
         us_transition = {
             "sleeve_key": transition.sleeve_key,
-
             "label": sleeve.display_name if sleeve else transition.sleeve_key,
             "current": _transition_snapshot_payload(transition.current),
             "proposed_basket": _transition_snapshot_payload(transition.proposed_basket),
@@ -585,9 +583,11 @@ def _portfolio_effects_payload(
                     "whole_portfolio_pct": str(transition.target.etf.whole_portfolio_pct),
                 },
                 "direct_index": {
-                    "within_us_sleeve_pct": str(transition.target.direct_index.within_us_sleeve_pct),
+                    "within_us_sleeve_pct": str(
+                        transition.target.direct_index.within_us_sleeve_pct
+                    ),
                     "whole_portfolio_pct": str(transition.target.direct_index.whole_portfolio_pct),
-                }
+                },
             },
         }
     return {

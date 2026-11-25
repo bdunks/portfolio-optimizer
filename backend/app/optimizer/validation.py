@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from decimal import Decimal
 
 from app.domain.decimal_math import (
@@ -249,7 +249,7 @@ def _cash_and_limits(
     inputs: FinancialInputs,
     legs: Sequence[ConsolidatedLeg],
     evaluation: PortfolioEvaluation,
-) -> tuple[list[str], Decimal]:
+) -> list[str]:
     reasons: list[str] = []
     sells = tuple(leg for leg in legs if leg.side == "SELL")
     buys = tuple(leg for leg in legs if leg.side == "BUY")
@@ -285,21 +285,7 @@ def _cash_and_limits(
             reasons.append(f"settled_buying_power_exceeded:{leg.ticker}")
             break
 
-    turnover = exact_sum(exact_product(leg.shares, leg.estimated_unit_price_usd) for leg in legs)
-    try:
-        turnover_pct = _setting_decimal(inputs, "max_batch_turnover_pct")
-    except ValueError:
-        turnover_pct = None
-    if turnover_pct is None or turnover_pct < 0 or turnover_pct > _HUNDRED:
-        reasons.append("invalid_max_batch_turnover_pct")
-    elif evaluation.current.portfolio_total_usd <= 0 or turnover > exact_percent_product(
-        evaluation.current.portfolio_total_usd, turnover_pct
-    ):
-        reasons.append("max_batch_turnover_exceeded")
-
-    allowed = {
-        row.ticker.upper() for row in inputs.policy.allocation.allowed_securities
-    }
+    allowed = {row.ticker.upper() for row in inputs.policy.allocation.allowed_securities}
     for leg in buys:
         if leg.ticker.upper() not in allowed:
             reasons.append(f"buy_not_in_enabled_allowed_securities:{leg.ticker}")
@@ -310,19 +296,11 @@ def _cash_and_limits(
         ):
             reasons.append(f"buy_not_etf:{leg.ticker}")
 
-    positive_st: list[Decimal] = []
-    positive_lt: list[Decimal] = []
-    for effect in evaluation.lot_effects:
-        if effect.realized_pl_usd > 0:
-            (positive_st if effect.term == "ST" else positive_lt).append(effect.realized_pl_usd)
-    gross_st = exact_sum(positive_st)
-    gross_lt = exact_sum(positive_lt)
-    gross_gain = exact_sum((gross_st, gross_lt))
-    for key, actual in (
-        ("gain_budget_usd", gross_gain),
-        ("st_gain_limit_usd", gross_st),
-        ("lt_gain_limit_usd", gross_lt),
-    ):
+    positive_gains = [
+        effect.realized_pl_usd for effect in evaluation.lot_effects if effect.realized_pl_usd > 0
+    ]
+    gross_gain = exact_sum(positive_gains)
+    for key, actual in (("gain_budget_usd", gross_gain),):
         try:
             limit = _setting_decimal(inputs, key)
         except ValueError:
@@ -349,7 +327,7 @@ def _cash_and_limits(
     elif max_tax is not None and tax.incremental_tax_cost_usd > max_tax:
         reasons.append("max_incremental_tax_cost_exceeded")
 
-    return reasons, turnover
+    return reasons
 
 
 def _wash_validation(
@@ -461,146 +439,6 @@ def _exposure_validation(
     return reasons, coverage
 
 
-def read_unit_sector_weights(
-    inputs: FinancialInputs, ticker: str
-) -> tuple[tuple[tuple[str, Decimal], ...] | None, str | None]:
-    """Return unit-notional look-through sector weights for one ticker, or a fail-closed reason."""
-    ticker_key = ticker.upper()
-    unit_inputs = replace(
-        inputs,
-        positions=tuple(row for row in inputs.positions if row.ticker.upper() != ticker_key),
-    )
-    try:
-        exposure = aggregate_lookthrough_exposure(
-            unit_inputs, tickers=(ticker_key,), dimension="sector"
-        )
-    except ArithmeticError, TypeError, ValueError:
-        return None, f"sector_exposure_unavailable:{ticker}"
-    if exposure.coverage.complete is not True:
-        return None, f"sector_exposure_incomplete:{ticker}"
-    weights = tuple(
-        sorted(
-            (row.exposure_key, row.value_usd)
-            for row in exposure.values
-            if row.dimension == "sector" and row.value_usd != _ZERO
-        )
-    )
-    if not weights or exact_sum(value for _, value in weights) != Decimal(1):
-        return None, f"sector_exposure_not_fully_allocated:{ticker}"
-    return weights, None
-
-
-def read_itot_sector_targets(
-    inputs: FinancialInputs,
-) -> tuple[tuple[tuple[str, Decimal], ...] | None, Decimal | None, tuple[str, ...]]:
-    """Derive ITOT look-through sector targets and tolerance when max_sector_drift_pp is set."""
-    raw_drift = inputs.policy.settings.get("max_sector_drift_pp")
-    if raw_drift is None:
-        return None, None, ()
-    if (
-        not isinstance(raw_drift, Decimal)
-        or not raw_drift.is_finite()
-        or raw_drift < _ZERO
-        or raw_drift > _HUNDRED
-    ):
-        return None, None, ("invalid_configuration:max_sector_drift_pp",)
-    tolerance = raw_drift / _HUNDRED
-    unit_itot_inputs = replace(
-        inputs,
-        positions=tuple(row for row in inputs.positions if row.ticker.upper() != "ITOT"),
-    )
-    try:
-        itot_exposure = aggregate_lookthrough_exposure(
-            unit_itot_inputs, tickers=("ITOT",), dimension="sector"
-        )
-    except ArithmeticError, TypeError, ValueError:
-        return None, None, ("itot_sector_exposure_unavailable",)
-    if itot_exposure.coverage.complete is not True:
-        return None, None, ("itot_sector_exposure_unavailable",)
-    sector_rows = [row for row in itot_exposure.values if row.dimension == "sector"]
-    if not sector_rows:
-        return None, None, ("itot_sector_exposure_unavailable",)
-    targets: dict[str, Decimal] = {}
-    for row in sector_rows:
-        if not row.value_usd.is_finite() or row.value_usd < _ZERO:
-            return None, None, ("itot_sector_exposure_unavailable",)
-        targets[row.exposure_key] = exact_sum((targets.get(row.exposure_key, _ZERO), row.value_usd))
-    if exact_sum(targets.values()) != Decimal(1):
-        return None, None, ("itot_sector_exposure_unavailable",)
-    return tuple(sorted(targets.items())), tolerance, ()
-
-
-def _sector_band_errors(
-    inputs: FinancialInputs,
-    evaluation: PortfolioEvaluation,
-    legs: Sequence[ConsolidatedLeg],
-) -> list[str]:
-    target_rows, tolerance, target_errors = read_itot_sector_targets(inputs)
-    if target_errors:
-        return list(target_errors)
-    if target_rows is None or tolerance is None:
-        return []
-    target_by_sector = dict(target_rows)
-
-    try:
-        current_exposure = aggregate_lookthrough_exposure(inputs, dimension="sector")
-    except ArithmeticError, TypeError, ValueError:
-        return ["sector_exposure_incomplete_or_unknown"]
-    if current_exposure.coverage.complete is not True:
-        return ["sector_exposure_incomplete_or_unknown"]
-    current_values = {
-        row.exposure_key: row.value_usd
-        for row in current_exposure.values
-        if row.dimension == "sector"
-    }
-    current_invested = exact_sum(row.market_value_usd for row in evaluation.current.positions)
-    if exact_sum(current_values.values()) != current_invested:
-        return ["sector_exposure_not_fully_allocated"]
-
-    current_positions = {row.ticker.upper(): row for row in evaluation.current.positions}
-    proposed_positions = {row.ticker.upper(): row for row in evaluation.proposed.positions}
-    sector_deltas: dict[str, Decimal] = {}
-    reasons: list[str] = []
-    for ticker in sorted({leg.ticker.upper() for leg in legs}):
-        weights, error_reason = read_unit_sector_weights(inputs, ticker)
-        if weights is None:
-            reasons.append(error_reason or f"sector_exposure_unavailable:{ticker}")
-            continue
-        before = current_positions.get(ticker)
-        after = proposed_positions.get(ticker)
-        before_value = before.market_value_usd if before is not None else _ZERO
-        after_value = after.market_value_usd if after is not None else _ZERO
-        change = exact_difference(after_value, before_value)
-        for sector_key, weight in weights:
-            sector_deltas[sector_key] = exact_sum(
-                (sector_deltas.get(sector_key, _ZERO), exact_product(change, weight))
-            )
-
-    if reasons:
-        return reasons
-    all_sectors = sorted(set(target_by_sector) | set(current_values) | set(sector_deltas))
-    proposed_values = {
-        key: exact_sum((current_values.get(key, _ZERO), sector_deltas.get(key, _ZERO)))
-        for key in all_sectors
-    }
-    proposed_invested = exact_sum(row.market_value_usd for row in evaluation.proposed.positions)
-    for sector_key in all_sectors:
-        target = target_by_sector.get(sector_key, _ZERO)
-        current_weight = (
-            current_values.get(sector_key, _ZERO) / current_invested if current_invested else _ZERO
-        )
-        proposed_weight = (
-            proposed_values.get(sector_key, _ZERO) / proposed_invested
-            if proposed_invested
-            else _ZERO
-        )
-        lower = min(current_weight, target - tolerance)
-        upper = max(current_weight, target + tolerance)
-        if proposed_weight < lower or proposed_weight > upper:
-            reasons.append(f"sector_drift_worsened:{sector_key}")
-    return reasons
-
-
 def _objective(
     inputs: FinancialInputs,
     evaluation: PortfolioEvaluation,
@@ -700,7 +538,7 @@ def validate_candidate(
             None,
             None,
         )
-    limit_errors, _turnover = _cash_and_limits(inputs, normalized_legs, evaluation)
+    limit_errors = _cash_and_limits(inputs, normalized_legs, evaluation)
     errors.extend(limit_errors)
     if deadline is not None and time.monotonic() >= deadline:
         errors.append("validation_deadline_exceeded")
@@ -772,7 +610,6 @@ def validate_candidate(
         )
     exposure_errors, exposure_coverage = _exposure_validation(inputs, normalized_legs)
     errors.extend(exposure_errors)
-    errors.extend(_sector_band_errors(inputs, evaluation, normalized_legs))
     if deadline is not None and time.monotonic() >= deadline:
         errors.append("validation_deadline_exceeded")
         return CandidateValidation(

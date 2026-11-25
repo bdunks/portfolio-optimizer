@@ -24,6 +24,7 @@ from app.domain.decimal_math import (
     exact_product,
     exact_sum,
     percentage,
+    whole_share_floor,
 )
 from app.domain.exposure import aggregate_lookthrough_exposure, requires_lookthrough
 from app.domain.financial_inputs import FinancialInputs, LotInput, PositionInput, QuoteInput
@@ -54,9 +55,7 @@ from app.domain.wash import (
 from app.optimizer.validation import (
     CandidateValidation,
     ObjectivePolicy,
-    read_itot_sector_targets,
     read_objective_policy,
-    read_unit_sector_weights,
     validate_candidate,
 )
 
@@ -164,18 +163,7 @@ class _Screen:
     candidate_types: tuple[str, ...]
     screened_lot_count: int
 
-    sector_model: _SectorModel | None = None
-
     mandatory_clearance_shares: tuple[tuple[str, Decimal], ...] = ()
-
-
-@dataclass(frozen=True, slots=True)
-class _SectorModel:
-    bands: tuple[tuple[str, Decimal, Decimal], ...]
-    invested_usd: Decimal
-    current_values: tuple[tuple[str, Decimal], ...]
-    ticker_weights: tuple[tuple[str, tuple[tuple[str, Decimal], ...]], ...] = ()
-    tolerance: Decimal = _ZERO
 
 
 @dataclass(frozen=True, slots=True)
@@ -202,41 +190,6 @@ def _setting_decimal(
 def _setting_int(inputs: FinancialInputs, key: str) -> int | None:
     value = inputs.policy.settings.get(key)
     return value if isinstance(value, int) and not isinstance(value, bool) else None
-
-
-def _build_sector_model(
-    inputs: FinancialInputs, current_positions: tuple[Any, ...]
-) -> tuple[_SectorModel | None, tuple[str, ...]]:
-    target_rows, tolerance, target_errors = read_itot_sector_targets(inputs)
-    if target_errors:
-        return None, target_errors
-    if target_rows is None or tolerance is None:
-        return None, ()
-    target_by_sector = dict(target_rows)
-
-    try:
-        exposure = aggregate_lookthrough_exposure(inputs, dimension="sector")
-    except ArithmeticError, TypeError, ValueError:
-        return None, ("sector_exposure_incomplete_or_unknown",)
-    if exposure.coverage.complete is not True:
-        return None, ("sector_exposure_incomplete_or_unknown",)
-    current_values = {
-        row.exposure_key: row.value_usd for row in exposure.values if row.dimension == "sector"
-    }
-    invested_usd = exact_sum(row.market_value_usd for row in current_positions)
-    if exact_sum(current_values.values()) != invested_usd:
-        return None, ("sector_exposure_not_fully_allocated",)
-    all_sectors = sorted(set(target_by_sector) | set(current_values))
-    bands = tuple((key, target_by_sector.get(key, _ZERO), tolerance) for key in all_sectors)
-    return (
-        _SectorModel(
-            bands,
-            invested_usd,
-            tuple(sorted(current_values.items())),
-            tolerance=tolerance,
-        ),
-        (),
-    )
 
 
 def _whole_floor(value: Decimal) -> Decimal:
@@ -268,16 +221,12 @@ def _replacement_witness_shares(
     buy_path = set(buy.sleeve_key)
     cash_resolution = resolve_cash(inputs.policy.allocation)
     cash_path = (
-        {cash_resolution.assignment.sleeve_key}
-        if cash_resolution.assignment is not None
-        else set()
+        {cash_resolution.assignment.sleeve_key} if cash_resolution.assignment is not None else set()
     )
     affected_sleeves = {
         key
         for key, sleeve in sleeve_policy.items()
-        if key in violated_sleeves
-        or key in buy_path
-        or key in cash_path
+        if key in violated_sleeves or key in buy_path or key in cash_path
     }
     minimum = minimum_shares
     maximum = maximum_shares
@@ -293,7 +242,11 @@ def _replacement_witness_shares(
         target = target_row.target_whole_portfolio_pct
         band = sleeve.drift_band_pp or _ZERO
         current_parent = evaluation.current.portfolio_total_usd
-        current_pct = percentage(current_values.get(key, _ZERO), current_parent) if current_parent > _ZERO else _ZERO
+        current_pct = (
+            percentage(current_values.get(key, _ZERO), current_parent)
+            if current_parent > _ZERO
+            else _ZERO
+        )
         lower_bound = min(current_pct, target - band)
         upper_bound = max(current_pct, target + band)
         denominator = evaluation.proposed.portfolio_total_usd
@@ -352,26 +305,20 @@ def _validate_target_sums(inputs: FinancialInputs) -> tuple[str, ...]:
 
 def _configured_limits(
     inputs: FinancialInputs,
-) -> tuple[int, int, int, Decimal] | None:
+) -> tuple[int, int, int] | None:
     sell_ticker_limit = _setting_int(inputs, "max_sell_tickers_per_batch")
     sell_lot_limit = _setting_int(inputs, "max_sell_lots_per_batch")
     order_limit = _setting_int(inputs, "max_total_orders_per_batch")
-    try:
-        turnover_pct = _setting_decimal(inputs, "max_batch_turnover_pct")
-    except ValueError:
-        return None
     if (
         sell_ticker_limit is None
         or sell_lot_limit is None
         or order_limit is None
-        or turnover_pct is None
         or sell_ticker_limit <= 0
         or sell_lot_limit <= 0
         or order_limit <= 0
-        or not _ZERO <= turnover_pct <= _HUNDRED
     ):
         return None
-    return sell_ticker_limit, sell_lot_limit, order_limit, turnover_pct
+    return sell_ticker_limit, sell_lot_limit, order_limit
 
 
 def _read_screening_policy(
@@ -427,7 +374,9 @@ def _current_overweight_rank(
     if position.assignment is None:
         return _ZERO, _ZERO
     key = position.assignment.sleeve_key
-    target_row = next((row for row in baseline.allocation.target.sleeves if row.sleeve_key == key), None)
+    target_row = next(
+        (row for row in baseline.allocation.target.sleeves if row.sleeve_key == key), None
+    )
     sleeve = next((row for row in inputs.policy.allocation.sleeves if row.key == key), None)
     if target_row is None or sleeve is None:
         return _ZERO, _ZERO
@@ -435,10 +384,11 @@ def _current_overweight_rank(
     current_value = dict(baseline.current.sleeve_values_usd).get(key, _ZERO)
     current_pct = current_value / total * _HUNDRED if total else _ZERO
     sale_pct = sale_notional / total * _HUNDRED if total else _ZERO
-    band_excess = max(_ZERO, current_pct - target_row.target_whole_portfolio_pct - (sleeve.drift_band_pp or _ZERO))
+    band_excess = max(
+        _ZERO, current_pct - target_row.target_whole_portfolio_pct - (sleeve.drift_band_pp or _ZERO)
+    )
     allocation_excess = max(_ZERO, current_pct - target_row.target_whole_portfolio_pct)
     return min(band_excess, sale_pct) / _HUNDRED, min(allocation_excess, sale_pct) / _HUNDRED
-
 
 
 def _sleeve_cleanup_flags(
@@ -449,7 +399,9 @@ def _sleeve_cleanup_flags(
     assignment = position.assignment
     if assignment is None:
         return False, False
-    sleeve = next((row for row in inputs.policy.allocation.sleeves if row.key == assignment.sleeve_key), None)
+    sleeve = next(
+        (row for row in inputs.policy.allocation.sleeves if row.key == assignment.sleeve_key), None
+    )
     if sleeve is None:
         return False, False
     target = sleeve.target_pct or _ZERO
@@ -465,7 +417,6 @@ def _sleeve_cleanup_flags(
         direct_index_target_value = exact_percent_product(us_value, direct_index_target_pct)
         return target == _ZERO, direct_index_value > direct_index_target_value
     return target == _ZERO, False
-
 
 
 def _us_etf_mix_loss(us_value: Decimal, etf_value: Decimal, target_pct: Decimal) -> Decimal:
@@ -523,7 +474,6 @@ def _us_mix_improvement_rank(
     return exact_difference(before_loss, after_loss)
 
 
-
 def _screen(
     request: OptimizerRequest,
     config: ObjectivePolicy,
@@ -553,10 +503,6 @@ def _screen(
     target_errors = _validate_target_sums(inputs)
     if target_errors:
         return None, target_errors
-    sector_model, sector_errors = _build_sector_model(inputs, baseline.current.positions)
-    if sector_errors:
-        return None, sector_errors
-    sector_weights_by_ticker: dict[str, tuple[tuple[str, Decimal], ...]] = {}
 
     candidates: list[_SaleCandidate] = []
     candidate_types: set[str] = set()
@@ -642,9 +588,7 @@ def _screen(
         lt_gain = quantity_gain if term == "LT" else _ZERO
         tax_eval = evaluate_tax(inputs_profile, st_gain, lt_gain)
         tax_benefit = tax_eval.estimated_tax_benefit_usd or _ZERO
-        mix_improvement = _us_mix_improvement_rank(
-            inputs, baseline, position, whole_available
-        )
+        mix_improvement = _us_mix_improvement_rank(inputs, baseline, position, whole_available)
         cleanup_fraction = Decimal(1) / Decimal(max(1, len(inputs.lots)))
         rank = exact_sum(
             (
@@ -675,7 +619,7 @@ def _screen(
     limits = _configured_limits(inputs)
     if limits is None:
         return None, ("configuration_required:batch_limits_and_cash_policy",)
-    sell_ticker_limit, sell_lot_limit, order_limit, turnover_pct = limits
+    sell_ticker_limit, sell_lot_limit, order_limit = limits
     wash_blocked: set[str] = set()
     wash_dependency_groups: list[tuple[frozenset[str], tuple[_SaleCandidate, ...]]] = []
 
@@ -959,6 +903,14 @@ def _screen(
     enabled_allowed = _enabled_allowed(inputs)
     buy_candidates: list[_BuyCandidate] = []
     exposure_buy_cache: dict[str, bool] = {}
+    potential_sale_proceeds = exact_sum(
+        exact_product(candidate.execution_price, _whole_floor(candidate.maximum_shares))
+        for candidate in candidate_by_id.values()
+    )
+    available_buying_power = min(
+        exact_sum((inputs.account.cash_usd, potential_sale_proceeds)),
+        exact_sum((inputs.account.settled_buying_power_usd, potential_sale_proceeds)),
+    )
     for ticker, priority in sorted(enabled_allowed.items(), key=lambda item: (item[1], item[0])):
         if time.monotonic() >= deadline:
             warnings.append("deadline_during_buy_screening")
@@ -992,16 +944,9 @@ def _screen(
             if not exposure_ok:
                 warnings.append(f"buy_exposure_incomplete:{ticker}")
                 continue
-        if total <= 0:
+        if available_buying_power <= 0:
             continue
-        if sector_model is not None:
-            sector_weights, _sector_err = read_unit_sector_weights(inputs, ticker)
-            if sector_weights is None:
-                warnings.append(f"buy_sector_exposure_incomplete:{ticker}")
-                continue
-            sector_weights_by_ticker[ticker] = sector_weights
-        max_turnover_usd = total * turnover_pct / _HUNDRED
-        max_shares = _whole_floor(max_turnover_usd / buy_price)
+        max_shares = whole_share_floor(available_buying_power, buy_price)
         if max_shares <= 0:
             continue
         buy_wash_assessments = assess_proposed_buys(
@@ -1019,7 +964,15 @@ def _screen(
             )
             continue
         buy_candidates.append(
-            _BuyCandidate(ticker, max_shares, buy_price, buy_price, sleeve_key, priority, resolution.assignment.us_bucket)
+            _BuyCandidate(
+                ticker,
+                max_shares,
+                buy_price,
+                buy_price,
+                sleeve_key,
+                priority,
+                resolution.assignment.us_bucket,
+            )
         )
     # Reserve a BUY order only when a fundable replacement repairs a hard boundary that an
     # actual screened sale would worsen. Keep this replacement with the reduced sale set so
@@ -1037,12 +990,11 @@ def _screen(
             exact_product(candidate.execution_price, _whole_floor(candidate.maximum_shares))
             for candidate in reserve_sales
         )
-        cash_fundable = inputs.account.cash_usd + whole_sale_proceeds
-        settled_fundable = inputs.account.settled_buying_power_usd + whole_sale_proceeds
-        fundable_notional = min(cash_fundable, settled_fundable)
+        fundable_notional = min(
+            exact_sum((inputs.account.cash_usd, whole_sale_proceeds)),
+            exact_sum((inputs.account.settled_buying_power_usd, whole_sale_proceeds)),
+        )
 
-        reserve_sale_ids = {candidate.lot.broker_lot_id for candidate in reserve_sales}
-        max_turnover_usd = baseline.current.portfolio_total_usd * turnover_pct / _HUNDRED
         for candidate in reserve_sales:
             if time.monotonic() >= deadline:
                 return None, ("deadline_during_sell_buy_capacity_screening",)
@@ -1074,8 +1026,10 @@ def _screen(
             for buy in potential_buys:
                 if time.monotonic() >= deadline:
                     return None, ("deadline_during_sell_buy_capacity_screening",)
+                if fundable_notional <= 0:
+                    continue
                 fundable_shares = min(
-                    buy.maximum_shares, _whole_floor(fundable_notional / buy.execution_price)
+                    buy.maximum_shares, whole_share_floor(fundable_notional, buy.execution_price)
                 )
                 minimum_shares = _ONE
                 witness_shares = _replacement_witness_shares(
@@ -1092,40 +1046,6 @@ def _screen(
                 if witness_shares is None:
                     continue
 
-                mandatory_clearance_ids: set[str] = set()
-                for group_index, (clearance_ids, triggers) in enumerate(wash_dependency_groups):
-                    if group_index % 64 == 0 and time.monotonic() >= deadline:
-                        return None, ("deadline_during_sell_buy_capacity_screening",)
-                    if not any(
-                        trigger.lot.broker_lot_id == candidate.lot.broker_lot_id
-                        for trigger in triggers
-                    ) or not all(lot_id in reserve_sale_ids for lot_id in clearance_ids):
-                        continue
-                    mandatory_clearance_ids.update(clearance_ids)
-                mandatory_clearance_turnover = exact_sum(
-                    exact_product(
-                        candidate_by_id[lot_id].execution_price,
-                        _whole_floor(candidate_by_id[lot_id].maximum_shares),
-                    )
-                    for lot_id in mandatory_clearance_ids
-                )
-                candidate_sale_turnover = (
-                    _ZERO
-                    if candidate.lot.broker_lot_id in mandatory_clearance_ids
-                    else candidate.execution_price
-                )
-                buy_notional = exact_product(witness_shares, buy.execution_price)
-                required_sale_proceeds = max(
-                    _ZERO,
-                    buy_notional - inputs.account.cash_usd,
-                    buy_notional - inputs.account.settled_buying_power_usd,
-                )
-                required_sell_turnover = max(
-                    required_sale_proceeds,
-                    mandatory_clearance_turnover + candidate_sale_turnover,
-                )
-                if required_sell_turnover + buy_notional > max_turnover_usd:
-                    continue
                 reserved_buy_ticker = buy.ticker
                 break
             if reserved_buy_ticker is not None:
@@ -1189,35 +1109,6 @@ def _screen(
         )
     available_buy_slots = max(0, order_limit - len(selected_tickers))
     buy_candidates = buy_candidates[:available_buy_slots]
-    if sector_model is not None:
-        for ticker in sorted(selected_tickers):
-            if ticker not in sector_weights_by_ticker:
-                sector_weights, sector_err = read_unit_sector_weights(inputs, ticker)
-                if sector_weights is None:
-                    return None, (sector_err or f"sector_exposure_incomplete:{ticker}",)
-                sector_weights_by_ticker[ticker] = sector_weights
-        active_buy_tickers = {candidate.ticker for candidate in buy_candidates}
-        observed_sectors = {
-            sector_key
-            for ticker in selected_tickers | active_buy_tickers
-            for sector_key, _ in sector_weights_by_ticker[ticker]
-        }
-        target_by_sector = {key: target for key, target, _ in sector_model.bands}
-        all_sectors = sorted(set(target_by_sector) | observed_sectors)
-        bands = tuple(
-            (key, target_by_sector.get(key, _ZERO), sector_model.tolerance) for key in all_sectors
-        )
-        sector_model = replace(
-            sector_model,
-            bands=bands,
-            ticker_weights=tuple(
-                sorted(
-                    (ticker, sector_weights_by_ticker[ticker])
-                    for ticker in selected_tickers | active_buy_tickers
-                )
-            ),
-        )
-    warnings.append(_INTEGER_SEARCH_INCOMPLETE)
     screen = _Screen(
         baseline,
         tuple(selected_sales),
@@ -1225,7 +1116,6 @@ def _screen(
         tuple(dict.fromkeys(warnings)),
         tuple(sorted(candidate_types)),
         seen_lots,
-        sector_model,
         mandatory_clearance_shares,
     )
     return screen, ()
@@ -1239,7 +1129,6 @@ def _model_region(
     request: OptimizerRequest,
     screen: _Screen,
     config: ObjectivePolicy,
-    limits: tuple[int, int, int, Decimal],
     profile: TaxProfile,
     region: TaxAffineRegion | None,
 ) -> tuple[cp.Problem, tuple[cp.Variable, ...], tuple[cp.Variable, ...]]:
@@ -1271,12 +1160,12 @@ def _model_region(
     current_positions = {row.ticker.upper(): row for row in inputs.positions}
     sleeve_deltas: dict[str, Any] = defaultdict(lambda: cp.Constant(0.0))
     cash_resolution = resolve_cash(inputs.policy.allocation)
-    cash_path = (cash_resolution.assignment.sleeve_key,) if cash_resolution.assignment is not None else ()
+    cash_path = (
+        (cash_resolution.assignment.sleeve_key,) if cash_resolution.assignment is not None else ()
+    )
     us_etf_delta: Any = cp.Constant(0.0)
     sell_proceeds: Any = cp.Constant(0.0)
-    sell_turnover: Any = cp.Constant(0.0)
     buy_spend: Any = cp.Constant(0.0)
-    buy_turnover: Any = cp.Constant(0.0)
     realized_st: Any = cp.Constant(0.0)
     realized_lt: Any = cp.Constant(0.0)
     net_st_gain_budget: Any = cp.Constant(0.0)
@@ -1295,7 +1184,7 @@ def _model_region(
             variable = sell_vars[index]
             total_ticker_shares += variable
             sell_proceeds += _cp_float(candidate.execution_price) * variable
-            sell_turnover += _cp_float(candidate.execution_price) * variable
+
             for key in path:
                 sleeve_deltas[key] -= _cp_float(position_value_per_share) * variable
             if position.assignment.us_bucket == "etf":
@@ -1320,7 +1209,7 @@ def _model_region(
         variable = buy_vars[index]
         amount = _cp_float(candidate.execution_price) * variable
         buy_spend += amount
-        buy_turnover += amount
+
         for key in candidate.sleeve_key:
             sleeve_deltas[key] += amount
         if candidate.us_bucket == "etf":
@@ -1328,57 +1217,14 @@ def _model_region(
         for key in cash_path:
             sleeve_deltas[key] -= amount
 
-    sector_model = screen.sector_model
-    if sector_model is not None:
-        sector_values = dict(sector_model.current_values)
-        ticker_weights = dict(sector_model.ticker_weights)
-        sector_deltas: dict[str, Any] = defaultdict(lambda: cp.Constant(0.0))
-        invested_delta: Any = cp.Constant(0.0)
-        for ticker, rows in sell_by_ticker.items():
-            position = current_positions[ticker]
-            value_per_share = position.market_value_usd / position.shares
-            shares = sum(sell_vars[index] for index, _ in rows)
-            invested_delta -= _cp_float(value_per_share) * shares
-            for sector_key, weight in ticker_weights[ticker]:
-                sector_deltas[sector_key] -= _cp_float(value_per_share * weight) * shares
-        for candidate, variable in zip(screen.buys, buy_vars, strict=True):
-            invested_delta += _cp_float(candidate.execution_price) * variable
-            for sector_key, weight in ticker_weights[candidate.ticker]:
-                sector_deltas[sector_key] += (
-                    _cp_float(candidate.execution_price * weight) * variable
-                )
-        proposed_invested = _cp_float(sector_model.invested_usd) + invested_delta
-        constraints.append(proposed_invested >= 0)
-        for sector_key, target, tolerance in sector_model.bands:
-            current_sector_value = sector_values.get(sector_key, _ZERO)
-            current_weight = (
-                current_sector_value / sector_model.invested_usd
-                if sector_model.invested_usd > _ZERO
-                else _ZERO
-            )
-            lower_bound = min(current_weight, target - tolerance)
-            upper_bound = max(current_weight, target + tolerance)
-            proposed_sector_value = _cp_float(current_sector_value) + sector_deltas[sector_key]
-            constraints.append(proposed_sector_value >= _cp_float(lower_bound) * proposed_invested)
-            constraints.append(proposed_sector_value <= _cp_float(upper_bound) * proposed_invested)
-
-    _, _, _, turnover_pct = limits
-    total = baseline.current.portfolio_total_usd
-    constraints.append(sell_turnover + buy_turnover <= _cp_float(total * turnover_pct / _HUNDRED))
     constraints.append(_cp_float(inputs.account.cash_usd) + sell_proceeds - buy_spend >= 0)
     constraints.append(
         _cp_float(inputs.account.settled_buying_power_usd) + sell_proceeds - buy_spend >= 0
     )
 
     gain_budget = _setting_decimal(inputs, "gain_budget_usd")
-    st_gain_limit = _setting_decimal(inputs, "st_gain_limit_usd")
-    lt_gain_limit = _setting_decimal(inputs, "lt_gain_limit_usd")
     if gain_budget is not None:
         constraints.append(net_st_gain_budget + net_lt_gain_budget <= _cp_float(gain_budget))
-    if st_gain_limit is not None:
-        constraints.append(net_st_gain_budget <= _cp_float(st_gain_limit))
-    if lt_gain_limit is not None:
-        constraints.append(net_lt_gain_budget <= _cp_float(lt_gain_limit))
 
     incremental_tax: Any = cp.Constant(0.0)
     if region is not None:
@@ -1407,6 +1253,7 @@ def _model_region(
             # Without complete rates the configured tax-cost cap cannot be independently proven.
             constraints.extend(variable == 0 for variable in (*sell_vars, *buy_vars))
 
+    total = baseline.current.portfolio_total_usd
     sleeve_by_key = {row.key: row for row in inputs.policy.allocation.sleeves}
     target_by_key = {row.sleeve_key: row for row in baseline.allocation.target.sleeves}
     current_values = dict(baseline.current.sleeve_values_usd)
@@ -1446,11 +1293,7 @@ def _model_region(
             - _cp_float(target_etf_fraction) * us_post_value / total_weight
         )
         strategic_fraction = target_by_key[us_sleeve.key].target_whole_portfolio_pct / _HUNDRED
-        mix_scale = (
-            max(strategic_fraction, Decimal("0.01"))
-            if strategic_fraction > _ZERO
-            else _ONE
-        )
+        mix_scale = max(strategic_fraction, Decimal("0.01")) if strategic_fraction > _ZERO else _ONE
         mix_terms.append(cp.square(mix_deviation / _cp_float(mix_scale)))
     cleanup_denominator = max(1, baseline.lot_count_before + baseline.position_count_before)
     cleanup_reward = (lot_cleanup + position_cleanup) / cleanup_denominator
@@ -1458,8 +1301,7 @@ def _model_region(
         _cp_float(config.weight("objective_band_weight")) * sum(band_terms, cp.Constant(0.0))
         + _cp_float(config.weight("objective_allocation_weight"))
         * sum(allocation_terms, cp.Constant(0.0))
-        + _cp_float(config.weight("objective_allocation_weight"))
-        * sum(mix_terms, cp.Constant(0.0))
+        + _cp_float(config.weight("objective_allocation_weight")) * sum(mix_terms, cp.Constant(0.0))
         + _cp_float(config.weight("objective_tax_weight")) * incremental_tax / _cp_float(total)
         - _cp_float(config.weight("objective_cleanup_weight")) * cleanup_reward
     )
@@ -2125,9 +1967,7 @@ def optimize_worker(request: OptimizerRequest, computation_deadline: float) -> O
             break
         continuous_stage_started = time.monotonic()
         try:
-            problem, sell_vars, buy_vars = _model_region(
-                request, screen, config, limits, profile, region
-            )
+            problem, sell_vars, buy_vars = _model_region(request, screen, config, profile, region)
         except (ValueError, TypeError, ArithmeticError, cp.error.DCPError) as error:
             region_complete = False
             solver_statuses.append(f"model_error:{type(error).__name__}")

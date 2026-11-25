@@ -27,16 +27,10 @@ _DECIMAL_SETTINGS = frozenset(
         "ytd_realized_st_usd",
         "ytd_realized_lt_usd",
         "target_retained_net_loss_usd",
-        "ordinary_income_deduction_limit_usd",
-        "carryforward_loss_discount_factor",
         "min_tlh_loss_pct",
         "min_tlh_loss_usd",
         "gain_budget_usd",
         "max_incremental_tax_cost_usd",
-        "st_gain_limit_usd",
-        "lt_gain_limit_usd",
-        "max_batch_turnover_pct",
-        "max_sector_drift_pp",
         "objective_band_weight",
         "objective_allocation_weight",
         "objective_tax_weight",
@@ -167,7 +161,9 @@ class PolicyInput:
                     "display_name": row.display_name,
                     "sort_order": row.sort_order,
                     "target_pct": str(row.target_pct) if row.target_pct is not None else None,
-                    "drift_band_pp": str(row.drift_band_pp) if row.drift_band_pp is not None else None,
+                    "drift_band_pp": str(row.drift_band_pp)
+                    if row.drift_band_pp is not None
+                    else None,
                     "is_direct_index_container": row.direct_index_container,
                     "is_cash_sleeve": row.cash_sleeve,
                 }
@@ -545,7 +541,8 @@ def financial_inputs_from_provenance(
     policy = PolicyInput(
         revision_id=str(policy_data.get("id", "")),
         allocation=AllocationPolicy(
-            sleeves, allowed,
+            sleeves,
+            allowed,
             us_etf_target_pct if us_etf_target_pct is not None else Decimal(100),
         ),
         settings=PolicySettings.from_mapping(settings_data),

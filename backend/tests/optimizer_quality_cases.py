@@ -34,7 +34,7 @@ from app.domain.financial_inputs import (
 )
 from tests.optimizer_quality_reference import BuyTickerBound, CandidateUniverse, SellLotBound
 
-FIXTURE_VERSION = "offline-small-cases-v2"
+FIXTURE_VERSION = "offline-small-cases-v3"
 TRADE_DATE = date(2026, 11, 13)
 AS_OF = datetime(2026, 11, 13, 16, tzinfo=UTC)
 CASE_FAMILIES = (
@@ -42,8 +42,7 @@ CASE_FAMILIES = (
     "reserve-repair",
     "loss-gain-offset",
     "tiny-replacement-buy",
-
-    "sector-constraints",
+    "sector-lookthrough",
 )
 
 
@@ -65,11 +64,12 @@ def _inputs_for_case(family: str, seed: int) -> FinancialInputs:
     cash = Decimal(0) if family == "reserve-repair" else Decimal(20)
     allow_gain_sales = family == "loss-gain-offset"
     gain_budget = Decimal(100) if allow_gain_sales else Decimal(0)
-    max_sector_drift = Decimal(5) if family == "sector-constraints" else None
 
-    band = Decimal(5) if family == "sector-constraints" else Decimal(100)
+    band = Decimal(5) if family == "sector-lookthrough" else Decimal(100)
     sleeves = (
-        AllocationSleeve("equity", direct_index_container=True, target_pct=Decimal(70), drift_band_pp=band),
+        AllocationSleeve(
+            "equity", direct_index_container=True, target_pct=Decimal(70), drift_band_pp=band
+        ),
         AllocationSleeve("cash", cash_sleeve=True, target_pct=Decimal(30), drift_band_pp=band),
     )
     allocation = AllocationPolicy(
@@ -94,16 +94,10 @@ def _inputs_for_case(family: str, seed: int) -> FinancialInputs:
             "ytd_realized_st_usd": ytd_st,
             "ytd_realized_lt_usd": ytd_lt,
             "target_retained_net_loss_usd": Decimal(0),
-            "ordinary_income_deduction_limit_usd": Decimal(3000),
-            "carryforward_loss_discount_factor": Decimal("0.85"),
             "min_tlh_loss_pct": Decimal(0),
             "min_tlh_loss_usd": Decimal(0),
             "gain_budget_usd": gain_budget,
             "max_incremental_tax_cost_usd": Decimal(100),
-            "st_gain_limit_usd": Decimal(100),
-            "lt_gain_limit_usd": Decimal(100),
-            "max_batch_turnover_pct": Decimal(100),
-            "max_sector_drift_pp": max_sector_drift,
             "max_sell_tickers_per_batch": 2,
             "max_sell_lots_per_batch": 3,
             "max_total_orders_per_batch": 3,
@@ -154,8 +148,7 @@ def _inputs_for_case(family: str, seed: int) -> FinancialInputs:
         "reserve-repair": (Decimal(12), Decimal(12), Decimal(12)),
         "loss-gain-offset": (Decimal(12), Decimal(8), Decimal(8)),
         "tiny-replacement-buy": (Decimal(12), Decimal(12), Decimal(12)),
-
-        "sector-constraints": (Decimal(12), Decimal(12), Decimal(12)),
+        "sector-lookthrough": (Decimal(12), Decimal(12), Decimal(12)),
     }
     bases = tuple(value + cent_jitter for value in basis_by_family[family])
     acquired_dates = (
@@ -213,7 +206,7 @@ def _inputs_for_case(family: str, seed: int) -> FinancialInputs:
         QuoteInput("ETF_A", Decimal(5), Decimal(5), None, "SYNTHETIC_TEST", AS_OF, "good", 1),
         QuoteInput("ETF_B", Decimal(10), Decimal(10), None, "SYNTHETIC_TEST", AS_OF, "good", 1),
     )
-    if family == "sector-constraints":
+    if family == "sector-lookthrough":
         etf_a_sectors = (("technology", Decimal("0.80")), ("healthcare", Decimal("0.20")))
         etf_b_sectors = (("technology", Decimal("0.20")), ("healthcare", Decimal("0.80")))
     else:
@@ -323,8 +316,7 @@ def build_small_quality_case(family: str, seed: int) -> SmallQualityCase:
             "reserve-repair": "An unfunded frozen cash reserve requires a small whole-share sale to restore feasibility.",
             "loss-gain-offset": "Short- and long-term gain/loss lots plus frozen YTD realized values exercise tax netting.",
             "tiny-replacement-buy": "A one-share $5 ETF candidate tests a small whole-share replacement purchase at the configured notional floor.",
-
-            "sector-constraints": "Two-sector holdings and replacement ETFs exercise frozen sector look-through bands.",
+            "sector-lookthrough": "Two-sector holdings and replacement ETFs exercise frozen sector look-through bands.",
         }[family],
     )
 

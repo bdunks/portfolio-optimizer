@@ -204,7 +204,6 @@ def _batch_inputs() -> FinancialInputs:
             "max_sell_tickers_per_batch": 5,
             "max_sell_lots_per_batch": 8,
             "max_total_orders_per_batch": 6,
-            "max_batch_turnover_pct": "5.0",
         }
     )
     return replace(
@@ -1701,7 +1700,6 @@ async def test_create_run_persists_native_fee_adjusted_multilot_basket(
             "max_sell_tickers_per_batch": settings.get("max_sell_tickers_per_batch"),
             "max_sell_lots_per_batch": settings.get("max_sell_lots_per_batch"),
             "max_total_orders_per_batch": settings.get("max_total_orders_per_batch"),
-            "max_batch_turnover_pct": str(settings.get("max_batch_turnover_pct")),
         },
     )
     frozen_bundle = inputs.to_provenance()

@@ -177,9 +177,7 @@ class PolicyInput:
                 {
                     "ticker": row.ticker,
                     "sleeve_key": row.sleeve_key,
-                    "sub_sleeve_key": row.sub_sleeve_key,
                     "priority": row.priority,
-                    "enabled": row.enabled,
                 }
                 for row in self.allocation.allowed_securities
             ],
@@ -538,11 +536,7 @@ def financial_inputs_from_provenance(
         AllowedSecurity(
             ticker=str(row["ticker"]),
             sleeve_key=str(row["sleeve_key"]),
-            sub_sleeve_key=str(row["sub_sleeve_key"])
-            if row.get("sub_sleeve_key") is not None
-            else None,
             priority=int(row.get("priority", 0)),
-            enabled=bool(row.get("enabled", False)),
         )
         for row in allowed_data
         if isinstance(row, dict)

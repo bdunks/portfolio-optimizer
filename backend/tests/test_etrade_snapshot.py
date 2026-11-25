@@ -39,12 +39,7 @@ def test_composes_exact_complete_snapshot_and_provenance_with_bound_account_and_
         _seed_account(factory, "bound-account")
         _seed_policy(
             factory,
-            candidates=(
-                ("IVV", True, None),
-                ("VTI", True, None),
-                ("VTI", True, "sub-sleeve"),
-                ("SPY", False, None),
-            ),
+            candidates=("IVV", "VTI"),
         )
 
         def assert_session_closed(_: requests.PreparedRequest) -> None:

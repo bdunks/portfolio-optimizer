@@ -373,6 +373,14 @@ def test_real_optimizer_http_pipeline_persists_fee_adjusted_reviewed_lots_and_re
         changed_policy = dict(policy)
         changed_policy["settings"] = dict(policy["settings"])
         changed_policy["settings"]["gain_budget_usd"] = "777"
+        us_sleeve = next(
+            sleeve for sleeve in changed_policy["sleeves"] if sleeve["is_direct_index_container"]
+        )
+        prior_us_candidates = list(us_sleeve["etfs"])
+        synthetic_candidate = "ZZZZ"
+        assert synthetic_candidate not in prior_us_candidates
+        us_sleeve["etfs"].append(synthetic_candidate)
+        frozen_allowed_securities = confirmed["frozen_display_context"]["allowed_securities"]
         replacement = client.put("/api/v1/policy", json=changed_policy)
         assert replacement.status_code == 200, replacement.text
         updated_portfolio = client.get("/api/v1/portfolio").json()
@@ -380,6 +388,16 @@ def test_real_optimizer_http_pipeline_persists_fee_adjusted_reviewed_lots_and_re
         frozen_after_save = client.get(f"/api/v1/optimizer/runs/{run_id}").json()
         assert frozen_after_save["policy_revision_id"] == policy_revision_id
         assert frozen_after_save["frozen_display_context"] == confirmed["frozen_display_context"]
+        assert (
+            frozen_after_save["frozen_display_context"]["allowed_securities"]
+            == frozen_allowed_securities
+        )
+        updated_policy = client.get("/api/v1/policy").json()["policy"]
+        assert updated_policy is not None
+        updated_us_sleeve = next(
+            sleeve for sleeve in updated_policy["sleeves"] if sleeve["is_direct_index_container"]
+        )
+        assert updated_us_sleeve["etfs"] == [*prior_us_candidates, synthetic_candidate]
         assert client.get(f"/api/v1/optimizer/runs/{run_id}/recommendations").json() == confirmed
         assert client.get("/api/v1/wash-sales").json()["proposed_restrictions"] == []
         assert not hasattr(broker, "submit_approved_order")

@@ -58,7 +58,7 @@ def upgrade() -> None:
         "CREATE TABLE optimizer_run (\n\tid VARCHAR(36) NOT NULL, \n\tpolicy_revision_id VARCHAR(36) NOT NULL, \n\tsource_generation INTEGER NOT NULL, \n\tas_of DATETIME NOT NULL, \n\tproposed_trade_date DATE, \n\tsolver_version VARCHAR(64), \n\tstatus VARCHAR(16) NOT NULL, \n\tbatch_settings JSON NOT NULL, \n\tmetrics JSON NOT NULL, \n\twarnings JSON NOT NULL, \n\tinput_fingerprint VARCHAR(128), \n\tfrozen_input_bundle JSON NOT NULL, \n\tPRIMARY KEY (id), \n\tCONSTRAINT ck_optimizer_run_status CHECK (status IN ('CREATED', 'COMPLETE', 'INFEASIBLE', 'TIMEOUT', 'FAILED'))\n)"
     )
     op.execute(
-        "CREATE TABLE policy_allowed_security (\n\tid INTEGER NOT NULL, \n\tpolicy_id INTEGER NOT NULL, \n\tsleeve_key VARCHAR(64) NOT NULL, \n\tsub_sleeve_key VARCHAR(64), \n\tticker VARCHAR(32) NOT NULL, \n\tpriority INTEGER NOT NULL, \n\tenabled BOOLEAN NOT NULL, \n\tPRIMARY KEY (id), \n\tCONSTRAINT fk_allowed_security_sleeve FOREIGN KEY(policy_id, sleeve_key) REFERENCES policy_sleeve (policy_id, sleeve_key), \n\tCONSTRAINT fk_allowed_security_ticker FOREIGN KEY(ticker) REFERENCES security (ticker)\n)"
+        "CREATE TABLE policy_allowed_security (\n\tid INTEGER NOT NULL, \n\tpolicy_id INTEGER NOT NULL, \n\tsleeve_key VARCHAR(64) NOT NULL, \n\tticker VARCHAR(32) NOT NULL, \n\tpriority INTEGER NOT NULL, \n\tPRIMARY KEY (id), \n\tCONSTRAINT ck_allowed_security_priority CHECK (priority >= 0), \n\tCONSTRAINT uq_allowed_security_ticker UNIQUE (ticker), \n\tCONSTRAINT uq_allowed_security_sleeve_priority UNIQUE (policy_id, sleeve_key, priority), \n\tCONSTRAINT fk_allowed_security_sleeve FOREIGN KEY(policy_id, sleeve_key) REFERENCES policy_sleeve (policy_id, sleeve_key), \n\tCONSTRAINT fk_allowed_security_ticker FOREIGN KEY(ticker) REFERENCES security (ticker)\n)"
     )
     op.execute(
         "CREATE TABLE recommendation_group (\n\tid VARCHAR(36) NOT NULL, \n\trun_id VARCHAR(36) NOT NULL, \n\trank INTEGER NOT NULL, \n\tgroup_type VARCHAR(48) NOT NULL, \n\tsleeve_key VARCHAR(64), \n\trationale TEXT NOT NULL, \n\testimated_benefit_usd TEXT, \n\timpact JSON NOT NULL, \n\tdependencies JSON NOT NULL, \n\tselected BOOLEAN NOT NULL, \n\tnote TEXT, \n\trejected BOOLEAN NOT NULL, \n\trejection_reason TEXT, \n\tPRIMARY KEY (id), \n\tCONSTRAINT uq_recommendation_group_rank UNIQUE (run_id, rank), \n\tFOREIGN KEY(run_id) REFERENCES optimizer_run (id) ON DELETE CASCADE\n)"
@@ -107,7 +107,7 @@ def upgrade() -> None:
         "CREATE INDEX ix_allowed_security_policy_sleeve ON policy_allowed_security (policy_id, sleeve_key)"
     )
     op.execute(
-        "CREATE UNIQUE INDEX uq_allowed_security_sleeve_ticker ON policy_allowed_security (policy_id, sleeve_key, coalesce(sub_sleeve_key, ''), ticker)"
+        "CREATE UNIQUE INDEX uq_allowed_security_sleeve_ticker ON policy_allowed_security (policy_id, sleeve_key, ticker)"
     )
     op.execute(
         "CREATE INDEX ix_recommendation_group_run_rank ON recommendation_group (run_id, rank)"

@@ -587,39 +587,23 @@
                   </Button>
                 </div>
                 <p class="tw:m-0! tw:text-sm tw:text-muted-foreground">
-                  Candidates below come from this active policy and remain grouped by assigned
-                  sleeve and sub-sleeve.
+                  Candidates are projected directly from the ordered lists in the confirmed active
+                  policy.
                 </p>
-                <ul v-if="replacementSetGroups.length" class="tw:m-0! tw:grid tw:gap-2 tw:p-0!">
+                <ul
+                  v-if="activePolicy.sleeves.some((sleeve) => sleeve.etfs.length)"
+                  class="tw:m-0! tw:grid tw:gap-2 tw:p-0!"
+                >
                   <li
-                    v-for="set in replacementSetGroups"
-                    :key="JSON.stringify([set.sleeveKey, set.subSleeveKey])"
+                    v-for="sleeve in activePolicy.sleeves"
+                    :key="sleeve.sleeve_key"
                     class="tw:list-none tw:rounded-md tw:border tw:border-border tw:p-3"
                   >
-                    <h4 class="tw:m-0! tw:text-sm! tw:font-semibold!">
-                      {{ policyLabels[set.sleeveKey] ?? set.sleeveKey }}
-                      <span
-                        v-if="
-                          !activePolicy.sleeves.some(
-                            (sleeve) => sleeve.sleeve_key === set.sleeveKey,
-                          )
-                        "
-                        class="tw:font-normal tw:text-muted-foreground"
-                        >(unconfigured destination)</span
-                      >
-                      · {{ set.subSleeveKey ?? 'No sub-sleeve' }}
-                    </h4>
-                    <ul class="tw:m-0! tw:grid tw:gap-1 tw:pt-2 tw:pl-4">
-                      <li
-                        v-for="security in set.securities"
-                        :key="security.ticker"
-                        class="tw:text-sm"
-                      >
-                        <strong>{{ security.ticker }}</strong>
-                        <span> · Priority {{ security.priority }}</span>
-                        <span> · {{ security.enabled ? 'Enabled' : 'Disabled' }}</span>
-                      </li>
-                    </ul>
+                    <strong>{{ policyLabels[sleeve.sleeve_key] ?? sleeve.display_name }}</strong>
+                    <span v-if="sleeve.etfs.length"> · {{ sleeve.etfs.join(' · ') }}</span>
+                    <span v-else class="tw:text-muted-foreground">
+                      · No replacement candidates</span
+                    >
                   </li>
                 </ul>
                 <p v-else class="tw:m-0! tw:text-sm tw:text-muted-foreground">
@@ -784,7 +768,6 @@ import {
   selectionFromRun,
 } from './recommendations-state';
 import { sumExactUsd } from '@/utils/exact-usd';
-import type { AllowedSecurityResponse } from '@/types/api';
 
 import { api } from '@/services/api';
 import { completeFrozenRunSleeveLabels } from './run-context';
@@ -1070,30 +1053,6 @@ const activeSettings = computed(() => activePolicy.value?.settings ?? null);
 const gainBudgetLabel = computed(() => {
   const budget = activeSettings.value?.gain_budget_usd;
   return budget == null || budget.trim() === '' ? 'Not configured' : formatUsd(budget);
-});
-const replacementSetGroups = computed(() => {
-  const groups = new Map<
-    string,
-    {
-      sleeveKey: string;
-      subSleeveKey: string | null;
-      securities: AllowedSecurityResponse[];
-    }
-  >();
-  for (const security of activePolicy.value?.allowed_securities ?? []) {
-    const key = JSON.stringify([security.sleeve_key, security.sub_sleeve_key]);
-    let group = groups.get(key);
-    if (!group) {
-      group = {
-        sleeveKey: security.sleeve_key,
-        subSleeveKey: security.sub_sleeve_key,
-        securities: [],
-      };
-      groups.set(key, group);
-    }
-    group.securities.push(security);
-  }
-  return [...groups.values()];
 });
 const workspaceReadiness = computed(() =>
   selectWorkspaceReadiness({

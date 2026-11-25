@@ -76,8 +76,8 @@ def _inputs(
             ),
         ),
         allowed_securities=(
-            AllowedSecurity("AAA", "equity", None, 0, True),
-            AllowedSecurity("BBB", "equity", None, 1, True),
+            AllowedSecurity("AAA", "equity", 0),
+            AllowedSecurity("BBB", "equity", 1),
         ),
     )
     return FinancialInputs(

@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import {
-  compareReplacementCandidates,
   createEmptyPolicyForm,
   decimalWithinBand,
   editableSettingsFromDocument,
@@ -43,7 +42,7 @@ function validSettings(): EditablePolicySettings {
   return editableSettingsFromDocument(apiSettings);
 }
 
-describe('flat policy form conversion', () => {
+describe('policy form conversion', () => {
   it('compares inclusive decimal bands exactly across accepted spellings', () => {
     for (const current of ['+0.5', '.5', '1.', ' +0.5 ']) {
       const target = current === '1.' ? '0.5' : '0';
@@ -51,7 +50,6 @@ describe('flat policy form conversion', () => {
       const outside = current === '1.' ? '1.0001' : '0.5001';
       expect(decimalWithinBand(outside, target, '0.5')).toBe(false);
     }
-
     for (const invalid of ['', ' ', '.', '+', '1e2']) {
       expect(decimalWithinBand(invalid, '0', '0.5')).toBeNull();
     }
@@ -68,7 +66,7 @@ describe('flat policy form conversion', () => {
     expect(policySettingsToInput(settings).value?.us_etf_target_pct).toBe(
       '65.00000000000000000001',
     );
-    const document: PolicyDocument = { settings: apiSettings, sleeves: [], allowed_securities: [] };
+    const document: PolicyDocument = { settings: apiSettings, sleeves: [] };
     expect(policyDocumentToForm(document).settings.us_etf_target_pct).toBe(
       '65.00000000000000000001',
     );
@@ -85,7 +83,7 @@ describe('flat policy form conversion', () => {
     expect(exactHundredComplement(settings.us_etf_target_pct)).toBe('0.0000');
   });
 
-  it('serializes one flat sleeve shape and preserves candidate API fields', () => {
+  it('serializes ordered ETF tickers inside their sleeve and uppercase-normalizes them', () => {
     const draft = createEmptyPolicyForm(apiSettings);
     draft.sleeves = [
       {
@@ -96,10 +94,8 @@ describe('flat policy form conversion', () => {
         drift_band_pp: '0.25',
         is_direct_index_container: true,
         is_cash_sleeve: false,
+        etfs: [' vti ', 'itot'],
       },
-    ];
-    draft.allowedSecurities = [
-      { ticker: 'VTI', sleeve_key: 'us-core', sub_sleeve_key: null, priority: 0, enabled: true },
     ];
     const payload = policyFormToPayload(draft);
     expect(payload.issues).toEqual([]);
@@ -113,31 +109,9 @@ describe('flat policy form conversion', () => {
         drift_band_pp: '0.25',
         is_direct_index_container: true,
         is_cash_sleeve: false,
+        etfs: ['VTI', 'ITOT'],
       },
     ]);
-    expect(payload.payload?.allowed_securities[0]).toEqual({
-      ticker: 'VTI',
-      sleeve_key: 'us-core',
-      sub_sleeve_key: null,
-      priority: 0,
-      enabled: true,
-    });
-  });
-});
-
-describe('policy ordering comparators', () => {
-  it('uses ordinal canonical ticker order after candidate priority', () => {
-    const candidate = (ticker: string, priority: number) => ({
-      ticker,
-      sleeve_key: 'us-core',
-      sub_sleeve_key: null,
-      priority,
-      enabled: true,
-    });
-    expect(
-      compareReplacementCandidates(candidate(' vxf ', 1), candidate('AAA', 1)),
-    ).toBeGreaterThan(0);
-    expect(compareReplacementCandidates(candidate('ZZZ', 0), candidate('AAA', 1))).toBeLessThan(0);
   });
 
   it('serializes sparse sleeves in displayed order with normalized indices', () => {
@@ -151,6 +125,7 @@ describe('policy ordering comparators', () => {
         drift_band_pp: '0',
         is_direct_index_container: false,
         is_cash_sleeve: false,
+        etfs: [],
       },
       {
         sleeve_key: 'first',
@@ -160,6 +135,7 @@ describe('policy ordering comparators', () => {
         drift_band_pp: '0',
         is_direct_index_container: false,
         is_cash_sleeve: false,
+        etfs: [],
       },
       {
         sleeve_key: 'middle',
@@ -169,6 +145,7 @@ describe('policy ordering comparators', () => {
         drift_band_pp: '0',
         is_direct_index_container: false,
         is_cash_sleeve: false,
+        etfs: [],
       },
     ];
     const payload = policyFormToPayload(draft);

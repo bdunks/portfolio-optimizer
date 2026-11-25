@@ -39,7 +39,7 @@ def test_openapi_http_preserves_exact_sqlite_integer_bounds() -> None:
     schemas = response.json()["components"]["schemas"]
     expected = {
         "SleeveInput": ("sort_order",),
-        "AllowedSecurityInput": ("priority",),
+
         "PolicySettingsInput": (
             "max_sell_tickers_per_batch",
             "max_sell_lots_per_batch",

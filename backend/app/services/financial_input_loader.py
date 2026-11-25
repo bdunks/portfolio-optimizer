@@ -138,9 +138,7 @@ def load_allocation_policy(session: Session, revision_id: int) -> AllocationPoli
             AllowedSecurity(
                 ticker=row.ticker,
                 sleeve_key=row.sleeve_key,
-                sub_sleeve_key=row.sub_sleeve_key,
                 priority=row.priority,
-                enabled=row.enabled,
             )
             for row in allowed
         ),

@@ -80,7 +80,7 @@ def _buy_only_components_case() -> tuple[
         inputs.policy.allocation,
         allowed_securities=(
             *inputs.policy.allocation.allowed_securities,
-            AllowedSecurity("OTHERETF", "equity", None, 0, True),
+            AllowedSecurity("OTHERETF", "equity", 0),
         ),
     )
     inputs = replace(
@@ -199,7 +199,7 @@ def _us_mix_sale_inputs(
         us_etf_target_pct=Decimal(50),
         allowed_securities=(
             *inputs.policy.allocation.allowed_securities,
-            AllowedSecurity("VTI", "equity", None, 1, True),
+            AllowedSecurity("VTI", "equity", 1),
         ),
     )
     settings = dict(inputs.policy.settings.values)
@@ -602,7 +602,7 @@ def test_buy_allowed_security_validation_preserves_unrelated_equity_and_cash_exa
         sleeves=sleeves,
         allowed_securities=(
             *(row for row in inputs.policy.allocation.allowed_securities if row.ticker != "NEWETF"),
-            AllowedSecurity("NEWETF", "international", None, 0, True),
+            AllowedSecurity("NEWETF", "international", 0),
         ),
     )
     inputs = replace(
@@ -1348,8 +1348,8 @@ def test_worker_fills_buy_slot_after_filtering_wash_blocked_priority_candidate(
     allocation = replace(
         inputs.policy.allocation,
         allowed_securities=(
-            AllowedSecurity("NEWETF", "equity", None, 0, True),
-            AllowedSecurity("ALTETF", "equity", None, 1, True),
+            AllowedSecurity("NEWETF", "equity", 0),
+            AllowedSecurity("ALTETF", "equity", 1),
         ),
     )
     blocked_loss = TransactionInput(
@@ -1551,8 +1551,8 @@ def test_total_order_budget_keeps_fundable_replacement_ahead_of_unrelated_priori
             ),
         ),
         allowed_securities=(
-            AllowedSecurity("OTHERETF", "unrelated", None, 0, True),
-            AllowedSecurity("NEWETF", "equity", None, 1, True),
+            AllowedSecurity("OTHERETF", "unrelated", 0),
+            AllowedSecurity("NEWETF", "equity", 1),
         ),
     )
     inputs = replace(
@@ -1625,7 +1625,7 @@ def test_replacement_reservation_respects_joint_turnover_budget(
     )
     allocation = replace(
         inputs.policy.allocation,
-        allowed_securities=(AllowedSecurity("NEWETF", "equity", None, 0, True),),
+        allowed_securities=(AllowedSecurity("NEWETF", "equity", 0),),
     )
     inputs = replace(
         inputs,
@@ -3061,8 +3061,8 @@ def test_tlh_thresholds_preserve_di_cleanup_rebalancing_etf_tlh_and_etf_only_buy
         ),
         us_etf_target_pct=Decimal(70),
         allowed_securities=(
-            AllowedSecurity("NEWETF", "us_equities", None, 0, True),
-            AllowedSecurity("BADSTOCK", "us_equities", None, 1, True),
+            AllowedSecurity("NEWETF", "us_equities", 0),
+            AllowedSecurity("BADSTOCK", "us_equities", 1),
         ),
     )
     inputs = replace(
@@ -3249,8 +3249,8 @@ def test_sector_drift_handles_held_itot_unrepresented_sectors_staleness_and_inva
             allocation=replace(
                 base.policy.allocation,
                 allowed_securities=(
-                    AllowedSecurity("NEWETF", "equity", None, 0, True),
-                    AllowedSecurity("XLE", "equity", None, 1, True),
+                    AllowedSecurity("NEWETF", "equity", 0),
+                    AllowedSecurity("XLE", "equity", 1),
                 ),
             ),
             settings=PolicySettings(

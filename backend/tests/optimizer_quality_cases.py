@@ -75,8 +75,8 @@ def _inputs_for_case(family: str, seed: int) -> FinancialInputs:
     allocation = AllocationPolicy(
         sleeves=sleeves,
         allowed_securities=(
-            AllowedSecurity("ETF_A", "equity", None, 0, True),
-            AllowedSecurity("ETF_B", "equity", None, 1, True),
+            AllowedSecurity("ETF_A", "equity", 0),
+            AllowedSecurity("ETF_B", "equity", 1),
         ),
     )
     ytd_st = Decimal(0)

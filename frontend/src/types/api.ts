@@ -32,22 +32,6 @@ export type AllocationWeightsResponse = {
   "sleeve_weights_pct": Record<string, string>;
 };
 
-export type AllowedSecurityInput = {
-  "ticker": string;
-  "sleeve_key": string;
-  "sub_sleeve_key": string | null;
-  "priority": number;
-  "enabled": boolean;
-};
-
-export type AllowedSecurityResponse = {
-  "ticker": string;
-  "sleeve_key": string;
-  "sub_sleeve_key": string | null;
-  "priority": number;
-  "enabled": boolean;
-};
-
 export type CoverageResponse = {
   "positions": boolean;
   "lots": boolean;
@@ -299,7 +283,6 @@ export type OptimizerSelectionInput = {
 export type PolicyDocument = {
   "settings": PolicySettingsResponse;
   "sleeves": Array<PolicySleeveResponse>;
-  "allowed_securities": Array<AllowedSecurityResponse>;
 };
 
 export type PolicyResponse = {
@@ -375,12 +358,12 @@ export type PolicySleeveResponse = {
   "drift_band_pp": string;
   "is_direct_index_container": boolean;
   "is_cash_sleeve": boolean;
+  "etfs": Array<string>;
 };
 
 export type PolicyUpdateInput = {
   "settings": PolicySettingsInput;
   "sleeves": Array<SleeveInput>;
-  "allowed_securities": Array<AllowedSecurityInput>;
 };
 
 export type PortfolioAccountResponse = {
@@ -481,9 +464,7 @@ export type RecommendationLegResponse = {
 export type RunPolicyAllowedSecurityResponse = {
   "ticker": string;
   "sleeve_key": string;
-  "sub_sleeve_key": string | null;
   "priority": number;
-  "enabled": boolean;
 };
 
 export type RunPolicySleeveResponse = {
@@ -514,6 +495,7 @@ export type SleeveInput = {
   "drift_band_pp": string;
   "is_direct_index_container": boolean;
   "is_cash_sleeve": boolean;
+  "etfs": Array<string>;
 };
 
 export type SyncResponseDTO = {

@@ -34,7 +34,8 @@
       "target_pct": "60",
       "drift_band_pp": "5",
       "is_direct_index_container": true,
-      "is_cash_sleeve": false
+      "is_cash_sleeve": false,
+      "etfs": ["VTI", "ITOT"]
     },
     {
       "sleeve_key": "international",
@@ -43,7 +44,8 @@
       "target_pct": "30",
       "drift_band_pp": "5",
       "is_direct_index_container": false,
-      "is_cash_sleeve": false
+      "is_cash_sleeve": false,
+      "etfs": []
     },
     {
       "sleeve_key": "cash",
@@ -52,23 +54,8 @@
       "target_pct": "10",
       "drift_band_pp": "2",
       "is_direct_index_container": false,
-      "is_cash_sleeve": true
-    }
-  ],
-  "allowed_securities": [
-    {
-      "ticker": "VTI",
-      "sleeve_key": "us_equities",
-      "sub_sleeve_key": null,
-      "priority": 1,
-      "enabled": true
-    },
-    {
-      "ticker": "ITOT",
-      "sleeve_key": "us_equities",
-      "sub_sleeve_key": null,
-      "priority": 2,
-      "enabled": true
+      "is_cash_sleeve": true,
+      "etfs": []
     }
   ]
 }

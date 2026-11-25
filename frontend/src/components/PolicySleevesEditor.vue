@@ -101,20 +101,6 @@
                     >
                     <Button
                       type="button"
-                      variant="outline"
-                      size="sm"
-                      :aria-label="`Replacement ETFs for ${sleeve.display_name || sleeve.sleeve_key}`"
-                      @click="
-                        $emit(
-                          'open-replacements',
-                          sleeve.sleeve_key,
-                          $event.currentTarget as HTMLElement,
-                        )
-                      "
-                      >Replacement ETFs</Button
-                    >
-                    <Button
-                      type="button"
                       variant="destructive"
                       size="sm"
                       :disabled="sleeve.is_direct_index_container && usSleeveCount === 1"
@@ -176,7 +162,7 @@
 
 <script setup lang="ts">
 import { computed } from 'vue';
-import type { AllowedSecurityInput } from '@/types/api';
+
 import type {
   EditablePolicyForm,
   EditableSleeve,
@@ -215,8 +201,6 @@ const props = withDefaults(
 );
 const emit = defineEmits<{
   'update:sleeves': [sleeves: EditableSleeve[]];
-  'update:allowed-securities': [securities: AllowedSecurityInput[]];
-  'open-replacements': [sleeveKey: string, trigger: HTMLElement];
 }>();
 const orderedSleeves = computed(() => [...props.draft.sleeves].sort(compareSleeves));
 const sum = computed(() =>
@@ -261,17 +245,15 @@ function addSleeve(): void {
       drift_band_pp: '',
       is_direct_index_container: false,
       is_cash_sleeve: false,
+      etfs: [],
     },
   ]);
 }
 function remove(sleeve: EditableSleeve): void {
   if (sleeve.is_direct_index_container && usSleeveCount.value === 1) return;
-  const candidates = props.draft.allowedSecurities.filter(
-    (s) => s.sleeve_key === sleeve.sleeve_key,
-  );
   if (
     !window.confirm(
-      `Delete ${sleeve.display_name || sleeve.sleeve_key}?${candidates.length ? ` This also removes ${candidates.length} replacement candidate(s). Any unresolved held securities will prevent the policy save.` : ''}`,
+      `Delete ${sleeve.display_name || sleeve.sleeve_key}?${sleeve.etfs.length ? ` This also removes ${sleeve.etfs.length} replacement candidate(s). Any unresolved held securities will prevent the policy save.` : ''}`,
     )
   )
     return;
@@ -279,11 +261,6 @@ function remove(sleeve: EditableSleeve): void {
     'update:sleeves',
     props.draft.sleeves.filter((s) => s.sleeve_key !== sleeve.sleeve_key),
   );
-  if (candidates.length)
-    emit(
-      'update:allowed-securities',
-      props.draft.allowedSecurities.filter((s) => s.sleeve_key !== sleeve.sleeve_key),
-    );
 }
 function status(sleeve: EditableSleeve): boolean | null {
   const rawCurrent = props.currentWeights?.[sleeve.sleeve_key];

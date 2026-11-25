@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from copy import deepcopy
 from typing import Any
 
@@ -30,7 +31,7 @@ def test_policy_get_is_read_only_and_returns_unsaved_defaults(
     assert body["policy"] is None
     assert set(body) == {"policy", "defaults"}
     assert body["defaults"]["sleeves"] == []
-    assert body["defaults"]["allowed_securities"] == []
+    assert "allowed_securities" not in body["defaults"]
     with app.state.session_factory() as session:
         assert session.get(Policy, 1) is None
         assert session.scalar(select(PolicySleeve.id).limit(1)) is None
@@ -107,8 +108,6 @@ def test_policy_put_requires_us_etf_target_pct_without_mutation(
     [
         ("sleeves", 0, "sort_order", 2**63),
         ("sleeves", 0, "sort_order", -(2**63) - 1),
-        ("allowed_securities", 0, "priority", 2**63),
-        ("allowed_securities", 0, "priority", -(2**63) - 1),
         ("settings", None, "max_sell_tickers_per_batch", 2**63),
         ("settings", None, "max_sell_tickers_per_batch", -(2**63) - 1),
         ("settings", None, "max_sell_lots_per_batch", 2**63),
@@ -210,12 +209,12 @@ def test_invalid_ticker_put_preserves_saved_policy_rows(
         prior_securities = len(session.scalars(select(Security.id)).all())
 
     invalid = deepcopy(original)
-    invalid["allowed_securities"][0]["ticker"] = ticker
+    invalid["sleeves"][0]["etfs"][0] = ticker
     response = client.put("/api/v1/policy", json=invalid)
     assert response.status_code == 422
     errors = response.json()["details"]["errors"]
     assert any(
-        error["section"] == "allowed_securities" and error["field"] == "ticker" for error in errors
+        error["section"] == "allowed_securities" and error["field"] == "etfs" for error in errors
     )
     assert _saved_policy(client) == original
     with app.state.session_factory() as session:
@@ -240,10 +239,7 @@ def test_parse_errors_use_policy_error_contract(seeded_client: tuple[FastAPI, Te
     ("section", "row_index", "field"),
     [
         ("settings", None, "gain_budget_usd"),
-        ("allowed_securities", 0, "sub_sleeve_key"),
-        ("allowed_securities", 0, "priority"),
-        ("allowed_securities", 0, "enabled"),
-        (None, None, "allowed_securities"),
+        ("sleeves", 0, "etfs"),
     ],
 )
 def test_policy_put_rejects_omitted_required_fields_without_mutation(
@@ -268,19 +264,46 @@ def test_policy_put_rejects_omitted_required_fields_without_mutation(
     assert _saved_policy(client) == original
 
 
+
+def test_policy_put_escaped_lone_surrogate_missing_etfs_returns_utf8_safe_error_without_mutation(
+    seeded_client: tuple[FastAPI, TestClient],
+) -> None:
+    _app, client = seeded_client
+    original = _saved_policy(client)
+    payload = deepcopy(original)
+    payload["sleeves"][0]["sleeve_key"] = "bad-\ud800-key"
+    del payload["sleeves"][0]["etfs"]
+
+    response = client.put(
+        "/api/v1/policy",
+        content=json.dumps(payload),
+        headers={"content-type": "application/json"},
+    )
+
+    assert response.status_code == 422
+    envelope = response.json()
+    assert envelope["code"] == "policy_validation_failed"
+    assert any(
+        error["section"] == "allowed_securities" and error["field"] == "etfs"
+        for error in envelope["details"]["errors"]
+    )
+    assert _saved_policy(client) == original
+
 def test_policy_put_accepts_explicit_null_and_empty_security_list(
     seeded_client: tuple[FastAPI, TestClient],
 ) -> None:
     _app, client = seeded_client
     payload = deepcopy(_saved_policy(client))
     payload["settings"]["short_term_tax_rate"] = None
-    payload["allowed_securities"] = list[dict[str, object]]()
+    for sleeve in payload["sleeves"]:
+        sleeve["etfs"] = []
 
     response = client.put("/api/v1/policy", json=payload)
     assert response.status_code == 200, response.text
     saved = response.json()["policy"]
     assert saved["settings"]["short_term_tax_rate"] is None
-    assert saved["allowed_securities"] == []
+    assert all(sleeve["etfs"] == [] for sleeve in saved["sleeves"])
+    assert "allowed_securities" not in saved
 
 
 @pytest.mark.parametrize(
@@ -348,19 +371,14 @@ def test_policy_put_begins_immediate_transaction_before_validation(
 def test_reserved_replacement_etf_is_rejected(seeded_client: tuple[FastAPI, TestClient]) -> None:
     _app, client = seeded_client
     payload = deepcopy(_saved_policy(client))
-    payload["allowed_securities"].append(
-        {
-            "ticker": "VB",
-            "sleeve_key": payload["sleeves"][0]["sleeve_key"],
-            "sub_sleeve_key": None,
-            "priority": 999,
-            "enabled": True,
-        }
-    )
+    payload["sleeves"][0]["etfs"].append("VB")
     response = client.put("/api/v1/policy", json=payload)
     assert response.status_code == 422
     errors = response.json()["details"]["errors"]
-    assert any(error["code"] == "reserved_direct_index_security" for error in errors)
-    assert _saved_policy(client)["allowed_securities"] != payload["allowed_securities"]
+    assert any(
+        error["code"] == "reserved_direct_index_security" and error["field"] == "etfs"
+        for error in errors
+    )
+    assert "VB" not in _saved_policy(client)["sleeves"][0]["etfs"]
     with _app.state.session_factory() as session:
         assert session.scalar(select(Security).where(Security.ticker == "VB")) is not None

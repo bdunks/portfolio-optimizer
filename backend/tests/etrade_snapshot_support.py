@@ -375,7 +375,7 @@ def _seed_account(factory: sessionmaker[Session], account_key: str = ACCOUNT_KEY
 def _seed_policy(
     factory: sessionmaker[Session],
     *,
-    candidates: Sequence[tuple[str, bool, str | None]],
+    candidates: Sequence[str],
 ) -> None:
     with factory.begin() as session:
         session.add(Policy(id=1, saved_at=NOW))
@@ -392,20 +392,18 @@ def _seed_policy(
         )
         session.flush()
         seen_tickers = set(session.scalars(select(Security.ticker)).all())
-        for ticker, _, _ in candidates:
+        for ticker in candidates:
             if ticker not in seen_tickers:
                 session.add(Security(ticker=ticker, asset_type="ETF"))
                 seen_tickers.add(ticker)
         session.flush()
-        for ticker, enabled, sub_sleeve_key in candidates:
+        for priority, ticker in enumerate(candidates):
             session.add(
                 PolicyAllowedSecurity(
                     policy_id=1,
                     sleeve_key="replacement-sleeve",
-                    sub_sleeve_key=sub_sleeve_key,
                     ticker=ticker,
-                    priority=0,
-                    enabled=enabled,
+                    priority=priority,
                 )
             )
 

@@ -1,5 +1,4 @@
 import type {
-  AllowedSecurityInput,
   PolicyUpdateInput,
   PolicyDocument,
   PolicySettingsInput,
@@ -18,18 +17,6 @@ export function compareSleeves(left: EditableSleeve, right: EditableSleeve): num
   if (orderDifference) return orderDifference;
   if (left.sleeve_key < right.sleeve_key) return -1;
   return left.sleeve_key > right.sleeve_key ? 1 : 0;
-}
-
-export function compareReplacementCandidates(
-  left: AllowedSecurityInput,
-  right: AllowedSecurityInput,
-): number {
-  const priorityDifference = (left.priority ?? 0) - (right.priority ?? 0);
-  if (priorityDifference) return priorityDifference;
-  const leftTicker = left.ticker.trim().toUpperCase();
-  const rightTicker = right.ticker.trim().toUpperCase();
-  if (leftTicker < rightTicker) return -1;
-  return leftTicker > rightTicker ? 1 : 0;
 }
 
 type EditorSettingValue<T> =
@@ -55,7 +42,6 @@ export type PolicyValidationErrorResponse = {
 export type EditablePolicyForm = {
   settings: EditablePolicySettings;
   sleeves: EditableSleeve[];
-  allowedSecurities: AllowedSecurityInput[];
 };
 
 // Minimal syntactic guards: serialize complete PolicyUpdateInput fields as exact decimal strings,
@@ -70,7 +56,6 @@ const batchIntegerFields = [
 ] as const;
 const requiredDecimalFields = [
   ['US ETF target percent', 'us_etf_target_pct'],
-
   ['ST loss carryforward', 'st_loss_carryforward_usd'],
   ['LT loss carryforward', 'lt_loss_carryforward_usd'],
   ['YTD realized ST', 'ytd_realized_st_usd'],
@@ -183,14 +168,13 @@ export function createEmptyPolicySettings(
 export function createEmptyPolicyForm(
   defaults?: PolicySettingsResponse | null,
 ): EditablePolicyForm {
-  return { settings: createEmptyPolicySettings(defaults), sleeves: [], allowedSecurities: [] };
+  return { settings: createEmptyPolicySettings(defaults), sleeves: [] };
 }
 
 export function policyDocumentToForm(document: PolicyDocument): EditablePolicyForm {
   return {
     settings: editableSettingsFromDocument(document.settings),
     sleeves: editableSleevesFromDocument(document.sleeves),
-    allowedSecurities: document.allowed_securities.map((security) => ({ ...security })),
   };
 }
 
@@ -215,6 +199,7 @@ export function editableSleevesFromDocument(
 ): EditableSleeve[] {
   return sleeves.map((sleeve) => ({
     ...sleeve,
+    etfs: [...sleeve.etfs],
     target_pct: normalizeServerDecimalNotation(sleeve.target_pct),
     drift_band_pp: normalizeServerDecimalNotation(sleeve.drift_band_pp),
   }));
@@ -367,18 +352,7 @@ export function policyFormToPayload(form: EditablePolicyForm): {
     if (!sleeve.drift_band_pp.trim() || !isValidDecimalSyntax(sleeve.drift_band_pp))
       issues.push('Sleeve drift bands must be exact decimal strings.');
   }
-  if (
-    form.allowedSecurities.some(
-      (security) => !security.ticker.trim() || !security.sleeve_key.trim(),
-    )
-  )
-    issues.push('Each replacement security needs a ticker and parent sleeve.');
-  if (
-    form.allowedSecurities.some(
-      (security) => security.priority !== undefined && !Number.isSafeInteger(security.priority),
-    )
-  )
-    issues.push('Replacement security priorities must be safe whole numbers.');
+
   if (issues.length || !settings.value) return { payload: null, issues: [...new Set(issues)] };
   return {
     payload: {
@@ -390,11 +364,7 @@ export function policyFormToPayload(form: EditablePolicyForm): {
         sort_order: index,
         target_pct: sleeve.target_pct.trim(),
         drift_band_pp: sleeve.drift_band_pp.trim(),
-      })),
-      allowed_securities: form.allowedSecurities.map((security) => ({
-        ...security,
-        ticker: security.ticker.trim(),
-        sleeve_key: security.sleeve_key.trim(),
+        etfs: sleeve.etfs.map((ticker) => ticker.trim().toUpperCase()),
       })),
     },
     issues: [],

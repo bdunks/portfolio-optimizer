@@ -13,6 +13,7 @@ test('flat allocation policy and exact ETF split save through the real policy en
   seededApp,
   page,
 }) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
   await page.goto(new URL('/#/policy#replacement-sets', seededApp.baseUrl).toString());
   const replacementSetsMount = page.locator('#replacement-sets');
   await expect(replacementSetsMount).toHaveCount(1);
@@ -50,28 +51,6 @@ test('flat allocation policy and exact ETF split save through the real policy en
   await addedKeyRow.getByRole('button', { name: 'Move Temporary sleeve down' }).click();
   await expect(addedKeyRow).toHaveAttribute('data-sleeve-key', firstAddedKey);
 
-  const replacementTrigger = page.getByRole('button', {
-    name: 'Replacement ETFs for Synthetic equities',
-  });
-  await replacementTrigger.click();
-  const replacementDialog = page.getByRole('dialog', {
-    name: 'Replacement ETFs for Synthetic equities',
-  });
-  await expect(replacementDialog).toBeVisible();
-  await expect(
-    page.getByText(/Distinct investments are a user-entered wash-sale assumption/),
-  ).toBeVisible();
-  await page.getByRole('button', { name: 'Add security' }).click();
-  const candidateTicker = page.getByRole('textbox', { name: 'Ticker' }).last();
-  await expect(candidateTicker).toBeFocused();
-  await candidateTicker.pressSequentially('ABCD');
-  await expect(candidateTicker).toHaveValue('ABCD');
-  await expect(candidateTicker).toBeFocused();
-  await page.getByRole('button', { name: 'Remove ABCD' }).click();
-  await expect(page.getByRole('textbox', { name: 'Ticker' }).first()).toBeFocused();
-  await page.keyboard.press('Escape');
-
-  await expect(replacementTrigger).toBeFocused();
   const boundarySleeveKey = await page
     .locator('tr[data-sleeve-key]')
     .evaluateAll((rows) =>
@@ -240,6 +219,11 @@ test('flat allocation policy and exact ETF split save through the real policy en
     '65.00000000000000000001',
   );
   const allocationRegion = page.getByRole('region', { name: 'Top-level allocation targets' });
+  const replacementCardBox = await page.locator('#replacement-sets').boundingBox();
+  const allocationRegionBox = await allocationRegion.boundingBox();
+  expect(replacementCardBox).not.toBeNull();
+  expect(allocationRegionBox).not.toBeNull();
+  expect(replacementCardBox!.x).toBeGreaterThan(allocationRegionBox!.x);
   await expect(allocationRegion.getByRole('cell', { name: 'Outside band' })).toBeVisible();
   const savedSleeveRow = page.locator(`tr[data-sleeve-key="${firstAddedKey}"]`);
   await expect(savedSleeveRow).toHaveCount(1);
@@ -369,126 +353,120 @@ test('new sleeves append after sparse saved order through real delete, save, and
   ).toEqual(persistedOrder);
 });
 
-test('replacement candidate priorities commit safely without reassigning an edited row', async ({
+test('replacement ETF lists edit, warn, save, and reload by sleeve', async ({
   seededApp,
   page,
 }) => {
-  await page.goto(new URL('/#/policy', seededApp.baseUrl).toString());
-  const replacementTrigger = page.getByRole('button', {
-    name: 'Replacement ETFs for Synthetic equities',
+  const restriction = {
+    run_id: '00000000-0000-4000-8000-000000000133',
+    ticker: 'VTI',
+    trigger: 'proposed_loss_sale',
+    loss_sale_date: '2026-01-10',
+    source: 'Optimizer recommendation; not an executed trade',
+    next_eligible_purchase_date: '2026-02-09',
+    validation: 'not_live_validated',
+  };
+  let washSalesRequestCount = 0;
+  let signalPendingWashSales!: () => void;
+  let releasePendingWashSales!: () => void;
+  const pendingWashSalesStarted = new Promise<void>((resolve) => {
+    signalPendingWashSales = resolve;
   });
-  await replacementTrigger.click();
-  const dialog = page.getByRole('dialog', { name: 'Replacement ETFs for Synthetic equities' });
-  await expect(dialog).toBeVisible();
-
-  const tickers = dialog.getByRole('textbox', { name: 'Ticker' });
-  const initialPriorities = await dialog
-    .getByRole('textbox', { name: 'Priority' })
-    .evaluateAll((inputs) => inputs.map((input) => Number((input as HTMLInputElement).value)));
-  const initialMaxPriority = Math.max(-1, ...initialPriorities);
-  const initialCount = await tickers.count();
-  await dialog.getByRole('button', { name: 'Add security' }).click();
-  await dialog.getByRole('button', { name: 'Add security' }).click();
-  const firstTicker = tickers.nth(initialCount);
-  const secondTicker = tickers.nth(initialCount + 1);
-  await firstTicker.fill('FIRST');
-  await secondTicker.fill('SECOND');
-  const firstRowId = await firstTicker
-    .locator('xpath=ancestor::div[@data-candidate-id]')
-    .getAttribute('data-candidate-id');
-  const secondRowId = await secondTicker
-    .locator('xpath=ancestor::div[@data-candidate-id]')
-    .getAttribute('data-candidate-id');
-  expect(firstRowId).toBeTruthy();
-  expect(secondRowId).toBeTruthy();
-  const firstRow = dialog.locator(`[data-candidate-id="${firstRowId}"]`);
-  const secondRow = dialog.locator(`[data-candidate-id="${secondRowId}"]`);
-  const firstPriority = firstRow.getByRole('textbox', { name: 'Priority' });
-  await expect(firstRow.getByRole('textbox', { name: 'Priority' })).toHaveValue(
-    String(initialMaxPriority + 1),
-  );
-  await expect(secondRow.getByRole('textbox', { name: 'Priority' })).toHaveValue(
-    String(initialMaxPriority + 2),
-  );
-  await firstPriority.fill('');
-  await firstPriority.pressSequentially('100');
-  await expect(firstRow.getByRole('textbox', { name: 'Ticker' })).toHaveValue('FIRST');
-  await expect(secondRow.getByRole('textbox', { name: 'Ticker' })).toHaveValue('SECOND');
-  await expect(firstPriority).toHaveValue('100');
-
-  await firstPriority.blur();
-  await expect(tickers.nth(initialCount)).toHaveValue('SECOND');
-  await expect(tickers.nth(initialCount + 1)).toHaveValue('FIRST');
-  await expect(firstRow.getByRole('textbox', { name: 'Priority' })).toHaveValue('100');
-  await expect(secondRow.getByRole('textbox', { name: 'Priority' })).toHaveValue(
-    String(initialMaxPriority + 2),
-  );
-
-  const secondPriority = secondRow.getByRole('textbox', { name: 'Priority' });
-  await secondPriority.fill('');
-  await secondPriority.blur();
-  await expect(secondPriority).toHaveValue(String(initialMaxPriority + 2));
-  await expect(dialog.getByRole('alert')).toContainText('nonnegative whole-number priority');
-  const committedPriority = String(initialMaxPriority + 2);
-  await secondPriority.fill('1.0000000000000001');
-  await secondPriority.blur();
-  await expect(secondPriority).toHaveValue(committedPriority);
-  await expect(dialog.getByRole('alert')).toContainText('nonnegative whole-number priority');
-});
-test('same-priority candidate ordering is canonical in the editor, pills, and saved policy', async ({
-  seededApp,
-  page,
-}) => {
-  await page.goto(new URL('/#/policy', seededApp.baseUrl).toString());
-  await page.getByRole('button', { name: 'Replacement ETFs for Synthetic equities' }).click();
-  const dialog = page.getByRole('dialog', { name: 'Replacement ETFs for Synthetic equities' });
-  const tickers = dialog.getByRole('textbox', { name: 'Ticker' });
-  const initialCount = await tickers.count();
-  await dialog.getByRole('button', { name: 'Add security' }).click();
-  await dialog.getByRole('button', { name: 'Add security' }).click();
-  const laterTicker = tickers.nth(initialCount);
-  const earlierTicker = tickers.nth(initialCount + 1);
-  await laterTicker.focus();
-  await laterTicker.pressSequentially('ZZZQ');
-  await expect(laterTicker).toBeFocused();
-  await earlierTicker.fill('AAAQ');
-  const laterId = await laterTicker
-    .locator('xpath=ancestor::div[@data-candidate-id]')
-    .getAttribute('data-candidate-id');
-  const earlierId = await earlierTicker
-    .locator('xpath=ancestor::div[@data-candidate-id]')
-    .getAttribute('data-candidate-id');
-  if (!laterId || !earlierId) throw new Error('New candidate row ids were not rendered.');
-  const laterRow = dialog.locator(`[data-candidate-id="${laterId}"]`);
-  const earlierRow = dialog.locator(`[data-candidate-id="${earlierId}"]`);
-  await laterRow.getByRole('textbox', { name: 'Priority' }).fill('0');
-  await laterRow.getByRole('textbox', { name: 'Priority' }).blur();
-  await earlierRow.getByRole('textbox', { name: 'Priority' }).fill('0');
-  await earlierRow.getByRole('textbox', { name: 'Priority' }).blur();
-  const draftOrder = await tickers.evaluateAll((inputs) =>
-    inputs.map((input) => (input as HTMLInputElement).value),
-  );
-  expect(draftOrder.indexOf('AAAQ')).toBeLessThan(draftOrder.indexOf('ZZZQ'));
-  await laterTicker.focus();
-  await laterTicker.selectText();
-  await laterTicker.pressSequentially('AAA');
-  await expect(laterTicker).toBeFocused();
-  await expect(laterTicker).toHaveValue('AAA');
-  await expect(dialog).toBeVisible();
-  await laterTicker.press('Escape');
-  await expect(dialog).toBeHidden();
-  await page.getByRole('button', { name: 'Replacement ETFs for Synthetic equities' }).click();
-  const reopenedDialog = page.getByRole('dialog', {
-    name: 'Replacement ETFs for Synthetic equities',
+  const releasePendingWashSalesPromise = new Promise<void>((resolve) => {
+    releasePendingWashSales = resolve;
   });
-  const reopenedTickers = reopenedDialog.getByRole('textbox', { name: 'Ticker' });
-  const changedOrder = await reopenedTickers.evaluateAll((inputs) =>
-    inputs.map((input) => (input as HTMLInputElement).value),
-  );
-  expect(changedOrder).toContain('AAA');
-  expect(changedOrder.indexOf('AAA')).toBeLessThan(changedOrder.indexOf('AAAQ'));
-  expect(changedOrder).not.toContain('ZZZQ');
+  await page.route('**/api/v1/wash-sales', async (route) => {
+    washSalesRequestCount += 1;
+    if (washSalesRequestCount === 3) {
+      signalPendingWashSales();
+      await releasePendingWashSalesPromise;
+    }
+    const response = await route.fetch();
+    const body = (await response.json()) as WashSalesResponse;
+    await route.fulfill({
+      response,
+      json: {
+        ...body,
+        current_restrictions: [
+          {
+            ...restriction,
+            run_id: null,
+            trigger: 'loss_sale',
+            source: 'test_fixture',
+            validation: 'confirmed_current_restriction',
+          },
+        ],
+        proposed_restrictions: [{ ...restriction, ticker: 'ITOT' }],
+      } satisfies WashSalesResponse,
+    });
+  });
+  await page.goto(new URL('/#/policy', seededApp.baseUrl).toString());
+  const initialTrigger = page.getByRole('button', {
+    name: 'Edit replacement ETFs for Synthetic equities',
+  });
+  const table = page
+    .getByRole('region', { name: 'Allowed ETF Replacement Sets' })
+    .getByRole('table');
+  await expect(table.getByRole('columnheader')).toHaveText([
+    'Sleeve',
+    'Strategy',
+    'Approved ETF candidates',
+    'Edit',
+  ]);
+  await expect(initialTrigger).toBeVisible();
+  await expect(page.getByText('Currently wash-sale restricted')).toHaveCount(1);
+  await expect(page.getByText('ITOT', { exact: true })).toHaveCount(0);
+  await page.getByRole('link', { name: /Wash Sales/ }).click();
+  await expect(page.getByRole('heading', { name: 'Wash Sales' })).toBeVisible();
+  await page
+    .getByRole('link', { name: /Review configured replacement-set assumptions in Policy/ })
+    .click();
+  await pendingWashSalesStarted;
+  try {
+    await expect(table).toBeVisible();
+    await expect(page.getByText('Currently wash-sale restricted')).toHaveCount(0);
+  } finally {
+    releasePendingWashSales();
+  }
+  await expect(page.getByText('Currently wash-sale restricted')).toHaveCount(1);
+  const renamedSleeveKey = await page
+    .locator('tr[data-sleeve-key]')
+    .evaluateAll(
+      (rows) =>
+        rows
+          .find((row) =>
+            Array.from(row.querySelectorAll('input')).some(
+              (input) => (input as HTMLInputElement).value === 'Synthetic equities',
+            ),
+          )
+          ?.getAttribute('data-sleeve-key') ?? null,
+    );
+  if (renamedSleeveKey === null)
+    throw new Error('The synthetic-equities sleeve row was not found.');
+  const quotedSleeveName = 'US "Core"';
+  const renamedSleeveRow = page.locator(`tr[data-sleeve-key="${renamedSleeveKey}"]`);
+  await renamedSleeveRow.getByRole('textbox').first().fill(quotedSleeveName);
+  const trigger = page.getByRole('button', {
+    name: `Edit replacement ETFs for ${quotedSleeveName}`,
+  });
+  await trigger.click();
+  const dialog = page.getByRole('dialog', { name: 'Replacement ETFs for US "Core"' });
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByText('Currently wash-sale restricted')).toBeVisible();
+  await dialog.getByRole('textbox', { name: 'ETF ticker for US "Core"' }).fill('TEMP');
+  await dialog.getByRole('button', { name: 'Add ETF ticker' }).click();
+  await expect(dialog.getByText('TEMP', { exact: true })).toBeVisible();
+  await dialog.getByRole('button', { name: 'Remove TEMP' }).click();
+  await expect(dialog.getByRole('textbox', { name: 'ETF ticker for US "Core"' })).toBeFocused();
+  await dialog.getByRole('textbox', { name: 'ETF ticker for US "Core"' }).fill('ITOT');
+  await dialog.getByRole('button', { name: 'Add ETF ticker' }).click();
+  await expect(
+    dialog.locator('li').filter({ hasText: 'ITOT' }).getByText('Currently wash-sale restricted'),
+  ).toHaveCount(0);
+  await dialog.getByRole('button', { name: 'Move ITOT up' }).click();
   await page.keyboard.press('Escape');
+  await expect(dialog).toBeHidden();
+  await expect(trigger).toBeFocused();
   const save = page.waitForResponse(
     (response) =>
       response.url().includes('/api/v1/policy') && response.request().method() === 'PUT',
@@ -496,36 +474,34 @@ test('same-priority candidate ordering is canonical in the editor, pills, and sa
   await page.getByRole('button', { name: 'Save Policy' }).click();
   const saved = await save;
   expect(saved.status()).toBe(200);
-  const savedPolicy = ((await saved.json()) as PolicySaveResponse).policy;
-  const usSleeveKey = savedPolicy.sleeves.find(
-    (sleeve) => sleeve.display_name === 'Synthetic equities',
-  )?.sleeve_key;
-  if (!usSleeveKey) throw new Error('US sleeve was not returned by policy save.');
-  const persistedOrder = savedPolicy.allowed_securities
-    .filter(
-      (security) =>
-        security.sleeve_key === usSleeveKey && ['AAA', 'AAAQ'].includes(security.ticker),
-    )
-    .map((security) => security.ticker);
-  expect(persistedOrder).toEqual(['AAA', 'AAAQ']);
-  await page.keyboard.press('Escape');
-  const pills = page
-    .getByRole('heading', { name: 'Preferred replacement ETFs' })
-    .locator('xpath=following-sibling::div[1]');
-  await expect(pills.locator('[data-slot="badge"]').filter({ hasText: /^(AAA|AAAQ)$/ })).toHaveText(
-    ['AAA', 'AAAQ'],
+  const policy = ((await saved.json()) as PolicySaveResponse).policy;
+  const usSleeve = policy.sleeves.find((sleeve) => sleeve.display_name === 'US "Core"');
+  expect(usSleeve?.etfs).toEqual(['ITOT', 'VTI']);
+  expect(policy.sleeves.find((sleeve) => sleeve.display_name === 'Synthetic cash')?.etfs).toEqual(
+    [],
   );
   await page.reload();
-  await page.getByRole('button', { name: 'Replacement ETFs for Synthetic equities' }).click();
-  const reloadedOrder = await page
-    .getByRole('dialog', { name: 'Replacement ETFs for Synthetic equities' })
-    .getByRole('textbox', { name: 'Ticker' })
-    .evaluateAll((inputs) => inputs.map((input) => (input as HTMLInputElement).value));
-  expect(reloadedOrder.filter((ticker) => ['AAA', 'AAAQ'].includes(ticker))).toEqual([
-    'AAA',
-    'AAAQ',
-  ]);
-  expect(reloadedOrder).not.toContain('ZZZQ');
+  await trigger.click();
+  const persisted = await page
+    .getByRole('dialog', { name: 'Replacement ETFs for US "Core"' })
+    .getByRole('list', { name: 'Candidates for US "Core"' })
+    .locator('li > span:first-child')
+    .allTextContents();
+  expect(persisted).toEqual(['ITOT', 'VTI']);
+});
+test('wash-sale data failure is visible but does not block policy initialization', async ({
+  seededApp,
+  page,
+}) => {
+  await page.route('**/api/v1/wash-sales', (route) => route.abort());
+  await page.goto(new URL('/#/policy', seededApp.baseUrl).toString());
+  await expect(page.getByRole('heading', { name: 'Allocation Policy' })).toBeVisible();
+  await expect(
+    page.getByRole('region', { name: 'Allowed ETF Replacement Sets' }).getByRole('table'),
+  ).toBeVisible();
+  await expect(
+    page.getByRole('status').filter({ hasText: 'wash-sale data data is unavailable' }),
+  ).toBeVisible();
 });
 
 test('sync explicitly, run recommendations, and review seeded records', async ({

@@ -196,6 +196,7 @@ def _save_sector_policy(client: TestClient, *, max_sector_drift_pp: str | None) 
             "drift_band_pp": "0",
             "is_direct_index_container": True,
             "is_cash_sleeve": False,
+            "etfs": ["BADETF", "VTI"],
         },
         {
             "sleeve_key": "cash",
@@ -205,24 +206,10 @@ def _save_sector_policy(client: TestClient, *, max_sector_drift_pp: str | None) 
             "drift_band_pp": "0",
             "is_direct_index_container": False,
             "is_cash_sleeve": True,
+            "etfs": [],
         },
     ]
-    policy["allowed_securities"] = [
-        {
-            "ticker": "BADETF",
-            "sleeve_key": "equity",
-            "sub_sleeve_key": None,
-            "priority": 1,
-            "enabled": True,
-        },
-        {
-            "ticker": "VTI",
-            "sleeve_key": "equity",
-            "sub_sleeve_key": None,
-            "priority": 2,
-            "enabled": True,
-        },
-    ]
+
     saved = client.put("/api/v1/policy", json=policy)
     assert saved.status_code == 200, saved.text
     return "1"

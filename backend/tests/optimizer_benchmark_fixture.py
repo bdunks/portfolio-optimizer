@@ -89,7 +89,7 @@ def _apply_benchmark_scenario(inputs: FinancialInputs, scenario: str) -> Financi
             else sleeve
             for sleeve in inputs.policy.allocation.sleeves
         ),
-        allowed_securities=(AllowedSecurity("VTI", "us", None, 0, True),),
+        allowed_securities=(AllowedSecurity("VTI", "us", 0),),
     )
     transactions = inputs.transactions
     if scenario == "recent_loss":
@@ -158,8 +158,8 @@ def build_optimizer_benchmark_inputs(
             ),
         ),
         allowed_securities=tuple(
-            [AllowedSecurity("VTI", "us", None, i, True) for i in range(1)]
-            + [AllowedSecurity("VXUS", "intl", None, 0, True)]
+            [AllowedSecurity("VTI", "us", i) for i in range(1)]
+            + [AllowedSecurity("VXUS", "intl", 0)]
         ),
     )
     settings = PolicySettings.from_mapping(

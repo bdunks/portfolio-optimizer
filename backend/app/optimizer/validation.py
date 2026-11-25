@@ -298,7 +298,7 @@ def _cash_and_limits(
         reasons.append("max_batch_turnover_exceeded")
 
     allowed = {
-        row.ticker.upper() for row in inputs.policy.allocation.allowed_securities if row.enabled
+        row.ticker.upper() for row in inputs.policy.allocation.allowed_securities
     }
     for leg in buys:
         if leg.ticker.upper() not in allowed:

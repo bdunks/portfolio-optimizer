@@ -175,40 +175,29 @@ class BrokerSnapshot(StrictModel):
     broker_lot_metadata: list[BrokerLotMetadata] = Field(default_factory=list)
 
 
+def _normalize_replacement_ticker(value: str) -> str:
+    value = value.strip().upper()
+    if len(value) > 32 or not value or any(
+        char == "," or char.isspace() or ord(char) < 32 for char in value
+    ):
+        raise ValueError("ticker must be 1 to 32 characters without commas, whitespace, or controls")
+    return value
+
+
 class SleeveInput(StrictModel):
     sleeve_key: str = Field(min_length=1, max_length=64)
     display_name: str = Field(min_length=1, max_length=120)
     sort_order: SQLiteInt
-
     target_pct: ExactDecimal
     drift_band_pp: ExactDecimal
     is_direct_index_container: bool
-
-
     is_cash_sleeve: bool
+    etfs: list[str]
 
-
-
-class AllowedSecurityInput(StrictModel):
-    ticker: str = Field(min_length=1, max_length=32)
-    sleeve_key: str = Field(min_length=1, max_length=64)
-    sub_sleeve_key: str | None
-    priority: SQLiteInt
-    enabled: bool
-
-    @field_validator("ticker")
+    @field_validator("etfs")
     @classmethod
-    def ticker_uppercase(cls, value: str) -> str:
-        value = value.upper()
-        if len(value) > 32 or any(
-            char == "," or char.isspace() or ord(char) < 32 for char in value
-        ):
-            raise ValueError(
-                "ticker must be 1 to 32 characters without commas, whitespace, or controls"
-            )
-        return value
-
-
+    def normalize_etfs(cls, values: list[str]) -> list[str]:
+        return [_normalize_replacement_ticker(value) for value in values]
 class PolicySettingsInput(StrictModel):
     short_term_tax_rate: ExactDecimal | None
     us_etf_target_pct: ExactDecimal
@@ -240,7 +229,6 @@ class PolicySettingsInput(StrictModel):
 class PolicyUpdateInput(StrictModel):
     settings: PolicySettingsInput
     sleeves: list[SleeveInput]
-    allowed_securities: list[AllowedSecurityInput]
 
 
 class OptimizerRunInput(StrictModel):
@@ -586,14 +574,9 @@ class PolicySleeveResponse(StrictModel):
     drift_band_pp: str
     is_direct_index_container: bool
     is_cash_sleeve: bool
+    etfs: list[str]
 
 
-class AllowedSecurityResponse(StrictModel):
-    ticker: str
-    sleeve_key: str
-    sub_sleeve_key: str | None
-    priority: int
-    enabled: bool
 
 
 PolicyValidationSection = Literal[
@@ -616,7 +599,6 @@ class PolicyValidationErrorResponse(StrictModel):
 class PolicyDocument(StrictModel):
     settings: PolicySettingsResponse
     sleeves: list[PolicySleeveResponse]
-    allowed_securities: list[AllowedSecurityResponse]
 
 
 class PolicyResponse(StrictModel):
@@ -719,9 +701,7 @@ class RunPolicySleeveResponse(StrictModel):
 class RunPolicyAllowedSecurityResponse(StrictModel):
     ticker: str
     sleeve_key: str
-    sub_sleeve_key: str | None
     priority: int
-    enabled: bool
 
 
 class FrozenRunDisplayContextResponse(StrictModel):

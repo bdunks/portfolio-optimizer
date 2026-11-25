@@ -61,10 +61,7 @@ class _SleeveState:
 class _AllowedState:
     ticker: str
     sleeve_key: str
-    sub_sleeve_key: str | None
     priority: int
-    enabled: bool
-
 
 _CANONICAL_POLICY_DEFAULTS = PolicySettingsInput(
     short_term_tax_rate=None,
@@ -157,7 +154,7 @@ def canonical_policy_defaults() -> dict[str, object]:
     return {
         "settings": _format_policy_settings(_CANONICAL_POLICY_DEFAULTS),
         "sleeves": [],
-        "allowed_securities": [],
+
     }
 
 
@@ -218,84 +215,58 @@ def _validate_structural_sleeves(
 
 
 
-
 def _validate_duplicate_allowed(
     allowed_securities: Sequence[_AllowedState],
 ) -> list[PolicyValidationError]:
     errors: list[PolicyValidationError] = []
-    seen_allowed: set[tuple[str, str, str]] = set()
-    assignments: dict[str, tuple[str, str | None]] = {}
+    seen: set[tuple[str, str]] = set()
+    assignments: dict[str, str] = {}
     for item in allowed_securities:
-        key = (item.sleeve_key, item.sub_sleeve_key or "", item.ticker)
-        assignment = (item.sleeve_key, item.sub_sleeve_key)
-        if key in seen_allowed:
-            errors.append(
-                _policy_error(
-                    code="duplicate_allowed_security",
-                    message="ETF candidate entries must be unique per sleeve and ticker",
-                    section="allowed_securities",
-                    field="ticker",
-                    sleeve_key=item.sleeve_key,
-                    ticker=item.ticker,
-                )
-            )
-        elif item.ticker in assignments and assignments[item.ticker] != assignment:
-            errors.append(
-                _policy_error(
-                    code="ambiguous_allowed_security",
-                    message="A replacement ETF cannot be assigned to multiple policy sleeves",
-                    section="allowed_securities",
-                    field="ticker",
-                    sleeve_key=item.sleeve_key,
-                    ticker=item.ticker,
-                )
-            )
+        key = (item.sleeve_key, item.ticker)
+        if key in seen:
+            errors.append(_policy_error(
+                code="duplicate_allowed_security",
+                message="ETF candidate entries must be unique per sleeve and ticker",
+                section="allowed_securities", field="etfs",
+                sleeve_key=item.sleeve_key, ticker=item.ticker,
+            ))
+        elif item.ticker in assignments and assignments[item.ticker] != item.sleeve_key:
+            errors.append(_policy_error(
+                code="ambiguous_allowed_security",
+                message="A replacement ETF cannot be assigned to multiple policy sleeves",
+                section="allowed_securities", field="etfs",
+                sleeve_key=item.sleeve_key, ticker=item.ticker,
+            ))
         else:
-            assignments[item.ticker] = assignment
-        seen_allowed.add(key)
+            assignments[item.ticker] = item.sleeve_key
+        seen.add(key)
     return errors
 
 
 def _validate_structural_allowed(
     *,
     allowed_securities: Sequence[_AllowedState],
-    sleeves_by_key: Mapping[str, _SleeveState],
-    enabled_targets: set[str],
+
     securities_by_ticker: Mapping[str, SecurityIdentity],
 ) -> list[PolicyValidationError]:
     errors: list[PolicyValidationError] = []
     for item in allowed_securities:
-        if item.sub_sleeve_key is not None:
-            errors.append(_policy_error(
-                code="invalid_allowed_security",
-                message="ETF candidates must use a top-level sleeve",
-                section="allowed_securities", field="sub_sleeve_key",
-                sleeve_key=item.sleeve_key, ticker=item.ticker,
-            ))
-        if item.sleeve_key not in enabled_targets:
-            errors.append(_policy_error(
-                code="invalid_allowed_security",
-                message="Allowed ETFs must reference a policy sleeve",
-                section="allowed_securities", field="sleeve_key",
-                sleeve_key=item.sleeve_key, ticker=item.ticker,
-            ))
         security = securities_by_ticker.get(item.ticker.upper())
         if item.ticker in {"VB", "VXF"} or (security is not None and security.is_completion_etf):
             errors.append(_policy_error(
                 code="reserved_direct_index_security",
                 message="VB and VXF are reserved for direct indexing and cannot be replacement candidates",
-                section="allowed_securities", field="ticker",
+                section="allowed_securities", field="etfs",
                 sleeve_key=item.sleeve_key, ticker=item.ticker,
             ))
         elif security is not None and security.asset_type != "ETF":
             errors.append(_policy_error(
                 code="invalid_allowed_security",
                 message="Allowed replacement candidates must be ETFs",
-                section="allowed_securities", field="ticker",
+                section="allowed_securities", field="etfs",
                 sleeve_key=item.sleeve_key, ticker=item.ticker,
             ))
     return errors
-
 
 
 def _validate_sleeves(
@@ -579,7 +550,7 @@ def _validate_holding_resolution(
             ) for s in unique_sleeves
         ),
         allowed_securities=tuple(
-            AllowedSecurity(a.ticker, a.sleeve_key, a.sub_sleeve_key, a.priority, a.enabled)
+            AllowedSecurity(a.ticker, a.sleeve_key, a.priority)
             for a in allowed_securities
         ),
     )
@@ -590,7 +561,7 @@ def _validate_holding_resolution(
             errors.append(_policy_error(
                 code="unassigned_holding",
                 message=f"Held security '{identity.ticker}' has no policy sleeve ({resolution.reason})",
-                section="allowed_securities", field="allowed_securities", ticker=identity.ticker,
+                section="allowed_securities", field="etfs", ticker=identity.ticker,
             ))
     return errors
 
@@ -609,13 +580,13 @@ def _validate_policy_state(
     sleeve_errors, sleeves_by_key, unique_sleeves = _validate_structural_sleeves(sleeves)
     errors.extend(sleeve_errors)
     errors.extend(_validate_duplicate_allowed(allowed_securities))
-    enabled_targets = {s.sleeve_key for s in unique_sleeves}
+
     objective_weight_errors, objective_sum_errors = _validate_objective_weights(settings)
     errors.extend(
         _validate_structural_allowed(
             allowed_securities=allowed_securities,
-            sleeves_by_key=sleeves_by_key,
-            enabled_targets=enabled_targets,
+
+
             securities_by_ticker=securities_by_ticker,
         )
     )
@@ -665,14 +636,9 @@ def _policy_states(payload: PolicyUpdateInput) -> tuple[list[_SleeveState], list
         for item in payload.sleeves
     ]
     allowed = [
-        _AllowedState(
-            ticker=item.ticker,
-            sleeve_key=item.sleeve_key,
-            sub_sleeve_key=item.sub_sleeve_key,
-            priority=item.priority,
-            enabled=item.enabled,
-        )
-        for item in payload.allowed_securities
+        _AllowedState(ticker=ticker, sleeve_key=item.sleeve_key, priority=priority)
+        for item in payload.sleeves
+        for priority, ticker in enumerate(item.etfs)
     ]
     return sleeves, allowed
 
@@ -719,7 +685,10 @@ def validate_and_save_policy(session: Session, payload: PolicyUpdateInput) -> Po
     session.flush()
     known = {s.ticker.upper(): s for s in session.scalars(select(Security)).all()}
     for item in sorted(
-        payload.allowed_securities, key=lambda a: (a.sleeve_key, a.priority, a.ticker)
+        (item for sleeve in payload.sleeves for item in (
+            _AllowedState(ticker=ticker, sleeve_key=sleeve.sleeve_key, priority=priority)
+            for priority, ticker in enumerate(sleeve.etfs)
+        )), key=lambda item: (item.sleeve_key, item.priority)
     ):
         security = known.get(item.ticker.upper())
         if security is None:
@@ -733,10 +702,10 @@ def validate_and_save_policy(session: Session, payload: PolicyUpdateInput) -> Po
             PolicyAllowedSecurity(
                 policy_id=1,
                 sleeve_key=item.sleeve_key,
-                sub_sleeve_key=item.sub_sleeve_key,
+
                 ticker=item.ticker,
                 priority=item.priority,
-                enabled=item.enabled,
+
             )
         )
     session.flush()
@@ -758,6 +727,9 @@ def validate_saved_policy(session: Session, policy: Policy) -> list[PolicyValida
             PolicyAllowedSecurity.ticker,
         )
     ).all()
+    candidates_by_sleeve: dict[str, list[str]] = {}
+    for row in allowed_rows:
+        candidates_by_sleeve.setdefault(row.sleeve_key, []).append(row.ticker)
     payload = PolicyUpdateInput(
         settings=PolicySettingsInput.model_validate(_policy_settings(policy)),
         sleeves=[
@@ -770,19 +742,10 @@ def validate_saved_policy(session: Session, policy: Policy) -> list[PolicyValida
                     "drift_band_pp": r.drift_band_pp,
                     "is_direct_index_container": r.is_direct_index_container,
                     "is_cash_sleeve": r.is_cash_sleeve,
+                    "etfs": candidates_by_sleeve.get(r.sleeve_key, []),
                 }
             )
             for r in sleeves_rows
-        ],
-        allowed_securities=[
-            {
-                "ticker": r.ticker,
-                "sleeve_key": r.sleeve_key,
-                "sub_sleeve_key": r.sub_sleeve_key,
-                "priority": r.priority,
-                "enabled": r.enabled,
-            }
-            for r in allowed_rows
         ],
     )
     return validate_policy_payload(session, payload)
@@ -804,31 +767,24 @@ def policy_to_dict(session: Session, policy: Policy) -> dict[str, object]:
         .order_by(
             PolicyAllowedSecurity.sleeve_key,
             PolicyAllowedSecurity.priority,
-            PolicyAllowedSecurity.ticker,
         )
     ).all()
+    candidates: dict[str, list[str]] = {}
+    for row in allowed:
+        candidates.setdefault(row.sleeve_key, []).append(row.ticker)
     return {
         "settings": _policy_settings(policy),
         "sleeves": [
             {
-                "sleeve_key": s.sleeve_key,
-                "display_name": s.display_name,
-                "sort_order": s.sort_order,
-                "target_pct": str(s.target_pct),
-                "drift_band_pp": str(s.drift_band_pp),
-                "is_direct_index_container": s.is_direct_index_container,
-                "is_cash_sleeve": s.is_cash_sleeve,
+                "sleeve_key": sleeve.sleeve_key,
+                "display_name": sleeve.display_name,
+                "sort_order": sleeve.sort_order,
+                "target_pct": str(sleeve.target_pct),
+                "drift_band_pp": str(sleeve.drift_band_pp),
+                "is_direct_index_container": sleeve.is_direct_index_container,
+                "is_cash_sleeve": sleeve.is_cash_sleeve,
+                "etfs": candidates.get(sleeve.sleeve_key, []),
             }
-            for s in sleeves
-        ],
-        "allowed_securities": [
-            {
-                "ticker": a.ticker,
-                "sleeve_key": a.sleeve_key,
-                "sub_sleeve_key": a.sub_sleeve_key,
-                "priority": a.priority,
-                "enabled": a.enabled,
-            }
-            for a in allowed
+            for sleeve in sleeves
         ],
     }

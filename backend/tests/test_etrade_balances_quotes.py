@@ -19,7 +19,7 @@ from app.broker.etrade_read import EtradeReadAdapter
 from app.db.models import Account, Base, CurrentQuote
 from app.domain.financial_inputs import QuoteInput
 from app.optimizer.core import _quote_is_current
-from app.schemas import AllowedSecurityInput, PositionInput
+from app.schemas import PositionInput
 from app.services.errors import AppError
 from tests.optimizer_quality_cases import build_small_quality_case
 
@@ -203,14 +203,8 @@ def _position(ticker: str) -> PositionInput:
     )
 
 
-def _candidate(ticker: str, *, enabled: bool = True) -> AllowedSecurityInput:
-    return AllowedSecurityInput(
-        ticker=ticker,
-        sleeve_key="configured-sleeve",
-        sub_sleeve_key=None,
-        priority=0,
-        enabled=enabled,
-    )
+def _candidate(ticker: str) -> str:
+    return ticker
 
 
 def _epoch_seconds(value: datetime) -> int:
@@ -380,14 +374,13 @@ def test_quote_union_is_batched_at_twenty_five_and_decodes_into_optimizer_guard_
     candidates = [
         _candidate("H00"),
         _candidate("REPLACEMENT"),
-        _candidate("DISABLED", enabled=False),
     ]
 
     result = reader.get_quotes(held, candidates)
 
     assert result.complete
     assert result.requested_symbols == (*held_symbols, "REPLACEMENT")
-    assert "DISABLED" not in result.requested_symbols
+
     assert len(result.records) == 26
     batch_sizes = [
         len(urlsplit(_request_url(call)).path.rsplit("/", maxsplit=1)[-1].split(","))
@@ -423,7 +416,7 @@ def test_quote_union_is_batched_at_twenty_five_and_decodes_into_optimizer_guard_
 
 def test_empty_missing_stale_and_unusable_quote_coverage_is_explicit() -> None:
     empty_reader, _, empty_transport = _adapter([])
-    empty = empty_reader.get_quotes([], [_candidate("IGNORED", enabled=False)])
+    empty = empty_reader.get_quotes([], [])
     assert empty.complete
     assert empty.requested_symbols == ()
     assert empty.records == ()

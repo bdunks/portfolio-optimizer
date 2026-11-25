@@ -412,8 +412,6 @@ def _read_screening_policy(
 def _enabled_allowed(inputs: FinancialInputs) -> dict[str, int]:
     result: dict[str, int] = {}
     for row in inputs.policy.allocation.allowed_securities:
-        if not row.enabled:
-            continue
         ticker = row.ticker.upper()
         if ticker not in result or row.priority < result[ticker]:
             result[ticker] = row.priority

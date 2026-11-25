@@ -57,10 +57,10 @@ def _inputs() -> FinancialInputs:
             ),
         ),
         allowed_securities=(
-            AllowedSecurity("NEWBUY", "us", None, 0, True),
-            AllowedSecurity("NEWETF", "us", None, 0, True),
-            AllowedSecurity("BROAD", "us", None, 0, True),
-            AllowedSecurity("INTL", "international", None, 0, True),
+            AllowedSecurity("NEWBUY", "us", 0),
+            AllowedSecurity("NEWETF", "us", 0),
+            AllowedSecurity("BROAD", "us", 0),
+            AllowedSecurity("INTL", "international", 0),
         ),
         us_etf_target_pct=Decimal(50),
     )

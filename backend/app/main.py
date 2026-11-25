@@ -7,7 +7,7 @@ from contextlib import asynccontextmanager
 from dataclasses import asdict
 from datetime import UTC, datetime
 from decimal import ROUND_DOWN, Decimal
-from typing import Any, Literal, override
+from typing import Any, Literal, cast, override
 from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
@@ -221,7 +221,7 @@ class _PortfolioOptimizerFastAPI(FastAPI):
         specification = super().openapi()
         for schema_name, property_names in {
             "SleeveInput": ("sort_order",),
-            "AllowedSecurityInput": ("priority",),
+
             "PolicySettingsInput": (
                 "max_sell_tickers_per_batch",
                 "max_sell_lots_per_batch",
@@ -361,21 +361,44 @@ def create_app(
         request: Request, exc: RequestValidationError
     ) -> JSONResponse:
         if request.url.path == "/api/v1/policy" and request.method == "PUT":
-            errors = []
+            errors = cast(list[dict[str, object]], [])
+            try:
+                request_payload = await request.json()
+            except ValueError:
+                request_payload = None
+            def utf8_context(value: object) -> str | None:
+                if not isinstance(value, str):
+                    return None
+                try:
+                    value.encode("utf-8")
+                except UnicodeEncodeError:
+                    return None
+                return value
             for error in exc.errors():
                 location = list(error.get("loc", ()))
                 section = location[1] if len(location) > 1 else "settings"
+                etfs_error = section == "sleeves" and "etfs" in location
+                if etfs_error:
+                    section = "allowed_securities"
                 if section not in {"settings", "sleeves", "allowed_securities", "sector_drift"}:
                     section = "settings"
-                field = str(location[-1]) if len(location) > 1 else "payload"
+                field = "etfs" if etfs_error else (str(location[-1]) if len(location) > 1 else "payload")
+                sleeve_key = None
+                if etfs_error and isinstance(request_payload, dict):
+                    sleeve_rows = request_payload.get("sleeves")
+                    row_index = location[2] if len(location) > 2 else None
+                    if isinstance(sleeve_rows, list) and isinstance(row_index, int) and row_index < len(sleeve_rows):
+                        row = sleeve_rows[row_index]
+                        if isinstance(row, dict) and isinstance(row.get("sleeve_key"), str):
+                            sleeve_key = utf8_context(row["sleeve_key"] )
                 errors.append(
                     {
                         "code": "invalid_payload",
                         "message": str(error.get("msg", "Invalid policy payload")),
                         "section": section,
                         "field": field,
-                        "sleeve_key": None,
-                        "ticker": None,
+                        "sleeve_key": sleeve_key,
+                        "ticker": utf8_context(error.get("input")) if etfs_error else None,
                     }
                 )
             return JSONResponse(

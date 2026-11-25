@@ -20,7 +20,6 @@ from app.broker.etrade_oauth import EtradeOAuthService
 from app.domain.decimal_math import exact_sum
 from app.domain.financial_inputs import QuoteInput
 from app.schemas import (
-    AllowedSecurityInput,
     CoverageInput,
     LotInput,
     PositionInput,
@@ -569,7 +568,7 @@ class EtradeReadAdapter:
     def get_quotes(
         self,
         held_securities: Sequence[PositionInput],
-        allowed_securities: Sequence[AllowedSecurityInput],
+        allowed_securities: Sequence[str],
     ) -> EtradeQuoteCoverage:
         """Read the deduplicated held/enabled-candidate union in bounded signed batches."""
         requested: list[str] = []
@@ -584,11 +583,9 @@ class EtradeReadAdapter:
                 requested.append(symbol)
                 seen_symbols.add(symbol)
         for security in allowed_securities:
-            if not isinstance(security, AllowedSecurityInput):
+            if not isinstance(security, str):
                 _fail("etrade_read_quote_query_invalid", "Configured quote candidates are invalid.")
-            if not security.enabled:
-                continue
-            symbol = _normalize_symbol(security.ticker, "configured candidate")
+            symbol = _normalize_symbol(security, "configured candidate")
             if symbol not in seen_symbols:
                 requested.append(symbol)
                 seen_symbols.add(symbol)

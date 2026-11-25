@@ -114,71 +114,67 @@ def test_fresh_migration_schema_matches_current_sqlalchemy_metadata(tmp_path: Pa
                 )
             )
             assert expression_index is not None
-            assert "coalesce(sub_sleeve_key, '')" in expression_index
+            assert "policy_id, sleeve_key, ticker" in expression_index
     finally:
         migrated.dispose()
         reference.dispose()
 
 
-def test_allowed_security_expression_index_enforces_null_and_empty_sub_sleeves(
-    tmp_path: Path,
-) -> None:
+def test_allowed_security_constraints_match_migration_and_metadata(tmp_path: Path) -> None:
     engine = create_database_engine(f"sqlite:///{tmp_path / 'allowed-security.sqlite3'}")
     try:
         upgrade_database(engine)
         with Session(engine) as session, session.begin():
-            session.add(Security(ticker="AAA", asset_type="EQUITY"))
-            session.add(
-                Policy(
-                    id=1,
-                    saved_at=datetime(2026, 1, 1, tzinfo=UTC),
-                )
+            session.add_all(
+                Security(ticker=ticker, asset_type="ETF") for ticker in ("AAA", "BBB", "CCC")
             )
-            session.add(
-                PolicySleeve(
-                    policy_id=1,
-                    sleeve_key="sleeve",
-                    display_name="Sleeve",
-                    sort_order=0,
-                    target_pct="1",
-                    drift_band_pp="0",
-                )
+            session.add(Policy(id=1, saved_at=datetime(2026, 1, 1, tzinfo=UTC)))
+            session.add_all(
+                [
+                    PolicySleeve(
+                        policy_id=1,
+                        sleeve_key=sleeve_key,
+                        display_name=sleeve_key,
+                        sort_order=index,
+                        target_pct="1",
+                        drift_band_pp="0",
+                    )
+                    for index, sleeve_key in enumerate(("sleeve", "other"))
+                ]
+            )
+            session.flush()
+            session.add_all(
+                [
+                    PolicyAllowedSecurity(policy_id=1, sleeve_key="sleeve", ticker="AAA", priority=0),
+                    PolicyAllowedSecurity(policy_id=1, sleeve_key="sleeve", ticker="BBB", priority=1),
+                    # Another sleeve may use the same rank for a different ticker.
+                    PolicyAllowedSecurity(policy_id=1, sleeve_key="other", ticker="CCC", priority=0),
+                ]
             )
             session.flush()
 
-            session.add(
-                PolicyAllowedSecurity(
-                    policy_id=1,
-                    sleeve_key="sleeve",
-                    sub_sleeve_key=None,
-                    ticker="AAA",
-                )
-            )
-            session.flush()
-
-            for duplicate in (None, ""):
-                with pytest.raises(IntegrityError) as error, session.begin_nested():
+            invalid_rows = [
+                ("other", "AAA", 1, "policy_allowed_security.ticker"),
+                ("sleeve", "CCC", 0, "policy_allowed_security.priority"),
+                ("other", "BBB", -1, "ck_allowed_security_priority"),
+            ]
+            for sleeve_key, ticker, priority, constraint_name in invalid_rows:
+                with session.begin_nested():
                     session.add(
                         PolicyAllowedSecurity(
                             policy_id=1,
-                            sleeve_key="sleeve",
-                            sub_sleeve_key=duplicate,
-                            ticker="AAA",
+                            sleeve_key=sleeve_key,
+                            ticker=ticker,
+                            priority=priority,
                         )
                     )
-                assert "uq_allowed_security_sleeve_ticker" in str(error.value.orig)
-
-            session.add(
-                PolicyAllowedSecurity(
-                    policy_id=1,
-                    sleeve_key="sleeve",
-                    sub_sleeve_key="distinct",
-                    ticker="AAA",
-                )
-            )
-            session.flush()
+                    with pytest.raises(IntegrityError) as error:
+                        session.flush()
+                assert constraint_name in str(error.value.orig)
     finally:
         engine.dispose()
+
+
 def test_policy_sleeve_order_and_role_uniqueness_constraints(tmp_path: Path) -> None:
     engine = create_database_engine(f"sqlite:///{tmp_path / 'policy-sleeve-constraints.sqlite3'}")
     try:

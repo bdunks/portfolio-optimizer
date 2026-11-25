@@ -21,10 +21,7 @@ class AllocationSleeve:
 class AllowedSecurity:
     ticker: str
     sleeve_key: str
-    sub_sleeve_key: str | None
     priority: int
-    enabled: bool
-
 
 @dataclass(frozen=True, slots=True)
 class AllocationPolicy:
@@ -73,7 +70,7 @@ def resolve_holding(policy: AllocationPolicy, security: SecurityIdentity) -> Ass
     """Resolve approved ETF candidates first, then US direct-index holdings."""
     allowed = [
         row for row in policy.allowed_securities
-        if row.ticker == security.ticker and row.enabled
+        if row.ticker == security.ticker
     ]
     if allowed:
         best_priority = min(row.priority for row in allowed)

@@ -49,7 +49,7 @@ def _allocation_policy() -> AllocationPolicy:
             AllocationSleeve("international"),
             AllocationSleeve("cash", cash_sleeve=True),
         ),
-        allowed_securities=(AllowedSecurity("ABC", "international", None, 0, True),),
+        allowed_securities=(AllowedSecurity("ABC", "international", 0),),
     )
 
 
@@ -74,7 +74,7 @@ def test_allocation_resolver_precedence_defaults_and_invalid_destinations() -> N
 
     invalid_destination = AllocationPolicy(
         policy.sleeves,
-        (*policy.allowed_securities, AllowedSecurity("BAD", "disabled", None, 0, True)),
+        (*policy.allowed_securities, AllowedSecurity("BAD", "disabled", 0)),
     )
     assert resolve_holding(invalid_destination, SecurityIdentity("BAD", "ETF")).reason == (
         "assignment_target_missing"
@@ -82,8 +82,8 @@ def test_allocation_resolver_precedence_defaults_and_invalid_destinations() -> N
     ambiguous = AllocationPolicy(
         policy.sleeves,
         (
-            AllowedSecurity("AMB", "us_equities", None, 0, True),
-            AllowedSecurity("AMB", "international", None, 0, True),
+            AllowedSecurity("AMB", "us_equities", 0),
+            AllowedSecurity("AMB", "international", 0),
         ),
     )
     assert resolve_holding(ambiguous, SecurityIdentity("AMB", "ETF")).reason == (
@@ -94,7 +94,7 @@ def test_allocation_resolver_precedence_defaults_and_invalid_destinations() -> N
 def test_default_equities_and_completion_etfs_use_flat_us_buckets() -> None:
     policy = AllocationPolicy(
         sleeves=(AllocationSleeve("us_equities", direct_index_container=True),),
-        allowed_securities=(AllowedSecurity("VTI", "us_equities", None, 0, True),),
+        allowed_securities=(AllowedSecurity("VTI", "us_equities", 0),),
     )
     for security in (
         SecurityIdentity("XYZ", "EQUITY"),

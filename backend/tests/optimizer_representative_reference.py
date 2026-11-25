@@ -281,7 +281,7 @@ def _build_pool(inputs: FinancialInputs, deadline: float) -> _PoolBuild:
             _check_deadline(deadline)
             scan_count += 1
             ticker = allowed.ticker.strip().upper()
-            if allowed.enabled and ticker and ticker not in seen_allowed:
+            if ticker and ticker not in seen_allowed:
                 seen_allowed.add(ticker)
                 allowed_tickers.append(ticker)
 

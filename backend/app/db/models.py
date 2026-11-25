@@ -18,7 +18,6 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
-    func,
     text,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
@@ -446,12 +445,15 @@ class PolicyAllowedSecurity(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     policy_id: Mapped[int] = mapped_column(Integer, nullable=False)
     sleeve_key: Mapped[str] = mapped_column(String(64), nullable=False)
-    sub_sleeve_key: Mapped[str | None] = mapped_column(String(64))
     ticker: Mapped[str] = mapped_column(String(32), nullable=False)
     priority: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
-    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
 
     __table_args__ = (
+        CheckConstraint("priority >= 0", name="ck_allowed_security_priority"),
+        UniqueConstraint("ticker", name="uq_allowed_security_ticker"),
+        UniqueConstraint(
+            "policy_id", "sleeve_key", "priority", name="uq_allowed_security_sleeve_priority"
+        ),
         ForeignKeyConstraint(
             ["policy_id", "sleeve_key"],
             ["policy_sleeve.policy_id", "policy_sleeve.sleeve_key"],
@@ -463,12 +465,10 @@ class PolicyAllowedSecurity(Base):
             "uq_allowed_security_sleeve_ticker",
             "policy_id",
             "sleeve_key",
-            func.coalesce(sub_sleeve_key, ""),
             "ticker",
             unique=True,
         ),
     )
-
 
 class OptimizerRun(Base):
     __tablename__ = "optimizer_run"

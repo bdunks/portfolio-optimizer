@@ -13,7 +13,7 @@ from app.broker.etrade_read import (
     EtradeTransactionHistory,
 )
 from app.db.models import Account, Policy, PolicyAllowedSecurity
-from app.schemas import AllowedSecurityInput, BrokerSnapshot, CoverageInput, QuoteInput
+from app.schemas import BrokerSnapshot, CoverageInput, QuoteInput
 from app.services.errors import AppError
 from app.services.sync import validate_snapshot
 
@@ -130,7 +130,7 @@ class EtradeReadOnlyBroker:
 
     def _read_binding_and_candidates(
         self,
-    ) -> tuple[str | None, tuple[AllowedSecurityInput, ...]]:
+    ) -> tuple[str | None, tuple[str, ...]]:
         """Read only durable binding and enabled active-policy candidates before HTTP."""
         with self._session_factory() as session:
             account = session.get(Account, 1)
@@ -149,7 +149,6 @@ class EtradeReadOnlyBroker:
                 select(PolicyAllowedSecurity)
                 .where(
                     PolicyAllowedSecurity.policy_id == active_policy_ids[0],
-                    PolicyAllowedSecurity.enabled.is_(True),
                 )
                 .order_by(
                     PolicyAllowedSecurity.ticker,
@@ -157,16 +156,7 @@ class EtradeReadOnlyBroker:
                     PolicyAllowedSecurity.id,
                 )
             ).all()
-            candidates = tuple(
-                AllowedSecurityInput(
-                    ticker=row.ticker,
-                    sleeve_key=row.sleeve_key,
-                    sub_sleeve_key=row.sub_sleeve_key,
-                    priority=row.priority,
-                    enabled=row.enabled,
-                )
-                for row in allowed_rows
-            )
+            candidates = tuple(row.ticker for row in allowed_rows)
         return bound_account_id_key, candidates
 
     @staticmethod

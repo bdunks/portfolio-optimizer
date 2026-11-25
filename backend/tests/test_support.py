@@ -61,7 +61,7 @@ def create_app(
 class PolicyPayload(TypedDict, total=False):
     settings: dict[str, object]
     sleeves: list[dict[str, object]]
-    allowed_securities: list[dict[str, object]]
+
 
 
 PolicyPayloadBuilder = Callable[[TestClient], PolicyPayload]

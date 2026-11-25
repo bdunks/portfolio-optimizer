@@ -72,7 +72,7 @@ def _inputs(*, objective_settings: bool = True) -> FinancialInputs:
                 drift_band_pp=Decimal(10),
             ),
         ),
-        allowed_securities=(AllowedSecurity("NEWETF", "equity", None, 0, True),),
+        allowed_securities=(AllowedSecurity("NEWETF", "equity", 0),),
     )
     return FinancialInputs(
         account=AccountInput(

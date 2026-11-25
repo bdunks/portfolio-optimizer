@@ -153,94 +153,6 @@
         "title": "AllocationWeightsResponse",
         "type": "object"
       },
-      "AllowedSecurityInput": {
-        "additionalProperties": false,
-        "properties": {
-          "enabled": {
-            "title": "Enabled",
-            "type": "boolean"
-          },
-          "priority": {
-            "maximum": 9223372036854775807,
-            "minimum": -9223372036854775808,
-            "title": "Priority",
-            "type": "integer"
-          },
-          "sleeve_key": {
-            "maxLength": 64,
-            "minLength": 1,
-            "title": "Sleeve Key",
-            "type": "string"
-          },
-          "sub_sleeve_key": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Sub Sleeve Key"
-          },
-          "ticker": {
-            "maxLength": 32,
-            "minLength": 1,
-            "title": "Ticker",
-            "type": "string"
-          }
-        },
-        "required": [
-          "ticker",
-          "sleeve_key",
-          "sub_sleeve_key",
-          "priority",
-          "enabled"
-        ],
-        "title": "AllowedSecurityInput",
-        "type": "object"
-      },
-      "AllowedSecurityResponse": {
-        "additionalProperties": false,
-        "properties": {
-          "enabled": {
-            "title": "Enabled",
-            "type": "boolean"
-          },
-          "priority": {
-            "title": "Priority",
-            "type": "integer"
-          },
-          "sleeve_key": {
-            "title": "Sleeve Key",
-            "type": "string"
-          },
-          "sub_sleeve_key": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Sub Sleeve Key"
-          },
-          "ticker": {
-            "title": "Ticker",
-            "type": "string"
-          }
-        },
-        "required": [
-          "ticker",
-          "sleeve_key",
-          "sub_sleeve_key",
-          "priority",
-          "enabled"
-        ],
-        "title": "AllowedSecurityResponse",
-        "type": "object"
-      },
       "CoverageResponse": {
         "additionalProperties": false,
         "properties": {
@@ -1978,13 +1890,6 @@
       "PolicyDocument": {
         "additionalProperties": false,
         "properties": {
-          "allowed_securities": {
-            "items": {
-              "$ref": "#/components/schemas/AllowedSecurityResponse"
-            },
-            "title": "Allowed Securities",
-            "type": "array"
-          },
           "settings": {
             "$ref": "#/components/schemas/PolicySettingsResponse"
           },
@@ -1998,8 +1903,7 @@
         },
         "required": [
           "settings",
-          "sleeves",
-          "allowed_securities"
+          "sleeves"
         ],
         "title": "PolicyDocument",
         "type": "object"
@@ -2424,6 +2328,13 @@
             "title": "Drift Band Pp",
             "type": "string"
           },
+          "etfs": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Etfs",
+            "type": "array"
+          },
           "is_cash_sleeve": {
             "title": "Is Cash Sleeve",
             "type": "boolean"
@@ -2452,7 +2363,8 @@
           "target_pct",
           "drift_band_pp",
           "is_direct_index_container",
-          "is_cash_sleeve"
+          "is_cash_sleeve",
+          "etfs"
         ],
         "title": "PolicySleeveResponse",
         "type": "object"
@@ -2460,13 +2372,6 @@
       "PolicyUpdateInput": {
         "additionalProperties": false,
         "properties": {
-          "allowed_securities": {
-            "items": {
-              "$ref": "#/components/schemas/AllowedSecurityInput"
-            },
-            "title": "Allowed Securities",
-            "type": "array"
-          },
           "settings": {
             "$ref": "#/components/schemas/PolicySettingsInput"
           },
@@ -2480,8 +2385,7 @@
         },
         "required": [
           "settings",
-          "sleeves",
-          "allowed_securities"
+          "sleeves"
         ],
         "title": "PolicyUpdateInput",
         "type": "object"
@@ -3101,10 +3005,6 @@
       "RunPolicyAllowedSecurityResponse": {
         "additionalProperties": false,
         "properties": {
-          "enabled": {
-            "title": "Enabled",
-            "type": "boolean"
-          },
           "priority": {
             "title": "Priority",
             "type": "integer"
@@ -3112,17 +3012,6 @@
           "sleeve_key": {
             "title": "Sleeve Key",
             "type": "string"
-          },
-          "sub_sleeve_key": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Sub Sleeve Key"
           },
           "ticker": {
             "title": "Ticker",
@@ -3132,9 +3021,7 @@
         "required": [
           "ticker",
           "sleeve_key",
-          "sub_sleeve_key",
-          "priority",
-          "enabled"
+          "priority"
         ],
         "title": "RunPolicyAllowedSecurityResponse",
         "type": "object"
@@ -3259,6 +3146,13 @@
             "title": "Drift Band Pp",
             "type": "string"
           },
+          "etfs": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Etfs",
+            "type": "array"
+          },
           "is_cash_sleeve": {
             "title": "Is Cash Sleeve",
             "type": "boolean"
@@ -3291,7 +3185,8 @@
           "target_pct",
           "drift_band_pp",
           "is_direct_index_container",
-          "is_cash_sleeve"
+          "is_cash_sleeve",
+          "etfs"
         ],
         "title": "SleeveInput",
         "type": "object"

@@ -178,6 +178,7 @@ def activate_test_policy(client: TestClient) -> str:
                     "drift_band_pp": "10",
                     "is_direct_index_container": True,
                     "is_cash_sleeve": False,
+                    "etfs": ["VTI"],
                 },
                 {
                     "sleeve_key": "cash",
@@ -187,16 +188,8 @@ def activate_test_policy(client: TestClient) -> str:
                     "drift_band_pp": "10",
                     "is_direct_index_container": False,
                     "is_cash_sleeve": True,
+                    "etfs": [],
                 },
-            ],
-            "allowed_securities": [
-                {
-                    "ticker": "VTI",
-                    "sleeve_key": "equity",
-                    "sub_sleeve_key": None,
-                    "priority": 1,
-                    "enabled": True,
-                }
             ],
         },
     )

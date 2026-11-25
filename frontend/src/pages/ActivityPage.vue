@@ -463,7 +463,8 @@ type ActivityTextFilterField = 'eventType' | 'status' | 'correlationId';
 const COMMON_ACTIVITY_EVENT_TYPES = [
   { code: 'policy_saved', label: 'Policy saved' },
   { code: 'sync', label: 'Portfolio sync' },
-  { code: 'optimizer_run', label: 'Optimizer run' },
+  { code: 'production_optimizer_run', label: 'Optimizer run' },
+  { code: 'optimizer_run', label: 'Legacy optimizer run' },
   { code: 'recommendation_selection', label: 'Recommendation selection' },
   { code: 'recommendation_lot_review_intent', label: 'Tax-lot review selection' },
 ] as const;
@@ -500,7 +501,7 @@ function eventSummary(event: ActivityEventResponse): string {
     const source = textValue('source');
     return `Portfolio sync completed${generation ? ` for generation ${generation}` : ''}${source ? ` from ${source}` : ''}. This records the sync outcome, not a current-state confirmation.`;
   }
-  if (event.event_type === 'optimizer_run') {
+  if (isOptimizerRunEvent(event)) {
     return 'An optimizer run was recorded. Recommendations are not orders or evidence of execution.';
   }
   if (
@@ -521,11 +522,14 @@ function formatJson(value: unknown): string {
 }
 
 function savedRunId(event: ActivityEventResponse): string | null {
-  if (event.event_type !== 'optimizer_run') return null;
+  if (!isOptimizerRunEvent(event)) return null;
   const details = event.details;
   if (typeof details !== 'object' || details === null || Array.isArray(details)) return null;
   const runId = details.run_id;
   return typeof runId === 'string' && runId.length > 0 ? runId : null;
+}
+function isOptimizerRunEvent(event: ActivityEventResponse): boolean {
+  return event.event_type === 'optimizer_run' || event.event_type === 'production_optimizer_run';
 }
 
 function statusBadgeVariant(value: string): 'destructive' | 'secondary' {

@@ -602,7 +602,6 @@ test('sync explicitly, run recommendations, and review seeded records', async ({
 
   await page.goto(new URL('/#/recommendations', seededApp.baseUrl).toString());
   await expect(page.getByRole('heading', { name: 'Recommendations', exact: true })).toBeVisible();
-  await page.getByLabel('Proposed trade date (optional)').fill('2026-11-15');
   expect(optimizerPostCount).toBe(0);
 
   const runResponsePromise = page.waitForResponse(
@@ -610,14 +609,15 @@ test('sync explicitly, run recommendations, and review seeded records', async ({
       new URL(response.url()).pathname === '/api/v1/optimizer/runs' &&
       response.request().method() === 'POST',
   );
-  await page.getByRole('button', { name: 'Run recommendations' }).click();
+  await page.getByRole('button', { name: 'Run Optimizer' }).click();
   const runResponse = await runResponsePromise;
-  expect(runResponse.request().postDataJSON()).toEqual({ proposed_trade_date: '2026-11-15' });
+  expect(runResponse.request().postDataJSON()).toEqual({});
   expect(runResponse.status()).toBe(201);
   expect(optimizerPostCount).toBe(1);
   const run = (await runResponse.json()) as OptimizerRecommendationsResponse;
   expect(run.actionable).toBe(false);
   expect(run.source_generation).toBe(sync.generation);
+  expect(run.proposed_trade_date).toBe('2026-11-15');
 
   const recommendationsResponse = await page.request.get(
     `${seededApp.apiBaseUrl}/api/v1/optimizer/runs/${run.run_id}/recommendations`,
@@ -934,19 +934,32 @@ test('sync explicitly, run recommendations, and review seeded records', async ({
   });
   await page.reload();
   await expect(page.getByRole('heading', { name: 'Recommendations', exact: true })).toBeVisible();
-  await page.getByRole('textbox', { name: 'Open saved run ID' }).fill(run.run_id);
+  await page.getByRole('link', { name: /^Activity\b/ }).click();
+  await expect(page.getByRole('heading', { name: 'Activity', exact: true })).toBeVisible();
   const savedRecommendationsResponsePromise = page.waitForResponse(
     (response) =>
       new URL(response.url()).pathname === `/api/v1/optimizer/runs/${run.run_id}/recommendations` &&
       response.request().method() === 'GET',
   );
-  await page.getByRole('button', { name: 'Open frozen run', exact: true }).click();
+  const activityRun = page.getByRole('button', { name: 'Reopen saved optimizer run', exact: true });
+  await activityRun.click();
+  await expect(page.getByRole('heading', { name: 'Recommendations', exact: true })).toBeVisible();
+  await expect(page.getByText(/historical.*read-only|read-only.*historical/i)).toBeVisible();
+  await expect(page.getByRole('checkbox', { name: /SELL/i }).first()).toBeDisabled();
   const savedRecommendationsResponse = await savedRecommendationsResponsePromise;
   expect(savedRecommendationsResponse.ok()).toBeTruthy();
   expect(optimizerGetPaths).toEqual([`/api/v1/optimizer/runs/${run.run_id}/recommendations`]);
   const savedRecommendations =
     (await savedRecommendationsResponse.json()) as OptimizerRecommendationsResponse;
   expect(savedRecommendations.run_id).toBe(run.run_id);
+  await expect(
+    page.getByText(`Run outcome: ${savedRecommendations.status}`, { exact: true }),
+  ).toBeVisible();
+  const frozenAssumptions = page.getByText('Frozen run assumptions', { exact: true });
+  await frozenAssumptions.click();
+  const assumptions = page.locator('details').filter({ has: frozenAssumptions });
+  await expect(assumptions.locator('p').first()).toHaveText(/Proposed trade date:\s*2026-11-15/);
+  await expect(assumptions.getByText(/VTI ·/)).toBeVisible();
   expect(savedRecommendations.consolidated_legs).toEqual(recommendations.consolidated_legs);
   await expect(
     page.getByRole('button', { name: 'Review Selected Trades', exact: true }),
@@ -958,6 +971,170 @@ test('sync explicitly, run recommendations, and review seeded records', async ({
   await savedDialog.getByRole('button', { name: 'Close', exact: true }).click();
   await expect(savedDialog).toBeHidden();
   await expect(savedTrigger).toBeFocused();
+
+  // Offline presentation simulation only: retain the real saved response, then alter the returned status.
+  const recommendationsPath = `/api/v1/optimizer/runs/${run.run_id}/recommendations`;
+  await page.route(
+    `**${recommendationsPath}`,
+    async (route) => {
+      const response = await route.fetch();
+      const body = (await response.json()) as OptimizerRecommendationsResponse;
+      await route.fulfill({
+        response,
+        json: {
+          ...body,
+          frozen_display_context: {
+            ...body.frozen_display_context,
+            available: false,
+            source: null,
+            settings: null,
+            sleeves: null,
+            allowed_securities: null,
+            unavailable_reason: 'Frozen policy snapshot is unavailable',
+          },
+          status: 'infeasible',
+          groups: [],
+          consolidated_legs: [],
+          orders_count: 0,
+          lots_sold_count: 0,
+        },
+      });
+    },
+    { times: 1 },
+  );
+  await page.getByRole('link', { name: /^Activity\b/ }).click();
+  await expect(page.getByRole('heading', { name: 'Activity', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Reopen saved optimizer run', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Recommendations', exact: true })).toBeVisible();
+  await expect(page.getByText('Run outcome: infeasible', { exact: true })).toBeVisible();
+  await frozenAssumptions.click();
+  await expect(page.getByText(/Proposed trade date:\s*2026-11-15/)).toBeVisible();
+  await expect(assumptions.getByText(/Frozen policy settings unavailable/)).toBeVisible();
+  await expect(assumptions.locator('dt').first()).toBeVisible();
+
+  const freshRunPromise = page.waitForResponse(
+    (response) =>
+      new URL(response.url()).pathname === '/api/v1/optimizer/runs' &&
+      response.request().method() === 'POST',
+  );
+  await page.getByRole('button', { name: 'Run Optimizer' }).click();
+  const freshRunResponse = await freshRunPromise;
+  expect(freshRunResponse.status()).toBe(201);
+  const freshRun = (await freshRunResponse.json()) as OptimizerRecommendationsResponse;
+  const selectedGroup = freshRun.groups.find((group) =>
+    freshRun.consolidated_legs.some(
+      (leg) => leg.side === 'SELL' && leg.group_ids.includes(group.group_id),
+    ),
+  );
+  expect(selectedGroup).toBeDefined();
+  if (!selectedGroup) throw new Error('Fresh run has no selected SELL group.');
+  const oldLotId = 'AAPL-OLD-001';
+  const recentLotId = 'AAPL-RECENT-001';
+  const lotRow = (id: string) => page.getByRole('row').filter({ hasText: id });
+  await expect(
+    lotRow(oldLotId).getByRole('checkbox', { name: `SELL lot ${oldLotId}` }),
+  ).toBeChecked();
+  await expect(
+    lotRow(recentLotId).getByRole('checkbox', { name: `SELL lot ${recentLotId}` }),
+  ).toBeChecked();
+  const selectionPath = `/api/v1/optimizer/runs/${freshRun.run_id}/selection`;
+  const selectionPromise = page.waitForResponse(
+    (response) =>
+      new URL(response.url()).pathname === selectionPath && response.request().method() === 'POST',
+  );
+  await lotRow(oldLotId)
+    .getByRole('checkbox', { name: `SELL lot ${oldLotId}` })
+    .click();
+  const rejectedResponse = await selectionPromise;
+  expect(rejectedResponse.status()).toBe(422);
+  expect(rejectedResponse.request().postDataJSON()).toEqual({
+    selected_group_ids: [selectedGroup.group_id],
+    selected_sell_lots: { [selectedGroup.group_id]: [recentLotId] },
+  });
+  await expect(page.getByRole('alert')).toContainText(/intent/i);
+  await expect(
+    lotRow(oldLotId).getByRole('checkbox', { name: `SELL lot ${oldLotId}` }),
+  ).toBeChecked();
+  const rejectedPersistedResponse = await page.request.get(
+    `${seededApp.apiBaseUrl}/api/v1/optimizer/runs/${freshRun.run_id}/recommendations`,
+  );
+  expect(rejectedPersistedResponse.ok()).toBeTruthy();
+  const rejectedPersisted =
+    (await rejectedPersistedResponse.json()) as OptimizerRecommendationsResponse;
+  expect(rejectedPersisted.consolidated_legs).toEqual(freshRun.consolidated_legs);
+
+  const clearPromise = page.waitForResponse(
+    (response) =>
+      new URL(response.url()).pathname === selectionPath && response.request().method() === 'POST',
+  );
+  const clearButton = page.getByRole('button', { name: 'Clear' });
+  let releaseClearRoute!: () => void;
+  let signalClearRoute!: () => void;
+  const clearRouteStarted = new Promise<void>((resolve) => {
+    signalClearRoute = resolve;
+  });
+  const clearRouteRelease = new Promise<void>((resolve) => {
+    releaseClearRoute = resolve;
+  });
+  await page.route(
+    `**${selectionPath}`,
+    async (route) => {
+      signalClearRoute();
+      await clearRouteRelease;
+      await route.continue();
+    },
+    { times: 1 },
+  );
+  await clearButton.focus();
+  await page.keyboard.press('Enter');
+  await clearRouteStarted;
+  try {
+    await expect(clearButton).toHaveAttribute('aria-disabled', 'true');
+    await expect(clearButton).toBeFocused();
+    await expect(page.locator('footer[aria-label="Selected basket summary"]')).not.toContainText(
+      'orders selected',
+    );
+  } finally {
+    releaseClearRoute();
+  }
+  const clearResponse = await clearPromise;
+  expect(clearResponse.status()).toBe(200);
+  expect(clearResponse.request().postDataJSON()).toEqual({
+    selected_group_ids: [],
+    selected_sell_lots: {},
+  });
+  await expect(clearButton).toBeFocused();
+  const confirmedSelection = (await clearResponse.json()) as OptimizerRecommendationsResponse;
+  await expect(page.getByText('0 orders selected', { exact: true })).toBeVisible();
+
+  const persistedSelectionResponse = await page.request.get(
+    `${seededApp.apiBaseUrl}/api/v1/optimizer/runs/${freshRun.run_id}/recommendations`,
+  );
+  expect(persistedSelectionResponse.ok()).toBeTruthy();
+  const persistedSelection =
+    (await persistedSelectionResponse.json()) as OptimizerRecommendationsResponse;
+  expect(persistedSelection.consolidated_legs).toEqual(confirmedSelection.consolidated_legs);
+
+  const selectAllPromise = page.waitForResponse(
+    (response) =>
+      new URL(response.url()).pathname === selectionPath && response.request().method() === 'POST',
+  );
+  await page.getByRole('button', { name: /Select all/ }).click();
+  const selectAllResponse = await selectAllPromise;
+  expect(selectAllResponse.status()).toBe(200);
+  expect(selectAllResponse.request().postDataJSON()).toEqual({
+    selected_group_ids: [selectedGroup.group_id],
+    selected_sell_lots: {},
+  });
+  const selectedAgain = (await selectAllResponse.json()) as OptimizerRecommendationsResponse;
+  expect(
+    selectedAgain.consolidated_legs
+      .flatMap((leg) => leg.selected_lots ?? [])
+      .filter((lot) => lot.selected).length,
+  ).toBeGreaterThan(0);
+  await expect(page.locator('footer[aria-label="Selected basket summary"]')).toContainText(
+    /\d+ orders selected/,
+  );
   const lotsResponse = await page.request.get(
     `${seededApp.apiBaseUrl}/api/v1/lots?limit=100&offset=0`,
   );

@@ -105,24 +105,6 @@
     :aria-labelledby="headingId"
   >
     <h2 v-if="pending" :id="headingId" class="tw:sr-only">Run summary pending</h2>
-    <Alert
-      v-if="mode === 'review' && provenanceLabel"
-      class="provenance-banner tw:min-w-0"
-      :variant="view === 'stale' || view === 'unverified' ? 'destructive' : 'default'"
-      :data-view="view ?? 'unknown'"
-      role="status"
-      aria-live="polite"
-    >
-      <AlertTitle class="tw:text-current">{{ provenanceLabel }}</AlertTitle>
-      <AlertDescription class="tw:flex tw:flex-wrap tw:gap-x-4 tw:gap-y-1 tw:text-current">
-        <span>Run {{ record?.run_id ?? 'Unavailable' }}</span>
-        <span>Policy {{ record?.policy_revision_id ?? 'Unavailable' }}</span>
-        <span>Source generation {{ record?.source_generation ?? 'Unavailable' }}</span>
-        <span>As of {{ record?.as_of ?? 'Unavailable' }}</span>
-        <span>Proposed trade date {{ record?.proposed_trade_date ?? 'Unavailable' }}</span>
-      </AlertDescription>
-    </Alert>
-
     <Alert v-if="pending" role="status" aria-live="polite">
       The requested selection is being saved or re-solved. Previous basket effects are withheld
       until the API responds; no unconfirmed selection is shown as active.
@@ -133,21 +115,9 @@
       >
         <div class="tw:min-w-0">
           <h2 class="tw:m-0! tw:text-lg tw:font-semibold tw:tracking-tight" :id="headingId">
-            <template v-if="mode === 'saved'">Saved run and frozen settings</template>
-            <template v-else
-              >{{ record.solver_version }} recommendations · {{ record.status }}</template
-            >
+            Saved run and frozen settings
           </h2>
-          <p
-            v-if="mode === 'review'"
-            class="review-capability-note tw:mb-0 tw:mt-2 tw:text-sm tw:text-muted-foreground"
-          >
-            No order preview, approval, or submission controls are available.
-          </p>
-          <p
-            class="tw:mb-0 tw:mt-2 tw:text-sm tw:text-muted-foreground"
-            v-else-if="mode === 'saved'"
-          >
+          <p class="tw:mb-0 tw:mt-2 tw:text-sm tw:text-muted-foreground">
             Historical API run only. Missing assumptions are not reconstructed from current policy.
           </p>
         </div>
@@ -159,234 +129,40 @@
           NON-ACTIONABLE
         </Badge>
       </div>
-
-      <Alert
-        v-if="mode === 'review' && record.estimated_tax_benefit_status === 'optimizer_unavailable'"
-        variant="destructive"
-        role="group"
-        aria-label="Tax estimate availability notice"
-      >
-        <AlertTitle class="tw:text-current">Tax estimate availability notice</AlertTitle>
-        <AlertDescription class="tw:text-current">
-          The real optimizer is unavailable. No production optimization or feasibility claim is
-          made.
-        </AlertDescription>
-      </Alert>
-
       <dl
-        class="run-metrics tw:m-0 tw:grid tw:grid-cols-1 tw:gap-2 tw:sm:grid-cols-2 tw:xl:grid-cols-3"
-        :class="mode === 'saved' ? 'saved-metrics' : 'metric-grid'"
+        class="run-metrics saved-metrics tw:m-0 tw:grid tw:grid-cols-1 tw:gap-2 tw:sm:grid-cols-2 tw:xl:grid-cols-3"
       >
-        <template v-if="mode === 'saved'">
-          <div class="tw:min-w-0 tw:rounded-md tw:border tw:border-border tw:p-3">
-            <dt class="tw:text-xs tw:text-muted-foreground">Run ID</dt>
-            <dd class="tw:m-0 tw:mt-1 tw:break-words tw:font-semibold">{{ record.run_id }}</dd>
-          </div>
-          <div class="tw:min-w-0 tw:rounded-md tw:border tw:border-border tw:p-3">
-            <dt class="tw:text-xs tw:text-muted-foreground">Status</dt>
-            <dd class="tw:m-0 tw:mt-1 tw:break-words tw:font-semibold">
-              {{ record.status }}
-            </dd>
-          </div>
-          <div class="tw:min-w-0 tw:rounded-md tw:border tw:border-border tw:p-3">
-            <dt class="tw:text-xs tw:text-muted-foreground">Policy revision</dt>
-            <dd class="tw:m-0 tw:mt-1 tw:break-words tw:font-semibold">
-              {{ record.policy_revision_id }}
-            </dd>
-          </div>
-          <div class="tw:min-w-0 tw:rounded-md tw:border tw:border-border tw:p-3">
-            <dt class="tw:text-xs tw:text-muted-foreground">Source generation</dt>
-            <dd class="tw:m-0 tw:mt-1 tw:break-words tw:font-semibold">
-              {{ record.source_generation }}
-            </dd>
-          </div>
-          <div class="tw:min-w-0 tw:rounded-md tw:border tw:border-border tw:p-3">
-            <dt class="tw:text-xs tw:text-muted-foreground">As of</dt>
-            <dd class="tw:m-0 tw:mt-1 tw:break-words tw:font-semibold">{{ record.as_of }}</dd>
-          </div>
-          <div class="tw:min-w-0 tw:rounded-md tw:border tw:border-border tw:p-3">
-            <dt class="tw:text-xs tw:text-muted-foreground">Proposed trade date</dt>
-            <dd class="tw:m-0 tw:mt-1 tw:break-words tw:font-semibold">
-              {{ record.proposed_trade_date ?? 'Unavailable' }}
-            </dd>
-          </div>
-          <div class="tw:min-w-0 tw:rounded-md tw:border tw:border-border tw:p-3">
-            <dt class="tw:text-xs tw:text-muted-foreground">Solver</dt>
-            <dd class="tw:m-0 tw:mt-1 tw:break-words tw:font-semibold">
-              {{ record.solver_version }}
-            </dd>
-          </div>
-          <div class="tw:min-w-0 tw:rounded-md tw:border tw:border-border tw:p-3">
-            <dt class="tw:text-xs tw:text-muted-foreground">Tax profile configured</dt>
-            <dd class="tw:m-0 tw:mt-1 tw:break-words tw:font-semibold">
-              {{ record.tax_profile_configured ? 'Yes' : 'No' }}
-            </dd>
-          </div>
-          <div class="tw:min-w-0 tw:rounded-md tw:border tw:border-border tw:p-3">
-            <dt class="tw:text-xs tw:text-muted-foreground">Tax estimate status</dt>
-            <dd class="tw:m-0 tw:mt-1 tw:break-words tw:font-semibold">
-              {{ record.estimated_tax_benefit_status }}
-            </dd>
-          </div>
-        </template>
         <div class="tw:min-w-0 tw:rounded-md tw:border tw:border-border tw:p-3">
-          <dt class="tw:text-xs tw:text-muted-foreground">Estimated realized ST</dt>
-          <dd class="tw:m-0 tw:mt-1 tw:break-words tw:font-semibold tw:tabular-nums">
-            {{ money(record.estimated_realized_st_usd) }}
-          </dd>
+          <dt class="tw:text-xs tw:text-muted-foreground">Run ID</dt>
+          <dd class="tw:m-0 tw:mt-1 tw:break-words tw:font-semibold">{{ record.run_id }}</dd>
         </div>
         <div class="tw:min-w-0 tw:rounded-md tw:border tw:border-border tw:p-3">
-          <dt class="tw:text-xs tw:text-muted-foreground">Estimated realized LT</dt>
-          <dd class="tw:m-0 tw:mt-1 tw:break-words tw:font-semibold tw:tabular-nums">
-            {{ money(record.estimated_realized_lt_usd) }}
-          </dd>
+          <dt class="tw:text-xs tw:text-muted-foreground">Status</dt>
+          <dd class="tw:m-0 tw:mt-1 tw:break-words tw:font-semibold">{{ record.status }}</dd>
         </div>
         <div class="tw:min-w-0 tw:rounded-md tw:border tw:border-border tw:p-3">
-          <dt class="tw:text-xs tw:text-muted-foreground">Estimated tax benefit</dt>
-          <dd class="tw:m-0 tw:mt-1 tw:break-words tw:font-semibold tw:tabular-nums">
-            {{ money(record.estimated_tax_benefit_usd) }}
-          </dd>
-        </div>
-        <div
-          class="tw:min-w-0 tw:rounded-md tw:border tw:border-border tw:p-3"
-          v-if="mode === 'review'"
-        >
-          <dt class="tw:text-xs tw:text-muted-foreground">Tax estimate status</dt>
+          <dt class="tw:text-xs tw:text-muted-foreground">Policy revision</dt>
           <dd class="tw:m-0 tw:mt-1 tw:break-words tw:font-semibold">
-            {{ record.estimated_tax_benefit_status }}
+            {{ record.policy_revision_id }}
           </dd>
         </div>
         <div class="tw:min-w-0 tw:rounded-md tw:border tw:border-border tw:p-3">
-          <dt class="tw:text-xs tw:text-muted-foreground">Cash before / after</dt>
-          <dd class="tw:m-0 tw:mt-1 tw:break-words tw:font-semibold tw:tabular-nums">
-            {{ money(record.cash_before_usd) }} / {{ money(record.cash_after_usd) }}
-          </dd>
-        </div>
-        <template v-if="mode === 'review'">
-          <div class="tw:min-w-0 tw:rounded-md tw:border tw:border-border tw:p-3">
-            <dt class="tw:text-xs tw:text-muted-foreground">Risk tracking</dt>
-            <dd class="tw:m-0 tw:mt-1 tw:break-words tw:font-semibold">
-              Unavailable (not returned by API)
-            </dd>
-            <small class="tw:mt-1 tw:block tw:text-xs tw:text-muted-foreground">
-              Not returned as a run-level risk score
-            </small>
-          </div>
-          <div class="tw:min-w-0 tw:rounded-md tw:border tw:border-border tw:p-3">
-            <dt class="tw:text-xs tw:text-muted-foreground">Hard constraints</dt>
-            <dd class="tw:m-0 tw:mt-1 tw:break-words tw:font-semibold">
-              {{
-                record.constraints_satisfied == null
-                  ? 'Unavailable (not evaluated)'
-                  : record.constraints_satisfied
-                    ? 'Satisfied'
-                    : 'Not satisfied'
-              }}
-            </dd>
-          </div>
-        </template>
-        <div class="tw:min-w-0 tw:rounded-md tw:border tw:border-border tw:p-3">
-          <dt class="tw:text-xs tw:text-muted-foreground">
-            API-reported sell lots / exited positions / orders
-          </dt>
+          <dt class="tw:text-xs tw:text-muted-foreground">Source generation</dt>
           <dd class="tw:m-0 tw:mt-1 tw:break-words tw:font-semibold">
-            {{ record.lots_sold_count }} / {{ record.positions_exited_count }} /
-            {{ record.orders_count }}
+            {{ record.source_generation }}
           </dd>
         </div>
         <div class="tw:min-w-0 tw:rounded-md tw:border tw:border-border tw:p-3">
-          <dt class="tw:text-xs tw:text-muted-foreground">Tax profile</dt>
+          <dt class="tw:text-xs tw:text-muted-foreground">As of</dt>
+          <dd class="tw:m-0 tw:mt-1 tw:break-words tw:font-semibold">{{ record.as_of }}</dd>
+        </div>
+        <div class="tw:min-w-0 tw:rounded-md tw:border tw:border-border tw:p-3">
+          <dt class="tw:text-xs tw:text-muted-foreground">Proposed trade date</dt>
           <dd class="tw:m-0 tw:mt-1 tw:break-words tw:font-semibold">
-            {{ record.tax_profile_configured ? 'Configured' : 'Incomplete' }}
+            {{ record.proposed_trade_date ?? 'Unavailable' }}
           </dd>
         </div>
       </dl>
-
-      <section
-        v-if="mode === 'review' && currentSelectionConfirmed && view === 'current' && basketSummary"
-        class="selected-basket-summary tw:min-w-0 tw:rounded-lg tw:border tw:border-border tw:p-3"
-        aria-label="API-confirmed selected basket summary"
-      >
-        <h3 class="tw:m-0! tw:text-base tw:font-semibold">
-          Confirmed selected basket · API response
-        </h3>
-        <p
-          v-if="basketSummary.groups === 0"
-          class="tw:mb-0 tw:mt-1 tw:text-sm tw:text-muted-foreground"
-        >
-          The API confirms no selected groups; there are no confirmed basket effects.
-        </p>
-        <p v-else class="tw:mb-0 tw:mt-1 tw:text-sm tw:text-muted-foreground">
-          Counts and realized P/L reflect API-confirmed selections only; shared BUY legs count once.
-        </p>
-        <dl
-          class="tw:m-0 tw:mt-3 tw:grid tw:grid-cols-1 tw:gap-2 tw:sm:grid-cols-2 tw:xl:grid-cols-3"
-        >
-          <div>
-            <dt class="tw:text-xs tw:text-muted-foreground">
-              Selected groups / SELL lots / consolidated orders
-            </dt>
-            <dd class="tw:m-0 tw:mt-1 tw:font-semibold">
-              {{ basketSummary.groups }} / {{ basketSummary.lots }} / {{ basketSummary.orders }}
-            </dd>
-          </div>
-          <div v-if="basketSummary.groups > 0">
-            <dt class="tw:text-xs tw:text-muted-foreground">Realized ST P/L</dt>
-            <dd class="tw:m-0 tw:mt-1 tw:font-semibold tw:tabular-nums">
-              {{ money(basketSummary.st) }}
-            </dd>
-          </div>
-          <div v-if="basketSummary.groups > 0">
-            <dt class="tw:text-xs tw:text-muted-foreground">Realized LT P/L</dt>
-            <dd class="tw:m-0 tw:mt-1 tw:font-semibold tw:tabular-nums">
-              {{ money(basketSummary.lt) }}
-            </dd>
-          </div>
-          <div v-if="basketSummary.groups > 0">
-            <dt class="tw:text-xs tw:text-muted-foreground">Net realized P/L (ST + LT)</dt>
-            <dd class="tw:m-0 tw:mt-1 tw:font-semibold tw:tabular-nums">
-              {{ money(basketSummary.net) }}
-            </dd>
-          </div>
-          <div v-if="basketSummary.groups > 0">
-            <dt class="tw:text-xs tw:text-muted-foreground">
-              Estimated tax benefit (distinct from gross losses)
-            </dt>
-            <dd class="tw:m-0 tw:mt-1 tw:font-semibold tw:tabular-nums">
-              {{ money(record?.estimated_tax_benefit_usd) }}
-            </dd>
-          </div>
-          <div v-if="basketSummary.groups > 0">
-            <dt class="tw:text-xs tw:text-muted-foreground">Gross losses</dt>
-            <dd class="tw:m-0 tw:mt-1 tw:font-semibold">Not separately reported by API</dd>
-          </div>
-        </dl>
-      </section>
-      <template v-if="mode === 'review'">
-        <p
-          v-if="record.no_trade_reason != null"
-          class="no-trade-reason tw:m-0 tw:break-words tw:rounded-md tw:border tw:border-border tw:p-3 tw:text-sm"
-        >
-          <strong>No beneficial trades identified / API no-trade reason:</strong>
-          {{ formatJson(record.no_trade_reason) }}
-        </p>
-        <p
-          v-else-if="groupCount === 0"
-          class="no-trade-reason tw:m-0 tw:rounded-md tw:border tw:border-border tw:p-3 tw:text-sm"
-        >
-          No beneficial trades identified. The API returned no recommendation groups.
-        </p>
-      </template>
-
-      <h3 class="tw:m-0! tw:text-base tw:font-semibold" v-if="mode === 'saved'">
-        Batch settings returned by the API
-      </h3>
-      <h3 class="tw:m-0! tw:text-base tw:font-semibold" v-else-if="mode === 'review'">
-        Frozen API batch settings and provenance
-      </h3>
-      <pre
-        class="tw:m-0 tw:max-h-64 tw:overflow-auto tw:rounded-md tw:bg-muted tw:p-3 tw:text-xs tw:whitespace-pre-wrap tw:break-words"
-        >{{ formatJson(record.batch_settings) }}</pre>
       <section
         class="frozen-context tw:min-w-0 tw:rounded-lg tw:border tw:border-border tw:p-3"
         aria-label="Frozen run display context"
@@ -397,34 +173,21 @@
             Policy revision {{ context.policy_revision_id }} ·
             {{ context.source ?? 'Unavailable source' }}
           </p>
-          <p class="tw:mb-0 tw:mt-2 tw:text-sm" v-if="context.sleeves === null">
+          <p v-if="context.sleeves === null" class="tw:mb-0 tw:mt-2 tw:text-sm">
             Frozen sleeve labels and targets: Unavailable
           </p>
-          <ul class="tw:mb-0 tw:mt-2 tw:list-disc tw:pl-5 tw:text-sm" v-else>
+          <ul v-else class="tw:mb-0 tw:mt-2 tw:list-disc tw:pl-5 tw:text-sm">
             <li v-for="sleeve in context.sleeves" :key="sleeve.sleeve_key">
               {{ sleeve.display_name }} · target {{ formatPercent(sleeve.target_pct) }}
             </li>
           </ul>
-          <h4 class="tw:mb-0! tw:mt-3! tw:text-sm tw:font-semibold">Frozen policy assumptions</h4>
-          <pre
-            class="tw:mb-0 tw:mt-2 tw:max-h-64 tw:overflow-auto tw:rounded-md tw:bg-muted tw:p-3 tw:text-xs tw:whitespace-pre-wrap tw:break-words"
-            >{{ formatJson(context.settings ?? 'Unavailable') }}</pre>
-          <p class="tw:mb-0 tw:mt-2 tw:break-words tw:text-sm">
-            Allowed securities: {{ formatJson(context.allowed_securities ?? 'Unavailable') }}
-          </p>
         </template>
-        <p class="tw:mb-0 tw:mt-2 tw:text-sm" v-else>
+        <p v-else class="tw:mb-0 tw:mt-2 tw:text-sm">
           Unavailable ({{
             context?.unavailable_reason ?? 'the API returned no frozen run context'
           }}). Active policy data is not used to reconstruct this historical run.
         </p>
       </section>
-
-      <p class="provenance-note tw:m-0 tw:break-words tw:text-sm tw:text-muted-foreground">
-        Provenance — input fingerprint: {{ record.input_fingerprint ?? 'Unavailable' }} · source
-        checksum: {{ record.source_checksum ?? 'Unavailable' }}
-      </p>
-
       <ul
         v-if="record.warnings.length"
         class="warning-list tw:m-0 tw:list-disc tw:pl-5 tw:text-sm tw:text-destructive"
@@ -438,7 +201,7 @@
 
 <script setup lang="ts">
 import { computed, useId } from 'vue';
-import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
+import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Card } from '@/components/ui/card';
 import type {
@@ -446,68 +209,28 @@ import type {
   OptimizerRecommendationsResponse,
 } from '@/types/api';
 import { formatPercent, formatUsd } from '@/utils/display-values';
-import { sumExactUsd } from '@/utils/exact-usd';
-import { canonicalLegs } from '@/pages/recommendations-state';
 
 const props = withDefaults(
   defineProps<{
-    mode: 'review' | 'overview' | 'saved';
+    mode: 'overview' | 'saved';
     run?: OptimizerRecommendationsResponse | null;
     context?: FrozenRunDisplayContextResponse | null;
     pending?: boolean;
-    currentSelectionConfirmed?: boolean;
     showMetrics?: boolean;
     view?: string | null;
-    provenanceLabel?: string;
   }>(),
   {
     run: null,
     context: null,
     pending: false,
-    currentSelectionConfirmed: false,
     showMetrics: true,
     view: null,
-    provenanceLabel: '',
   },
 );
 
 const record = computed(() => props.run);
 const context = computed(() => props.context ?? record.value?.frozen_display_context ?? null);
-const groupCount = computed(() => (props.run ? props.run.groups.length : null));
 const headingId = `run-summary-${useId()}`;
-const basketSummary = computed(() => {
-  const run =
-    props.mode === 'review' && props.currentSelectionConfirmed && props.view === 'current'
-      ? props.run
-      : null;
-  if (!run || !Array.isArray(run.groups) || !Array.isArray(run.consolidated_legs)) return null;
-  const legs = canonicalLegs(run);
-  const selectedLots = new Set(
-    legs
-      .filter((leg) => leg.side === 'SELL' && leg.selected)
-      .flatMap((leg) =>
-        leg.selected_lots.filter((lot) => lot.selected).map((lot) => lot.broker_lot_id),
-      ),
-  );
-  const st = run.estimated_realized_st_usd;
-  const lt = run.estimated_realized_lt_usd;
-  const net = sumExactUsd([st, lt]);
-  return {
-    groups: run.groups.filter((group) => group.selected).length,
-    lots: selectedLots.size,
-    orders: legs.filter((leg) => leg.selected).length,
-    st,
-    lt,
-    net,
-  };
-});
-
-function money(value: string | null | undefined): string {
-  return formatUsd(
-    value,
-    props.mode === 'review' ? 'Unavailable (not returned by API)' : 'Unavailable',
-  );
-}
 
 function formatJson(value: unknown): string {
   if (value == null) return 'Unavailable';
@@ -532,12 +255,6 @@ function formatJson(value: unknown): string {
 .overview-run-summary h3 {
   font-size: var(--tw-text-base);
   line-height: var(--tw-text-base--line-height);
-  font-weight: var(--tw-font-weight-semibold);
-}
-
-.run-summary h4 {
-  font-size: var(--tw-text-sm);
-  line-height: var(--tw-text-sm--line-height);
   font-weight: var(--tw-font-weight-semibold);
 }
 </style>

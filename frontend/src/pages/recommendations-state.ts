@@ -5,14 +5,6 @@ import type {
   RecommendationLegResponse,
 } from '@/types/api';
 import { isNegativeExactUsd, isZeroExactUsd, sumExactUsd } from '@/utils/exact-usd';
-export type RecommendationFilters = {
-  sleeve: string;
-  action: '' | 'BUY' | 'SELL';
-  term: '' | 'ST' | 'LT';
-  benefit: '' | 'unavailable';
-  warning: '' | 'with' | 'without';
-  groupType: string;
-};
 
 /** Return each canonical API leg once, ordered by the API execution sequence. */
 export function canonicalLegs(run: OptimizerRecommendationsResponse): RecommendationLegResponse[] {
@@ -181,11 +173,13 @@ export function requestGroupSelection(
   const selectedLots = { ...(current.selected_sell_lots ?? {}) };
   const group = run.groups.find((item) => item.group_id === groupId);
   if (!group) return current;
+  if (selected && !group.selected)
+    return { selected_group_ids: [...selectedGroups, groupId], selected_sell_lots: selectedLots };
 
   if (selected) {
+    selectedGroups.add(groupId);
     const allKnownLotIds = groupSellLotIds(run, group);
     if (allKnownLotIds.length === 0) return current;
-    selectedGroups.add(groupId);
     selectedLots[groupId] = allKnownLotIds;
   } else {
     selectedGroups.delete(groupId);
@@ -194,6 +188,20 @@ export function requestGroupSelection(
   return buildSelectionPayload(run, selectedGroups, selectedLots);
 }
 
+export function requestAllGroupSelection(
+  run: OptimizerRecommendationsResponse,
+): OptimizerSelectionInput {
+  const selectedLots = Object.fromEntries(
+    run.groups
+      .filter((group) => group.selected)
+      .map((group) => [group.group_id, groupSellLotIds(run, group)] as const)
+      .filter(([, ids]) => ids.length > 0),
+  );
+  return {
+    selected_group_ids: run.groups.map((group) => group.group_id),
+    selected_sell_lots: selectedLots,
+  };
+}
 export function requestLotSelection(
   run: OptimizerRecommendationsResponse,
   groupId: string,
@@ -223,33 +231,6 @@ export function requestLotSelection(
   return buildSelectionPayload(run, selectedGroups, selectedLots);
 }
 
-export function filterGroups(
-  run: OptimizerRecommendationsResponse,
-  filters: RecommendationFilters,
-  sort: 'rank-ascending' | 'rank-descending',
-): RecommendationGroupResponse[] {
-  const filtered = run.groups.filter((group) => {
-    const legs = groupLegs(run, group);
-    const lots = legs.filter((leg) => leg.side === 'SELL').flatMap((leg) => leg.selected_lots);
-    const hasWarning = group.warnings.length > 0;
-    return (
-      (!filters.sleeve || group.sleeve_key === filters.sleeve) &&
-      (!filters.action || legs.some((leg) => leg.side === filters.action)) &&
-      (!filters.term || lots.some((lot) => lot.st_lt === filters.term)) &&
-      (!filters.benefit || group.estimated_benefit_usd === null) &&
-      (!filters.warning || (filters.warning === 'with' ? hasWarning : !hasWarning)) &&
-      (!filters.groupType || group.group_type === filters.groupType)
-    );
-  });
-  return filtered.sort((left, right) =>
-    sort === 'rank-ascending' ? left.rank - right.rank : right.rank - left.rank,
-  );
-}
-
-export function sharedLegs(run: OptimizerRecommendationsResponse): RecommendationLegResponse[] {
-  return canonicalLegs(run).filter((leg) => leg.group_ids.length > 1);
-}
-
 export function unlinkedLegs(run: OptimizerRecommendationsResponse): RecommendationLegResponse[] {
   const groupIds = new Set(run.groups.map((group) => group.group_id));
   return canonicalLegs(run).filter((leg) => {
@@ -267,14 +248,4 @@ export function unlinkedLegs(run: OptimizerRecommendationsResponse): Recommendat
       return !group?.leg_ids.includes(leg.leg_id);
     });
   });
-}
-
-export function displayJson(value: unknown): string {
-  if (value == null) return 'No reason was returned by the API.';
-  if (typeof value === 'string') return value;
-  try {
-    return JSON.stringify(value, null, 2);
-  } catch {
-    return 'The API returned a reason that could not be displayed.';
-  }
 }

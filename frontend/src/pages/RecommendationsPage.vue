@@ -8,134 +8,36 @@
       eyebrow="Small-batch review"
       title="Recommendations"
       title-id="recommendations-title"
-      subtitle="Review ranked groups and API-proposed legs. Group or sell-lot selection requests a backend re-solve; selection is never an order approval."
+      subtitle="Review ranked groups and API-proposed legs. Selection requests a backend re-solve; it never approves or places trades."
     >
       <template #actions>
         <Button
           type="button"
           variant="default"
           size="sm"
-          class="primary-button tw:whitespace-normal"
+          class="primary-button"
           :disabled="!canRunOptimizer"
           @click="runOptimizer"
         >
           {{
-            store.actionState.runOptimizer.pending
-              ? 'Running recommendations…'
-              : 'Run recommendations'
+            store.actionState.runOptimizer.pending ? 'Running recommendations…' : 'Run Optimizer'
           }}
         </Button>
       </template>
     </WorkspacePageHeader>
 
-    <section class="run-controls tw:min-w-0" aria-label="Recommendation run controls">
-      <Card class="tw:min-w-0">
-        <CardHeader class="tw:gap-1">
-          <h2 class="tw:m-0! tw:text-base! tw:font-semibold!">Run recommendations</h2>
-          <p class="tw:m-0! tw:text-sm! tw:text-muted-foreground">
-            Choose an optional calendar date, or reopen a frozen run by its API run ID.
-          </p>
-        </CardHeader>
-        <CardContent class="tw:grid tw:min-w-0 tw:grid-cols-1 tw:gap-4 tw:md:grid-cols-2">
-          <runForm.Field name="proposedTradeDate">
-            <template #default="{ field }">
-              <UiField :data-invalid="field.state.meta.errors.length ? 'true' : undefined">
-                <FieldLabel for="recommendation-proposed-trade-date">
-                  Proposed trade date (optional)
-                </FieldLabel>
-                <Input
-                  id="recommendation-proposed-trade-date"
-                  type="date"
-                  :model-value="field.state.value"
-                  :disabled="!canRunOptimizer"
-                  :aria-invalid="field.state.meta.errors.length ? 'true' : undefined"
-                  :aria-describedby="
-                    field.state.meta.errors.length
-                      ? 'recommendation-proposed-trade-date-error recommendation-date-help'
-                      : 'recommendation-date-help'
-                  "
-                  @update:model-value="setProposedTradeDate"
-                  @blur="field.handleBlur"
-                />
-                <FieldDescription id="recommendation-date-help">
-                  Blank uses today's date in the Eastern calendar. No weekend or holiday adjustment
-                  is applied.
-                </FieldDescription>
-                <FieldError
-                  id="recommendation-proposed-trade-date-error"
-                  :errors="field.state.meta.errors"
-                />
-              </UiField>
-            </template>
-          </runForm.Field>
-          <p
-            v-if="!canRunOptimizer"
-            class="state-message tw:m-0! tw:self-center tw:text-sm! tw:text-muted-foreground"
-          >
-            A new run requires a ready synchronized portfolio, healthy local API, and valid active
-            policy. Nothing runs automatically.
-          </p>
-        </CardContent>
-      </Card>
+    <section
+      v-if="!canRunOptimizer"
+      class="tw:mt-4 tw:grid tw:min-w-0 tw:gap-3"
+      aria-label="Recommendation controls"
+    >
+      <p class="tw:m-0 tw:text-sm tw:text-muted-foreground" role="status">
+        A new run requires a ready synchronized portfolio, healthy local API, and valid active
+        policy.
+      </p>
     </section>
 
-    <form
-      class="saved-run-form tw:min-w-0"
-      aria-label="Open saved recommendation run"
-      @submit.prevent="openSavedRun"
-    >
-      <Card class="tw:min-w-0">
-        <CardHeader class="tw:gap-1">
-          <h2 class="tw:m-0! tw:text-base! tw:font-semibold!">Open a saved run</h2>
-          <p class="tw:m-0! tw:text-sm! tw:text-muted-foreground">
-            Saved runs retain their frozen historical display context and are read-only.
-          </p>
-        </CardHeader>
-        <CardContent
-          class="tw:grid tw:min-w-0 tw:grid-cols-1 tw:items-start tw:gap-4 tw:sm:grid-cols-[minmax(0,1fr)_auto]"
-        >
-          <savedRunForm.Field name="savedRunId">
-            <template #default="{ field }">
-              <UiField :data-invalid="field.state.meta.errors.length ? 'true' : undefined">
-                <FieldLabel for="recommendation-saved-run-id">Open saved run ID</FieldLabel>
-                <Input
-                  id="recommendation-saved-run-id"
-                  type="text"
-                  autocomplete="off"
-                  placeholder="Run ID from Activity"
-                  :model-value="field.state.value"
-                  :aria-invalid="field.state.meta.errors.length ? 'true' : undefined"
-                  :aria-describedby="
-                    field.state.meta.errors.length ? 'recommendation-saved-run-id-error' : undefined
-                  "
-                  @update:model-value="setSavedRunId"
-                  @blur="field.handleBlur"
-                />
-                <FieldError
-                  id="recommendation-saved-run-id-error"
-                  :errors="field.state.meta.errors"
-                />
-              </UiField>
-            </template>
-          </savedRunForm.Field>
-          <Button
-            type="submit"
-            variant="outline"
-            size="sm"
-            class="secondary-button tw:whitespace-normal"
-            :disabled="
-              !savedRunId.trim() ||
-              store.actionState.openSavedRun.pending ||
-              runPresentation.reviewMutationPending
-            "
-          >
-            {{ store.actionState.openSavedRun.pending ? 'Opening saved run…' : 'Open frozen run' }}
-          </Button>
-        </CardContent>
-      </Card>
-    </form>
-
-    <div class="error-stack tw:grid tw:min-w-0 tw:gap-2" aria-label="Recommendation request errors">
+    <div class="tw:mt-3 tw:grid tw:min-w-0 tw:gap-2" aria-label="Recommendation request errors">
       <ApiActionError
         :error="store.actionState.loadHealth.error"
         title="Local API health could not be loaded"
@@ -161,640 +63,342 @@
         title="Selection re-solve failed; the last successful API selection remains in view"
       />
     </div>
-
     <ResourceFreshnessNotice />
-    <div
-      v-if="portfolioLabelContext.revisionMismatch && !currentRunEffectsAreUsable"
-      role="status"
-      class="tw:my-2! tw:w-full tw:rounded-lg tw:border tw:border-border tw:bg-card tw:px-2.5 tw:py-2 tw:text-left tw:text-sm! tw:text-card-foreground"
-    >
-      <AlertDescription>
-        Portfolio effects use policy revision
-        {{ portfolioLabelContext.portfolioRevisionId ?? 'unavailable' }}; the active policy is
-        {{ portfolioLabelContext.policyRevisionId ?? 'unavailable' }}. Cached values remain visible
-        with API sleeve keys until matching policy labels are confirmed.
-      </AlertDescription>
-    </div>
 
     <WorkspaceEmptyState
       v-if="!currentRun"
-      :title="
-        store.actionState.runOptimizer.pending || store.actionState.openSavedRun.pending
-          ? 'Loading recommendations'
-          : 'No recommendation run loaded'
-      "
+      class="tw:mt-4"
+      :title="loadingRun ? 'Loading recommendations' : 'No recommendation run loaded'"
     >
-      <template
-        v-if="store.actionState.runOptimizer.pending || store.actionState.openSavedRun.pending"
-      >
-        The local API is preparing or reopening a run.
-      </template>
-      <template v-else>
-        Create a run from Overview or this page, or reopen a saved run by its API run ID.
-      </template>
-
-      <template #details>
-        <p
-          v-if="store.actionState.runOptimizer.error || store.actionState.openSavedRun.error"
-          class="tw:m-0!"
-        >
-          The request failed. Retry only after reviewing the API error above.
-        </p>
-      </template>
-      <template #action>
-        <ReviewTradesModal :run="currentRun" :presentation-state="runPresentation.state">
-          <Button variant="outline" size="sm"
-            >Review Selected Trades<span aria-hidden="true">→</span></Button
-          >
-        </ReviewTradesModal>
-      </template>
+      <template v-if="loadingRun">The local API is preparing or reopening a run.</template>
+      <template v-else>Run the optimizer above, or reopen a saved run from Activity.</template>
     </WorkspaceEmptyState>
 
     <template v-else>
-      <RunSummary
-        mode="review"
-        :run="currentRun"
-        :context="runDisplayContext"
-        :pending="runPresentation.reviewMutationPending"
-        :current-selection-confirmed="runPresentation.currentRunMatches"
-        :view="store.currentRunView"
-        :provenance-label="provenanceLabel"
-      />
-      <p class="tw:m-0 tw:mt-3">
-        <ReviewTradesModal :run="currentRun" :presentation-state="runPresentation.state">
-          <Button variant="outline" size="sm"
-            >Review Selected Trades<span aria-hidden="true">→</span></Button
-          >
-        </ReviewTradesModal>
-      </p>
-
-      <section
-        v-if="!runPresentation.reviewMutationPending"
-        class="effects-panel tw:min-w-0"
-        aria-labelledby="effects-title"
+      <Alert
+        v-if="runPresentation.state !== 'current' || linkageValid"
+        class="tw:mt-3"
+        role="status"
+        :variant="
+          runPresentation.state === 'stale' || runPresentation.state === 'unverified'
+            ? 'destructive'
+            : 'default'
+        "
       >
-        <Card class="tw:min-w-0">
-          <CardHeader class="tw:gap-1">
-            <h2 class="tw:m-0! tw:text-base! tw:font-semibold!" id="effects-title">
-              API allocation effects
-            </h2>
-            <p class="tw:m-0! tw:text-sm! tw:text-muted-foreground">{{ effectsDescription }}</p>
-          </CardHeader>
-          <CardContent class="tw:grid tw:min-w-0 tw:gap-4">
-            <AllocationTargets
-              :allocation="effectDisplay.allocation"
-              :labels="effectDisplay.labels"
-              :show-no-current-basket="showNoCurrentBasket"
-            />
-            <USAllocationTransition
-              :transition="effectDisplay.transition"
-              :labels="effectDisplay.labels"
-              :snapshot-status="transitionSnapshotStatus"
-              :basket-status="transitionBasketStatus"
-              :provenance="effectDisplay.source"
-            />
-          </CardContent>
-        </Card>
+        <AlertDescription>
+          <template v-if="runPresentation.state === 'saved'"
+            >Historical saved run · frozen API context · read-only. This is not the current
+            portfolio basket.</template
+          >
+          <template v-else-if="runPresentation.state === 'pending'"
+            >Selection update is awaiting API confirmation. Showing the last confirmed run and
+            selection; selection is disabled.</template
+          >
+          <template v-else-if="runPresentation.state === 'stale'"
+            >This run is stale and read-only. Returned values are not current portfolio
+            recommendations.</template
+          >
+          <template v-else-if="runPresentation.state === 'unverified'"
+            >Run provenance or recommendation linkage could not be verified. Values are not
+            confirmed and review or selection is disabled.</template
+          >
+          <template v-else-if="linkageValid">Current API-confirmed run</template>
+        </AlertDescription>
+      </Alert>
+
+      <section class="tw:mt-3 tw:grid tw:min-w-0 tw:gap-2" aria-label="Run summary">
+        <p class="tw:m-0 tw:text-sm"><strong>Run outcome:</strong> {{ currentRun.status }}</p>
+        <h2 class="tw:m-0 tw:text-base tw:font-semibold">
+          {{ currentRun.solver_version }}
+        </h2>
+        <p v-if="!showConfirmedMetrics" class="tw:m-0 tw:text-sm tw:text-muted-foreground">
+          {{
+            runPresentation.state === 'pending'
+              ? 'Prior metrics and basket totals are withheld while the re-solve is pending.'
+              : 'Metrics and basket totals are withheld because this run is stale or unverified.'
+          }}
+        </p>
+        <dl
+          v-else
+          class="tw:m-0 tw:grid tw:grid-cols-2 tw:gap-x-4 tw:gap-y-1 tw:text-sm tw:sm:grid-cols-3"
+        >
+          <div>
+            <dt class="tw:text-muted-foreground">Realized ST / LT</dt>
+            <dd class="tw:m-0 tw:font-medium">
+              {{ formatUsd(currentRun.estimated_realized_st_usd) }} /
+              {{ formatUsd(currentRun.estimated_realized_lt_usd) }}
+            </dd>
+          </div>
+          <div>
+            <dt class="tw:text-muted-foreground">Estimated tax benefit</dt>
+            <dd class="tw:m-0 tw:font-medium">
+              {{
+                formatUsd(
+                  currentRun.estimated_tax_benefit_usd,
+                  `Unavailable (${currentRun.estimated_tax_benefit_status || 'not returned'})`,
+                )
+              }}
+            </dd>
+          </div>
+          <div>
+            <dt class="tw:text-muted-foreground">Cash before / after</dt>
+            <dd class="tw:m-0 tw:font-medium">
+              {{ formatUsd(currentRun.cash_before_usd) }} /
+              {{ formatUsd(currentRun.cash_after_usd) }}
+            </dd>
+          </div>
+        </dl>
+        <p
+          v-if="noTradeReason !== null || currentRun.status === 'no_trade'"
+          class="tw:m-0 tw:text-sm"
+        >
+          <strong>No-trade reason:</strong>
+          {{ noTradeReason ?? 'No trade-specific reason returned.' }}
+        </p>
+        <ul
+          v-if="currentRun.warnings.length"
+          class="tw:m-0 tw:list-disc tw:pl-5 tw:text-sm tw:text-destructive"
+        >
+          <li v-for="warning in currentRun.warnings" :key="warning">{{ warning }}</li>
+        </ul>
+        <p v-if="!linkageValid" class="tw:m-0 tw:text-sm tw:text-destructive" role="alert">
+          Recommendation leg references are missing or inconsistent. Group mutations and trade
+          review are disabled.
+        </p>
+        <details
+          v-if="runPresentation.state === 'saved'"
+          class="tw:rounded-md tw:border tw:border-border tw:px-3 tw:py-2"
+        >
+          <summary class="tw:cursor-pointer tw:font-medium">Frozen run assumptions</summary>
+          <p class="tw:mb-0 tw:mt-2 tw:text-sm">
+            Proposed trade date: {{ currentRun.proposed_trade_date ?? 'Unavailable' }}
+          </p>
+          <dl class="tw:m-0 tw:grid tw:grid-cols-[auto_1fr] tw:gap-x-3 tw:gap-y-1">
+            <template v-for="(value, key) in currentRun.batch_settings" :key="key">
+              <dt class="tw:text-muted-foreground">{{ humanizeLabel(key) }}</dt>
+              <dd class="tw:m-0 tw:break-words">{{ displayJsonValue(value) }}</dd>
+            </template>
+          </dl>
+          <p v-if="!runDisplayContext?.available" class="tw:mb-0 tw:mt-2 tw:text-sm">
+            Frozen policy settings unavailable. Active policy is not used to reconstruct this
+            historical run.
+          </p>
+          <div v-else class="tw:mt-2 tw:grid tw:gap-2 tw:text-sm">
+            <p v-if="runDisplayContext.settings === null" class="tw:m-0">
+              Frozen policy settings: Unavailable
+            </p>
+            <dl v-else class="tw:m-0 tw:grid tw:grid-cols-[auto_1fr] tw:gap-x-3 tw:gap-y-1">
+              <template v-for="(value, key) in runDisplayContext.settings" :key="`setting-${key}`">
+                <dt class="tw:text-muted-foreground">{{ humanizeLabel(key) }}</dt>
+                <dd class="tw:m-0 tw:break-words">{{ displayJsonValue(value) }}</dd>
+              </template>
+            </dl>
+            <p class="tw:m-0" v-if="runDisplayContext.allowed_securities === null">
+              Allowed securities: Unavailable
+            </p>
+            <ul v-else class="tw:m-0 tw:list-disc tw:pl-5">
+              <li
+                v-for="security in runDisplayContext.allowed_securities"
+                :key="`${security.ticker}-${security.sleeve_key}-${security.priority}`"
+              >
+                {{ security.ticker }} · {{ sleeveLabel(security.sleeve_key) }} · priority
+                {{ security.priority }}
+              </li>
+            </ul>
+            <p class="tw:m-0" v-if="runDisplayContext.sleeves === null">
+              Frozen sleeves and targets: Unavailable
+            </p>
+            <ul v-else class="tw:m-0 tw:list-disc tw:pl-5">
+              <li v-for="sleeve in runDisplayContext.sleeves" :key="sleeve.sleeve_key">
+                {{ sleeve.display_name }} · target
+                {{ sleeve.target_pct === null ? 'Unavailable' : sleeve.target_pct }}
+              </li>
+            </ul>
+          </div>
+        </details>
       </section>
 
       <section
-        v-if="currentRunGroupCount && !runPresentation.reviewMutationPending"
-        class="review-panel tw:min-w-0"
+        v-if="currentRun.groups.length"
+        class="tw:mt-3 tw:min-w-0"
         aria-labelledby="groups-title"
       >
-        <Card class="tw:min-w-0">
-          <CardHeader class="tw:gap-2">
-            <div class="tw:grid tw:min-w-0 tw:gap-1">
-              <h2 class="tw:m-0! tw:text-base! tw:font-semibold!" id="groups-title">
-                Ranked trade groups
-              </h2>
-              <p class="tw:m-0! tw:text-sm! tw:text-muted-foreground">
-                Priority rank is the API rank, not a precision score. Execution sequence and
-                dependencies are shown separately.
-              </p>
-            </div>
-            <span class="tw:text-sm! tw:text-muted-foreground">
-              {{ filteredGroups.length }} shown / {{ currentRunGroupCount }} returned
-            </span>
-          </CardHeader>
-          <CardContent class="tw:grid tw:min-w-0 tw:gap-4">
-            <form class="tw:min-w-0" aria-label="Recommendation filters" @submit.prevent>
-              <Card class="filter-panel tw:min-w-0" size="sm">
-                <CardHeader class="tw:sr-only">
-                  <h3 class="tw:m-0! tw:text-sm! tw:font-semibold!">Recommendation filters</h3>
-                </CardHeader>
-                <CardContent>
-                  <FieldGroup
-                    class="tw:grid tw:min-w-0 tw:grid-cols-1 tw:gap-4 tw:sm:grid-cols-2 tw:lg:grid-cols-3"
-                  >
-                    <filterForm.Field name="sleeve">
-                      <template #default="{ field }">
-                        <UiField>
-                          <FieldLabel for="recommendation-filter-sleeve">Sleeve</FieldLabel>
-                          <Select
-                            :model-value="filters.sleeve ? `key:${filters.sleeve}` : 'all-sleeves'"
-                            @update:model-value="setSleeveFilter"
-                          >
-                            <SelectTrigger id="recommendation-filter-sleeve" aria-label="Sleeve">
-                              <SelectValue placeholder="All sleeves" />
-                            </SelectTrigger>
-                            <SelectContent>
-                              <SelectGroup>
-                                <SelectItem value="all-sleeves">All sleeves</SelectItem>
-                                <SelectItem
-                                  v-for="sleeve in sleeveOptions"
-                                  :key="sleeve"
-                                  :value="`key:${sleeve}`"
-                                >
-                                  {{ sleeveLabel(sleeve) }}
-                                </SelectItem>
-                              </SelectGroup>
-                            </SelectContent>
-                          </Select>
-                          <FieldError :errors="field.state.meta.errors" />
-                        </UiField>
-                      </template>
-                    </filterForm.Field>
-
-                    <filterForm.Field name="action">
-                      <template #default="{ field }">
-                        <UiField>
-                          <FieldLabel for="recommendation-filter-action">Action</FieldLabel>
-                          <Select
-                            :model-value="filters.action || 'all-actions'"
-                            @update:model-value="setActionFilter"
-                          >
-                            <SelectTrigger id="recommendation-filter-action" aria-label="Action">
-                              <SelectValue placeholder="Any action" />
-                            </SelectTrigger>
-                            <SelectContent>
-                              <SelectGroup>
-                                <SelectItem value="all-actions">Any action</SelectItem>
-                                <SelectItem value="SELL">SELL</SelectItem>
-                                <SelectItem value="BUY">BUY</SelectItem>
-                              </SelectGroup>
-                            </SelectContent>
-                          </Select>
-                          <FieldError :errors="field.state.meta.errors" />
-                        </UiField>
-                      </template>
-                    </filterForm.Field>
-
-                    <filterForm.Field name="term">
-                      <template #default="{ field }">
-                        <UiField>
-                          <FieldLabel for="recommendation-filter-term">Tax term</FieldLabel>
-                          <Select
-                            :model-value="filters.term || 'all-terms'"
-                            @update:model-value="setTermFilter"
-                          >
-                            <SelectTrigger id="recommendation-filter-term" aria-label="Tax term">
-                              <SelectValue placeholder="Any term" />
-                            </SelectTrigger>
-                            <SelectContent>
-                              <SelectGroup>
-                                <SelectItem value="all-terms">Any term</SelectItem>
-                                <SelectItem value="ST">Short term</SelectItem>
-                                <SelectItem value="LT">Long term</SelectItem>
-                              </SelectGroup>
-                            </SelectContent>
-                          </Select>
-                          <FieldError :errors="field.state.meta.errors" />
-                        </UiField>
-                      </template>
-                    </filterForm.Field>
-
-                    <filterForm.Field name="benefit">
-                      <template #default="{ field }">
-                        <UiField>
-                          <FieldLabel for="recommendation-filter-benefit"
-                            >Expected benefit</FieldLabel
-                          >
-                          <Select
-                            :model-value="filters.benefit || 'any-benefit'"
-                            @update:model-value="setBenefitFilter"
-                          >
-                            <SelectTrigger
-                              id="recommendation-filter-benefit"
-                              aria-label="Expected benefit"
-                            >
-                              <SelectValue placeholder="Any" />
-                            </SelectTrigger>
-                            <SelectContent>
-                              <SelectGroup>
-                                <SelectItem value="any-benefit">Any</SelectItem>
-                                <SelectItem value="unavailable">Unavailable in API</SelectItem>
-                              </SelectGroup>
-                            </SelectContent>
-                          </Select>
-                          <FieldError :errors="field.state.meta.errors" />
-                        </UiField>
-                      </template>
-                    </filterForm.Field>
-
-                    <filterForm.Field name="warning">
-                      <template #default="{ field }">
-                        <UiField>
-                          <FieldLabel for="recommendation-filter-warning">Warnings</FieldLabel>
-                          <Select
-                            :model-value="filters.warning || 'any-warning-state'"
-                            @update:model-value="setWarningFilter"
-                          >
-                            <SelectTrigger id="recommendation-filter-warning" aria-label="Warnings">
-                              <SelectValue placeholder="Any" />
-                            </SelectTrigger>
-                            <SelectContent>
-                              <SelectGroup>
-                                <SelectItem value="any-warning-state">Any</SelectItem>
-                                <SelectItem value="with">With warnings</SelectItem>
-                                <SelectItem value="without">No warnings returned</SelectItem>
-                              </SelectGroup>
-                            </SelectContent>
-                          </Select>
-                          <FieldError :errors="field.state.meta.errors" />
-                        </UiField>
-                      </template>
-                    </filterForm.Field>
-
-                    <filterForm.Field name="groupType">
-                      <template #default="{ field }">
-                        <UiField>
-                          <FieldLabel for="recommendation-filter-group-type">Group type</FieldLabel>
-                          <Select
-                            :model-value="
-                              filters.groupType ? `key:${filters.groupType}` : 'all-group-types'
-                            "
-                            @update:model-value="setGroupTypeFilter"
-                          >
-                            <SelectTrigger
-                              id="recommendation-filter-group-type"
-                              aria-label="Group type"
-                            >
-                              <SelectValue placeholder="Any type" />
-                            </SelectTrigger>
-                            <SelectContent>
-                              <SelectGroup>
-                                <SelectItem value="all-group-types">Any type</SelectItem>
-                                <SelectItem
-                                  v-for="type in groupTypeOptions"
-                                  :key="type"
-                                  :value="`key:${type}`"
-                                >
-                                  {{ type }}
-                                </SelectItem>
-                              </SelectGroup>
-                            </SelectContent>
-                          </Select>
-                          <FieldError :errors="field.state.meta.errors" />
-                        </UiField>
-                      </template>
-                    </filterForm.Field>
-
-                    <filterForm.Field name="sortOrder">
-                      <template #default="{ field }">
-                        <UiField>
-                          <FieldLabel for="recommendation-sort-order"
-                            >Sort by API priority rank</FieldLabel
-                          >
-                          <Select
-                            :model-value="filters.sortOrder"
-                            @update:model-value="setSortOrder"
-                          >
-                            <SelectTrigger
-                              id="recommendation-sort-order"
-                              aria-label="Sort by API priority rank"
-                            >
-                              <SelectValue />
-                            </SelectTrigger>
-                            <SelectContent>
-                              <SelectGroup>
-                                <SelectItem value="rank-ascending"
-                                  >Highest priority first (ascending rank)</SelectItem
-                                >
-                                <SelectItem value="rank-descending"
-                                  >Lowest priority first (descending rank)</SelectItem
-                                >
-                              </SelectGroup>
-                            </SelectContent>
-                          </Select>
-                          <FieldError :errors="field.state.meta.errors" />
-                        </UiField>
-                      </template>
-                    </filterForm.Field>
-                  </FieldGroup>
-                </CardContent>
-              </Card>
-            </form>
-
-            <fieldset
-              class="selection-tools tw:grid tw:min-w-0 tw:grid-cols-1 tw:items-end tw:gap-3 tw:rounded-lg tw:border tw:border-border tw:p-4 tw:sm:grid-cols-[minmax(10rem,13rem)_auto_auto]"
-              :disabled="!canChangeSelection"
+        <header class="tw:flex tw:flex-wrap tw:items-center tw:justify-between tw:gap-2">
+          <h2 id="groups-title" class="tw:m-0 tw:text-base tw:font-semibold">
+            Ranked trade groups
+          </h2>
+          <fieldset
+            class="tw:flex tw:flex-wrap tw:items-center tw:gap-2"
+            aria-label="Filter groups by sleeve"
+          >
+            <legend class="tw:sr-only">Filter groups by sleeve</legend>
+            <Button
+              v-for="option in sleeveOptions"
+              :key="option.key ?? 'all'"
+              type="button"
+              size="sm"
+              class="tw:rounded-full"
+              :variant="activeSleeve === option.key ? 'default' : 'outline'"
+              :aria-pressed="activeSleeve === option.key"
+              @click="activeSleeve = option.key"
+              >{{ option.label }}</Button
             >
-              <legend class="tw:px-1 tw:text-sm! tw:font-semibold!">
-                Re-solve selected basket
-              </legend>
-              <topNForm.Field name="topN">
-                <template #default="{ field }">
-                  <UiField class="top-n-control">
-                    <FieldLabel for="recommendation-top-n">Top N groups by API rank</FieldLabel>
-                    <Input
-                      id="recommendation-top-n"
-                      type="number"
-                      min="1"
-                      :model-value="String(field.state.value)"
-                      :disabled="!canChangeSelection"
-                      :aria-invalid="field.state.meta.errors.length ? 'true' : undefined"
-                      :aria-describedby="
-                        field.state.meta.errors.length ? 'recommendation-top-n-error' : undefined
-                      "
-                      @update:model-value="setTopN"
-                      @blur="field.handleBlur"
-                    />
-                    <FieldError id="recommendation-top-n-error" :errors="field.state.meta.errors" />
-                  </UiField>
-                </template>
-              </topNForm.Field>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                class="secondary-button tw:whitespace-normal"
-                :disabled="!canChangeSelection"
-                @click="selectTopGroups"
-              >
-                Select top N and re-solve
-              </Button>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                class="secondary-button tw:whitespace-normal"
-                :disabled="!canChangeSelection"
-                @click="clearSelection"
-              >
-                Clear selected groups and re-solve
-              </Button>
-              <p
-                v-if="!canChangeSelection"
-                class="read-only-note tw:m-0! tw:text-sm! tw:text-muted-foreground tw:sm:col-span-3"
-              >
-                Saved, stale, or unverified run context is read-only. Open/run a current matching
-                run to change selection.
-              </p>
-              <p
-                v-else
-                class="read-only-note tw:m-0! tw:text-sm! tw:text-muted-foreground tw:sm:col-span-3"
-              >
-                Group selection and individual SELL-lot selection re-solve through the API. Shared
-                BUY legs cannot be toggled independently.
-              </p>
-            </fieldset>
-
-            <p
-              v-if="filteredGroups.length === 0"
-              class="empty-inline tw:m-0! tw:text-sm! tw:text-muted-foreground"
-            >
-              No returned groups match these filters.
-            </p>
-            <div v-else class="group-list tw:grid tw:min-w-0 tw:gap-2">
-              <TradeGroup
-                v-for="group in filteredGroups"
-                :key="group.group_id"
-                :group="group"
-                :legs="groupDetailLegs(group)"
-                :leg-references="groupLegReferences(group)"
-                :sleeve-label="
-                  group.sleeve_key !== null
-                    ? sleeveLabel(group.sleeve_key)
-                    : 'Sleeve unavailable (not returned by API)'
-                "
-                :has-sell-lots="groupSellLotIdsFor(group).length > 0"
-                :has-shared-leg="group.leg_ids.some(isSharedLeg)"
-                :can-change-selection="canChangeSelection"
-                :pending="runPresentation.reviewMutationPending"
-                @group-selection="changeGroupSelection"
-                @lot-selection="changeLotSelection"
-              />
-            </div>
-
-            <section
-              v-if="visibleSharedLegs.length"
-              class="shared-legs tw:grid tw:min-w-0 tw:gap-2 tw:border-t tw:border-border tw:pt-4"
-              aria-labelledby="shared-legs-title"
-            >
-              <h3 class="tw:m-0! tw:text-sm! tw:font-semibold!" id="shared-legs-title">
-                Shared consolidated legs · each canonical leg shown once
-              </h3>
-              <p class="tw:m-0! tw:text-sm! tw:text-muted-foreground">
-                These API legs are referenced by multiple groups. A shared BUY cannot be toggled
-                independently.
-              </p>
-              <article
-                v-for="leg in visibleSharedLegs"
-                :key="leg.leg_id"
-                class="shared-leg-card tw:min-w-0"
-              >
-                <RecommendationLegDetails :leg="leg" :id="legAnchor(leg.leg_id)" />
-                <p class="tw:mt-2! tw:mb-0! tw:break-words tw:text-sm!">
-                  <strong>Linked groups:</strong> {{ leg.group_ids.join(', ') }}
-                </p>
-                <p
-                  v-if="leg.dependencies.length"
-                  class="tw:mt-1! tw:mb-0! tw:break-words tw:text-sm!"
-                >
-                  <strong>Leg dependencies:</strong> {{ leg.dependencies.join(', ') }}
-                </p>
-              </article>
-            </section>
-
-            <Alert
-              v-if="visibleUnlinkedLegs.length"
-              role="region"
-              aria-label="Unlinked API legs"
-              class="tw:gap-2"
-            >
-              <div class="tw:grid tw:min-w-0 tw:gap-2">
-                <h3 class="tw:m-0! tw:text-sm! tw:font-semibold!">
-                  Unlinked API legs — not executable
-                </h3>
-                <article
-                  v-for="leg in visibleUnlinkedLegs"
-                  :key="leg.leg_id"
-                  class="unlinked-leg-card tw:min-w-0"
-                >
-                  <RecommendationLegDetails :leg="leg" :id="legAnchor(leg.leg_id)" />
-                  <p class="tw:mt-2! tw:mb-0! tw:text-sm! tw:text-muted-foreground">
-                    API group references are missing or inconsistent. Do not treat this leg as an
-                    executable recommendation.
-                  </p>
-                </article>
-              </div>
-            </Alert>
-          </CardContent>
-        </Card>
+          </fieldset>
+        </header>
+        <div class="tw:mt-2 tw:flex tw:flex-wrap tw:gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            :aria-disabled="!canChangeSelection"
+            class="tw:disabled:opacity-50 tw:aria-disabled:opacity-50"
+            @click="selectAll"
+            title="Select groups across all sleeves"
+          >
+            Select all
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            :aria-disabled="!canChangeSelection"
+            class="tw:disabled:opacity-50 tw:aria-disabled:opacity-50"
+            title="Clear selection across all sleeves"
+            @click="clearSelection"
+          >
+            Clear
+          </Button>
+          <p
+            v-if="!canChangeSelection"
+            class="tw:m-0 tw:self-center tw:text-sm tw:text-muted-foreground"
+          >
+            Saved, stale, pending, or unverified runs are read-only.
+          </p>
+        </div>
+        <div class="tw:mt-2 tw:grid tw:min-w-0 tw:gap-2">
+          <TradeGroup
+            v-for="group in filteredGroups"
+            :key="group.group_id"
+            :group="group"
+            :legs="groupDetailLegs(group)"
+            :sleeve-label="group.sleeve_key ? sleeveLabel(group.sleeve_key) : 'Unavailable'"
+            :can-change-selection="canChangeSelection"
+            @group-selection="changeGroupSelection"
+            @lot-selection="changeLotSelection"
+          />
+        </div>
       </section>
+
+      <Alert
+        v-if="visibleUnlinkedLegs.length"
+        class="tw:mt-3"
+        role="region"
+        aria-label="Unlinked API legs"
+      >
+        <AlertDescription>
+          <strong>Unlinked API legs — diagnostic only, not executable.</strong>
+          <ul class="tw:my-1 tw:list-disc tw:pl-5">
+            <li v-for="leg in visibleUnlinkedLegs" :key="leg.leg_id">
+              Sequence {{ leg.sequence }} · {{ leg.side }}
+              {{ leg.ticker ?? 'ticker unavailable' }} · referenced groups unavailable or
+              inconsistent
+            </li>
+          </ul>
+        </AlertDescription>
+      </Alert>
+
+      <footer
+        class="tw:mt-4 tw:flex tw:min-w-0 tw:flex-wrap tw:items-center tw:justify-between tw:gap-3 tw:border-t tw:border-border tw:pt-3"
+        aria-label="Selected basket summary"
+      >
+        <div
+          v-if="showConfirmedMetrics"
+          class="tw:flex tw:flex-wrap tw:items-center tw:gap-x-5 tw:gap-y-1 tw:text-sm"
+        >
+          <span class="tw:font-medium">{{ selectedCanonicalLegCount }} orders selected</span>
+          <span>
+            <span class="tw:text-muted-foreground">Signed net realized P/L:</span>
+            {{
+              signedRunTotal !== null &&
+              isNegativeExactUsd(signedRunTotal) === false &&
+              isZeroExactUsd(signedRunTotal) === false
+                ? '+'
+                : ''
+            }}{{ formatUsd(signedRunTotal, 'Unavailable (ST/LT estimate not valid)') }}
+          </span>
+          <span>
+            <span class="tw:text-muted-foreground">Estimated tax benefit:</span>
+            {{
+              formatUsd(
+                currentRun.estimated_tax_benefit_usd,
+                `Unavailable (${currentRun.estimated_tax_benefit_status || 'not returned'})`,
+              )
+            }}
+          </span>
+        </div>
+        <ReviewTradesModal :run="currentRun" :presentation-state="modalPresentationState">
+          <Button variant="outline" size="sm" :disabled="!linkageValid || !showConfirmedMetrics">
+            Review Selected Trades<span aria-hidden="true"> →</span>
+          </Button>
+        </ReviewTradesModal>
+      </footer>
     </template>
   </section>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted } from 'vue';
-import { useForm } from '@tanstack/vue-form';
-import type { AcceptableValue } from 'reka-ui';
+import { computed, onMounted, ref, watch } from 'vue';
 import ApiActionError from '@/components/ApiActionError.vue';
+import ResourceFreshnessNotice from '@/components/ResourceFreshnessNotice.vue';
+import ReviewTradesModal from '@/components/ReviewTradesModal.vue';
+import TradeGroup from '@/components/TradeGroup.vue';
 import WorkspaceEmptyState from '@/components/WorkspaceEmptyState.vue';
 import WorkspacePageHeader from '@/components/WorkspacePageHeader.vue';
-import RecommendationLegDetails from '@/components/RecommendationLegDetails.vue';
-import RunSummary from '@/components/RunSummary.vue';
-import TradeGroup from '@/components/TradeGroup.vue';
-import ReviewTradesModal from '@/components/ReviewTradesModal.vue';
-
-import ResourceFreshnessNotice from '@/components/ResourceFreshnessNotice.vue';
-import AllocationTargets from '@/components/AllocationTargets.vue';
-import USAllocationTransition from '@/components/USAllocationTransition.vue';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardHeader } from '@/components/ui/card';
-import {
-  FieldDescription,
-  FieldError,
-  FieldGroup,
-  FieldLabel,
-  Field as UiField,
-} from '@/components/ui/field';
-import { Input } from '@/components/ui/input';
-import {
-  Select,
-  SelectContent,
-  SelectGroup,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select';
-import {
-  recommendationRunFormSchema,
-  recommendationFilterDefaults,
-  recommendationFilterFormSchema,
-  recommendationTopNDefaults,
-  recommendationTopNFormSchema,
-  savedRunFormSchema,
-} from '@/forms/recommendations-page';
+
 import { useWorkspace } from '@/composables/use-workspace';
-import type { RecommendationGroupResponse, RecommendationLegResponse } from '@/types/api';
 import type {
-  GroupSelectionIntent,
-  LotSelectionIntent,
-  TradeGroupLegReference,
-} from '@/components/trade-review-types';
+  JSONValue,
+  RecommendationGroupResponse,
+  RecommendationLegResponse,
+} from '@/types/api';
+import { formatUsd } from '@/utils/display-values';
+import { isNegativeExactUsd, isZeroExactUsd, sumExactUsd } from '@/utils/exact-usd';
 import {
-  canonicalLegs,
-  filterGroups,
   groupLegs,
-  groupSellLotIds,
   requestGroupSelection,
   requestLotSelection,
-  selectionFromRun,
-  sharedLegs,
+  requestAllGroupSelection,
   unlinkedLegs,
+  canonicalLegs,
 } from './recommendations-state';
-
-import { completeFrozenRunSleeveLabels, frozenRunSleeveLabel } from './run-context';
-import {
-  selectPortfolioLabelContext,
-  selectRunPresentation,
-  selectWorkspaceReadiness,
-} from '@/stores/workspace-selectors';
+import { frozenRunSleeveLabel } from './run-context';
+import { selectRunPresentation, selectWorkspaceReadiness } from '@/stores/workspace-selectors';
 
 const store = useWorkspace();
-const runForm = useForm({
-  defaultValues: { proposedTradeDate: '' },
-  validators: { onChange: recommendationRunFormSchema },
-  onSubmit: async ({ value }) => {
-    if (!canRunOptimizer.value) return;
-    try {
-      await store.runOptimizer(
-        value.proposedTradeDate ? { proposed_trade_date: value.proposedTradeDate } : {},
-      );
-    } catch {
-      // The store retains a structured API error for this page.
-    }
-  },
-});
-const savedRunForm = useForm({
-  defaultValues: { savedRunId: '' },
-  validators: { onChange: savedRunFormSchema },
-  onSubmit: async ({ value }) => {
-    const runId = value.savedRunId.trim();
-    if (!runId) return;
-    try {
-      await store.openSavedRun(runId);
-    } catch {
-      // The store retains a structured saved-run error for this page.
-    }
-  },
-});
-const savedRunId = savedRunForm.useSelector((state) => state.values.savedRunId);
-const filterForm = useForm({
-  defaultValues: recommendationFilterDefaults,
-  validators: { onChange: recommendationFilterFormSchema },
-});
-const filters = filterForm.useSelector((state) => state.values);
-const topNForm = useForm({
-  defaultValues: recommendationTopNDefaults,
-  validators: { onChange: recommendationTopNFormSchema },
-  onSubmit: async ({ value }) => {
-    const run = currentRun.value;
-    if (!run) return;
-    const count = Math.max(0, Math.floor(Number(value.topN) || 0));
-    const selectedGroups = [...run.groups]
-      .filter((group) => groupSellLotIds(run, group).length > 0)
-      .sort((left, right) => left.rank - right.rank)
-      .slice(0, count);
-    await recalculate({
-      selected_group_ids: selectedGroups.map((group) => group.group_id),
-      selected_sell_lots: Object.fromEntries(
-        selectedGroups.map((group) => [group.group_id, groupSellLotIds(run, group)]),
-      ),
-    });
-  },
-});
 
+const activeSleeve = ref<string | null>(null);
 const currentRun = computed(() => store.currentRun);
-
-const currentRunGroupCount = computed(() => currentRun.value?.groups.length ?? 0);
-
-const portfolio = computed(() => store.portfolio);
-const activePolicy = computed(() => store.activePolicy);
 const runPresentation = computed(() =>
   selectRunPresentation({
     run: currentRun.value,
-
     view: store.currentRunView,
     proposedRunIsStale: store.proposedRunIsStale,
     health: store.health,
-    portfolio: portfolio.value,
-    activePolicy: activePolicy.value,
+    portfolio: store.portfolio,
+    activePolicy: store.activePolicy,
     resourceFreshness: store.resourceFreshness,
-
     resourceReadsPending: store.workspaceResourceLoadPending,
     reviewMutationPending: store.reviewMutationPending,
   }),
 );
-const runDisplayContext = computed(() => runPresentation.value.displayContext);
-
-const currentRunMatches = computed(() => runPresentation.value.currentRunMatches);
-const provenanceLabel = computed(() => runPresentation.value.provenanceLabel);
-const currentRunEffectsAreUsable = computed(() => runPresentation.value.effectsAvailable);
-const showNoCurrentBasket = computed(
-  () => !currentRunMatches.value && store.currentRunView !== 'saved',
-);
 const workspaceReadiness = computed(() =>
   selectWorkspaceReadiness({
     health: store.health,
-    portfolio: portfolio.value,
-    activePolicy: activePolicy.value,
+    portfolio: store.portfolio,
+    activePolicy: store.activePolicy,
     resourceFreshness: store.resourceFreshness,
-
     resourceReadsPending: store.workspaceResourceLoadPending,
     syncPending: store.actionState.syncPortfolio.pending,
     runPending: store.actionState.runOptimizer.pending,
@@ -802,246 +406,113 @@ const workspaceReadiness = computed(() =>
   }),
 );
 const canRunOptimizer = computed(() => workspaceReadiness.value.canRunOptimizer);
-const canChangeSelection = computed(
-  () =>
-    currentRunMatches.value &&
-    store.currentRunView === 'current' &&
-    !store.actionState.syncPortfolio.pending,
+const loadingRun = computed(
+  () => store.actionState.runOptimizer.pending || store.actionState.openSavedRun.pending,
 );
-const runSleeveLabels = computed(() => {
-  const run = currentRun.value;
-  const allocation = run?.portfolio_effects?.allocation;
-  const transition = run?.portfolio_effects?.us_transition;
-  return completeFrozenRunSleeveLabels(runDisplayContext.value, [
-    ...(run?.groups
-      .map((group) => group.sleeve_key)
-      .filter((sleeveKey): sleeveKey is string => sleeveKey !== null) ?? []),
-    ...Object.keys(allocation?.current?.sleeve_weights_pct ?? {}),
-    ...Object.keys(allocation?.proposed?.sleeve_weights_pct ?? {}),
-    ...Object.keys(allocation?.target?.sleeve_weights_pct ?? {}),
-    ...(transition ? [transition.sleeve_key] : []),
-  ]);
-});
-const portfolioLabelContext = computed(() => {
-  const allocation = portfolio.value?.allocation;
-  const transition = portfolio.value?.us_transition;
-  const sleeveKeys = [
-    ...Object.keys(allocation?.current?.sleeve_weights_pct ?? {}),
-    ...Object.keys(allocation?.proposed?.sleeve_weights_pct ?? {}),
-    ...Object.keys(allocation?.target?.sleeve_weights_pct ?? {}),
-    ...(transition ? [transition.sleeve_key] : []),
-  ];
-  return selectPortfolioLabelContext({
-    portfolio: portfolio.value,
-    activePolicy: activePolicy.value,
-    sleeveKeys,
-  });
-});
-const effectDisplay = computed(() => {
-  if (currentRunEffectsAreUsable.value) {
-    return {
-      allocation: currentRun.value?.portfolio_effects?.allocation ?? null,
-      transition: currentRun.value?.portfolio_effects?.us_transition ?? null,
-      labels: runSleeveLabels.value,
-      source: store.currentRunView === 'saved' ? ('saved_run' as const) : ('current_run' as const),
-    };
-  }
-  return {
-    allocation: portfolio.value?.allocation ?? null,
-    transition: portfolio.value?.us_transition ?? null,
-    labels: portfolioLabelContext.value.labels,
-    source: 'current_portfolio' as const,
-  };
-});
-function hasSelectedTradeBasket(run: NonNullable<typeof store.currentRun>): boolean | null {
-  if (!Array.isArray(run.groups) || !Array.isArray(run.consolidated_legs)) return null;
-  try {
-    return (selectionFromRun(run).selected_group_ids?.length ?? 0) > 0;
-  } catch {
-    return null;
-  }
+const runDisplayContext = computed(() => runPresentation.value.displayContext);
+function humanizeLabel(key: string): string {
+  return key.replaceAll('_', ' ').replace(/\b\w/g, (letter) => letter.toUpperCase());
 }
-const currentPortfolioTransitionStatus = computed(() => {
-  if (store.workspaceResourceLoadPending) return 'pending';
-  const freshness = store.resourceFreshness;
-  if (
-    freshness.health.status === 'stale' ||
-    freshness.portfolio.status === 'stale' ||
-    freshness.policy.status === 'stale'
-  ) {
-    return 'stale';
-  }
-  if (!portfolio.value || portfolio.value.status !== 'ready') return 'unavailable';
-  if (
-    !portfolio.value.sync.complete ||
-    store.health?.status !== 'ok' ||
-    !store.health.schema_ready ||
-    freshness.health.status !== 'fresh' ||
-    freshness.portfolio.status !== 'fresh' ||
-    freshness.policy.status !== 'fresh' ||
-    !activePolicy.value ||
-    !portfolioLabelContext.value.revisionsMatch
-  ) {
-    return 'unverified';
-  }
-  return 'confirmed';
-});
-const transitionSnapshotStatus = computed(() => {
-  if (effectDisplay.value.source === 'saved_run') return 'saved';
-  if (effectDisplay.value.source === 'current_run') return 'confirmed';
-  return currentPortfolioTransitionStatus.value;
-});
-const transitionBasketStatus = computed(() => {
-  if (effectDisplay.value.source === 'current_run' || effectDisplay.value.source === 'saved_run') {
-    const run = currentRun.value;
-    if (!run) return 'unavailable';
-    const hasSelectedTrades = hasSelectedTradeBasket(run);
-    if (hasSelectedTrades === null) return 'unverified';
-    if (!hasSelectedTrades) return 'no-selection';
-    if (!effectDisplay.value.transition) return 'unavailable';
-    return effectDisplay.value.source === 'saved_run' ? 'saved' : 'confirmed';
-  }
-  if (runPresentation.value.state === 'pending') return 'pending';
-  if (runPresentation.value.state === 'stale') return 'stale';
-  if (runPresentation.value.state === 'unverified') return 'unverified';
-  return 'no-selection';
-});
-const effectsDescription = computed(() => runPresentation.value.effectsDescription);
-const sleeveOptions = computed(() => {
-  const keys = new Set<string>(
-    currentRun.value?.groups.flatMap((group) =>
-      group.sleeve_key === null ? [] : [group.sleeve_key],
-    ) ?? [],
-  );
-  if (filters.value.sleeve) keys.add(filters.value.sleeve);
-  return [...keys].sort();
-});
-const groupTypeOptions = computed(() => {
-  const types = new Set<string>(currentRun.value?.groups.map((group) => group.group_type) ?? []);
-  if (filters.value.groupType) types.add(filters.value.groupType);
-  return [...types].sort();
-});
-const filteredGroups = computed(() =>
-  currentRun.value ? filterGroups(currentRun.value, filters.value, filters.value.sortOrder) : [],
-);
-const allCanonicalLegs = computed(() => (currentRun.value ? canonicalLegs(currentRun.value) : []));
-const allSharedLegs = computed(() => (currentRun.value ? sharedLegs(currentRun.value) : []));
-const invalidLegIds = computed(() => new Set(visibleUnlinkedLegs.value.map((leg) => leg.leg_id)));
-const visibleSharedLegs = computed(() =>
-  allSharedLegs.value.filter((leg) => !invalidLegIds.value.has(leg.leg_id)),
-);
-const visibleUnlinkedLegs = computed(() =>
-  currentRun.value ? unlinkedLegs(currentRun.value) : [],
-);
-
+function displayJsonValue(value: JSONValue): string {
+  if (value === null) return 'Unavailable';
+  if (typeof value === 'object') return JSON.stringify(value);
+  return String(value);
+}
 function sleeveLabel(key: string): string {
   return frozenRunSleeveLabel(runDisplayContext.value, key);
 }
-
-function setProposedTradeDate(value: string | number): void {
-  runForm.setFieldValue('proposedTradeDate', String(value));
-}
-
-function setSavedRunId(value: string | number): void {
-  savedRunForm.setFieldValue('savedRunId', String(value));
-}
-
-function setTopN(value: string | number): void {
-  topNForm.setFieldValue('topN', value);
-}
-
-function setSleeveFilter(value: AcceptableValue): void {
-  if (value === 'all-sleeves') filterForm.setFieldValue('sleeve', '');
-  else if (typeof value === 'string' && value.startsWith('key:')) {
-    filterForm.setFieldValue('sleeve', value.slice('key:'.length));
-  }
-}
-
-function setActionFilter(value: AcceptableValue): void {
-  if (value === 'all-actions') filterForm.setFieldValue('action', '');
-  else if (value === 'BUY' || value === 'SELL') filterForm.setFieldValue('action', value);
-}
-
-function setTermFilter(value: AcceptableValue): void {
-  if (value === 'all-terms') filterForm.setFieldValue('term', '');
-  else if (value === 'ST' || value === 'LT') filterForm.setFieldValue('term', value);
-}
-
-function setBenefitFilter(value: AcceptableValue): void {
-  if (value === 'any-benefit') filterForm.setFieldValue('benefit', '');
-  else if (value === 'unavailable') filterForm.setFieldValue('benefit', value);
-}
-
-function setWarningFilter(value: AcceptableValue): void {
-  if (value === 'any-warning-state') filterForm.setFieldValue('warning', '');
-  else if (value === 'with' || value === 'without') filterForm.setFieldValue('warning', value);
-}
-
-function setGroupTypeFilter(value: AcceptableValue): void {
-  if (value === 'all-group-types') filterForm.setFieldValue('groupType', '');
-  else if (typeof value === 'string' && value.startsWith('key:')) {
-    filterForm.setFieldValue('groupType', value.slice('key:'.length));
-  }
-}
-
-function setSortOrder(value: AcceptableValue): void {
-  if (value === 'rank-ascending' || value === 'rank-descending') {
-    filterForm.setFieldValue('sortOrder', value);
-  }
-}
-
-function groupLegsFor(group: RecommendationGroupResponse): RecommendationLegResponse[] {
-  if (!currentRun.value) return [];
-  return groupLegs(currentRun.value, group).sort((left, right) => left.sequence - right.sequence);
-}
-
-function groupDetailLegs(group: RecommendationGroupResponse): RecommendationLegResponse[] {
-  return groupLegsFor(group).filter(
-    (leg) => leg.group_ids.length <= 1 && !invalidLegIds.value.has(leg.leg_id),
+const visibleUnlinkedLegs = computed(() =>
+  currentRun.value ? unlinkedLegs(currentRun.value) : [],
+);
+const linkageValid = computed(() => {
+  const run = currentRun.value;
+  if (!run) return false;
+  const canonicalIds = new Set(canonicalLegs(run).map((leg) => leg.leg_id));
+  const hasMissingReference = run.groups.some((group) =>
+    group.leg_ids.some((id) => !canonicalIds.has(id)),
   );
+  return visibleUnlinkedLegs.value.length === 0 && !hasMissingReference;
+});
+const invalidLegIds = computed(() => new Set(visibleUnlinkedLegs.value.map((leg) => leg.leg_id)));
+const canChangeSelection = computed(
+  () =>
+    Boolean(currentRun.value) &&
+    runPresentation.value.currentRunMatches &&
+    store.currentRunView === 'current' &&
+    !store.actionState.syncPortfolio.pending &&
+    !runPresentation.value.reviewMutationPending &&
+    linkageValid.value,
+);
+const showConfirmedMetrics = computed(
+  () =>
+    linkageValid.value &&
+    (runPresentation.value.state === 'current' || runPresentation.value.state === 'saved'),
+);
+const modalPresentationState = computed(() =>
+  !currentRun.value || linkageValid.value ? runPresentation.value.state : 'unverified',
+);
+const noTradeReason = computed(() => {
+  const reason: unknown = currentRun.value?.no_trade_reason;
+  if (typeof reason === 'string' && reason.trim()) return reason;
+  if (typeof reason === 'object' && reason !== null && !Array.isArray(reason)) {
+    const message = (reason as { message?: unknown }).message;
+    if (typeof message === 'string' && message.trim()) return message;
+  }
+  return null;
+});
+const returnedSleeves = computed(() =>
+  [
+    ...new Set(
+      currentRun.value?.groups.flatMap((group) =>
+        group.sleeve_key === null ? [] : [group.sleeve_key],
+      ) ?? [],
+    ),
+  ].sort(),
+);
+const sleeveOptions = computed(() => [
+  { key: null as string | null, label: 'All sleeves' },
+  ...returnedSleeves.value.map((key) => ({ key, label: sleeveLabel(key) })),
+]);
+watch(
+  returnedSleeves,
+  (keys) => {
+    if (activeSleeve.value !== null && !keys.includes(activeSleeve.value))
+      activeSleeve.value = null;
+  },
+  { immediate: true },
+);
+const filteredGroups = computed(() => {
+  const run = currentRun.value;
+  if (!run) return [];
+  return run.groups
+    .filter((group) => activeSleeve.value === null || group.sleeve_key === activeSleeve.value)
+    .sort((left, right) => left.rank - right.rank);
+});
+const signedRunTotal = computed(() =>
+  currentRun.value
+    ? sumExactUsd([
+        currentRun.value.estimated_realized_st_usd,
+        currentRun.value.estimated_realized_lt_usd,
+      ])
+    : null,
+);
+const selectedCanonicalLegCount = computed(() =>
+  currentRun.value ? canonicalLegs(currentRun.value).filter((leg) => leg.selected).length : 0,
+);
+function groupDetailLegs(group: RecommendationGroupResponse): RecommendationLegResponse[] {
+  if (!currentRun.value) return [];
+  return groupLegs(currentRun.value, group)
+    .filter((leg) => leg.leg_id && !invalidLegIds.value.has(leg.leg_id))
+    .sort((left, right) => left.sequence - right.sequence);
 }
-
-function groupSellLotIdsFor(group: RecommendationGroupResponse): string[] {
-  return currentRun.value ? groupSellLotIds(currentRun.value, group) : [];
+async function runOptimizer(): Promise<void> {
+  if (!canRunOptimizer.value) return;
+  try {
+    await store.runOptimizer({});
+  } catch {
+    /* Store retains the structured API error. */
+  }
 }
-
-function findLeg(legId: string): RecommendationLegResponse | undefined {
-  return allCanonicalLegs.value.find((leg) => leg.leg_id === legId);
-}
-
-function isSharedLeg(legId: string): boolean {
-  return visibleSharedLegs.value.some((leg) => leg.leg_id === legId);
-}
-
-function isUnlinkedLeg(legId: string): boolean {
-  return visibleUnlinkedLegs.value.some((leg) => leg.leg_id === legId);
-}
-
-function groupLegReferences(group: RecommendationGroupResponse): TradeGroupLegReference[] {
-  return group.leg_ids.map((legId) => {
-    const leg = findLeg(legId);
-    if (!leg) return { legId, label: 'Missing API leg', status: 'missing' };
-    const status = isUnlinkedLeg(legId) ? 'unlinked' : isSharedLeg(legId) ? 'shared' : 'linked';
-    return {
-      legId,
-      label: `Sequence ${leg.sequence} ${leg.side} ${leg.ticker ?? 'ticker unavailable'}`,
-      status,
-    };
-  });
-}
-
-function legAnchor(legId: string): string {
-  return `leg-${encodeURIComponent(legId)}`;
-}
-
-function runOptimizer(): void {
-  void runForm.handleSubmit();
-}
-
-function openSavedRun(): void {
-  void savedRunForm.handleSubmit();
-}
-
 async function recalculate(
   selection: Parameters<typeof store.recalculateSelection>[0],
 ): Promise<void> {
@@ -1049,29 +520,35 @@ async function recalculate(
   try {
     await store.recalculateSelection(selection);
   } catch {
-    // Keep the last successful response and expose the API failure above.
+    /* Retain last confirmed response and structured error. */
   }
 }
-
-function changeGroupSelection({ groupId, selected }: GroupSelectionIntent): void {
+function changeGroupSelection({ groupId, selected }: { groupId: string; selected: boolean }): void {
+  if (!canChangeSelection.value || !currentRun.value) return;
+  void recalculate(requestGroupSelection(currentRun.value, groupId, selected));
+}
+function changeLotSelection({
+  groupId,
+  brokerLotId,
+  selected,
+}: {
+  groupId: string;
+  brokerLotId: string;
+  selected: boolean;
+}): void {
+  if (!canChangeSelection.value || !currentRun.value) return;
+  void recalculate(requestLotSelection(currentRun.value, groupId, brokerLotId, selected));
+}
+function selectAll(): void {
   const run = currentRun.value;
-  if (!run) return;
-  void recalculate(requestGroupSelection(run, groupId, selected));
+  if (!canChangeSelection.value || !run) return;
+  const selection = requestAllGroupSelection(run);
+  void recalculate(selection);
 }
-
-function changeLotSelection({ groupId, brokerLotId, selected }: LotSelectionIntent): void {
-  const run = currentRun.value;
-  if (!run) return;
-  void recalculate(requestLotSelection(run, groupId, brokerLotId, selected));
-}
-function selectTopGroups(): void {
-  void topNForm.handleSubmit();
-}
-
 function clearSelection(): void {
+  if (!canChangeSelection.value) return;
   void recalculate({ selected_group_ids: [], selected_sell_lots: {} });
 }
-
 onMounted(() => {
   void store.ensureInitialWorkspace();
 });

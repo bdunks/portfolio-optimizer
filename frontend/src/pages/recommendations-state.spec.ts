@@ -8,10 +8,11 @@ import {
   buildSelectionPayload,
   canonicalLegs,
   requestLotSelection,
+  requestGroupSelection,
+  requestAllGroupSelection,
   postTradeNetLossUsd,
   selectedSellGainUsd,
   selectedSellGrossLossUsd,
-  sharedLegs,
 } from './recommendations-state';
 
 const frozenDisplayContext = {
@@ -362,7 +363,6 @@ describe('recommendations selection state', () => {
 
   it('keeps a canonical shared BUY leg unique and links it from both groups', () => {
     expect(canonicalLegs(run).filter((leg) => leg.leg_id === 'buy-shared')).toHaveLength(1);
-    expect(sharedLegs(run).map((leg) => leg.leg_id)).toEqual(['buy-shared']);
   });
 
   it('serializes only selected groups and exact known broker lot IDs', () => {
@@ -423,6 +423,22 @@ describe('recommendations selection state', () => {
     expect(requestLotSelection(deselectedRun, 'group-a', 'broker-lot-a2', true)).toEqual({
       selected_group_ids: ['group-a'],
       selected_sell_lots: { 'group-a': ['broker-lot-a2'] },
+    });
+  });
+  it('selects groups when no consolidated legs are available', () => {
+    const cleared: OptimizerRecommendationsResponse = {
+      ...run,
+      groups: run.groups.map((group) => ({ ...group, selected: false, leg_ids: [] })),
+      consolidated_legs: [],
+    };
+
+    expect(requestGroupSelection(cleared, 'group-a', true)).toEqual({
+      selected_group_ids: ['group-a'],
+      selected_sell_lots: {},
+    });
+    expect(requestAllGroupSelection(cleared)).toEqual({
+      selected_group_ids: cleared.groups.map((group) => group.group_id),
+      selected_sell_lots: {},
     });
   });
 });

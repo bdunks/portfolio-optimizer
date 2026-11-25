@@ -2,11 +2,9 @@ import type {
   HealthResponse,
   LotPageResponse,
   OptimizerRecommendationsResponse,
-  OptimizerRunResponse,
   PolicyDocument,
 } from '../types/api';
 import type { PortfolioResponse } from '../services/api';
-import { selectRunDisplayContext } from '../pages/run-context';
 import type {
   ResourceFreshness,
   WorkspaceResourceFreshness,
@@ -28,7 +26,6 @@ type ReadinessInput = {
 
 type RunPresentationInput = {
   run: OptimizerRecommendationsResponse | null;
-  summary: OptimizerRunResponse | null;
   view: RunView;
   proposedRunIsStale: boolean;
   health: HealthResponse | null;
@@ -183,8 +180,8 @@ export function selectWorkspaceReadiness(input: ReadinessInput) {
 }
 
 export function selectRunPresentation(input: RunPresentationInput) {
-  const { run, summary, view } = input;
-  const displayContext = selectRunDisplayContext(run, summary);
+  const { run, view } = input;
+  const displayContext = run?.frozen_display_context ?? null;
   let state: 'none' | 'current' | 'saved' | 'stale' | 'unverified' | 'pending' = 'none';
 
   if (run && input.reviewMutationPending) {

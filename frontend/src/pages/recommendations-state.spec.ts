@@ -8,6 +8,8 @@ import {
   buildSelectionPayload,
   canonicalLegs,
   requestLotSelection,
+  postTradeNetLossUsd,
+  selectedSellGainUsd,
   selectedSellGrossLossUsd,
   sharedLegs,
 } from './recommendations-state';
@@ -71,13 +73,10 @@ const run = {
           allocation: { current: null, proposed: null, target: null },
           us_transition: null,
         },
-        risk_tracking_score: null,
       },
       dependencies: [],
       selected: false,
-      rejected: false,
-      note: null,
-      rejection_reason: null,
+
       leg_ids: ['sell-a', 'buy-shared'],
       warnings: [],
     },
@@ -101,13 +100,10 @@ const run = {
           allocation: { current: null, proposed: null, target: null },
           us_transition: null,
         },
-        risk_tracking_score: null,
       },
       dependencies: [],
       selected: false,
-      rejected: false,
-      note: null,
-      rejection_reason: null,
+
       leg_ids: ['sell-b', 'buy-shared'],
       warnings: [],
     },
@@ -293,6 +289,74 @@ describe('recommendations selection state', () => {
           ],
         },
       ]),
+    ).toBeNull();
+  });
+  it('sums only positive selected SELL-lot P/L exactly and withholds incomplete selections', () => {
+    const sell = run.consolidated_legs[0]!;
+    const selectedSell = {
+      ...sell,
+      selected: true,
+      selected_lots: [
+        {
+          ...sell.selected_lots[0]!,
+          broker_lot_id: 'gain-a',
+          realized_pl_usd: '1.25',
+          selected: true,
+        },
+        {
+          ...sell.selected_lots[0]!,
+          broker_lot_id: 'gain-b',
+          realized_pl_usd: '0.005',
+          selected: true,
+        },
+        {
+          ...sell.selected_lots[0]!,
+          broker_lot_id: 'loss',
+          realized_pl_usd: '-9.00',
+          selected: true,
+        },
+        {
+          ...sell.selected_lots[0]!,
+          broker_lot_id: 'unselected',
+          realized_pl_usd: '100',
+          selected: false,
+        },
+      ],
+    };
+    expect(selectedSellGainUsd([selectedSell])).toBe('1.255');
+    expect(selectedSellGainUsd([sell])).toBe('0.00');
+    expect(selectedSellGainUsd([{ ...selectedSell, selected_lots: [] }])).toBeNull();
+    expect(
+      selectedSellGainUsd([
+        {
+          ...selectedSell,
+          selected_lots: [{ ...selectedSell.selected_lots[0]!, realized_pl_usd: 'bad' }],
+        },
+      ]),
+    ).toBeNull();
+  });
+
+  it('derives retained post-trade net loss from validated API tax assessment with exact ST/LT netting', () => {
+    expect(postTradeNetLossUsd(undefined)).toBeNull();
+    expect(
+      postTradeNetLossUsd({
+        tax_assessment: { post_trade_st_net_usd: '-100.25', post_trade_lt_net_usd: '0.10' },
+      }),
+    ).toBe('100.15');
+    expect(
+      postTradeNetLossUsd({
+        tax_assessment: { post_trade_st_net_usd: '-0.005', post_trade_lt_net_usd: '-0.005' },
+      }),
+    ).toBe('0.010');
+    expect(
+      postTradeNetLossUsd({
+        tax_assessment: { post_trade_st_net_usd: '-2.00', post_trade_lt_net_usd: '3.00' },
+      }),
+    ).toBe('0.00');
+    expect(
+      postTradeNetLossUsd({
+        tax_assessment: { post_trade_st_net_usd: '-2.00', post_trade_lt_net_usd: null },
+      }),
     ).toBeNull();
   });
 

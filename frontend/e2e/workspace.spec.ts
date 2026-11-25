@@ -1,3 +1,6 @@
+import { readFile } from 'node:fs/promises';
+import { sumExactUsd } from '../src/utils/exact-usd';
+import { postTradeNetLossUsd, selectedSellGainUsd } from '../src/pages/recommendations-state';
 import { expect, test } from './fixtures';
 import type {
   LotPageResponse,
@@ -628,28 +631,333 @@ test('sync explicitly, run recommendations, and review seeded records', async ({
   );
   expect(selectedSellLeg).toBeDefined();
   expect(selectedSellLeg?.ticker).toBeTruthy();
-  const selectedLotId = selectedSellLeg!.selected_lots![0]!.broker_lot_id;
 
-  await expect(page.getByRole('heading', { name: 'Recommendations', exact: true })).toBeVisible();
-  await page.getByRole('link', { name: 'Review selected trades' }).click();
-  await expect(page.getByRole('heading', { name: 'Selected trades' })).toBeVisible();
-  await expect(page.getByText(run.run_id, { exact: true })).toBeVisible();
-  await expect(
-    page.getByRole('heading', {
-      name: new RegExp(`${selectedSellLeg!.side} ${selectedSellLeg!.ticker}`),
-    }),
-  ).toBeVisible();
-  const sellAttribution = page.getByRole('region', { name: 'SELL lot attribution' });
-  await expect(
-    sellAttribution.getByRole('rowheader', { name: `Broker lot ID ${selectedLotId}` }),
-  ).toBeVisible();
-  await expect(sellAttribution.getByRole('checkbox')).toHaveCount(0);
-  await expect(
-    page.getByRole('button', {
+  const selectedCanonicalLegs = [
+    ...new Map(
+      recommendations.consolidated_legs
+        .filter((leg) => leg.selected)
+        .map((leg) => [leg.leg_id, leg] as const),
+    ).values(),
+  ];
+  expect(selectedCanonicalLegs.some((leg) => leg.side === 'BUY')).toBeTruthy();
+  const selectedBuyWithResolvedDependency = selectedCanonicalLegs.find(
+    (leg) =>
+      leg.side === 'BUY' &&
+      leg.dependencies.some((dependencyId) =>
+        selectedCanonicalLegs.some((candidate) => candidate.leg_id === dependencyId),
+      ),
+  );
+  expect(selectedBuyWithResolvedDependency).toBeDefined();
+  const expectedGainUsed = selectedSellGainUsd(selectedCanonicalLegs);
+  const expectedPostTradeNetLoss = postTradeNetLossUsd(recommendations.optimizer_metrics);
+  const selectedSellLegs = selectedCanonicalLegs.filter((leg) => leg.side === 'SELL');
+  const selectedLots = selectedSellLegs.flatMap((leg) =>
+    leg.selected_lots.filter((lot) => lot.selected),
+  );
+  expect(selectedLots.length).toBeGreaterThan(0);
+  const negativeLotPl = selectedLots
+    .map((lot) => lot.realized_pl_usd)
+    .filter((value) => value.startsWith('-'));
+  const negativeLotTotal = sumExactUsd(negativeLotPl);
+  const expectedGrossLoss = negativeLotTotal?.startsWith('-')
+    ? negativeLotTotal.slice(1)
+    : negativeLotTotal;
+  const expectedNetRealized = sumExactUsd([
+    recommendations.estimated_realized_st_usd,
+    recommendations.estimated_realized_lt_usd,
+  ]);
+  const assertReviewDialog = async (historical: boolean): Promise<void> => {
+    const dialog = page.getByRole('dialog', { name: 'Review selected trade orders' });
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByRole('status')).toHaveCount(1);
+    await expect(dialog.getByRole('status')).toContainText('No orders will be placed.');
+    await expect(dialog.getByRole('status')).toContainText(
+      'Broker preview and authorization are disabled.',
+    );
+    await expect(dialog.getByRole('status')).toContainText(
+      historical ? 'Historical saved run' : 'Current API-confirmed selection',
+    );
+    await expect(
+      dialog
+        .getByText('API run provenance', { exact: true })
+        .locator('xpath=following-sibling::dd[1]'),
+    ).toHaveText(
+      `Run ${recommendations.run_id} · policy revision ${recommendations.policy_revision_id} · source generation ${recommendations.source_generation} · as of ${recommendations.as_of}`,
+    );
+    const gainBudgetProgress = dialog
+      .getByText('Gain budget used / frozen cap', { exact: true })
+      .locator('xpath=following-sibling::dd[1]');
+    const frozenSettings = recommendations.frozen_display_context.settings;
+    const frozenGainBudget = frozenSettings?.gain_budget_usd;
+    const expectedGainCap =
+      frozenGainBudget === null
+        ? 'Uncapped (no frozen cap)'
+        : typeof frozenGainBudget === 'string'
+          ? `${frozenGainBudget} USD`
+          : 'Unavailable (not returned in frozen settings)';
+    await expect(gainBudgetProgress).toHaveText(
+      `${expectedGainUsed === null ? 'Unavailable (selected SELL lot realized P/L is missing or malformed)' : `${expectedGainUsed} USD`} / ${expectedGainCap}`,
+    );
+    const retainedTarget = frozenSettings?.target_retained_net_loss_usd;
+    const expectedTarget =
+      typeof retainedTarget === 'string'
+        ? `${retainedTarget} USD`
+        : 'Unavailable (not returned in frozen settings)';
+    const retainedProgress = dialog
+      .getByText('Post-trade net loss / frozen retained TLH target', { exact: true })
+      .locator('xpath=following-sibling::dd[1]');
+    await expect(retainedProgress).toHaveText(
+      `${expectedPostTradeNetLoss === null ? 'Unavailable (API tax assessment net is missing or malformed)' : `${expectedPostTradeNetLoss} USD`} / ${expectedTarget}`,
+    );
+    const orderControls = dialog.getByRole('button', {
       name: /preview order|approve order|place order|submit order|submit trade/i,
-    }),
-  ).toHaveCount(0);
+    });
+    await expect(orderControls).toHaveCount(0);
+    const selectedOrderCount = dialog
+      .getByText('Selected canonical orders', { exact: true })
+      .locator('xpath=following-sibling::dd[1]');
+    await expect(selectedOrderCount).toHaveText(String(selectedCanonicalLegs.length));
 
+    const orderRows = dialog.locator('section[aria-labelledby="selected-orders-title"] ol > li');
+    await expect(orderRows).toHaveCount(selectedCanonicalLegs.length);
+    for (const leg of selectedCanonicalLegs) {
+      const row = orderRows.filter({
+        hasText: `${leg.side} ${leg.ticker ?? 'Ticker unavailable'} · ${leg.shares} shares`,
+      });
+      await expect(row).toHaveCount(1);
+      await expect(row).toContainText(
+        `#${leg.sequence} · ${leg.side} ${leg.ticker ?? 'Ticker unavailable'} · ${leg.shares} shares`,
+      );
+      if (leg.side === 'BUY') {
+        const dependencyLabels = leg.dependencies.map((dependencyId) => {
+          const dependency = selectedCanonicalLegs.find(
+            (candidate) => candidate.leg_id === dependencyId,
+          );
+          return dependency
+            ? `#${dependency.sequence} · ${dependency.side} ${dependency.ticker ?? 'Ticker unavailable'}`
+            : `Unresolved dependency ID: ${dependencyId || 'unavailable ID'}`;
+        });
+        await expect(
+          row.getByText(
+            `Depends on: ${dependencyLabels.length ? dependencyLabels.join(', ') : 'No dependency IDs returned'}`,
+            { exact: true },
+          ),
+        ).toBeVisible();
+      }
+      if (leg.side === 'SELL') {
+        const lots = leg.selected_lots.filter((lot) => lot.selected);
+        for (const lot of lots) {
+          const assessmentsValue = (
+            recommendations.optimizer_metrics as Record<string, unknown> | null
+          )?.sale_wash_assessments;
+          const assessments = Array.isArray(assessmentsValue) ? assessmentsValue : [];
+          const matchingAssessment = assessments.find((value) => {
+            if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+            const assessment = value as Record<string, unknown>;
+            return (
+              assessment.broker_lot_id === lot.broker_lot_id &&
+              typeof assessment.ticker === 'string' &&
+              assessment.ticker.toUpperCase() === leg.ticker?.toUpperCase()
+            );
+          });
+          if (lot.realized_pl_usd.startsWith('-')) {
+            expect(matchingAssessment).toBeDefined();
+            const assessment = matchingAssessment as Record<string, unknown>;
+            const restrictionText = row.getByText(/Proposed-sale conditional wash restriction/);
+            await expect(restrictionText).toBeVisible();
+            await expect(restrictionText).toContainText(String(assessment.no_buy_through));
+            await expect(restrictionText).toContainText(
+              String(assessment.next_eligible_purchase_date),
+            );
+          }
+          const lotAttribution = row.getByText(
+            `SELL lot ${lot.broker_lot_id} · ${lot.shares} shares · ${lot.st_lt} · P/L ${lot.realized_pl_usd} USD`,
+            { exact: true },
+          );
+          await expect(lotAttribution).toBeVisible();
+        }
+      }
+    }
+
+    const grossLossText = dialog
+      .getByText('Gross harvested losses · selected SELL lots', { exact: true })
+      .locator('xpath=following-sibling::dd[1]');
+    await expect(grossLossText).toHaveText(
+      expectedGrossLoss === null
+        ? 'Unavailable (selected-lot realized P/L is missing or malformed)'
+        : `${expectedGrossLoss} USD`,
+    );
+    const estimatedTax = recommendations.estimated_tax_benefit_usd;
+    const expectedTax =
+      estimatedTax === null
+        ? `Unavailable (${recommendations.estimated_tax_benefit_status || 'not returned by API'})`
+        : `${estimatedTax} USD`;
+    const taxBenefitText = dialog
+      .getByText('Estimated tax benefit', { exact: true })
+      .locator('xpath=following-sibling::dd[1]');
+    await expect(taxBenefitText).toHaveText(expectedTax);
+    expect(expectedGrossLoss === null ? '' : `${expectedGrossLoss} USD`).not.toBe(expectedTax);
+    const expectedSt =
+      recommendations.estimated_realized_st_usd === null
+        ? 'Unavailable'
+        : `${recommendations.estimated_realized_st_usd} USD`;
+    const expectedLt =
+      recommendations.estimated_realized_lt_usd === null
+        ? 'Unavailable'
+        : `${recommendations.estimated_realized_lt_usd} USD`;
+    await expect(
+      dialog
+        .getByText('Signed ST / LT realized P/L', { exact: true })
+        .locator('xpath=following-sibling::dd[1]'),
+    ).toHaveText(`${expectedSt} / ${expectedLt}`);
+    await expect(
+      dialog
+        .getByText('Signed net realized P/L', { exact: true })
+        .locator('xpath=following-sibling::dd[1]'),
+    ).toHaveText(
+      expectedNetRealized === null
+        ? 'Unavailable (ST/LT estimate not valid)'
+        : `${expectedNetRealized} USD`,
+    );
+    await expect(dialog.getByRole('button', { name: 'Export CSV', exact: true })).toBeEnabled();
+    await expect(dialog.getByRole('button', { name: 'Export JSON', exact: true })).toBeEnabled();
+    return;
+  };
+
+  const recommendationsTrigger = page.getByRole('button', {
+    name: 'Review Selected Trades',
+    exact: true,
+  });
+  await expect(recommendationsTrigger).toBeVisible();
+  await page.setViewportSize({ width: 390, height: 320 });
+  await recommendationsTrigger.click();
+  await assertReviewDialog(false);
+  const currentDialog = page.getByRole('dialog', { name: 'Review selected trade orders' });
+  const title = currentDialog.getByRole('heading', {
+    name: 'Review selected trade orders',
+    exact: true,
+  });
+  await expect(title).toBeFocused();
+  const dialogGeometry = await currentDialog.evaluate((element) => {
+    const titleElement = element.querySelector('h2');
+    if (!titleElement) return null;
+    const dialogRect = element.getBoundingClientRect();
+    const titleRect = titleElement.getBoundingClientRect();
+    return {
+      scrollHeight: element.scrollHeight,
+      clientHeight: element.clientHeight,
+      titleTop: titleRect.top,
+      titleBottom: titleRect.bottom,
+      dialogTop: dialogRect.top,
+      dialogBottom: dialogRect.bottom,
+    };
+  });
+  expect(dialogGeometry).not.toBeNull();
+  expect(dialogGeometry!.scrollHeight).toBeGreaterThan(dialogGeometry!.clientHeight);
+  expect(dialogGeometry!.titleTop).toBeGreaterThanOrEqual(dialogGeometry!.dialogTop);
+  expect(dialogGeometry!.titleBottom).toBeLessThanOrEqual(dialogGeometry!.dialogBottom);
+  const csvDownloadPromise = page.waitForEvent('download');
+  const csvExportResponsePromise = page.waitForResponse(
+    (response) =>
+      new URL(response.url()).pathname === `/api/v1/optimizer/runs/${run.run_id}/export` &&
+      new URL(response.url()).searchParams.get('format') === 'csv',
+  );
+  await currentDialog.getByRole('button', { name: 'Export CSV', exact: true }).click();
+  const [csvDownload, csvResponse] = await Promise.all([
+    csvDownloadPromise,
+    csvExportResponsePromise,
+  ]);
+  expect(csvResponse.ok()).toBeTruthy();
+  expect(csvDownload.suggestedFilename()).toBe(`optimizer-run-${run.run_id}.csv`);
+  const csvPath = await csvDownload.path();
+  if (!csvPath) throw new Error('CSV export download did not produce a file.');
+  const csvContents = await readFile(csvPath, 'utf8');
+  expect(csvContents).toContain('run_id');
+  expect(csvContents).toContain(run.run_id);
+
+  const jsonDownloadPromise = page.waitForEvent('download');
+  const jsonExportResponsePromise = page.waitForResponse(
+    (response) =>
+      new URL(response.url()).pathname === `/api/v1/optimizer/runs/${run.run_id}/export` &&
+      new URL(response.url()).searchParams.get('format') === 'json',
+  );
+  await currentDialog.getByRole('button', { name: 'Export JSON', exact: true }).click();
+  const [jsonDownload, jsonResponse] = await Promise.all([
+    jsonDownloadPromise,
+    jsonExportResponsePromise,
+  ]);
+  expect(jsonResponse.ok()).toBeTruthy();
+  expect(jsonDownload.suggestedFilename()).toBe(`optimizer-run-${run.run_id}.json`);
+  const jsonPath = await jsonDownload.path();
+  if (!jsonPath) throw new Error('JSON export download did not produce a file.');
+  const jsonContents = JSON.parse(await readFile(jsonPath, 'utf8')) as {
+    metadata: { run_id: string };
+    run: OptimizerRecommendationsResponse;
+  };
+  expect(jsonContents.metadata.run_id).toBe(run.run_id);
+  expect(jsonContents.run.run_id).toBe(run.run_id);
+  expect(jsonContents.run.consolidated_legs).toEqual(recommendations.consolidated_legs);
+
+  await currentDialog.getByRole('button', { name: 'Close', exact: true }).click();
+  await expect(currentDialog).toBeHidden();
+  await expect(recommendationsTrigger).toBeFocused();
+  await recommendationsTrigger.click();
+  await assertReviewDialog(false);
+  await page.keyboard.press('Escape');
+  await expect(currentDialog).toBeHidden();
+  await expect(recommendationsTrigger).toBeFocused();
+  await page.setViewportSize({ width: 1440, height: 1000 });
+
+  let appDocumentNavigationRequests = 0;
+  page.on('request', (request) => {
+    if (request.isNavigationRequest()) appDocumentNavigationRequests += 1;
+  });
+  await page.getByRole('link', { name: /^Overview/ }).click();
+  await expect(page.getByRole('heading', { name: 'Overview', exact: true })).toBeVisible();
+  expect(appDocumentNavigationRequests).toBe(0);
+  const overviewTrigger = page.getByRole('button', { name: 'Review Basket', exact: true });
+  await overviewTrigger.click();
+  await assertReviewDialog(false);
+  const overviewDialog = page.getByRole('dialog', { name: 'Review selected trade orders' });
+  await overviewDialog.getByRole('button', { name: 'Close', exact: true }).click();
+  await expect(overviewDialog).toBeHidden();
+  await expect(overviewTrigger).toBeFocused();
+
+  await page.getByRole('link', { name: 'Review ranked recommendations', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Recommendations', exact: true })).toBeVisible();
+  const optimizerGetPaths: string[] = [];
+  page.on('request', (request) => {
+    const url = new URL(request.url());
+    if (request.method() === 'GET' && url.pathname.startsWith('/api/v1/optimizer/runs/')) {
+      optimizerGetPaths.push(url.pathname);
+    }
+  });
+  await page.reload();
+  await expect(page.getByRole('heading', { name: 'Recommendations', exact: true })).toBeVisible();
+  await page.getByRole('textbox', { name: 'Open saved run ID' }).fill(run.run_id);
+  const savedRecommendationsResponsePromise = page.waitForResponse(
+    (response) =>
+      new URL(response.url()).pathname === `/api/v1/optimizer/runs/${run.run_id}/recommendations` &&
+      response.request().method() === 'GET',
+  );
+  await page.getByRole('button', { name: 'Open frozen run', exact: true }).click();
+  const savedRecommendationsResponse = await savedRecommendationsResponsePromise;
+  expect(savedRecommendationsResponse.ok()).toBeTruthy();
+  expect(optimizerGetPaths).toEqual([`/api/v1/optimizer/runs/${run.run_id}/recommendations`]);
+  const savedRecommendations =
+    (await savedRecommendationsResponse.json()) as OptimizerRecommendationsResponse;
+  expect(savedRecommendations.run_id).toBe(run.run_id);
+  expect(savedRecommendations.consolidated_legs).toEqual(recommendations.consolidated_legs);
+  await expect(
+    page.getByRole('button', { name: 'Review Selected Trades', exact: true }),
+  ).toBeVisible();
+  const savedTrigger = page.getByRole('button', { name: 'Review Selected Trades', exact: true });
+  await savedTrigger.click();
+  await assertReviewDialog(true);
+  const savedDialog = page.getByRole('dialog', { name: 'Review selected trade orders' });
+  await savedDialog.getByRole('button', { name: 'Close', exact: true }).click();
+  await expect(savedDialog).toBeHidden();
+  await expect(savedTrigger).toBeFocused();
   const lotsResponse = await page.request.get(
     `${seededApp.apiBaseUrl}/api/v1/lots?limit=100&offset=0`,
   );

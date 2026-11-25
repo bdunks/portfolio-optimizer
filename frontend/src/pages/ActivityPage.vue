@@ -35,10 +35,10 @@
     <ResourceFreshnessNotice :resources="['activity']" />
 
     <RunSummary
-      v-if="savedRunSummary || store.actionState.openSavedRun.pending"
+      v-if="savedRun || store.actionState.openSavedRun.pending"
       mode="saved"
-      :summary="savedRunSummary"
-      :context="savedRunSummary?.frozen_display_context ?? null"
+      :run="savedRun"
+      :context="savedRun?.frozen_display_context ?? null"
       :pending="store.actionState.openSavedRun.pending"
     />
 
@@ -437,7 +437,7 @@ import type { ActivityEventResponse } from '@/types/api';
 const store = useWorkspace();
 const router = useRouter();
 const activity = computed(() => store.activity);
-const savedRunSummary = computed(() => store.currentRunSummary);
+const savedRun = computed(() => (store.currentRunView === 'saved' ? store.currentRun : null));
 const savedSinceBound = store.activityFilters.since ?? null;
 const savedUntilBound = store.activityFilters.until ?? null;
 const sinceEdited = ref(false);
@@ -466,7 +466,6 @@ const COMMON_ACTIVITY_EVENT_TYPES = [
   { code: 'optimizer_run', label: 'Optimizer run' },
   { code: 'recommendation_selection', label: 'Recommendation selection' },
   { code: 'recommendation_lot_review_intent', label: 'Tax-lot review selection' },
-  { code: 'recommendation_annotation', label: 'Recommendation annotation' },
 ] as const;
 
 const EVENT_CATEGORY_LABELS = new Map<string, string>(
@@ -514,9 +513,6 @@ function eventSummary(event: ActivityEventResponse): string {
   if (event.event_type === 'recommendation_lot_review_intent') {
     const lots = Array.isArray(value.broker_lot_ids) ? value.broker_lot_ids.length : null;
     return `Tax-lot review selection recorded${lots === null ? '' : ` (${lots} lots)`}; this is not an order or execution.`;
-  }
-  if (event.event_type === 'recommendation_annotation') {
-    return 'A recommendation annotation was recorded; no trade was authorized or executed.';
   }
   return 'Activity recorded; see the returned details for information.';
 }

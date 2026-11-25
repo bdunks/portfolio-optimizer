@@ -39,7 +39,6 @@ export function useWorkspace(): ShallowUnwrapRef<WorkspaceFacade> {
       lotFilters: filters.lotFilters,
       activityFilters: filters.activityFilters,
       currentRunId: filters.currentRunId,
-      currentRunSummaryId: filters.currentRunSummaryId,
     },
   );
   const mutations = createWorkspaceMutations({

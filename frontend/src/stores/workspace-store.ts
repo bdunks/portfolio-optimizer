@@ -16,7 +16,6 @@ export type WorkspaceAction =
   | 'runOptimizer'
   | 'openSavedRun'
   | 'recalculateSelection'
-  | 'annotateGroup'
   | 'applyLotReviewIntent'
   | 'savePolicy'
   | 'exportRun';
@@ -40,7 +39,6 @@ const actionNames: WorkspaceAction[] = [
   'runOptimizer',
   'openSavedRun',
   'recalculateSelection',
-  'annotateGroup',
   'applyLotReviewIntent',
   'savePolicy',
   'exportRun',
@@ -71,7 +69,6 @@ export function createWorkspaceStore() {
     const lotFilters = ref<LotQuery>({});
     const activityFilters = ref<ActivityQuery>({});
     const currentRunId = ref<string | null>(null);
-    const currentRunSummaryId = ref<string | null>(null);
     const currentRunView = ref<'current' | 'saved' | 'stale' | null>(null);
     const reviewMutationCount = ref(0);
     const reviewMutationPending = computed(() => reviewMutationCount.value > 0);
@@ -137,7 +134,6 @@ export function createWorkspaceStore() {
       lotFilters,
       activityFilters,
       currentRunId,
-      currentRunSummaryId,
       currentRunView,
       proposedRunIsStale,
       reviewMutationCount,

@@ -443,16 +443,20 @@
               <Button as-child variant="outline" size="sm">
                 <RouterLink to="/recommendations">Review ranked recommendations</RouterLink>
               </Button>
-              <Button as-child variant="outline" size="sm">
-                <RouterLink to="/review">Review selected basket</RouterLink>
-              </Button>
+              <ReviewTradesModal
+                :run="store.currentRun"
+                :presentation-state="runPresentation.state"
+              >
+                <Button variant="outline" size="sm"
+                  >Review Basket<span aria-hidden="true">→</span></Button
+                >
+              </ReviewTradesModal>
             </div>
           </section>
           <RunSummary
-            v-if="store.currentRun || store.currentRunSummary"
+            v-if="store.currentRun"
             mode="overview"
             :run="store.currentRun"
-            :summary="store.currentRunSummary"
             :context="runDisplayContext"
             :pending="runPresentation.reviewMutationPending"
             :show-metrics="currentRunMatches"
@@ -756,6 +760,7 @@ import { RouterLink, useRouter } from 'vue-router';
 import AllocationTargets from '@/components/AllocationTargets.vue';
 import ApiActionError from '@/components/ApiActionError.vue';
 import RunSummary from '@/components/RunSummary.vue';
+import ReviewTradesModal from '@/components/ReviewTradesModal.vue';
 import WorkspacePageHeader from '@/components/WorkspacePageHeader.vue';
 import { formatPercent, formatUsd } from '@/utils/display-values';
 import USAllocationTransition from '@/components/USAllocationTransition.vue';
@@ -821,7 +826,7 @@ const activePolicy = computed(() => store.activePolicy);
 const runPresentation = computed(() =>
   selectRunPresentation({
     run: store.currentRun,
-    summary: store.currentRunSummary,
+
     view: store.currentRunView,
     proposedRunIsStale: store.proposedRunIsStale,
     health: store.health,
@@ -855,7 +860,7 @@ const overviewPreviewGroups = computed(() => {
   if (!run) return [];
   const selectedIds = new Set(overviewSelectedGroupIds.value);
   return [...run.groups]
-    .filter((group) => selectedIds.has(group.group_id) && !group.rejected)
+    .filter((group) => selectedIds.has(group.group_id))
     .sort((left, right) => left.rank - right.rank)
     .slice(0, 3)
     .map((group) => ({

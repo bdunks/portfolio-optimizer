@@ -3,9 +3,7 @@ import type { QueryClient } from '@tanstack/vue-query';
 import type {
   OptimizerLotReviewIntentInput,
   OptimizerRecommendationsResponse,
-  OptimizerRunResponse,
   OptimizerSelectionInput,
-  RecommendationAnnotationInput,
   OptimizerRunInput,
 } from '../../types/api';
 import type { WorkspaceAction } from '../../stores/workspace-store';
@@ -18,13 +16,12 @@ export type LotReviewIntentEntry = {
 };
 
 type RunView = 'current' | 'saved' | 'stale' | null;
-type ReviewMutation = 'recalculateSelection' | 'annotateGroup' | 'applyLotReviewIntent';
+type ReviewMutation = 'recalculateSelection' | 'applyLotReviewIntent';
 type Perform = <T>(action: WorkspaceAction, operation: () => Promise<T>) => Promise<T>;
 type RunContext = { runId: string; replacementGeneration: number; reviewGeneration: number };
 
 export type WorkspaceReviewState = {
   currentRunId: string | null;
-  currentRunSummaryId: string | null;
   currentRunView: RunView;
   reviewMutationCount: number;
   observedSourceGeneration: number | null;
@@ -42,15 +39,6 @@ type ControllerOptions = {
 };
 
 export type WorkspaceReviewController = ReturnType<typeof createWorkspaceReviewController>;
-
-function runSummaryFromRecommendations(
-  run: OptimizerRecommendationsResponse,
-): OptimizerRunResponse {
-  const { groups: _groups, consolidated_legs: _legs, ...summary } = run;
-  void _groups;
-  void _legs;
-  return summary;
-}
 
 const controllers = new WeakMap<QueryClient, WeakMap<object, WorkspaceReviewController>>();
 
@@ -87,14 +75,6 @@ function createWorkspaceReviewController({ queryClient, state, perform }: Contro
       : null;
   }
 
-  function currentRunSummary(): OptimizerRunResponse | null {
-    return state.currentRunSummaryId
-      ? (queryClient.getQueryData<OptimizerRunResponse>(
-          workspaceQueryKeys.currentRunSummary(state.currentRunSummaryId),
-        ) ?? null)
-      : null;
-  }
-
   function setCurrentRun(run: OptimizerRecommendationsResponse): void {
     const queryKey = workspaceQueryKeys.currentRun(run.run_id);
     queryClient.setQueryDefaults(queryKey, { gcTime: Infinity });
@@ -102,16 +82,8 @@ function createWorkspaceReviewController({ queryClient, state, perform }: Contro
     state.currentRunId = run.run_id;
   }
 
-  function setCurrentRunSummary(summary: OptimizerRunResponse): void {
-    const queryKey = workspaceQueryKeys.currentRunSummary(summary.run_id);
-    queryClient.setQueryDefaults(queryKey, { gcTime: Infinity });
-    queryClient.setQueryData(queryKey, summary);
-    state.currentRunSummaryId = summary.run_id;
-  }
-
   function clearCurrentRun(): void {
     state.currentRunId = null;
-    state.currentRunSummaryId = null;
     state.currentRunView = null;
   }
 
@@ -270,17 +242,12 @@ function createWorkspaceReviewController({ queryClient, state, perform }: Contro
 
   function openSavedRun(
     runId: string,
-    getSummary: (runId: string) => Promise<OptimizerRunResponse>,
     getRecommendations: (runId: string) => Promise<OptimizerRecommendationsResponse>,
   ): Promise<OptimizerRecommendationsResponse> {
     const sequence = ++replacementGeneration;
     reviewGeneration += 1;
     clearCurrentRun();
     return perform('openSavedRun', async () => {
-      const summary = await getSummary(runId);
-      if (summary.run_id !== runId) {
-        throw new ApiError('run_id_mismatch', 'The API returned a different saved run');
-      }
       const recommendations = await getRecommendations(runId);
       if (recommendations.run_id !== runId) {
         throw new ApiError(
@@ -289,7 +256,6 @@ function createWorkspaceReviewController({ queryClient, state, perform }: Contro
         );
       }
       if (sequence === replacementGeneration) {
-        setCurrentRunSummary(summary);
         setCurrentRun(recommendations);
         state.currentRunView = 'saved';
         reconcileLotReviewIntent(recommendations, false);
@@ -487,9 +453,6 @@ function createWorkspaceReviewController({ queryClient, state, perform }: Contro
       (result) => {
         setCurrentRun(result);
         reconcileLotReviewIntent(result);
-        if (currentRunSummary()?.run_id === runId) {
-          setCurrentRunSummary(runSummaryFromRecommendations(result));
-        }
       },
     );
     return mutation.catch((error: unknown) => {
@@ -501,40 +464,6 @@ function createWorkspaceReviewController({ queryClient, state, perform }: Contro
       }
       throw error;
     });
-  }
-
-  function annotateGroup(
-    runId: string,
-    groupId: string,
-    annotation: RecommendationAnnotationInput,
-    request: (
-      runId: string,
-      groupId: string,
-      input: RecommendationAnnotationInput,
-    ) => Promise<OptimizerRecommendationsResponse>,
-  ): Promise<OptimizerRecommendationsResponse> {
-    const requestBody = { ...annotation };
-    return enqueueReviewMutation(
-      'annotateGroup',
-      runId,
-      async () => {
-        const result = await request(runId, groupId, requestBody);
-        if (!result.groups.some((group) => group.group_id === groupId)) {
-          throw new ApiError(
-            'recommendation_group_missing',
-            'The annotated run did not include the requested recommendation group',
-          );
-        }
-        return result;
-      },
-      (result) => {
-        setCurrentRun(result);
-        reconcileLotReviewIntent(result);
-        if (currentRunSummary()?.run_id === runId) {
-          setCurrentRunSummary(runSummaryFromRecommendations(result));
-        }
-      },
-    );
   }
 
   function exportRun(
@@ -554,7 +483,6 @@ function createWorkspaceReviewController({ queryClient, state, perform }: Contro
     setLotReviewIntent,
     clearLotReviewIntent,
     applyLotReviewIntent,
-    annotateGroup,
     exportRun,
   };
 }

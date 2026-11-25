@@ -124,8 +124,8 @@
     </Alert>
 
     <Alert v-if="pending" role="status" aria-live="polite">
-      The requested selection or annotation is being saved or re-solved. Previous basket effects are
-      withheld until the API responds; no unconfirmed selection is shown as active.
+      The requested selection is being saved or re-solved. Previous basket effects are withheld
+      until the API responds; no unconfirmed selection is shown as active.
     </Alert>
     <template v-else-if="record">
       <div
@@ -133,7 +133,7 @@
       >
         <div class="tw:min-w-0">
           <h2 class="tw:m-0! tw:text-lg tw:font-semibold tw:tracking-tight" :id="headingId">
-            <template v-if="mode === 'saved'">Saved run summary and frozen settings</template>
+            <template v-if="mode === 'saved'">Saved run and frozen settings</template>
             <template v-else
               >{{ record.solver_version }} recommendations · {{ record.status }}</template
             >
@@ -148,8 +148,7 @@
             class="tw:mb-0 tw:mt-2 tw:text-sm tw:text-muted-foreground"
             v-else-if="mode === 'saved'"
           >
-            Historical API summary only. Missing assumptions are not reconstructed from current
-            policy.
+            Historical API run only. Missing assumptions are not reconstructed from current policy.
           </p>
         </div>
         <Badge
@@ -425,9 +424,7 @@
         Provenance — input fingerprint: {{ record.input_fingerprint ?? 'Unavailable' }} · source
         checksum: {{ record.source_checksum ?? 'Unavailable' }}
       </p>
-      <p v-if="mode === 'review' && summary" class="tw:m-0 tw:text-sm tw:text-muted-foreground">
-        Saved summary status: {{ summary.status }}
-      </p>
+
       <ul
         v-if="record.warnings.length"
         class="warning-list tw:m-0 tw:list-disc tw:pl-5 tw:text-sm tw:text-destructive"
@@ -447,18 +444,15 @@ import { Card } from '@/components/ui/card';
 import type {
   FrozenRunDisplayContextResponse,
   OptimizerRecommendationsResponse,
-  OptimizerRunResponse,
 } from '@/types/api';
 import { formatPercent, formatUsd } from '@/utils/display-values';
 import { sumExactUsd } from '@/utils/exact-usd';
-
 import { canonicalLegs } from '@/pages/recommendations-state';
 
 const props = withDefaults(
   defineProps<{
     mode: 'review' | 'overview' | 'saved';
     run?: OptimizerRecommendationsResponse | null;
-    summary?: OptimizerRunResponse | null;
     context?: FrozenRunDisplayContextResponse | null;
     pending?: boolean;
     currentSelectionConfirmed?: boolean;
@@ -468,7 +462,6 @@ const props = withDefaults(
   }>(),
   {
     run: null,
-    summary: null,
     context: null,
     pending: false,
     currentSelectionConfirmed: false,
@@ -478,7 +471,7 @@ const props = withDefaults(
   },
 );
 
-const record = computed(() => props.run ?? props.summary);
+const record = computed(() => props.run);
 const context = computed(() => props.context ?? record.value?.frozen_display_context ?? null);
 const groupCount = computed(() => (props.run ? props.run.groups.length : null));
 const headingId = `run-summary-${useId()}`;
@@ -500,7 +493,7 @@ const basketSummary = computed(() => {
   const lt = run.estimated_realized_lt_usd;
   const net = sumExactUsd([st, lt]);
   return {
-    groups: run.groups.filter((group) => group.selected && !group.rejected).length,
+    groups: run.groups.filter((group) => group.selected).length,
     lots: selectedLots.size,
     orders: legs.filter((leg) => leg.selected).length,
     st,

@@ -160,14 +160,6 @@
         :error="store.actionState.recalculateSelection.error"
         title="Selection re-solve failed; the last successful API selection remains in view"
       />
-      <ApiActionError
-        :error="store.actionState.annotateGroup.error"
-        title="Group note or rejection was not saved"
-      />
-      <ApiActionError
-        :error="store.actionState.exportRun.error"
-        title="Recommendation export failed"
-      />
     </div>
 
     <ResourceFreshnessNotice />
@@ -210,9 +202,11 @@
         </p>
       </template>
       <template #action>
-        <Button as-child variant="outline" size="sm">
-          <RouterLink to="/review">Review selected trades</RouterLink>
-        </Button>
+        <ReviewTradesModal :run="currentRun" :presentation-state="runPresentation.state">
+          <Button variant="outline" size="sm"
+            >Review Selected Trades<span aria-hidden="true">→</span></Button
+          >
+        </ReviewTradesModal>
       </template>
     </WorkspaceEmptyState>
 
@@ -220,7 +214,6 @@
       <RunSummary
         mode="review"
         :run="currentRun"
-        :summary="savedRunSummary"
         :context="runDisplayContext"
         :pending="runPresentation.reviewMutationPending"
         :current-selection-confirmed="runPresentation.currentRunMatches"
@@ -228,9 +221,11 @@
         :provenance-label="provenanceLabel"
       />
       <p class="tw:m-0 tw:mt-3">
-        <Button as-child variant="outline" size="sm">
-          <RouterLink to="/review">Review selected trades</RouterLink>
-        </Button>
+        <ReviewTradesModal :run="currentRun" :presentation-state="runPresentation.state">
+          <Button variant="outline" size="sm"
+            >Review Selected Trades<span aria-hidden="true">→</span></Button
+          >
+        </ReviewTradesModal>
       </p>
 
       <section
@@ -575,17 +570,10 @@
                 "
                 :has-sell-lots="groupSellLotIdsFor(group).length > 0"
                 :has-shared-leg="group.leg_ids.some(isSharedLeg)"
-                :note-draft="noteDrafts[group.group_id] ?? ''"
-                :rejection-draft="rejectionDrafts[group.group_id] ?? ''"
                 :can-change-selection="canChangeSelection"
                 :pending="runPresentation.reviewMutationPending"
                 @group-selection="changeGroupSelection"
                 @lot-selection="changeLotSelection"
-                @note-draft-change="changeNoteDraft"
-                @rejection-draft-change="changeRejectionDraft"
-                @save-note="saveNote"
-                @reject-group="rejectGroup"
-                @restore-group="restoreGroup"
               />
             </div>
 
@@ -645,51 +633,12 @@
           </CardContent>
         </Card>
       </section>
-
-      <section
-        v-if="!runPresentation.reviewMutationPending"
-        class="export-panel tw:min-w-0"
-        aria-label="Recommendation export"
-      >
-        <Card class="tw:min-w-0">
-          <CardHeader class="tw:gap-1">
-            <h2 class="tw:m-0! tw:text-base! tw:font-semibold!">Export this API run</h2>
-            <p class="tw:m-0! tw:text-sm! tw:text-muted-foreground">
-              Exports retain the API run, policy, source generation, as-of time, warnings, and
-              actionability metadata.
-            </p>
-          </CardHeader>
-          <CardContent class="tw:flex tw:min-w-0 tw:flex-wrap tw:gap-2">
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              class="secondary-button tw:whitespace-normal"
-              :disabled="store.actionState.exportRun.pending"
-              @click="exportRun('csv')"
-            >
-              Export CSV
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              class="secondary-button tw:whitespace-normal"
-              :disabled="store.actionState.exportRun.pending"
-              @click="exportRun('json')"
-            >
-              Export JSON
-            </Button>
-          </CardContent>
-        </Card>
-      </section>
     </template>
   </section>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, watch } from 'vue';
-import { RouterLink } from 'vue-router';
+import { computed, onMounted } from 'vue';
 import { useForm } from '@tanstack/vue-form';
 import type { AcceptableValue } from 'reka-ui';
 import ApiActionError from '@/components/ApiActionError.vue';
@@ -698,6 +647,7 @@ import WorkspacePageHeader from '@/components/WorkspacePageHeader.vue';
 import RecommendationLegDetails from '@/components/RecommendationLegDetails.vue';
 import RunSummary from '@/components/RunSummary.vue';
 import TradeGroup from '@/components/TradeGroup.vue';
+import ReviewTradesModal from '@/components/ReviewTradesModal.vue';
 
 import ResourceFreshnessNotice from '@/components/ResourceFreshnessNotice.vue';
 import AllocationTargets from '@/components/AllocationTargets.vue';
@@ -721,7 +671,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
-import type { ExportFormat } from '@/services/api';
 import {
   recommendationRunFormSchema,
   recommendationFilterDefaults,
@@ -733,11 +682,7 @@ import {
 import { useWorkspace } from '@/composables/use-workspace';
 import type { RecommendationGroupResponse, RecommendationLegResponse } from '@/types/api';
 import type {
-  GroupActionIntent,
-  GroupNoteIntent,
-  GroupRejectIntent,
   GroupSelectionIntent,
-  GroupTextIntent,
   LotSelectionIntent,
   TradeGroupLegReference,
 } from '@/components/trade-review-types';
@@ -802,7 +747,7 @@ const topNForm = useForm({
     if (!run) return;
     const count = Math.max(0, Math.floor(Number(value.topN) || 0));
     const selectedGroups = [...run.groups]
-      .filter((group) => !group.rejected && groupSellLotIds(run, group).length > 0)
+      .filter((group) => groupSellLotIds(run, group).length > 0)
       .sort((left, right) => left.rank - right.rank)
       .slice(0, count);
     await recalculate({
@@ -813,11 +758,9 @@ const topNForm = useForm({
     });
   },
 });
-const noteDrafts = reactive<Record<string, string>>({});
-const rejectionDrafts = reactive<Record<string, string>>({});
 
 const currentRun = computed(() => store.currentRun);
-const savedRunSummary = computed(() => store.currentRunSummary);
+
 const currentRunGroupCount = computed(() => currentRun.value?.groups.length ?? 0);
 
 const portfolio = computed(() => store.portfolio);
@@ -825,7 +768,7 @@ const activePolicy = computed(() => store.activePolicy);
 const runPresentation = computed(() =>
   selectRunPresentation({
     run: currentRun.value,
-    summary: savedRunSummary.value,
+
     view: store.currentRunView,
     proposedRunIsStale: store.proposedRunIsStale,
     health: store.health,
@@ -991,41 +934,6 @@ const visibleUnlinkedLegs = computed(() =>
   currentRun.value ? unlinkedLegs(currentRun.value) : [],
 );
 
-watch(
-  currentRun,
-  (run, previousRun) => {
-    const sameRun = run !== null && previousRun?.run_id === run.run_id;
-    if (!sameRun) {
-      for (const key of Object.keys(noteDrafts)) delete noteDrafts[key];
-      for (const key of Object.keys(rejectionDrafts)) delete rejectionDrafts[key];
-    } else {
-      const groupIds = new Set(run.groups.map((group) => group.group_id));
-      for (const key of Object.keys(noteDrafts)) {
-        if (!groupIds.has(key)) delete noteDrafts[key];
-      }
-      for (const key of Object.keys(rejectionDrafts)) {
-        if (!groupIds.has(key)) delete rejectionDrafts[key];
-      }
-    }
-
-    for (const group of run?.groups ?? []) {
-      const previousGroup = sameRun
-        ? previousRun?.groups.find((item) => item.group_id === group.group_id)
-        : undefined;
-      if (!previousGroup || noteDrafts[group.group_id] === (previousGroup.note ?? '')) {
-        noteDrafts[group.group_id] = group.note ?? '';
-      }
-      if (
-        !previousGroup ||
-        rejectionDrafts[group.group_id] === (previousGroup.rejection_reason ?? '')
-      ) {
-        rejectionDrafts[group.group_id] = group.rejection_reason ?? '';
-      }
-    }
-  },
-  { immediate: true },
-);
-
 function sleeveLabel(key: string): string {
   return frozenRunSleeveLabel(runDisplayContext.value, key);
 }
@@ -1162,90 +1070,6 @@ function selectTopGroups(): void {
 
 function clearSelection(): void {
   void recalculate({ selected_group_ids: [], selected_sell_lots: {} });
-}
-
-function changeNoteDraft({ groupId, value }: GroupTextIntent): void {
-  noteDrafts[groupId] = value;
-}
-
-function changeRejectionDraft({ groupId, value }: GroupTextIntent): void {
-  rejectionDrafts[groupId] = value;
-}
-
-async function saveNote({ groupId, note: submittedDraft }: GroupNoteIntent): Promise<void> {
-  const run = currentRun.value;
-  if (!run || !canChangeSelection.value || !run.groups.some((group) => group.group_id === groupId))
-    return;
-  const note = submittedDraft.trim() || null;
-  try {
-    await store.annotateGroup(run.run_id, groupId, { note });
-    const current = currentRun.value;
-    const publishedGroup = current?.groups.find((item) => item.group_id === groupId);
-    if (
-      current?.run_id === run.run_id &&
-      publishedGroup?.note === note &&
-      noteDrafts[groupId] === submittedDraft
-    ) {
-      noteDrafts[groupId] = publishedGroup.note ?? '';
-    }
-  } catch {
-    // The store retains a structured API error for the page.
-  }
-}
-
-async function rejectGroup({ groupId, reason: submittedDraft }: GroupRejectIntent): Promise<void> {
-  const run = currentRun.value;
-  if (!run || !canChangeSelection.value || !run.groups.some((group) => group.group_id === groupId))
-    return;
-  const reason = submittedDraft.trim();
-  if (!reason || reason.length > 500) return;
-  try {
-    await store.annotateGroup(run.run_id, groupId, {
-      rejected: true,
-      rejection_reason: reason,
-    });
-    const current = currentRun.value;
-    const publishedGroup = current?.groups.find((item) => item.group_id === groupId);
-    if (
-      current?.run_id === run.run_id &&
-      publishedGroup?.rejected === true &&
-      publishedGroup.rejection_reason === reason &&
-      rejectionDrafts[groupId] === submittedDraft
-    ) {
-      rejectionDrafts[groupId] = publishedGroup.rejection_reason ?? '';
-    }
-  } catch {
-    // Rejection failed; the last API-confirmed full basket remains in view.
-  }
-}
-
-async function restoreGroup({ groupId }: GroupActionIntent): Promise<void> {
-  const run = currentRun.value;
-  if (!run || !canChangeSelection.value || !run.groups.some((group) => group.group_id === groupId))
-    return;
-  try {
-    await store.annotateGroup(run.run_id, groupId, {
-      rejected: false,
-    });
-  } catch {
-    // The store retains a structured API error for the page.
-  }
-}
-async function exportRun(format: ExportFormat): Promise<void> {
-  if (!currentRun.value) return;
-  try {
-    const result = await store.exportRun(currentRun.value.run_id, format);
-    const url = URL.createObjectURL(result.blob);
-    const anchor = document.createElement('a');
-    anchor.href = url;
-    anchor.download = result.filename;
-    document.body.append(anchor);
-    anchor.click();
-    anchor.remove();
-    URL.revokeObjectURL(url);
-  } catch {
-    // The store retains a structured API error for this page.
-  }
 }
 
 onMounted(() => {

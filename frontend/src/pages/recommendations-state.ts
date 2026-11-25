@@ -4,7 +4,7 @@ import type {
   RecommendationGroupResponse,
   RecommendationLegResponse,
 } from '@/types/api';
-import { isNegativeExactUsd, sumExactUsd } from '@/utils/exact-usd';
+import { isNegativeExactUsd, isZeroExactUsd, sumExactUsd } from '@/utils/exact-usd';
 export type RecommendationFilters = {
   sleeve: string;
   action: '' | 'BUY' | 'SELL';
@@ -47,6 +47,50 @@ export function selectedSellGrossLossUsd(
   return negativeTotal?.startsWith('-') ? negativeTotal.slice(1) : negativeTotal;
 }
 
+/** Sum only positive realized P/L from selected lots on selected canonical SELL legs. */
+export function selectedSellGainUsd(legs: readonly RecommendationLegResponse[]): string | null {
+  const selectedSellLegs = legs.filter((leg) => leg.side === 'SELL' && leg.selected);
+  if (selectedSellLegs.length === 0) return '0.00';
+
+  const positiveLotValues: string[] = [];
+  for (const leg of selectedSellLegs) {
+    if (!Array.isArray(leg.selected_lots)) return null;
+    const selectedLots = leg.selected_lots.filter((lot) => lot.selected);
+    if (selectedLots.length === 0) return null;
+    for (const lot of selectedLots) {
+      const isNegative = isNegativeExactUsd(lot.realized_pl_usd);
+      if (isNegative === null) return null;
+      if (!isNegative && !isZeroExactUsd(lot.realized_pl_usd))
+        positiveLotValues.push(lot.realized_pl_usd);
+    }
+  }
+
+  return positiveLotValues.length ? sumExactUsd(positiveLotValues) : '0.00';
+}
+
+/** Exact post-trade net capital loss in optimizer tax assessment, or unavailable. */
+export function postTradeNetLossUsd(optimizerMetrics: unknown): string | null {
+  if (
+    typeof optimizerMetrics !== 'object' ||
+    optimizerMetrics === null ||
+    Array.isArray(optimizerMetrics)
+  ) {
+    return null;
+  }
+  const assessment = (optimizerMetrics as Record<string, unknown>).tax_assessment;
+  if (typeof assessment !== 'object' || assessment === null || Array.isArray(assessment))
+    return null;
+  const values = assessment as Record<string, unknown>;
+  const shortTerm = values.post_trade_st_net_usd;
+  const longTerm = values.post_trade_lt_net_usd;
+  if (typeof shortTerm !== 'string' || typeof longTerm !== 'string') return null;
+  if (isNegativeExactUsd(shortTerm) === null || isNegativeExactUsd(longTerm) === null) return null;
+  const total = sumExactUsd([shortTerm, longTerm]);
+  if (total === null) return null;
+  const isNegative = isNegativeExactUsd(total);
+  if (isNegative === null || !isNegative) return '0.00';
+  return total.slice(1);
+}
 export function groupLegs(
   run: OptimizerRecommendationsResponse,
   group: RecommendationGroupResponse,
@@ -100,7 +144,7 @@ export function buildSelectionPayload(
   const selected_sell_lots: Record<string, string[]> = {};
 
   for (const group of run.groups) {
-    if (!requested.has(group.group_id) || group.rejected) continue;
+    if (!requested.has(group.group_id)) continue;
     const knownLotIds = groupSellLotIds(run, group);
     const requestedLotIds = Object.prototype.hasOwnProperty.call(
       selectedLotsByGroup,
@@ -122,7 +166,7 @@ export function buildSelectionPayload(
 export function selectionFromRun(run: OptimizerRecommendationsResponse): OptimizerSelectionInput {
   return buildSelectionPayload(
     run,
-    run.groups.filter((group) => group.selected && !group.rejected).map((group) => group.group_id),
+    run.groups.filter((group) => group.selected).map((group) => group.group_id),
     Object.fromEntries(run.groups.map((group) => [group.group_id, selectedSellLotIds(run, group)])),
   );
 }
@@ -136,7 +180,7 @@ export function requestGroupSelection(
   const selectedGroups = new Set(current.selected_group_ids ?? []);
   const selectedLots = { ...(current.selected_sell_lots ?? {}) };
   const group = run.groups.find((item) => item.group_id === groupId);
-  if (!group || group.rejected) return current;
+  if (!group) return current;
 
   if (selected) {
     const allKnownLotIds = groupSellLotIds(run, group);
@@ -160,8 +204,7 @@ export function requestLotSelection(
   const selectedGroups = new Set(current.selected_group_ids ?? []);
   const selectedLots = { ...(current.selected_sell_lots ?? {}) };
   const group = run.groups.find((item) => item.group_id === groupId);
-  if (!group || group.rejected || !groupSellLotIds(run, group).includes(brokerLotId))
-    return current;
+  if (!group || !groupSellLotIds(run, group).includes(brokerLotId)) return current;
 
   const lotIds = new Set(selectedLots[groupId] ?? []);
   if (selected) {

@@ -12,14 +12,12 @@ import type {
   OptimizerLotReviewIntentInput,
   OptimizerRecommendationsResponse,
   OptimizerRunInput,
-  OptimizerRunResponse,
   OptimizerSelectionInput,
   PolicyResponse,
   PolicySaveResponse,
   PolicyUpdateInput,
   PortfolioNotSyncedResponse,
   PortfolioReadyResponse,
-  RecommendationAnnotationInput,
   SyncResponseDTO,
   WashSalesResponse,
   JSONValue,
@@ -289,14 +287,6 @@ export function createApiClient(fetchOverride?: typeof fetch) {
     });
   }
 
-  async function getRun(runId: string): Promise<OptimizerRunResponse> {
-    return jsonRequest({
-      operation: 'GET /api/v1/optimizer/runs/{run_id}',
-      path: `/api/v1/optimizer/runs/${encodeURIComponent(runId)}`,
-      method: 'GET',
-    });
-  }
-
   async function getRecommendations(runId: string): Promise<OptimizerRecommendationsResponse> {
     return jsonRequest({
       operation: 'GET /api/v1/optimizer/runs/{run_id}/recommendations',
@@ -325,21 +315,6 @@ export function createApiClient(fetchOverride?: typeof fetch) {
       path: `/api/v1/optimizer/runs/${encodeURIComponent(runId)}/lot-review-intent`,
       method: 'POST',
       body: intent,
-    });
-  }
-
-  async function annotateGroup(
-    runId: string,
-    groupId: string,
-    annotation: RecommendationAnnotationInput,
-  ): Promise<OptimizerRecommendationsResponse> {
-    return jsonRequest({
-      operation: 'PATCH /api/v1/optimizer/runs/{run_id}/recommendations/{group_id}',
-      path: `/api/v1/optimizer/runs/${encodeURIComponent(
-        runId,
-      )}/recommendations/${encodeURIComponent(groupId)}`,
-      method: 'PATCH',
-      body: annotation,
     });
   }
 
@@ -431,11 +406,9 @@ export function createApiClient(fetchOverride?: typeof fetch) {
     getPolicy,
     savePolicy,
     createRun,
-    getRun,
     getRecommendations,
     recalculateSelection,
     applyLotReviewIntent,
-    annotateGroup,
     exportRun,
     getWashSales,
     getActivity,

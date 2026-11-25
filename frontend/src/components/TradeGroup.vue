@@ -62,9 +62,6 @@
               <Badge v-if="group.selected" variant="secondary" role="status">
                 Selected in returned run
               </Badge>
-              <Badge v-if="group.rejected" variant="destructive" role="status">
-                Rejected by user
-              </Badge>
               <ChevronDown
                 aria-hidden="true"
                 class="tw:size-4 tw:shrink-0 tw:text-muted-foreground tw:transition-transform"
@@ -81,7 +78,7 @@
               <Checkbox
                 :id="selectionId"
                 :model-value="group.selected"
-                :disabled="pending || !canChangeSelection || group.rejected || !hasSellLots"
+                :disabled="pending || !canChangeSelection || !hasSellLots"
                 :aria-label="`Select recommendation group ${group.group_id}`"
                 @update:model-value="changeGroupSelection($event === true)"
               />
@@ -182,16 +179,6 @@
               </dd>
             </div>
             <div class="tw:min-w-0 tw:rounded-md tw:border tw:border-border tw:p-3">
-              <dt class="tw:!text-xs tw:!font-medium tw:!text-muted-foreground">
-                Risk / tracking score
-              </dt>
-              <dd
-                class="tw:m-0 tw:mt-1 tw:break-words tw:!text-sm tw:!font-semibold tw:!text-foreground"
-              >
-                {{ group.impact?.risk_tracking_score ?? 'Unavailable (not returned by API)' }}
-              </dd>
-            </div>
-            <div class="tw:min-w-0 tw:rounded-md tw:border tw:border-border tw:p-3">
               <dt class="tw:!text-xs tw:!font-medium tw:!text-muted-foreground">Wash status</dt>
               <dd
                 class="tw:m-0 tw:mt-1 tw:break-words tw:!text-sm tw:!font-semibold tw:!text-foreground"
@@ -274,7 +261,6 @@
               :group-id="group.group_id"
               :can-change-selection="canChangeSelection"
               :pending="pending"
-              :rejected="group.rejected"
               @lot-selection="emit('lotSelection', $event)"
             />
           </div>
@@ -287,203 +273,28 @@
             not independently selectable; any subset or lot change must be re-solved by the API.
           </p>
         </CardContent>
-
-        <CardFooter
-          class="annotation-panel tw:flex tw:flex-col tw:items-stretch tw:gap-4 tw:border-t tw:border-border tw:p-4 tw:sm:p-6"
-          :aria-label="`Notes and rejection for ${group.group_id}`"
-        >
-          <form.Field name="note" :validators="{ onChange: tradeGroupNoteSchema }">
-            <template #default="{ field }">
-              <FieldGroup class="tw:min-w-0 tw:gap-2">
-                <Field
-                  :data-invalid="
-                    field.state.meta.isTouched && field.state.meta.errors.length
-                      ? 'true'
-                      : undefined
-                  "
-                  :data-disabled="pending || !canChangeSelection ? 'true' : undefined"
-                >
-                  <FieldLabel :for="noteId" class="tw:!text-sm tw:!font-medium tw:!text-foreground">
-                    Group note (up to 2,000 characters; save an empty value to clear)
-                  </FieldLabel>
-                  <Textarea
-                    :id="noteId"
-                    :model-value="noteDraft"
-                    rows="2"
-                    maxlength="2000"
-                    :disabled="pending || !canChangeSelection"
-                    :aria-invalid="
-                      field.state.meta.isTouched && field.state.meta.errors.length
-                        ? 'true'
-                        : undefined
-                    "
-                    :aria-describedby="
-                      noteDescriptionIds(field.state.meta.isTouched, field.state.meta.errors.length)
-                    "
-                    @update:model-value="updateNote($event)"
-                    @blur="field.handleBlur"
-                  />
-                  <FieldDescription :id="noteHintId" class="tw:!text-xs tw:!text-muted-foreground">
-                    Notes are optional. Saving a blank note clears the saved value.
-                  </FieldDescription>
-                  <FieldError
-                    v-if="field.state.meta.isTouched && field.state.meta.errors.length"
-                    :id="noteErrorId"
-                    :errors="field.state.meta.errors"
-                  />
-                </Field>
-              </FieldGroup>
-            </template>
-          </form.Field>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            class="tw:self-start"
-            :disabled="pending || !canChangeSelection"
-            @click="saveNote"
-          >
-            Save note
-          </Button>
-
-          <form.Field
-            v-if="!group.rejected"
-            name="rejectionReason"
-            :validators="{ onChange: tradeGroupRejectionReasonSchema }"
-          >
-            <template #default="{ field }">
-              <FieldGroup class="tw:min-w-0 tw:gap-2">
-                <Field
-                  :data-invalid="
-                    field.state.meta.isTouched && field.state.meta.errors.length
-                      ? 'true'
-                      : undefined
-                  "
-                  :data-disabled="pending || !canChangeSelection ? 'true' : undefined"
-                >
-                  <FieldLabel
-                    :for="rejectionId"
-                    class="tw:!text-sm tw:!font-medium tw:!text-foreground"
-                  >
-                    Rejection reason (up to 500 characters)
-                  </FieldLabel>
-                  <Input
-                    :id="rejectionId"
-                    type="text"
-                    :model-value="rejectionDraft"
-                    maxlength="500"
-                    :disabled="pending || !canChangeSelection"
-                    :aria-invalid="
-                      field.state.meta.isTouched && field.state.meta.errors.length
-                        ? 'true'
-                        : undefined
-                    "
-                    :aria-describedby="
-                      rejectionDescriptionIds(
-                        field.state.meta.isTouched,
-                        field.state.meta.errors.length,
-                      )
-                    "
-                    @update:model-value="updateRejection($event)"
-                    @blur="field.handleBlur"
-                  />
-                  <FieldDescription
-                    :id="rejectionHintId"
-                    class="tw:!text-xs tw:!text-muted-foreground"
-                  >
-                    The reason must contain non-whitespace text; it is sent exactly as entered.
-                  </FieldDescription>
-                  <FieldError
-                    v-if="field.state.meta.isTouched && field.state.meta.errors.length"
-                    :id="rejectionErrorId"
-                    :errors="field.state.meta.errors"
-                  />
-                </Field>
-              </FieldGroup>
-            </template>
-          </form.Field>
-          <Button
-            v-if="!group.rejected"
-            type="button"
-            variant="outline"
-            size="sm"
-            class="tw:self-start"
-            :disabled="
-              pending ||
-              !canChangeSelection ||
-              !rejectionDraft.trim() ||
-              rejectionDraft.trim().length > 500
-            "
-            @click="rejectGroup"
-          >
-            Reject group (does not approve any order)
-          </Button>
-          <Button
-            v-else
-            type="button"
-            variant="outline"
-            size="sm"
-            class="tw:self-start"
-            :disabled="pending || !canChangeSelection"
-            @click="emit('restoreGroup', { groupId: group.group_id })"
-          >
-            Restore rejected group (remains unselected)
-          </Button>
-
-          <p
-            class="annotation-help tw:m-0 tw:!text-xs tw:!leading-relaxed tw:!text-muted-foreground"
-          >
-            Rejection is saved in one backend update; the API response preserves or updates the full
-            basket atomically. Restoring leaves the group unselected and keeps its note.
-          </p>
-          <p
-            v-if="group.rejection_reason"
-            class="rejection-note tw:m-0 tw:!text-sm tw:!leading-relaxed tw:!text-muted-foreground"
-          >
-            Saved rejection reason: {{ group.rejection_reason }}
-          </p>
-        </CardFooter>
       </CollapsibleContent>
     </Card>
   </Collapsible>
 </template>
-
 <script setup lang="ts">
-import { useForm } from '@tanstack/vue-form';
+import { computed, useId } from 'vue';
 import { ChevronDown } from '@lucide/vue';
-import { computed, useId, watch } from 'vue';
 import RecommendationLegDetails from '@/components/RecommendationLegDetails.vue';
 import SellLotAttribution from '@/components/SellLotAttribution.vue';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardFooter,
-  CardHeader,
-  CardTitle,
-} from '@/components/ui/card';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
-import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field';
-import { Input } from '@/components/ui/input';
-import { Textarea } from '@/components/ui/textarea';
+import { Field, FieldGroup, FieldLabel } from '@/components/ui/field';
 import type {
-  GroupActionIntent,
-  GroupNoteIntent,
-  GroupRejectIntent,
   GroupSelectionIntent,
-  GroupTextIntent,
   LotSelectionIntent,
   TradeGroupLegReference,
 } from '@/components/trade-review-types';
 import type { RecommendationGroupResponse, RecommendationLegResponse } from '@/types/api';
 import { formatUsd } from '@/utils/display-values';
-import {
-  tradeGroupNoteSchema,
-  tradeGroupRejectionReasonSchema,
-} from '@/forms/trade-group-annotations';
 
 const props = withDefaults(
   defineProps<{
@@ -493,8 +304,6 @@ const props = withDefaults(
     sleeveLabel: string;
     hasSellLots: boolean;
     hasSharedLeg: boolean;
-    noteDraft: string;
-    rejectionDraft: string;
     canChangeSelection: boolean;
     pending?: boolean;
   }>(),
@@ -503,11 +312,6 @@ const props = withDefaults(
 const emit = defineEmits<{
   groupSelection: [intent: GroupSelectionIntent];
   lotSelection: [intent: LotSelectionIntent];
-  noteDraftChange: [intent: GroupTextIntent];
-  rejectionDraftChange: [intent: GroupTextIntent];
-  saveNote: [intent: GroupNoteIntent];
-  rejectGroup: [intent: GroupRejectIntent];
-  restoreGroup: [intent: GroupActionIntent];
 }>();
 
 const idPrefix = `trade-group-${useId()}`;
@@ -516,12 +320,6 @@ const groupTitleId = `${idPrefix}-title`;
 const groupIntentId = `${idPrefix}-intent`;
 const groupImpactId = `${idPrefix}-impact`;
 const groupIdentityId = `${idPrefix}-identity`;
-const noteId = `${idPrefix}-note`;
-const noteHintId = `${idPrefix}-note-hint`;
-const noteErrorId = `${idPrefix}-note-error`;
-const rejectionId = `${idPrefix}-rejection`;
-const rejectionHintId = `${idPrefix}-rejection-hint`;
-const rejectionErrorId = `${idPrefix}-rejection-error`;
 
 const groupPurpose = computed(() => {
   const label = String(props.group.group_type).replace(/_/g, ' ');
@@ -534,63 +332,9 @@ const collapsedIntent = computed(
       .filter((label): label is string => Boolean(label))
       .join(' · ') || `${props.sleeveLabel} activity`,
 );
-const form = useForm({
-  formId: `${idPrefix}-annotations`,
-  defaultValues: {
-    note: props.noteDraft,
-    rejectionReason: props.rejectionDraft,
-  },
-});
-const annotationValues = form.useSelector((state) => state.values);
-
-watch(
-  () => [props.group.group_id, props.noteDraft, props.rejectionDraft] as const,
-  ([groupId, note, rejectionReason], [previousGroupId]) => {
-    if (
-      groupId !== previousGroupId ||
-      annotationValues.value.note !== note ||
-      annotationValues.value.rejectionReason !== rejectionReason
-    ) {
-      form.reset({ note, rejectionReason });
-    }
-  },
-  { flush: 'sync' },
-);
 
 function changeGroupSelection(selected: boolean): void {
   emit('groupSelection', { groupId: props.group.group_id, selected });
-}
-
-function updateNote(value: string | number): void {
-  const note = String(value ?? '');
-  form.setFieldValue('note', note);
-  emit('noteDraftChange', { groupId: props.group.group_id, value: note });
-}
-
-async function saveNote(): Promise<void> {
-  const errors = await form.validateField('note', 'change');
-  if (errors.length) return;
-  emit('saveNote', { groupId: props.group.group_id, note: props.noteDraft });
-}
-
-function updateRejection(value: string | number): void {
-  const reason = String(value ?? '');
-  form.setFieldValue('rejectionReason', reason);
-  emit('rejectionDraftChange', { groupId: props.group.group_id, value: reason });
-}
-
-async function rejectGroup(): Promise<void> {
-  const errors = await form.validateField('rejectionReason', 'change');
-  if (errors.length) return;
-  emit('rejectGroup', { groupId: props.group.group_id, reason: props.rejectionDraft });
-}
-
-function noteDescriptionIds(isTouched: boolean, errorCount: number): string {
-  return isTouched && errorCount ? `${noteHintId} ${noteErrorId}` : noteHintId;
-}
-
-function rejectionDescriptionIds(isTouched: boolean, errorCount: number): string {
-  return isTouched && errorCount ? `${rejectionHintId} ${rejectionErrorId}` : rejectionHintId;
 }
 
 function legAnchor(legId: string): string {

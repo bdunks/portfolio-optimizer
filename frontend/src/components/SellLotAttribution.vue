@@ -32,10 +32,7 @@
         <TableBody>
           <TableRow v-for="row in table.getRowModel().rows" :key="row.id">
             <template v-for="cell in row.getAllCells()" :key="cell.id">
-              <TableCell
-                v-if="cell.column.id === 'selection' && showSelectionControls"
-                class="tw:whitespace-normal"
-              >
+              <TableCell v-if="cell.column.id === 'selection'" class="tw:whitespace-normal">
                 <Field orientation="horizontal" class="tw:items-center tw:gap-2">
                   <Checkbox
                     :id="`${selectionIdPrefix}-${row.original.broker_lot_id}`"
@@ -80,7 +77,7 @@
             </template>
           </TableRow>
           <TableRow v-if="leg.selected_lots.length === 0">
-            <TableCell :colspan="showSelectionControls ? 8 : 7" class="tw:whitespace-normal">
+            <TableCell :colspan="8" class="tw:whitespace-normal">
               No broker-lot rows were returned for this SELL leg.
             </TableCell>
           </TableRow>
@@ -111,17 +108,12 @@ import type { LotSelectionIntent } from '@/components/trade-review-types';
 import type { RecommendationLegResponse } from '@/types/api';
 import { formatUsd } from '@/utils/display-values';
 
-const props = withDefaults(
-  defineProps<{
-    leg: RecommendationLegResponse;
-    groupId?: string;
-    canChangeSelection: boolean;
-    pending?: boolean;
-    rejected?: boolean;
-    showSelectionControls?: boolean;
-  }>(),
-  { showSelectionControls: true },
-);
+const props = defineProps<{
+  leg: RecommendationLegResponse;
+  groupId?: string;
+  canChangeSelection: boolean;
+  pending?: boolean;
+}>();
 const emit = defineEmits<{
   lotSelection: [intent: LotSelectionIntent];
 }>();
@@ -154,26 +146,21 @@ const allColumns: Array<ColumnDef<SellLotTableFeatures, SelectedLot>> = [
   { id: 'term', header: 'Term', cell: ({ row }) => row.original.st_lt },
   { id: 'realized_pl', header: 'Realized P/L', cell: ({ row }) => row.original.realized_pl_usd },
 ];
-const columns = computed(() =>
-  props.showSelectionControls
-    ? allColumns
-    : allColumns.filter((column) => column.id !== 'selection'),
-);
 
+const columns = allColumns;
 const rowSelection = computed<RowSelectionState>(() =>
   Object.fromEntries(
     props.leg.selected_lots.filter((lot) => lot.selected).map((lot) => [lot.broker_lot_id, true]),
   ),
 );
 const selectionDisabled = computed(() =>
-  Boolean(!props.groupId || props.pending || !props.canChangeSelection || props.rejected),
+  Boolean(!props.groupId || props.pending || !props.canChangeSelection),
 );
 const table = useTable({
   features,
   columns,
   data: computed(() => props.leg.selected_lots),
-  enableRowSelection: () =>
-    Boolean(props.groupId && props.canChangeSelection && !props.pending && !props.rejected),
+  enableRowSelection: () => Boolean(props.groupId && props.canChangeSelection && !props.pending),
   getRowId: (lot: SelectedLot) => lot.broker_lot_id,
   state: computed(() => ({ rowSelection: rowSelection.value })),
   onRowSelectionChange: (updater) => {

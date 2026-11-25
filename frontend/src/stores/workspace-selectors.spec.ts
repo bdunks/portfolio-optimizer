@@ -47,7 +47,7 @@ const freshResources = {
 function presentation(overrides: Partial<Parameters<typeof selectRunPresentation>[0]> = {}) {
   return selectRunPresentation({
     run: currentRun,
-    summary: null,
+
     view: 'current',
     proposedRunIsStale: false,
     health,

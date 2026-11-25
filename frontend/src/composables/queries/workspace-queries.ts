@@ -11,7 +11,6 @@ import type {
   HealthResponse,
   LotPageResponse,
   OptimizerRecommendationsResponse,
-  OptimizerRunResponse,
   SyncResponseDTO,
   WashSalesResponse,
 } from '../../types/api';
@@ -29,8 +28,6 @@ export const workspaceQueryKeys = {
   lastSync: ['workspace', 'lastSync'] as const,
   currentRun: (runId: string) =>
     ['workspace', 'optimizer', 'run', runId, 'recommendations'] as const,
-  currentRunSummary: (runId: string) =>
-    ['workspace', 'optimizer', 'run', runId, 'summary'] as const,
   health: ['workspace', 'health'] as const,
   portfolio: ['workspace', 'portfolio'] as const,
   policy: ['workspace', 'policy'] as const,
@@ -122,7 +119,6 @@ export function useWorkspaceQueries(
     lotFilters: Ref<LotQuery>;
     activityFilters: Ref<ActivityQuery>;
     currentRunId: Ref<string | null>;
-    currentRunSummaryId: Ref<string | null>;
   },
 ) {
   const queryClient = useQueryClient();
@@ -187,16 +183,6 @@ export function useWorkspaceQueries(
       throw new Error('Current run recommendations are cache-only');
     },
   });
-  const currentRunSummaryQuery = useQuery<OptimizerRunResponse>({
-    ...disabledFinancialQueries,
-    gcTime: Infinity,
-    queryKey: computed(() =>
-      workspaceQueryKeys.currentRunSummary(filters.currentRunSummaryId.value ?? ''),
-    ),
-    queryFn: () => {
-      throw new Error('Current run summaries are cache-only');
-    },
-  });
   const lastSyncQuery = useQuery<SyncResponseDTO>({
     ...disabledFinancialQueries,
     gcTime: Infinity,
@@ -218,7 +204,6 @@ export function useWorkspaceQueries(
   const washSales = computed(() => washSalesQuery.data.value ?? null);
   const activity = computed(() => activityQuery.data.value ?? null);
   const currentRun = computed(() => currentRunQuery.data.value ?? null);
-  const currentRunSummary = computed(() => currentRunSummaryQuery.data.value ?? null);
   const lastSync = computed(() => lastSyncQuery.data.value ?? null);
 
   const healthFreshness = freshness(healthQuery);
@@ -371,7 +356,6 @@ export function useWorkspaceQueries(
     washSales,
     activity,
     currentRun,
-    currentRunSummary,
     lastSync,
     resourceFreshness,
     initialWorkspacePending: initialState.pending,

@@ -1,22 +1,4 @@
-import type {
-  FrozenRunDisplayContextResponse,
-  OptimizerRecommendationsResponse,
-  OptimizerRunResponse,
-} from '@/types/api';
-
-type RunContextCarrier = Pick<
-  OptimizerRecommendationsResponse | OptimizerRunResponse,
-  'run_id' | 'frozen_display_context'
->;
-
-/** Prefer the detailed run response; a saved summary is only a fallback when recommendations are absent. */
-export function selectRunDisplayContext(
-  run: RunContextCarrier | null | undefined,
-  summary?: RunContextCarrier | null,
-): FrozenRunDisplayContextResponse | null {
-  return run?.frozen_display_context ?? summary?.frozen_display_context ?? null;
-}
-
+import type { FrozenRunDisplayContextResponse } from '@/types/api';
 export function frozenRunSleeveLabels(
   context: FrozenRunDisplayContextResponse | null,
 ): Record<string, string> {

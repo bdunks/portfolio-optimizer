@@ -3,11 +3,9 @@ import type {
   OptimizerLotReviewIntentInput,
   OptimizerRecommendationsResponse,
   OptimizerRunInput,
-  OptimizerRunResponse,
   OptimizerSelectionInput,
   PolicyUpdateInput,
   PolicySaveResponse,
-  RecommendationAnnotationInput,
   SyncResponseDTO,
 } from '../../types/api';
 import type { ApiClient, ExportDownload, ExportFormat } from '../../services/api';
@@ -48,12 +46,6 @@ export function createWorkspaceMutations(options: MutationsOptions) {
     networkMode: 'always',
     retry: false,
   });
-  const summaryMutation = useMutation({
-    mutationKey: ['workspace', 'optimizer', 'openSavedSummary'],
-    mutationFn: (runId: string) => options.client.getRun(runId),
-    networkMode: 'always',
-    retry: false,
-  });
   const recommendationsMutation = useMutation({
     mutationKey: ['workspace', 'optimizer', 'openSavedRecommendations'],
     mutationFn: (runId: string) => options.client.getRecommendations(runId),
@@ -64,20 +56,6 @@ export function createWorkspaceMutations(options: MutationsOptions) {
     mutationKey: ['workspace', 'optimizer', 'recalculateSelection'],
     mutationFn: ({ runId, selection }: { runId: string; selection: OptimizerSelectionInput }) =>
       options.client.recalculateSelection(runId, selection),
-    networkMode: 'always',
-    retry: false,
-  });
-  const annotateGroupMutation = useMutation({
-    mutationKey: ['workspace', 'optimizer', 'annotateGroup'],
-    mutationFn: ({
-      runId,
-      groupId,
-      annotation,
-    }: {
-      runId: string;
-      groupId: string;
-      annotation: RecommendationAnnotationInput;
-    }) => options.client.annotateGroup(runId, groupId, annotation),
     networkMode: 'always',
     retry: false,
   });
@@ -139,11 +117,8 @@ export function createWorkspaceMutations(options: MutationsOptions) {
   }
 
   function openSavedRun(runId: string): Promise<OptimizerRecommendationsResponse> {
-    return options.reviewController.openSavedRun(
-      runId,
-      (requestedRunId): Promise<OptimizerRunResponse> =>
-        summaryMutation.mutateAsync(requestedRunId),
-      (requestedRunId) => recommendationsMutation.mutateAsync(requestedRunId),
+    return options.reviewController.openSavedRun(runId, (requestedRunId) =>
+      recommendationsMutation.mutateAsync(requestedRunId),
     );
   }
 
@@ -152,20 +127,6 @@ export function createWorkspaceMutations(options: MutationsOptions) {
   ): Promise<OptimizerRecommendationsResponse> {
     return options.reviewController.recalculateSelection(selection, (runId, request) =>
       recalculateSelectionMutation.mutateAsync({ runId, selection: request }),
-    );
-  }
-
-  function annotateGroup(
-    runId: string,
-    groupId: string,
-    annotation: RecommendationAnnotationInput,
-  ): Promise<OptimizerRecommendationsResponse> {
-    return options.reviewController.annotateGroup(
-      runId,
-      groupId,
-      annotation,
-      (id, group, request) =>
-        annotateGroupMutation.mutateAsync({ runId: id, groupId: group, annotation: request }),
     );
   }
 
@@ -188,7 +149,6 @@ export function createWorkspaceMutations(options: MutationsOptions) {
     runOptimizer,
     openSavedRun,
     recalculateSelection,
-    annotateGroup,
     applyLotReviewIntent,
     exportRun,
   };

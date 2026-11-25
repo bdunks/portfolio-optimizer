@@ -1,10 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { FrozenRunDisplayContextResponse } from '@/types/api';
-import {
-  completeFrozenRunSleeveLabels,
-  frozenRunSleeveLabel,
-  selectRunDisplayContext,
-} from './run-context';
+import { completeFrozenRunSleeveLabels, frozenRunSleeveLabel } from './run-context';
 
 const frozenContext: FrozenRunDisplayContextResponse = {
   available: true,
@@ -29,14 +25,7 @@ const frozenContext: FrozenRunDisplayContextResponse = {
   unavailable_reason: null,
 };
 
-describe('shared frozen run context selection', () => {
-  it('prefers the full run context and falls back to a saved summary only when needed', () => {
-    const detailed = { run_id: 'run-1', frozen_display_context: frozenContext };
-    const summary = { run_id: 'run-1', frozen_display_context: frozenContext };
-    expect(selectRunDisplayContext(detailed, summary)).toBe(frozenContext);
-    expect(selectRunDisplayContext(null, summary)).toBe(frozenContext);
-  });
-
+describe('frozen run sleeve labels', () => {
   it('renders missing or unavailable frozen labels as unavailable, never from active policy data', () => {
     const unavailable: FrozenRunDisplayContextResponse = {
       ...frozenContext,
@@ -47,7 +36,7 @@ describe('shared frozen run context selection', () => {
       allowed_securities: null,
       unavailable_reason: 'exact policy revision was not retained',
     };
-    expect(selectRunDisplayContext(null, null)).toBeNull();
+
     expect(frozenRunSleeveLabel(null, 'us')).toContain('Unavailable');
     expect(frozenRunSleeveLabel(unavailable, 'us')).toContain('Unavailable');
     expect(completeFrozenRunSleeveLabels(unavailable, ['us'])).toEqual({

@@ -15,7 +15,7 @@ Local, single-user, **single-account** tax-aware decision-support app for a sing
 - `frontend/`: Node 24, Vue 3, Vite, TypeScript, Pinia, Vue Router, Tailwind/shadcn-vue.
 - Toolchain is managed via `mise.toml`. Do not introduce Docker, PostgreSQL, or React.
 - **Typecheck (strict):** `mise run typecheck` (`pyrefly` strict mode on backend + `vue-tsc` on frontend). Ruff also enforces `ANN` type annotations in tests.
-- **Format / lint:** `mise run format` 
+- **Format / lint:** `mise run format` -- run `mise run --output summary format` before consideration an implementation task complete.  
 - **Tests:** `cd backend && uv run pytest`; `cd frontend && npm test`, `npm run test:e2e`.
 - **Migrations:** Schema changes go through Alembic (`backend/migrations/`, `cd backend && uv run alembic upgrade head`).
 - **API contracts:** When FastAPI routes or schemas change, regenerate `backend/openapi.json` and `frontend/src/types/api.ts` via `cd backend && uv run python scripts/generate_api_contract.py` (verify with `--check`).

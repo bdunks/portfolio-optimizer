@@ -220,8 +220,6 @@ def test_empty_basket_is_current_state_with_flat_us_bucket_metrics() -> None:
     assert result.transition.target.etf.within_us_sleeve_pct == Decimal(50)
 
 
-
-
 def test_consolidated_lots_funding_cash_and_proposed_transition_are_recomputed_exactly() -> None:
     sale = _sell()
     buy = ConsolidatedLeg(
@@ -321,9 +319,15 @@ def test_high_precision_partial_sale_cash_and_flat_bucket_totals_match_independe
     proposed_values = dict(result.proposed.sleeve_values_usd)
     assert current_values["us"] == Decimal("1540.000000000000000000000000007")
     assert dict(result.current.us_etf_values_usd)["us"] == Decimal(500)
-    assert dict(result.proposed.us_etf_values_usd)["us"] == Decimal("600.00000000000000000000000001")
-    assert exact_difference(current_values["us"], Decimal(500)) == Decimal("1040.000000000000000000000000007")
-    assert exact_difference(proposed_values["us"], Decimal("600.00000000000000000000000001")) == Decimal("915.000000000000000000000000006125")
+    assert dict(result.proposed.us_etf_values_usd)["us"] == Decimal(
+        "600.00000000000000000000000001"
+    )
+    assert exact_difference(current_values["us"], Decimal(500)) == Decimal(
+        "1040.000000000000000000000000007"
+    )
+    assert exact_difference(
+        proposed_values["us"], Decimal("600.00000000000000000000000001")
+    ) == Decimal("915.000000000000000000000000006125")
     proposed_positions = {row.ticker: row for row in result.proposed.positions}
     assert proposed_positions["AAPL"].shares == Decimal("8.75")
     assert proposed_positions["AAPL"].market_value_usd == Decimal(
@@ -359,8 +363,6 @@ def test_full_position_exit_closes_lots_and_preserves_exact_account_value() -> N
     assert result.lot_count_after == 0
     assert all(row.position_exited for row in result.position_effects if row.ticker == "AAPL")
     assert all(row.lot_closed for row in result.lot_effects)
-
-
 
 
 def test_unassigned_current_state_is_explicitly_display_only() -> None:

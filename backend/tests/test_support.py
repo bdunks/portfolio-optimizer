@@ -63,7 +63,6 @@ class PolicyPayload(TypedDict, total=False):
     sleeves: list[dict[str, object]]
 
 
-
 PolicyPayloadBuilder = Callable[[TestClient], PolicyPayload]
 
 

@@ -153,6 +153,7 @@ class TransitionEvaluation:
     proposed_basket: TransitionSnapshot
     target: TransitionTarget
 
+
 @dataclass(frozen=True, slots=True)
 class PortfolioEvaluation:
     """Current and independently calculated proposed portfolio plus auditable deltas."""
@@ -300,9 +301,13 @@ def _assignment_sleeve_key(
     policy: AllocationPolicy, assignment: SleeveAssignment | None, ticker: str
 ) -> str:
     if assignment is None:
-        raise _invalid("unassigned_holding", f"Held security {ticker} has no policy sleeve assignment")
+        raise _invalid(
+            "unassigned_holding", f"Held security {ticker} has no policy sleeve assignment"
+        )
     if not any(sleeve.key == assignment.sleeve_key for sleeve in policy.sleeves):
-        raise _invalid("invalid_holding_assignment", f"Held security {ticker} has an unknown sleeve")
+        raise _invalid(
+            "invalid_holding_assignment", f"Held security {ticker} has an unknown sleeve"
+        )
     return assignment.sleeve_key
 
 
@@ -319,9 +324,13 @@ def _snapshot(
         if position.assignment is None:
             continue
         key = _assignment_sleeve_key(policy, position.assignment, position.ticker)
-        sleeve_values[key] = exact_sum((sleeve_values.get(key, Decimal(0)), position.market_value_usd))
+        sleeve_values[key] = exact_sum(
+            (sleeve_values.get(key, Decimal(0)), position.market_value_usd)
+        )
         if position.assignment.us_bucket == "etf":
-            etf_values[key] = exact_sum((etf_values.get(key, Decimal(0)), position.market_value_usd))
+            etf_values[key] = exact_sum(
+                (etf_values.get(key, Decimal(0)), position.market_value_usd)
+            )
     cash_resolution = resolve_cash(policy)
     if cash_resolution.assignment is not None:
         key = cash_resolution.assignment.sleeve_key
@@ -336,8 +345,13 @@ def _snapshot(
         positions=tuple(sorted(positions.values(), key=lambda item: item.ticker)),
         lots=tuple(sorted(lots.values(), key=lambda item: (item.ticker, item.broker_lot_id))),
         sleeve_values_usd=tuple((s.key, sleeve_values.get(s.key, Decimal(0))) for s in sleeves),
-        us_etf_values_usd=tuple((s.key, etf_values.get(s.key, Decimal(0))) for s in sleeves if s.direct_index_container),
-        sleeve_weights_pct=tuple((s.key, percentage(sleeve_values.get(s.key, Decimal(0)), portfolio_total)) for s in sleeves),
+        us_etf_values_usd=tuple(
+            (s.key, etf_values.get(s.key, Decimal(0))) for s in sleeves if s.direct_index_container
+        ),
+        sleeve_weights_pct=tuple(
+            (s.key, percentage(sleeve_values.get(s.key, Decimal(0)), portfolio_total))
+            for s in sleeves
+        ),
     )
 
 
@@ -351,9 +365,7 @@ def _allocation_target(policy: AllocationPolicy) -> AllocationTarget:
     return AllocationTarget(top_weights, targets)
 
 
-def _transition_snapshot(
-    policy: AllocationPolicy, state: AccountSnapshot
-) -> TransitionSnapshot:
+def _transition_snapshot(policy: AllocationPolicy, state: AccountSnapshot) -> TransitionSnapshot:
     container = next((sleeve for sleeve in policy.sleeves if sleeve.direct_index_container), None)
     if container is None:
         raise _invalid("transition_container_missing", "US transition summary requires a US sleeve")
@@ -365,8 +377,16 @@ def _transition_snapshot(
     return TransitionSnapshot(
         us_sleeve_value_usd=us_value,
         us_sleeve_whole_portfolio_pct=percentage(us_value, state.portfolio_total_usd),
-        etf=TransitionMetric(etf_value, percentage(etf_value, denominator) if denominator is not None else None, percentage(etf_value, state.portfolio_total_usd)),
-        direct_index=TransitionMetric(direct_value, percentage(direct_value, denominator) if denominator is not None else None, percentage(direct_value, state.portfolio_total_usd)),
+        etf=TransitionMetric(
+            etf_value,
+            percentage(etf_value, denominator) if denominator is not None else None,
+            percentage(etf_value, state.portfolio_total_usd),
+        ),
+        direct_index=TransitionMetric(
+            direct_value,
+            percentage(direct_value, denominator) if denominator is not None else None,
+            percentage(direct_value, state.portfolio_total_usd),
+        ),
     )
 
 
@@ -379,7 +399,14 @@ def _transition_evaluation(
     container = next((sleeve for sleeve in policy.sleeves if sleeve.direct_index_container), None)
     if container is None:
         return None
-    us_target = next((row.target_whole_portfolio_pct for row in target.sleeves if row.sleeve_key == container.key), Decimal(0))
+    us_target = next(
+        (
+            row.target_whole_portfolio_pct
+            for row in target.sleeves
+            if row.sleeve_key == container.key
+        ),
+        Decimal(0),
+    )
     etf_target = policy.us_etf_target_pct
     direct_target = exact_difference(Decimal(100), etf_target)
     return TransitionEvaluation(
@@ -389,7 +416,9 @@ def _transition_evaluation(
         target=TransitionTarget(
             us_sleeve_whole_portfolio_pct=us_target,
             etf=TransitionTargetMetric(etf_target, exact_percent_product(us_target, etf_target)),
-            direct_index=TransitionTargetMetric(direct_target, exact_percent_product(us_target, direct_target)),
+            direct_index=TransitionTargetMetric(
+                direct_target, exact_percent_product(us_target, direct_target)
+            ),
         ),
     )
 

@@ -23,6 +23,7 @@ class AllowedSecurity:
     sleeve_key: str
     priority: int
 
+
 @dataclass(frozen=True, slots=True)
 class AllocationPolicy:
     sleeves: tuple[AllocationSleeve, ...]
@@ -68,16 +69,15 @@ def _validated_assignment(
 
 def resolve_holding(policy: AllocationPolicy, security: SecurityIdentity) -> AssignmentResolution:
     """Resolve approved ETF candidates first, then US direct-index holdings."""
-    allowed = [
-        row for row in policy.allowed_securities
-        if row.ticker == security.ticker
-    ]
+    allowed = [row for row in policy.allowed_securities if row.ticker == security.ticker]
     if allowed:
         best_priority = min(row.priority for row in allowed)
         preferred = [row for row in allowed if row.priority == best_priority]
         destinations = {row.sleeve_key for row in preferred}
         if len(destinations) != 1:
-            return AssignmentResolution(None, "allowed_security", "ambiguous_allowed_security_destination")
+            return AssignmentResolution(
+                None, "allowed_security", "ambiguous_allowed_security_destination"
+            )
         sleeve_key = next(iter(destinations))
         target = next((s for s in policy.sleeves if s.key == sleeve_key), None)
         bucket = "etf" if target is not None and target.direct_index_container else None
@@ -88,9 +88,15 @@ def resolve_holding(policy: AllocationPolicy, security: SecurityIdentity) -> Ass
     ):
         containers = [s for s in policy.sleeves if s.direct_index_container]
         if len(containers) != 1:
-            reason = "direct_index_container_missing" if not containers else "ambiguous_direct_index_container"
+            reason = (
+                "direct_index_container_missing"
+                if not containers
+                else "ambiguous_direct_index_container"
+            )
             return AssignmentResolution(None, "direct_index_default", reason)
-        return _validated_assignment(policy, containers[0].key, "direct_index_default", "direct_index")
+        return _validated_assignment(
+            policy, containers[0].key, "direct_index_default", "direct_index"
+        )
 
     return AssignmentResolution(None, None, "no_policy_assignment")
 

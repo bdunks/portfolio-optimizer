@@ -35,7 +35,6 @@ def _transition_snapshot_view(state: TransitionSnapshot) -> dict[str, object]:
     }
 
 
-
 def present_portfolio_evaluation(
     evaluation: PortfolioEvaluation, *, transition_label: str
 ) -> dict[str, object]:
@@ -54,7 +53,6 @@ def present_portfolio_evaluation(
     else:
         transition_view = {
             "sleeve_key": transition.sleeve_key,
-
             "label": transition_label,
             "current": _transition_snapshot_view(transition.current),
             "proposed_basket": _transition_snapshot_view(transition.proposed_basket),
@@ -67,9 +65,11 @@ def present_portfolio_evaluation(
                     "whole_portfolio_pct": str(transition.target.etf.whole_portfolio_pct),
                 },
                 "direct_index": {
-                    "within_us_sleeve_pct": str(transition.target.direct_index.within_us_sleeve_pct),
+                    "within_us_sleeve_pct": str(
+                        transition.target.direct_index.within_us_sleeve_pct
+                    ),
                     "whole_portfolio_pct": str(transition.target.direct_index.whole_portfolio_pct),
-                }
+                },
             },
         }
     return {"allocation": allocation, "us_transition": transition_view}

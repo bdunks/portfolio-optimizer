@@ -42,7 +42,19 @@ export type PolicyValidationErrorResponse = {
 export type EditablePolicyForm = {
   settings: EditablePolicySettings;
   sleeves: EditableSleeve[];
+  loadedTaxRates?: LoadedTaxRates;
 };
+
+export type LoadedTaxRates = Readonly<
+  Pick<EditablePolicySettings, 'short_term_tax_rate' | 'long_term_tax_rate'>
+>;
+
+function snapshotTaxRates(settings: EditablePolicySettings): LoadedTaxRates {
+  return {
+    short_term_tax_rate: settings.short_term_tax_rate,
+    long_term_tax_rate: settings.long_term_tax_rate,
+  };
+}
 
 // Minimal syntactic guards: serialize complete PolicyUpdateInput fields as exact decimal strings,
 // safe JSON integers, and nonblank identifiers. Range, target-sum, tree, role and cross-field
@@ -80,7 +92,47 @@ const decimalSettingKeys = new Set<keyof EditablePolicySettings>([
 ]);
 const maxNormalizedDecimalLength = 4096;
 const scientificDecimalPattern = /^([+-]?)(?:(\d+)(?:\.(\d*))?|\.(\d+))[eE]([+-]?\d+)$/;
+const ratePattern = /^([+-]?)(?:(\d+)(?:\.(\d*))?|\.(\d+))(?:[eE]([+-]?\d+))?$/;
+function shiftRate(value: string, places: number): string {
+  const raw = value.trim();
+  const match = ratePattern.exec(raw);
+  if (!match) return raw;
 
+  const integerPart = match[2] ?? '';
+  const fractionalPart = match[3] ?? match[4] ?? '';
+  const exponentText = match[5] ?? '0';
+  const digits = `${integerPart}${fractionalPart}`;
+  if (/^0+$/.test(digits)) return '0';
+
+  const exponent = BigInt(exponentText);
+  const exactPoint = BigInt(integerPart.length) + exponent + BigInt(places);
+  const bound = BigInt(maxNormalizedDecimalLength);
+  if (match[5] !== undefined && (exactPoint > bound || BigInt(digits.length) - exactPoint > bound))
+    return `${match[1]}${integerPart || '0'}${fractionalPart ? `.${fractionalPart}` : ''}E${exponent + BigInt(places)}`;
+  const decimalPoint = Number(exactPoint);
+
+  const whole =
+    decimalPoint <= 0
+      ? '0'
+      : decimalPoint >= digits.length
+        ? `${digits}${'0'.repeat(decimalPoint - digits.length)}`
+        : digits.slice(0, decimalPoint);
+  const fraction =
+    decimalPoint <= 0
+      ? `${'0'.repeat(-decimalPoint)}${digits}`
+      : decimalPoint >= digits.length
+        ? ''
+        : digits.slice(decimalPoint);
+  const normalizedWhole = whole.replace(/^0+(?=\d)/, '') || '0';
+  const normalizedFraction = fraction.replace(/0+$/, '');
+  return `${match[1] === '-' ? '-' : ''}${normalizedWhole}${normalizedFraction ? `.${normalizedFraction}` : ''}`;
+}
+export function fractionToPercentString(value: string | null | undefined): string {
+  return value == null || !value.trim() ? '' : shiftRate(value, 2);
+}
+export function percentToFractionString(value: string | null | undefined): string | null {
+  return value == null || !value.trim() ? null : shiftRate(value, -2);
+}
 export function isValidDecimalSyntax(value: string): boolean {
   return decimalPattern.test(value.trim());
 }
@@ -156,12 +208,19 @@ export function createEmptyPolicySettings(
 export function createEmptyPolicyForm(
   defaults?: PolicySettingsResponse | null,
 ): EditablePolicyForm {
-  return { settings: createEmptyPolicySettings(defaults), sleeves: [] };
+  const settings = createEmptyPolicySettings(defaults);
+  return {
+    settings,
+    sleeves: [],
+    ...(defaults ? { loadedTaxRates: snapshotTaxRates(settings) } : {}),
+  };
 }
 
 export function policyDocumentToForm(document: PolicyDocument): EditablePolicyForm {
+  const settings = editableSettingsFromDocument(document.settings);
   return {
-    settings: editableSettingsFromDocument(document.settings),
+    settings,
+    loadedTaxRates: snapshotTaxRates(settings),
     sleeves: editableSleevesFromDocument(document.sleeves),
   };
 }
@@ -173,11 +232,13 @@ export function editableSettingsFromDocument(
   for (const key of Object.keys(createEmptyPolicySettings()) as Array<keyof PolicySettingsInput>) {
     const value = settings[key];
     (editable as Record<string, unknown>)[key] =
-      typeof value === 'number'
-        ? String(value)
-        : typeof value === 'string' && decimalSettingKeys.has(key)
-          ? normalizeServerDecimalNotation(value)
-          : value;
+      key === 'short_term_tax_rate' || key === 'long_term_tax_rate'
+        ? fractionToPercentString(typeof value === 'string' ? value : null)
+        : typeof value === 'number'
+          ? String(value)
+          : typeof value === 'string' && decimalSettingKeys.has(key)
+            ? normalizeServerDecimalNotation(value)
+            : value;
   }
   return editable;
 }
@@ -257,37 +318,66 @@ function batchInteger(value: string, label: string): { value: number | null; iss
     : { value: parsed };
 }
 
-export function policySettingsValidationIssues(settings: EditablePolicySettings): string[] {
-  const issues: string[] = [];
+export function policySettingErrors(
+  settings: EditablePolicySettings,
+  loadedTaxRates?: LoadedTaxRates,
+): Partial<Record<keyof EditablePolicySettings, string>> {
+  const errors: Partial<Record<keyof EditablePolicySettings, string>> = {};
   for (const [label, key] of requiredDecimalFields) {
     const value = settings[key];
     if (typeof value !== 'string' || !value.trim()) {
-      issues.push(`${label} is required; blank values are not changed to zero.`);
+      errors[key] = `${label} is required; blank values are not changed to zero.`;
     } else if (!isValidDecimalSyntax(value)) {
-      issues.push(`${label} must be an exact decimal string.`);
+      errors[key] = `${label} must be an exact decimal string.`;
     }
   }
-  if (exactHundredComplement(settings.us_etf_target_pct) === null) {
-    issues.push('US ETF target percent must be an exact decimal from 0 to 100.');
+  if (
+    errors.us_etf_target_pct === undefined &&
+    exactHundredComplement(settings.us_etf_target_pct) === null
+  ) {
+    errors.us_etf_target_pct = 'US ETF target percent must be an exact decimal from 0 to 100.';
   }
   for (const [label, key] of nullableDecimalFields) {
     const value = settings[key];
-    if (typeof value === 'string' && value.trim() && !isValidDecimalSyntax(value)) {
-      issues.push(`${label} must be an exact decimal string or blank (null).`);
+    const raw = typeof value === 'string' ? value.trim() : '';
+    if (!raw) continue;
+
+    if (key === 'short_term_tax_rate' || key === 'long_term_tax_rate') {
+      if (raw === loadedTaxRates?.[key]?.trim() && ratePattern.test(raw)) continue;
+
+      if (raw.length > maxNormalizedDecimalLength) {
+        errors[key] = `${label} must be at most ${maxNormalizedDecimalLength} characters.`;
+        continue;
+      }
+    }
+
+    if (!isValidDecimalSyntax(raw)) {
+      errors[key] = `${label} must be an exact decimal string or blank (null).`;
+      continue;
     }
   }
   for (const key of batchIntegerFields) {
     const parsed = batchInteger(settings[key], key.replaceAll('_', ' '));
-    if (parsed.issue) issues.push(parsed.issue);
+    if (parsed.issue) errors[key] = parsed.issue;
   }
-  return [...new Set(issues)];
+  return errors;
 }
 
-export function policySettingsToInput(settings: EditablePolicySettings): {
+export function policySettingsValidationIssues(
+  settings: EditablePolicySettings,
+  loadedTaxRates?: LoadedTaxRates,
+): string[] {
+  return Object.values(policySettingErrors(settings, loadedTaxRates));
+}
+
+export function policySettingsToInput(
+  settings: EditablePolicySettings,
+  loadedTaxRates?: LoadedTaxRates,
+): {
   value: PolicySettingsInput | null;
   issues: string[];
 } {
-  const issues = policySettingsValidationIssues(settings);
+  const issues = policySettingsValidationIssues(settings, loadedTaxRates);
   if (issues.length) return { value: null, issues };
   const nullable = (value: string | null): string | null => (!value?.trim() ? null : value.trim());
   const required = (value: string): string => value.trim();
@@ -297,9 +387,9 @@ export function policySettingsToInput(settings: EditablePolicySettings): {
   }
   const integers = parsedIntegers.map((item) => item.value as number);
   const value: PolicySettingsInput = {
-    short_term_tax_rate: nullable(settings.short_term_tax_rate),
+    short_term_tax_rate: nullable(percentToFractionString(settings.short_term_tax_rate)),
     us_etf_target_pct: required(settings.us_etf_target_pct),
-    long_term_tax_rate: nullable(settings.long_term_tax_rate),
+    long_term_tax_rate: nullable(percentToFractionString(settings.long_term_tax_rate)),
     st_loss_carryforward_usd: required(settings.st_loss_carryforward_usd),
     lt_loss_carryforward_usd: required(settings.lt_loss_carryforward_usd),
     ytd_realized_st_usd: required(settings.ytd_realized_st_usd),
@@ -324,7 +414,7 @@ export function policyFormToPayload(form: EditablePolicyForm): {
   payload: PolicyUpdateInput | null;
   issues: string[];
 } {
-  const settings = policySettingsToInput(form.settings);
+  const settings = policySettingsToInput(form.settings, form.loadedTaxRates);
   const issues = [...settings.issues];
   if (form.sleeves.some((sleeve) => !sleeve.sleeve_key.trim() || !sleeve.display_name.trim()))
     issues.push('Each sleeve needs a key and display name before sending.');

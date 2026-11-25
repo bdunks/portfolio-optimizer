@@ -21,36 +21,31 @@ const props = defineProps<{
 const emit = defineEmits<{ 'update:tickers': [tickers: string[]] }>();
 const open = ref(false);
 const form = ref<HTMLFormElement>();
-const draft = ref<string[]>([]);
+
 const tickerInput = ref('');
 const title = computed(() => `Replacement ETFs for ${props.sleeveName}`);
 watch(open, (value) => {
-  if (value) {
-    draft.value = [...props.tickers];
-    tickerInput.value = '';
-  }
+  if (value) tickerInput.value = '';
 });
 function add(): void {
   const ticker = tickerInput.value.trim().toUpperCase();
-  if (!ticker || draft.value.includes(ticker)) return;
-  draft.value.push(ticker);
-  emit('update:tickers', [...draft.value]);
+  if (!ticker || props.tickers.includes(ticker)) return;
+  emit('update:tickers', [...props.tickers, ticker]);
   tickerInput.value = '';
 }
 function remove(index: number): void {
-  draft.value.splice(index, 1);
-  emit('update:tickers', [...draft.value]);
+  emit(
+    'update:tickers',
+    props.tickers.filter((_, itemIndex) => itemIndex !== index),
+  );
   form.value?.querySelector<HTMLInputElement>('input')?.focus();
 }
 function move(index: number, amount: -1 | 1): void {
   const target = index + amount;
-  if (target < 0 || target >= draft.value.length) return;
-  const current = draft.value[index];
-  const next = draft.value[target];
-  if (current === undefined || next === undefined) return;
-  draft.value[index] = next;
-  draft.value[target] = current;
-  emit('update:tickers', [...draft.value]);
+  if (target < 0 || target >= props.tickers.length) return;
+  const next = [...props.tickers];
+  [next[index], next[target]] = [next[target]!, next[index]!];
+  emit('update:tickers', next);
 }
 </script>
 
@@ -80,7 +75,7 @@ function move(index: number, amount: -1 | 1): void {
         </form>
         <ul class="tw:grid tw:gap-2" :aria-label="`Candidates for ${sleeveName}`">
           <li
-            v-for="(ticker, index) in draft"
+            v-for="(ticker, index) in props.tickers"
             :key="ticker"
             class="tw:flex tw:items-center tw:gap-2"
           >
@@ -104,7 +99,7 @@ function move(index: number, amount: -1 | 1): void {
               type="button"
               variant="outline"
               :aria-label="`Move ${ticker} down`"
-              :disabled="index === draft.length - 1"
+              :disabled="index === props.tickers.length - 1"
               @click="move(index, 1)"
               >Down</Button
             >

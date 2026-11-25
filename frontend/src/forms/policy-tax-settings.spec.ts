@@ -1,10 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createEmptyPolicySettings } from '@/pages/policy-form';
-import {
-  fractionToPercentString,
-  percentToFractionString,
-  policyTaxSettingsSchema,
-} from './policy-tax-settings';
+import { fractionToPercentString, percentToFractionString } from '@/pages/policy-form';
 
 describe('tax rate percentage <-> fraction string conversion', () => {
   it('converts exact percentages and decimal fractions without float drift', () => {
@@ -20,6 +15,7 @@ describe('tax rate percentage <-> fraction string conversion', () => {
       ['0.00001', '0.001'],
       ['-0.05', '-5'],
       ['1.5', '150'],
+      [`0.${'0'.repeat(4096)}1`, `0.${'0'.repeat(4094)}1`],
     ];
     for (const [fraction, percent] of pairs) {
       expect(fractionToPercentString(fraction)).toBe(percent);
@@ -52,7 +48,8 @@ describe('tax rate percentage <-> fraction string conversion', () => {
     expect(fractionToPercentString('1E-8')).toBe('0.000001');
     expect(fractionToPercentString('2.5e-3')).toBe('0.25');
     expect(percentToFractionString('1E-6')).toBe('0.00000001');
-    expect(fractionToPercentString('1E-10000000')).toBe('1E-10000000');
+    expect(fractionToPercentString('1E-10000000')).toBe('1E-9999998');
+    expect(percentToFractionString('1E-9999998')).toBe('1E-10000000');
   });
 
   it('preserves invalid text gracefully without corrupting or returning NaN', () => {
@@ -60,54 +57,5 @@ describe('tax rate percentage <-> fraction string conversion', () => {
       expect(fractionToPercentString(invalid)).toBe(invalid);
       expect(percentToFractionString(invalid)).toBe(invalid);
     }
-  });
-
-  it('validates UI percentage strings cleanly in policyTaxSettingsSchema', () => {
-    const base = {
-      ...createEmptyPolicySettings(),
-      st_loss_carryforward_usd: '0',
-      lt_loss_carryforward_usd: '0',
-      ytd_realized_st_usd: '0',
-      ytd_realized_lt_usd: '0',
-      target_retained_net_loss_usd: '3000.00',
-      min_tlh_loss_pct: '3.0',
-      min_tlh_loss_usd: '100.00',
-      gain_budget_usd: '0',
-      max_incremental_tax_cost_usd: null,
-      max_sell_tickers_per_batch: '10',
-      max_sell_lots_per_batch: '20',
-      max_total_orders_per_batch: '12',
-      objective_band_weight: '1.0',
-      objective_allocation_weight: '1.0',
-      objective_tax_weight: '1.0',
-      objective_cleanup_weight: '1.0',
-    };
-
-    expect(
-      policyTaxSettingsSchema.safeParse({
-        ...base,
-        short_term_tax_rate: '37',
-        long_term_tax_rate: '23.8',
-      }).success,
-    ).toBe(true);
-    expect(
-      policyTaxSettingsSchema.safeParse({
-        ...base,
-        short_term_tax_rate: '25.',
-        long_term_tax_rate: '-5',
-      }).success,
-    ).toBe(true);
-    expect(
-      policyTaxSettingsSchema.safeParse({
-        ...base,
-        short_term_tax_rate: 'abc',
-      }).success,
-    ).toBe(false);
-    expect(
-      policyTaxSettingsSchema.safeParse({
-        ...base,
-        short_term_tax_rate: '1e2',
-      }).success,
-    ).toBe(false);
   });
 });

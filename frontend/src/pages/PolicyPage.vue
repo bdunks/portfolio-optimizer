@@ -9,7 +9,7 @@
       eyebrow="Allocation and tax profile"
       title="Allocation Policy"
       title-id="policy-title"
-      subtitle="Configure sleeve targets, approved replacement ETFs, sector drift, and persisted tax and batch settings. Target values remain exact decimal strings."
+      subtitle="Configure sleeve targets, approved replacement ETFs, sleeve drift bands, and persisted tax and batch settings. Target values remain exact decimal strings."
     >
       <template #actions
         ><Button
@@ -57,8 +57,20 @@
     </section>
     <ResourceFreshnessNotice :resources="['portfolio', 'policy', 'washSales']" />
 
-    <div class="tw:grid tw:gap-4 tw:lg:grid-cols-2 tw:lg:items-start">
-      <div class="tw:grid tw:gap-4">
+    <section
+      v-if="initialized"
+      class="tw:grid tw:min-w-0 tw:grid-cols-1 tw:gap-4 tw:sm:grid-cols-2 tw:xl:grid-cols-4"
+      aria-label="Policy summary"
+    >
+      <Card v-for="kpi in policyKpis" :key="kpi.label" class="tw:min-w-0">
+        <CardHeader
+          ><CardTitle>{{ kpi.label }}</CardTitle></CardHeader
+        >
+        <CardContent class="tw:min-w-0 tw:wrap-anywhere">{{ kpi.value }}</CardContent>
+      </Card>
+    </section>
+    <div class="tw:grid tw:gap-4 tw:grid-cols-1 tw:xl:grid-cols-[1.2fr_1fr] tw:xl:items-start">
+      <div class="tw:grid tw:min-w-0 tw:gap-4">
         <PolicySleevesEditor
           v-if="initialized"
           :draft="editorState.form"
@@ -151,86 +163,102 @@
           </CardContent>
         </Card>
       </div>
-      <Card
-        v-if="initialized"
-        id="replacement-sets"
-        tabindex="-1"
-        aria-labelledby="replacement-sets-title"
-      >
-        <CardHeader>
-          <CardTitle id="replacement-sets-title">Allowed ETF Replacement Sets</CardTitle>
-          <CardDescription
-            >Distinct approved ETFs are user-configured candidate substitutes, not automatic
-            wash-sale safe harbors; same-ticker acquisitions remain restricted under wash-sale
-            rules.</CardDescription
-          >
-        </CardHeader>
-        <CardContent>
-          <div class="tw:overflow-x-auto" role="region" aria-label="Allowed ETF Replacement Sets">
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Sleeve</TableHead>
-                  <TableHead>Strategy</TableHead>
-                  <TableHead>Approved ETF candidates</TableHead>
-                  <TableHead>Edit</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                <TableRow v-for="sleeve in orderedSleeves" :key="sleeve.sleeve_key">
-                  <TableHead scope="row">{{ sleeve.display_name || sleeve.sleeve_key }}</TableHead>
-                  <TableCell>{{ strategy(sleeve.etfs.length) }}</TableCell>
-                  <TableCell>
-                    <div class="tw:flex tw:flex-wrap tw:items-center tw:gap-2">
-                      <template v-for="ticker in sleeve.etfs" :key="ticker">
-                        <Badge variant="secondary">{{ ticker }}</Badge>
-                        <span
-                          v-if="restrictedTickers.has(ticker.trim().toUpperCase())"
-                          role="status"
-                          class="tw:text-xs tw:text-destructive"
+      <div class="tw:grid tw:min-w-0 tw:gap-4">
+        <Card
+          v-if="initialized"
+          id="replacement-sets"
+          tabindex="-1"
+          aria-labelledby="replacement-sets-title"
+          class="tw:min-w-0"
+        >
+          <CardHeader>
+            <CardTitle id="replacement-sets-title">Allowed ETF Replacement Sets</CardTitle>
+            <CardDescription
+              >Distinct approved ETFs are user-configured candidate substitutes, not automatic
+              wash-sale safe harbors; same-ticker acquisitions remain restricted under wash-sale
+              rules.</CardDescription
+            >
+          </CardHeader>
+          <CardContent>
+            <div class="tw:overflow-x-auto" role="region" aria-label="Allowed ETF Replacement Sets">
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Sleeve</TableHead>
+                    <TableHead>Strategy</TableHead>
+                    <TableHead>Approved ETF candidates</TableHead>
+                    <TableHead>Edit</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  <TableRow v-for="sleeve in orderedSleeves" :key="sleeve.sleeve_key">
+                    <TableHead scope="row">{{
+                      sleeve.display_name || sleeve.sleeve_key
+                    }}</TableHead>
+                    <TableCell>{{ strategy(sleeve.etfs.length) }}</TableCell>
+                    <TableCell>
+                      <div class="tw:flex tw:flex-wrap tw:items-center tw:gap-2">
+                        <template v-for="ticker in sleeve.etfs" :key="ticker">
+                          <Badge variant="secondary">{{ ticker }}</Badge>
+                          <span
+                            v-if="restrictedTickers.has(ticker.trim().toUpperCase())"
+                            role="status"
+                            class="tw:text-xs tw:text-destructive"
+                          >
+                            Currently wash-sale restricted
+                          </span>
+                        </template>
+                        <span v-if="!sleeve.etfs.length" class="tw:text-sm tw:text-muted-foreground"
+                          >No approved candidates</span
                         >
-                          Currently wash-sale restricted
-                        </span>
-                      </template>
-                      <span v-if="!sleeve.etfs.length" class="tw:text-sm tw:text-muted-foreground"
-                        >No approved candidates</span
+                      </div>
+                    </TableCell>
+                    <TableCell>
+                      <PolicyReplacementSetsEditor
+                        :sleeve-name="sleeve.display_name || sleeve.sleeve_key"
+                        :tickers="sleeve.etfs"
+                        :restricted-tickers="restrictedTickers"
+                        @update:tickers="updateSleeveEtfs(sleeve.sleeve_key, $event)"
                       >
-                    </div>
-                  </TableCell>
-                  <TableCell>
-                    <PolicyReplacementSetsEditor
-                      :sleeve-name="sleeve.display_name || sleeve.sleeve_key"
-                      :tickers="sleeve.etfs"
-                      :restricted-tickers="restrictedTickers"
-                      @update:tickers="updateSleeveEtfs(sleeve.sleeve_key, $event)"
-                    >
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        :aria-label="`Edit replacement ETFs for ${sleeve.display_name || sleeve.sleeve_key}`"
-                        >Edit</Button
-                      >
-                    </PolicyReplacementSetsEditor>
-                  </TableCell>
-                </TableRow>
-              </TableBody>
-            </Table>
-          </div>
-        </CardContent>
-      </Card>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          :aria-label="`Edit replacement ETFs for ${sleeve.display_name || sleeve.sleeve_key}`"
+                          >Edit</Button
+                        >
+                      </PolicyReplacementSetsEditor>
+                    </TableCell>
+                  </TableRow>
+                </TableBody>
+              </Table>
+            </div>
+          </CardContent>
+        </Card>
+        <Card v-if="initialized" aria-labelledby="validation-notes-title">
+          <CardHeader
+            ><CardTitle id="validation-notes-title"
+              >Validation &amp; Implementation Notes</CardTitle
+            ></CardHeader
+          >
+          <CardContent class="tw:grid tw:gap-3">
+            <p class="tw:m-0! tw:text-sm tw:text-muted-foreground">
+              Targets are gradual destinations, not immediate liquidation instructions.
+              Recommendations remain constrained by tax, wash-sale, gain-budget, batch, and risk
+              considerations; a 0% target does not mean sell immediately.
+            </p>
+            <p class="tw:m-0! tw:text-sm">Require individual manual order approval: Always on</p>
+          </CardContent>
+        </Card>
+      </div>
     </div>
 
-    <p class="tw:m-0! tw:text-sm tw:text-muted-foreground">
-      Targets are gradual destinations, not immediate liquidation instructions. Recommendations
-      remain constrained by tax, wash-sale, gain-budget, batch, and risk considerations; a 0% target
-      does not mean sell immediately. Every order still requires individual user approval.
-    </p>
     <PolicyTaxBatchSettings
       v-if="initialized"
       :settings="settings"
+      :loaded-tax-rates="editorState.form.loadedTaxRates"
       :validation-errors="validationErrors"
-      @update:settings="updateSettings"
+      @change-setting="updateSettings"
     />
   </section>
 </template>
@@ -260,6 +288,9 @@ import {
 import { useWorkspace } from '@/composables/use-workspace';
 import {
   compareSleeves,
+  decimalWithinBand,
+  isValidDecimalSyntax,
+  parseSafeWholeInteger,
   exactHundredComplement,
   policyFormToPayload,
   sumExactDecimals,
@@ -274,6 +305,39 @@ const editorState = editor.state;
 const settings = computed(() => editorState.form.settings);
 const sleeves = computed(() => editorState.form.sleeves);
 const orderedSleeves = computed(() => [...sleeves.value].sort(compareSleeves));
+const driftBandKpi = computed(() => {
+  if (!sleeves.value.length) return 'Unavailable';
+  const first = sleeves.value[0]?.drift_band_pp ?? '';
+  const comparisons = sleeves.value.map((sleeve) =>
+    decimalWithinBand(first, sleeve.drift_band_pp, '0'),
+  );
+  if (comparisons.some((comparison) => comparison === null)) return 'Unavailable';
+  if (comparisons.some((comparison) => comparison === false)) return 'Mixed';
+  return `±${first.trim().replace(/^[+-]/, '')} pp`;
+});
+const policyKpis = computed(() => {
+  const rawGainBudget = settings.value.gain_budget_usd
+    ?.trim()
+    .replace(/^-(?=0+(?:\.0*)?$|\.0+$)/, '');
+  const gainBudget = !rawGainBudget
+    ? 'Uncapped'
+    : isValidDecimalSyntax(rawGainBudget) && !rawGainBudget.startsWith('-')
+      ? `$${rawGainBudget}`
+      : 'Unavailable';
+  const batchCap = parseSafeWholeInteger(settings.value.max_sell_tickers_per_batch);
+  return [
+    { label: 'Total Sleeves', value: String(sleeves.value.length) },
+    { label: 'Default Drift Band', value: driftBandKpi.value },
+    { label: 'Gain Budget', value: gainBudget },
+    {
+      label: 'Batch Cap',
+      value:
+        batchCap !== null && batchCap > 0
+          ? `${batchCap} ticker${batchCap === 1 ? '' : 's'}`
+          : 'Unavailable',
+    },
+  ];
+});
 const initialized = computed(() => editorState.initialized);
 const saving = computed(() => editorState.saving);
 const validationErrors = computed(() => editorState.fieldErrors);
@@ -386,8 +450,8 @@ function updateSleeveEtfs(key: string, etfs: string[]): void {
 function strategy(count: number): string {
   return count === 2 ? 'Pair' : count === 3 ? 'Triplet' : `${count} ETF${count === 1 ? '' : 's'}`;
 }
-function updateSettings(value: EditablePolicySettings): void {
-  Object.assign(editorState.form.settings, value);
+function updateSettings(key: keyof EditablePolicySettings, value: string): void {
+  editorState.form.settings[key] = value;
   markDirty();
 }
 function updateEtfTarget(value: string): void {

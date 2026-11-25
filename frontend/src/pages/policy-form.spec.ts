@@ -37,6 +37,32 @@ function validSettings(): EditablePolicySettings {
 }
 
 describe('policy form conversion', () => {
+  it.each([
+    ['1E-4097', `0.${'0'.repeat(4094)}1`, `0.${'0'.repeat(4096)}1`],
+    ['1E-10000000', '1E-9999998', '1E-10000000'],
+  ])('round-trips short-term tax rate %s', (wire, expectedUiPercent, expectedPayloadFraction) => {
+    const draft = policyDocumentToForm({
+      settings: { ...apiSettings, short_term_tax_rate: wire },
+      sleeves: [],
+    });
+    expect(draft.settings.short_term_tax_rate).toBe(expectedUiPercent);
+    expect(draft.settings.long_term_tax_rate).toBe('');
+    expect(policyFormToPayload(draft).payload?.settings).toMatchObject({
+      short_term_tax_rate: expectedPayloadFraction,
+      long_term_tax_rate: null,
+    });
+  });
+  it('rejects oversized short-term tax rates without allocating padded payloads', () => {
+    for (const rate of ['1e-1000000000', `0.${'0'.repeat(4096)}1`]) {
+      const draft = policyDocumentToForm({ settings: apiSettings, sleeves: [] });
+      draft.settings.short_term_tax_rate = rate;
+      const result = policyFormToPayload(draft);
+      expect(result.payload).toBeNull();
+      expect(result.issues).toEqual(
+        expect.arrayContaining([expect.stringMatching(/^ST tax rate /)]),
+      );
+    }
+  });
   it('compares inclusive decimal bands exactly across accepted spellings', () => {
     for (const current of ['+0.5', '.5', '1.', ' +0.5 ']) {
       const target = current === '1.' ? '0.5' : '0';

@@ -57,26 +57,20 @@
               <FieldGroup
                 class="tax-fields tw:grid tw:grid-cols-1 tw:gap-4 tw:md:grid-cols-2 tw:xl:grid-cols-4"
               >
-                <settingsForm.Field
+                <PolicyTaxSettingField
                   v-for="parameter in group.fields"
                   :key="parameter.name"
-                  :name="parameter.name"
-                >
-                  <template #default="{ field }">
-                    <PolicyTaxSettingField
-                      :input-id="`${sectionId}-${parameter.idSuffix}`"
-                      :error-id="`${sectionId}-${parameter.idSuffix}-error`"
-                      :label="parameter.label"
-                      :model-value="field.state.value ?? ''"
-                      :inputmode="parameter.inputmode"
-                      v-bind="fieldAddonProps(parameter)"
-                      :help="parameter.help"
-                      :errors="fieldErrorMessages(parameter.name, field)"
-                      @update:model-value="field.handleChange($event)"
-                      @blur="field.handleBlur"
-                    />
-                  </template>
-                </settingsForm.Field>
+                  :input-id="`${sectionId}-${parameter.idSuffix}`"
+                  :error-id="`${sectionId}-${parameter.idSuffix}-error`"
+                  :label="parameter.label"
+                  :model-value="settings[parameter.name] ?? ''"
+                  :inputmode="parameter.inputmode"
+                  v-bind="fieldAddonProps(parameter)"
+                  :help="parameter.help"
+                  :errors="fieldErrorMessages(parameter.name)"
+                  @update:model-value="emit('change-setting', parameter.name, $event)"
+                  @blur="touchedFields.add(parameter.name)"
+                />
               </FieldGroup>
               <FieldDescription v-if="group.helpBottom" class="tax-help tw:m-0">
                 {{ group.helpBottom }}
@@ -135,26 +129,20 @@
                     </AlertDescription>
                   </Alert>
                   <FieldGroup :class="drawer.gridClass">
-                    <settingsForm.Field
+                    <PolicyTaxSettingField
                       v-for="parameter in drawer.fields"
                       :key="parameter.name"
-                      :name="parameter.name"
-                    >
-                      <template #default="{ field }">
-                        <PolicyTaxSettingField
-                          :input-id="`${sectionId}-${parameter.idSuffix}`"
-                          :error-id="`${sectionId}-${parameter.idSuffix}-error`"
-                          :label="parameter.label"
-                          :model-value="field.state.value ?? ''"
-                          :inputmode="parameter.inputmode"
-                          v-bind="fieldAddonProps(parameter)"
-                          :help="parameter.help"
-                          :errors="fieldErrorMessages(parameter.name, field)"
-                          @update:model-value="field.handleChange($event)"
-                          @blur="field.handleBlur"
-                        />
-                      </template>
-                    </settingsForm.Field>
+                      :input-id="`${sectionId}-${parameter.idSuffix}`"
+                      :error-id="`${sectionId}-${parameter.idSuffix}-error`"
+                      :label="parameter.label"
+                      :model-value="settings[parameter.name] ?? ''"
+                      :inputmode="parameter.inputmode"
+                      v-bind="fieldAddonProps(parameter)"
+                      :help="parameter.help"
+                      :errors="fieldErrorMessages(parameter.name)"
+                      @update:model-value="emit('change-setting', parameter.name, $event)"
+                      @blur="touchedFields.add(parameter.name)"
+                    />
                   </FieldGroup>
                 </div>
               </CollapsibleContent>
@@ -168,9 +156,9 @@
 
 <script setup lang="ts">
 import { ChevronDown } from '@lucide/vue';
-import { useForm } from '@tanstack/vue-form';
+
 import { cn } from 'cn';
-import { computed, reactive, useId, watch } from 'vue';
+import { computed, reactive, useId } from 'vue';
 import PolicyTaxSettingField from '@/components/PolicyTaxSettingField.vue';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
@@ -179,17 +167,14 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { FieldDescription, FieldGroup } from '@/components/ui/field';
 import { TooltipProvider } from '@/components/ui/tooltip';
-import {
-  fractionToPercentString,
-  percentToFractionString,
-  policyTaxSettingsSchema,
-} from '@/forms/policy-tax-settings';
-import { isValidDecimalSyntax, type EditablePolicySettings } from '@/pages/policy-form';
+import { policySettingErrors } from '@/pages/policy-form';
+import type { EditablePolicySettings, LoadedTaxRates } from '@/pages/policy-form';
 import type { PolicyValidationErrorResponse } from '@/pages/policy-form';
 
 const props = withDefaults(
   defineProps<{
     settings: EditablePolicySettings;
+    loadedTaxRates: LoadedTaxRates | undefined;
 
     validationErrors?: readonly PolicyValidationErrorResponse[];
   }>(),
@@ -198,9 +183,10 @@ const props = withDefaults(
   },
 );
 const emit = defineEmits<{
-  'update:settings': [settings: EditablePolicySettings];
+  'change-setting': [key: keyof EditablePolicySettings, value: string];
 }>();
 const sectionId = useId();
+const touchedFields = reactive(new Set<keyof EditablePolicySettings>());
 
 type SettingFieldConfig = {
   name: keyof EditablePolicySettings;
@@ -212,8 +198,6 @@ type SettingFieldConfig = {
   suffix?: string;
   help: string;
 };
-
-const TAX_RATE_PERCENT_FIELDS = ['short_term_tax_rate', 'long_term_tax_rate'] as const;
 
 const taxAndCarryforwardFields: readonly SettingFieldConfig[] = [
   {
@@ -438,79 +422,16 @@ const unmatchedSettingsErrors = computed(() =>
   ),
 );
 
-function uiSettingsFromWire(wire: EditablePolicySettings): EditablePolicySettings {
-  return {
-    ...wire,
-    short_term_tax_rate: fractionToPercentString(wire.short_term_tax_rate),
-    long_term_tax_rate: fractionToPercentString(wire.long_term_tax_rate),
-  };
-}
+const localSettingErrors = computed(() =>
+  policySettingErrors(props.settings, props.loadedTaxRates),
+);
 
-function toWireTaxRate(uiValue: string | null, currentWireValue: string | null): string | null {
-  const rawUi = uiValue ?? '';
-  const trimmedUi = rawUi.trim();
-  if (rawUi === fractionToPercentString(currentWireValue)) {
-    return currentWireValue;
-  }
-  if (!trimmedUi) return null;
-  if (!isValidDecimalSyntax(trimmedUi)) return rawUi;
-  return percentToFractionString(trimmedUi);
-}
-
-function wireSettingsFromForm(
-  uiValues: EditablePolicySettings,
-  currentWire: EditablePolicySettings,
-): EditablePolicySettings {
-  return {
-    ...uiValues,
-    short_term_tax_rate: toWireTaxRate(
-      uiValues.short_term_tax_rate,
-      currentWire.short_term_tax_rate,
-    ),
-    long_term_tax_rate: toWireTaxRate(uiValues.long_term_tax_rate, currentWire.long_term_tax_rate),
-  };
-}
-
-const settingsForm = useForm({
-  formId: `${sectionId}-form`,
-  defaultValues: uiSettingsFromWire(props.settings),
-  validators: { onChange: policyTaxSettingsSchema },
-});
-const formValues = settingsForm.useSelector((state) => state.values);
-const formFieldMeta = settingsForm.useSelector((state) => state.fieldMeta);
-
-function sameSettings(left: EditablePolicySettings, right: EditablePolicySettings): boolean {
-  return (Object.keys(left) as Array<keyof EditablePolicySettings>).every(
-    (key) => key === 'us_etf_target_pct' || left[key] === right[key],
-  );
-}
-
-type FieldErrorState = {
-  state: { meta: { isTouched: boolean; errors: readonly unknown[] } };
-};
-
-function fieldErrorMessages(
-  fieldName: keyof EditablePolicySettings,
-  field?: FieldErrorState,
-): Array<string | { message: string | undefined }> {
-  const isTouched = field?.state.meta.isTouched ?? formFieldMeta.value[fieldName]?.isTouched;
-  let localErrors: Array<string | { message: string | undefined }> = [];
-  if (isTouched) {
-    if (field && field.state.meta.errors.length > 0) {
-      localErrors = field.state.meta.errors as Array<string | { message: string | undefined }>;
-    } else {
-      const parsed = policyTaxSettingsSchema.shape[fieldName].safeParse(
-        formValues.value[fieldName],
-      );
-      if (!parsed.success) {
-        localErrors = parsed.error.issues.map((issue) => issue.message);
-      }
-    }
-  }
+function fieldErrorMessages(fieldName: keyof EditablePolicySettings): string[] {
+  const localError = touchedFields.has(fieldName) ? localSettingErrors.value[fieldName] : undefined;
   const backendErrors = settingsSectionErrors.value
     .filter((error) => error.field === fieldName)
     .map((error) => error.message);
-  return [...localErrors, ...backendErrors];
+  return [...(localError === undefined ? [] : [localError]), ...backendErrors];
 }
 
 function fieldAddonProps(parameter: SettingFieldConfig): {
@@ -545,37 +466,6 @@ const advancedDrawers = computed(() => [
     errorCount: advancedOptimizerErrorCount.value,
   },
 ]);
-
-watch(
-  formValues,
-  (uiValues) => {
-    const nextWire = wireSettingsFromForm(uiValues, props.settings);
-    if (!sameSettings(nextWire, props.settings)) {
-      emit('update:settings', {
-        ...nextWire,
-        us_etf_target_pct: props.settings.us_etf_target_pct,
-      });
-    }
-  },
-  { deep: true, flush: 'sync' },
-);
-
-watch(
-  () => props.settings,
-  (settings) => {
-    const currentWire = wireSettingsFromForm(formValues.value, settings);
-    if (!sameSettings(currentWire, settings)) {
-      const nextUi = uiSettingsFromWire(settings);
-      for (const rateKey of TAX_RATE_PERCENT_FIELDS) {
-        if (currentWire[rateKey] === settings[rateKey]) {
-          nextUi[rateKey] = formValues.value[rateKey];
-        }
-      }
-      settingsForm.reset(nextUi);
-    }
-  },
-  { deep: true, flush: 'sync' },
-);
 </script>
 
 <style scoped>

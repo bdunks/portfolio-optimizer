@@ -20,6 +20,21 @@ test('flat allocation policy and exact ETF split save through the real policy en
   await expect(replacementSetsMount).toHaveAttribute('tabindex', '-1');
   await expect(replacementSetsMount).toBeFocused();
   await expect(page.getByRole('heading', { name: 'Allocation Policy' })).toBeVisible();
+  const gainBudget = page.getByRole('textbox', {
+    name: 'Incremental realized-gain budget (USD, nullable)',
+  });
+  const originalGainBudget = await gainBudget.inputValue();
+  const gainBudgetCard = page
+    .getByRole('region', { name: 'Policy summary' })
+    .locator('[data-slot="card"]')
+    .filter({ hasText: 'Gain Budget' });
+  await gainBudget.fill('-100');
+  await expect(gainBudgetCard).toHaveText(/Unavailable/);
+  await gainBudget.fill('-0.00');
+  await expect(gainBudgetCard).toHaveText(/\$0\.00/);
+  await gainBudget.fill('');
+  await expect(gainBudgetCard).toHaveText(/Uncapped/);
+  await gainBudget.fill(originalGainBudget);
   const initialPolicyResponse = await page.request.get(`${seededApp.apiBaseUrl}/api/v1/policy`);
   expect(initialPolicyResponse.ok()).toBeTruthy();
   const policyBeforeInvalidSave = (await initialPolicyResponse.json()) as PolicyResponse;
@@ -203,6 +218,10 @@ test('flat allocation policy and exact ETF split save through the real policy en
   await expect(advancedSettingsTrigger).toHaveAttribute('aria-expanded', 'false');
   await advancedSettingsTrigger.click();
   await page.getByRole('textbox', { name: 'Minimum TLH loss (%)' }).fill('4.5');
+  const stRate = page.getByRole('textbox', { name: 'Short-term marginal tax rate (%, nullable)' });
+  const ltRate = page.getByRole('textbox', { name: 'Long-term marginal tax rate (%, nullable)' });
+  await stRate.fill('25.00000000000000001');
+  await ltRate.fill('');
   const saveResponse = page.waitForResponse(
     (response) =>
       response.url().includes('/api/v1/policy') && response.request().method() === 'PUT',
@@ -215,6 +234,14 @@ test('flat allocation policy and exact ETF split save through the real policy en
   expect(body.policy.settings.target_retained_net_loss_usd).toBe('2345.670000000000001');
   expect(body.policy.settings.us_etf_target_pct).toBe('65.00000000000000000001');
   expect(body.policy.settings.min_tlh_loss_pct).toBe('4.5');
+  expect(saved.request().postDataJSON().settings).toMatchObject({
+    short_term_tax_rate: '0.2500000000000000001',
+    long_term_tax_rate: null,
+  });
+  expect(body.policy.settings).toMatchObject({
+    short_term_tax_rate: '0.2500000000000000001',
+    long_term_tax_rate: null,
+  });
 
   await page.reload();
   await expect(page.getByRole('textbox', { name: 'Target retained net loss (USD)' })).toHaveValue(
@@ -223,6 +250,8 @@ test('flat allocation policy and exact ETF split save through the real policy en
   await expect(page.getByRole('textbox', { name: 'ETF target within US sleeve' })).toHaveValue(
     '65.00000000000000000001',
   );
+  await expect(stRate).toHaveValue('25.00000000000000001');
+  await expect(ltRate).toHaveValue('');
   await expect(page.getByRole('button', { name: 'Advanced Optimizer Settings' })).toHaveAttribute(
     'aria-expanded',
     'false',
@@ -235,6 +264,20 @@ test('flat allocation policy and exact ETF split save through the real policy en
   expect(replacementCardBox).not.toBeNull();
   expect(allocationRegionBox).not.toBeNull();
   expect(replacementCardBox!.x).toBeGreaterThan(allocationRegionBox!.x);
+  const desktopViewport = page.viewportSize();
+  expect(desktopViewport).not.toBeNull();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(page.getByRole('region', { name: 'Policy summary' })).toBeVisible();
+  await expect(page.getByText('Require individual manual order approval: Always on')).toBeVisible();
+  const mobileAllocationBox = await allocationRegion.boundingBox();
+  const mobileReplacementBox = await page.locator('#replacement-sets').boundingBox();
+  expect(mobileAllocationBox).not.toBeNull();
+  expect(mobileReplacementBox).not.toBeNull();
+  expect(mobileReplacementBox!.y).toBeGreaterThan(mobileAllocationBox!.y);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
+    true,
+  );
+  await page.setViewportSize(desktopViewport!);
   await expect(allocationRegion.getByRole('cell', { name: 'Outside band' })).toBeVisible();
   const savedSleeveRow = page.locator(`tr[data-sleeve-key="${firstAddedKey}"]`);
   await expect(savedSleeveRow).toHaveCount(1);

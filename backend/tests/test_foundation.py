@@ -368,7 +368,7 @@ def test_offset_timestamps_survive_sync_restart_and_frozen_run(
         created = client.post("/api/v1/optimizer/runs", json={})
         assert created.status_code == 201, created.text
         run_id = created.json()["run_id"]
-        detail = client.get(f"/api/v1/optimizer/runs/{run_id}").json()
+        detail = client.get(f"/api/v1/optimizer/runs/{run_id}/recommendations").json()
         assert datetime.fromisoformat(detail["as_of"]) == expected
         with app.state.session_factory() as session:
             assert session.get(Account, 1).as_of == expected
@@ -382,7 +382,7 @@ def test_offset_timestamps_survive_sync_restart_and_frozen_run(
 
     restarted = app_factory(database_url=database_url, broker=broker, seed_demo_data=True)
     with TestClient(restarted, base_url="http://localhost") as client:
-        detail = client.get(f"/api/v1/optimizer/runs/{run_id}").json()
+        detail = client.get(f"/api/v1/optimizer/runs/{run_id}/recommendations").json()
         assert datetime.fromisoformat(detail["as_of"]) == expected
         with restarted.state.session_factory() as session:
             persisted_run = session.get(OptimizerRun, run_id)

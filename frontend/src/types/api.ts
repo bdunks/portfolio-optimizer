@@ -120,7 +120,6 @@ export type GroupImpactResponse = {
   "replacement_buy_cost_usd": string | null;
   "cash_after_usd": string | null;
   "portfolio_effects": PortfolioEffectsResponse | null;
-  "risk_tracking_score": string | null;
 };
 
 export type HealthResponse = {
@@ -243,36 +242,6 @@ export type OptimizerRunInput = {
   "max_sell_tickers_per_batch"?: number | null;
   "max_sell_lots_per_batch"?: number | null;
   "max_total_orders_per_batch"?: number | null;
-};
-
-export type OptimizerRunResponse = {
-  "run_id": string;
-  "status": string;
-  "policy_revision_id": string;
-  "source_generation": number;
-  "as_of": string;
-  "solver_version": string;
-  "proposed_trade_date"?: string | null;
-  "actionable": false;
-  "input_fingerprint": string | null;
-  "source_checksum": string | null;
-  "batch_settings": Record<string, JSONValue>;
-  "estimated_realized_st_usd": string;
-  "estimated_realized_lt_usd": string;
-  "estimated_tax_benefit_usd": string | null;
-  "estimated_tax_benefit_status": string;
-  "lots_sold_count": number;
-  "positions_exited_count": number;
-  "orders_count": number;
-  "cash_before_usd": string | null;
-  "cash_after_usd": string | null;
-  "portfolio_effects": PortfolioEffectsResponse | null;
-  "constraints_satisfied": boolean | null;
-  "no_trade_reason": JSONValue | null;
-  "warnings": Array<string>;
-  "tax_profile_configured": boolean;
-  "frozen_display_context": FrozenRunDisplayContextResponse;
-  "optimizer_metrics"?: Record<string, JSONValue>;
 };
 
 export type OptimizerSelectionInput = {
@@ -409,12 +378,6 @@ export type PositionResponse = {
   "sub_sleeve_key": string | null;
 };
 
-export type RecommendationAnnotationInput = {
-  "note"?: string | null;
-  "rejected"?: boolean | null;
-  "rejection_reason"?: string | null;
-};
-
 export type RecommendationGroupResponse = {
   "group_id": string;
   "rank": number;
@@ -425,9 +388,6 @@ export type RecommendationGroupResponse = {
   "impact": GroupImpactResponse | null;
   "dependencies": Array<string>;
   "selected": boolean;
-  "rejected": boolean;
-  "note": string | null;
-  "rejection_reason": string | null;
   "leg_ids": Array<string>;
   "warnings": Array<string>;
 };
@@ -775,23 +735,6 @@ export interface ApiOperations {
       "503": ErrorEnvelope;
     };
   };
-  "GET /api/v1/optimizer/runs/{run_id}": {
-    path: {
-  "run_id": string;
-};
-    query: Record<never, never>;
-    request: never;
-    responses: {
-      "200": OptimizerRunResponse;
-      "403": ErrorEnvelope;
-      "404": ErrorEnvelope;
-      "409": ErrorEnvelope;
-      "422": ErrorEnvelope;
-      "500": ErrorEnvelope;
-      "502": ErrorEnvelope;
-      "503": ErrorEnvelope;
-    };
-  };
   "GET /api/v1/optimizer/runs/{run_id}/recommendations": {
     path: {
   "run_id": string;
@@ -832,24 +775,6 @@ export interface ApiOperations {
 };
     query: Record<never, never>;
     request: OptimizerLotReviewIntentInput;
-    responses: {
-      "200": OptimizerRecommendationsResponse;
-      "403": ErrorEnvelope;
-      "404": ErrorEnvelope;
-      "409": ErrorEnvelope;
-      "422": ErrorEnvelope;
-      "500": ErrorEnvelope;
-      "502": ErrorEnvelope;
-      "503": ErrorEnvelope;
-    };
-  };
-  "PATCH /api/v1/optimizer/runs/{run_id}/recommendations/{group_id}": {
-    path: {
-  "run_id": string;
-  "group_id": string;
-};
-    query: Record<never, never>;
-    request: RecommendationAnnotationInput;
     responses: {
       "200": OptimizerRecommendationsResponse;
       "403": ErrorEnvelope;

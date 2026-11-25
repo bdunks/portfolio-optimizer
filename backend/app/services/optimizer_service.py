@@ -66,7 +66,6 @@ from app.schemas import (
     OptimizerRecommendationsResponse,
     OptimizerRunInput,
     OptimizerSelectionInput,
-    RecommendationAnnotationInput,
 )
 from app.services.errors import AppError
 from app.services.financial_input_loader import load_financial_inputs
@@ -777,7 +776,6 @@ def _optimizer_metrics(
             else None
         ),
         "selection_universe": {},
-        "group_annotations": {},
         "basket_revision": 0,
     }
     if result.status == "search_incomplete":
@@ -837,7 +835,7 @@ def _fresh_run(session: Session, run_id: str) -> OptimizerRun:
 
 def _existing_group_state(
     session: Session, run: OptimizerRun
-) -> tuple[dict[str, list[str]], dict[str, dict[str, object]], dict[str, list[str]]]:
+) -> tuple[dict[str, list[str]], dict[str, bool], dict[str, list[str]]]:
     groups = session.scalars(
         select(RecommendationGroup)
         .where(RecommendationGroup.run_id == run.id)
@@ -845,7 +843,7 @@ def _existing_group_state(
         .execution_options(populate_existing=True)
     ).all()
     universe: dict[str, list[str]] = {}
-    annotations: dict[str, dict[str, object]] = {}
+    selected_by_core: dict[str, bool] = {}
     selected_lots_by_core: dict[str, list[str]] = {}
     existing_universe = (
         run.metrics.get("selection_universe", {}) if isinstance(run.metrics, dict) else {}
@@ -880,22 +878,11 @@ def _existing_group_state(
             universe[core_id] = list(dict.fromkeys((*universe.get(core_id, ()), *lots)))
         if current_selected_lots:
             selected_lots_by_core.setdefault(core_id, []).extend(current_selected_lots)
-        annotations[core_id] = {
-            "selected": group.selected,
-            "rejected": group.rejected,
-            "note": group.note,
-            "rejection_reason": group.rejection_reason,
-            "rank": group.rank,
-            "group_type": group.group_type,
-            "sleeve_key": group.sleeve_key,
-            "rationale": group.rationale,
-            "impact": impact,
-            "dependencies": list(group.dependencies or []),
-        }
+        selected_by_core[core_id] = group.selected
     selected_lots_by_core = {
         core_id: list(dict.fromkeys(lot_ids)) for core_id, lot_ids in selected_lots_by_core.items()
     }
-    return universe, annotations, selected_lots_by_core
+    return universe, selected_by_core, selected_lots_by_core
 
 
 def _clear_run_recommendations(session: Session, run: OptimizerRun) -> None:
@@ -992,13 +979,12 @@ def _persist_candidate(
     outcome: ValidatedOptimizerCandidate,
     *,
     selected_groups: Mapping[str, bool] | None = None,
-    annotation_overrides: Mapping[str, Mapping[str, object]] | None = None,
     expected_universe: Mapping[str, list[str]] | None = None,
 ) -> None:
     candidate = outcome.candidate
     metadata = candidate.metadata
     legs: tuple[ConsolidatedLeg, ...] = candidate.legs
-    old_universe, old_annotations, _old_selected_lots = _existing_group_state(session, run)
+    old_universe, old_selected, _old_selected_lots = _existing_group_state(session, run)
     universe = {key: list(value) for key, value in old_universe.items()}
     for key, value in (expected_universe or {}).items():
         universe[key] = list(dict.fromkeys((*universe.get(key, ()), *value)))
@@ -1028,7 +1014,7 @@ def _persist_candidate(
 
     raw_active_group_ids = set(active_group_ids)
     ownership_remap: dict[str, str] = {}
-    saved_owner_keys = set(old_universe) | set(old_annotations) | set(old_groups_by_core)
+    saved_owner_keys = set(old_universe) | set(old_selected) | set(old_groups_by_core)
     for core_id in sorted(raw_active_group_ids):
         current_lots = sorted(set(sell_lots_by_core.get(core_id, ())))
         saved_lots = set(old_universe.get(core_id, ()))
@@ -1084,7 +1070,7 @@ def _persist_candidate(
         priority = group_priorities.pop(old_core_id, None)
         if priority is not None:
             group_priorities[owner_key] = priority
-    alias_keys = set(universe) | set(old_annotations)
+    alias_keys = set(universe) | set(old_selected)
     sources_by_core: dict[str, set[str]] = {core_id: {core_id} for core_id in active_group_ids}
     assigned_aliases: set[str] = set()
     if outcome.status != "search_incomplete":
@@ -1093,7 +1079,7 @@ def _persist_candidate(
                 set(old_universe.get(alias, ()))
                 if alias in old_universe
                 else set((expected_universe or {}).get(alias, ()))
-                if alias not in old_annotations
+                if alias not in old_selected
                 else set()
             )
             matches = [
@@ -1211,11 +1197,11 @@ def _persist_candidate(
                 priority["core_group_id"] = ownership_remap.get(core_group_id, core_group_id)
     metrics["basket_revision"] = basket_revision + 1
     metrics["selection_universe"] = universe
-    annotations: dict[str, dict[str, object]] = {}
+    selected_by_core: dict[str, bool] = {}
     selected_source_lots: set[str] = set()
     if selected_groups is not None:
         for source, selected_value in selected_groups.items():
-            if selected_value and not old_annotations.get(source, {}).get("rejected"):
+            if selected_value:
                 selected_source_lots.update(old_universe.get(source, ()))
     expected_selected_lots = {
         lot_id for lot_ids in (expected_universe or {}).values() for lot_id in lot_ids
@@ -1229,70 +1215,37 @@ def _persist_candidate(
                 key,
             ),
         )
-        state: dict[str, object] = {}
-        source_notes: list[str] = []
-        rejection_reasons: list[str] = []
-        for source in source_keys:
-            previous = old_annotations.get(source, {})
-            state.update(previous)
-            note = previous.get("note")
-            rejection_reason = previous.get("rejection_reason")
-            if isinstance(note, str) and note:
-                source_notes.append(note)
-            if isinstance(rejection_reason, str) and rejection_reason:
-                rejection_reasons.append(rejection_reason)
-        if source_notes:
-            state["note"] = " / ".join(dict.fromkeys(source_notes))
-        if rejection_reasons:
-            state["rejection_reason"] = " / ".join(dict.fromkeys(rejection_reasons))
+        prior_selected = [old_selected[key] for key in source_keys if key in old_selected]
         if selected_groups is not None:
             selected_values = [
                 selected_groups[key] for key in source_keys if key in selected_groups
             ]
             active_lots = set(sell_lots_by_core.get(core_group_id, ()))
-            state["selected"] = (
+            selected_by_core[core_group_id] = (
                 any(selected_values)
                 or bool(active_lots.intersection(selected_source_lots))
                 or bool(active_lots.intersection(expected_selected_lots))
                 or (not selected_values and core_group_id in active_group_ids)
             )
         else:
-            state.setdefault("selected", core_group_id in active_group_ids)
-        state["rejected"] = any(
-            bool(old_annotations.get(source, {}).get("rejected")) for source in source_keys
-        )
-        if state["rejected"]:
-            state["selected"] = False
-        state.setdefault("note", None)
-        state.setdefault("rejection_reason", None)
-        annotations[core_group_id] = state
-    for source, values in (annotation_overrides or {}).items():
-        target = (
-            source
-            if source in annotations
-            else next(
-                (core_id for core_id, sources in sources_by_group.items() if source in sources),
-                source,
+            selected_by_core[core_group_id] = (
+                prior_selected[-1] if prior_selected else core_group_id in active_group_ids
             )
-        )
-        annotations.setdefault(target, {}).update(values)
     invalid_active_owners = sorted(
         core_group_id
         for core_group_id in active_group_ids
-        if not annotations.get(core_group_id, {}).get("selected")
-        or annotations.get(core_group_id, {}).get("rejected")
+        if not selected_by_core.get(core_group_id, False)
     )
     if invalid_active_owners:
         raise AppError(
             "optimizer_review_ownership_conflict",
-            "Active optimizer legs cannot be reconciled to selected, non-rejected review opportunities",
+            "Active optimizer legs cannot be reconciled to selected review opportunities",
             status_code=409,
             details={
                 "core_group_ids": invalid_active_owners,
                 "basket_unchanged": True,
             },
         )
-    metrics["group_annotations"] = annotations
     persisted_group_ids: dict[str, str] = {}
     inherited_group_ids: dict[str, str] = {}
     claimed_group_ids: set[str] = set()
@@ -1392,12 +1345,6 @@ def _persist_candidate(
         exclusive_buys = [leg for leg in group_buys if len(leg.group_ids) == 1]
         buy_is_fully_attributed = len(exclusive_buys) == len(group_buys)
         rationale = priority.rationale if priority is not None else ()
-        state: dict[str, object] = annotations.get(core_group_id, dict[str, object]())
-        previous_impact = (
-            state.get("impact", dict[str, object]())
-            if isinstance(state.get("impact"), dict)
-            else dict[str, object]()
-        )
         wash_status = (
             "validated" if group_sells and outcome.validation is not None else "not_applicable"
         )
@@ -1426,7 +1373,6 @@ def _persist_candidate(
             "portfolio_effects": metrics["portfolio_effects"]
             if len(active_group_ids) == 1
             else None,
-            "risk_tracking_score": None,
             "core_group_id": core_group_id,
             "candidate_sell_lot_ids": universe.get(core_group_id, []),
             "warnings": ["Shared replacement-buy effects are not attributed to one trade group."]
@@ -1436,10 +1382,6 @@ def _persist_candidate(
             if any(len(leg.group_ids) > 1 for leg in group_buys)
             else "",
         }
-        if not group_sells and isinstance(previous_impact, dict):
-            impact["sell_proceeds_usd"] = "0"
-            impact["realized_st_usd"] = "0"
-            impact["realized_lt_usd"] = "0"
         sleeve_key: str | None = None
         for leg in group_sells:
             security = prepared.inputs.security_for(leg.ticker)
@@ -1463,12 +1405,7 @@ def _persist_candidate(
             estimated_benefit_usd=None,
             impact=impact,
             dependencies=list[str](),
-            selected=bool(state.get("selected", core_group_id in active_group_ids)),
-            rejected=bool(state.get("rejected", False)),
-            note=state.get("note") if isinstance(state.get("note"), str) else None,
-            rejection_reason=state.get("rejection_reason")
-            if isinstance(state.get("rejection_reason"), str)
-            else None,
+            selected=selected_by_core.get(core_group_id, core_group_id in active_group_ids),
         )
         session.add(group)
         groups_by_core[core_group_id] = group
@@ -1619,7 +1556,6 @@ def _persist_initial_timeout(
             "timeout_message": "The production optimizer did not finish and validate within its shared deadline",
             "basket_revision": 0,
             "selection_universe": {},
-            "group_annotations": {},
             "estimated_realized_st_usd": "0",
             "estimated_realized_lt_usd": "0",
             "lots_sold_count": 0,
@@ -1684,9 +1620,7 @@ async def create_production_run(
     return run
 
 
-def _run_state(
-    session: Session, run_id: str
-) -> tuple[OptimizerRun, _RunState, dict[str, dict[str, object]]]:
+def _run_state(session: Session, run_id: str) -> tuple[OptimizerRun, _RunState]:
     run = _fresh_run(session, run_id)
 
     if run.status not in {"COMPLETE", "INFEASIBLE"}:
@@ -1731,7 +1665,7 @@ def _run_state(
             status_code=409,
             details={"basket_unchanged": True},
         )
-    universe, annotations, current_selected_lots = _existing_group_state(session, run)
+    universe, _selected_by_core, current_selected_lots = _existing_group_state(session, run)
     metrics = run.metrics if isinstance(run.metrics, dict) else {}
     state = _RunState(
         run_id=run.id,
@@ -1745,9 +1679,6 @@ def _run_state(
                 "core_group_id": str((row.impact or {}).get("core_group_id") or row.id),
                 "rank": row.rank,
                 "selected": row.selected,
-                "rejected": row.rejected,
-                "note": row.note,
-                "rejection_reason": row.rejection_reason,
                 "candidate_sell_lot_ids": list(
                     universe.get(str((row.impact or {}).get("core_group_id") or row.id), [])
                 ),
@@ -1767,7 +1698,7 @@ def _run_state(
         ),
         selection_universe=universe,
     )
-    return run, state, annotations
+    return run, state
 
 
 def _assert_same_run_state(session: Session, state: _RunState) -> None:
@@ -1822,13 +1753,6 @@ def _selection_payload_lots(
     for public_id in request.selected_group_ids:
         row = by_public_id[public_id]
         core_id = str(row["core_group_id"])
-        if row["rejected"]:
-            raise AppError(
-                "rejected_recommendation_group",
-                "A rejected trade group cannot be selected",
-                status_code=409,
-                details={"group_id": public_id, "basket_unchanged": True},
-            )
         allowed = set(state.selection_universe.get(core_id, ()))
         if public_id in request.selected_sell_lots:
             lot_ids = request.selected_sell_lots[public_id]
@@ -1902,33 +1826,6 @@ def _validate_intent_lots(
             details={
                 "missing_lot_ids": missing,
                 "unavailable_lot_ids": unavailable,
-                "basket_unchanged": True,
-            },
-        )
-    rejected_groups_by_lot: dict[str, set[str]] = {}
-    for row in state.group_rows:
-        if row["rejected"]:
-            core_id = str(row["core_group_id"])
-            for lot_id in state.selection_universe.get(core_id, ()):
-                rejected_groups_by_lot.setdefault(lot_id, set()).add(str(row["id"]))
-    rejected_lots = [
-        lot_id for lot_id in request.broker_lot_ids if lot_id in rejected_groups_by_lot
-    ]
-    if rejected_lots:
-        rejected_group_ids = sorted(
-            {
-                group_id
-                for lot_id in rejected_lots
-                for group_id in rejected_groups_by_lot.get(lot_id, ())
-            }
-        )
-        raise AppError(
-            "rejected_recommendation_group",
-            "A lot from a rejected trade group cannot be selected until the group is restored",
-            status_code=409,
-            details={
-                "group_ids": rejected_group_ids,
-                "broker_lot_ids": rejected_lots,
                 "basket_unchanged": True,
             },
         )
@@ -2039,7 +1936,6 @@ async def _recompute_real_basket(
     correlation_id: str,
     event_type: str,
     event_details: dict[str, object],
-    annotation_overrides: Mapping[str, Mapping[str, object]] | None = None,
     expected_universe: Mapping[str, list[str]] | None = None,
 ) -> OptimizerRun:
     try:
@@ -2094,7 +1990,6 @@ async def _recompute_real_basket(
             state.prepared,
             outcome,
             selected_groups=selected_groups,
-            annotation_overrides=annotation_overrides,
             expected_universe=expected_universe,
         )
         details = {
@@ -2116,7 +2011,7 @@ async def apply_real_selection(
     correlation_id: str,
 ) -> OptimizerRun:
     with session.begin():
-        _run, state, _annotations = _run_state(session, run_id)
+        _run, state = _run_state(session, run_id)
         selected_lots, selected_groups = _selection_payload_lots(state, request)
     return await _recompute_real_basket(
         session,
@@ -2142,7 +2037,7 @@ async def apply_real_lot_review_intent(
     correlation_id: str,
 ) -> OptimizerRun:
     with session.begin():
-        _run, state, _annotations = _run_state(session, run_id)
+        _run, state = _run_state(session, run_id)
         selected_lots = _validate_intent_lots(state, request)
         selected_groups: dict[str, bool] = dict.fromkeys(state.selection_universe, False)
         for lot_id in selected_lots:
@@ -2165,106 +2060,6 @@ async def apply_real_lot_review_intent(
         event_type="production_lot_review_intent",
         event_details={"source_generation": request.source_generation},
         expected_universe=intent_universe,
-    )
-
-
-async def annotate_real_group(
-    session: Session,
-    run_id: str,
-    group_id: str,
-    request: RecommendationAnnotationInput,
-    supervisor: ProcessSupervisor,
-    validation_executor: BoundedValidationExecutor,
-    *,
-    correlation_id: str,
-) -> OptimizerRun:
-    with session.begin():
-        run, state, annotations = _run_state(session, run_id)
-        target = next((row for row in state.group_rows if row["id"] == group_id), None)
-        if target is None:
-            raise AppError(
-                "recommendation_group_not_found",
-                "Recommendation group was not found",
-                status_code=404,
-            )
-        core_id = str(target["core_group_id"])
-        current = annotations.get(core_id, {})
-        current_selected = bool(current.get("selected", False))
-        changes_rejection = request.rejected is not None and (
-            request.rejected != bool(current.get("rejected", False))
-            or (request.rejected and current_selected)
-        )
-        should_resolve = changes_rejection and request.rejected is True and current_selected
-        if not should_resolve:
-            assert_optimizer_run_current(session, state.prepared)
-            _assert_same_run_state(session, state)
-            group = session.scalar(
-                select(RecommendationGroup)
-                .where(RecommendationGroup.id == group_id)
-                .execution_options(populate_existing=True)
-            )
-            if group is None:
-                raise AppError(
-                    "recommendation_group_not_found",
-                    "Recommendation group was not found",
-                    status_code=404,
-                )
-            if changes_rejection:
-                metrics = dict(run.metrics) if isinstance(run.metrics, dict) else {}
-                metrics["basket_revision"] = state.basket_revision + 1
-                run.metrics = metrics
-            if "note" in request.model_fields_set:
-                group.note = request.note
-            if request.rejected is not None:
-                group.rejected = request.rejected
-                if request.rejected:
-                    group.selected = False
-                    if "rejection_reason" in request.model_fields_set:
-                        group.rejection_reason = request.rejection_reason
-                else:
-                    group.rejection_reason = None
-            _add_activity(
-                session,
-                "production_recommendation_annotation",
-                correlation_id,
-                {"run_id": run_id, "group_id": group_id, "rejected": request.rejected},
-            )
-            return run
-        note_value = request.note if "note" in request.model_fields_set else current.get("note")
-        rejection_reason = (
-            request.rejection_reason if "rejection_reason" in request.model_fields_set else None
-        )
-        selected_groups = {
-            str(row["core_group_id"]): bool(row["selected"])
-            and str(row["core_group_id"]) != core_id
-            for row in state.group_rows
-        }
-        selected_lots = tuple(
-            lot_id
-            for row in state.group_rows
-            if str(row["core_group_id"]) != core_id and row["selected"] and not row["rejected"]
-            for lot_id in _unique_strings(row.get("selected_sell_lot_ids"))
-        )
-        overrides = {
-            core_id: {
-                "selected": False,
-                "rejected": True,
-                "note": note_value,
-                "rejection_reason": rejection_reason,
-            }
-        }
-    return await _recompute_real_basket(
-        session,
-        run_id,
-        state,
-        selected_lots,
-        selected_groups,
-        supervisor,
-        validation_executor,
-        correlation_id=correlation_id,
-        event_type="production_recommendation_rejection",
-        event_details={"group_id": group_id, "rejected": True},
-        annotation_overrides=overrides,
     )
 
 
@@ -2362,14 +2157,10 @@ def real_run_recommendations(session: Session, run: OptimizerRun) -> dict[str, o
                         "replacement_buy_cost_usd",
                         "cash_after_usd",
                         "portfolio_effects",
-                        "risk_tracking_score",
                     )
                 },
                 "dependencies": list(group.dependencies or []),
                 "selected": group.selected,
-                "rejected": group.rejected,
-                "note": group.note,
-                "rejection_reason": group.rejection_reason,
                 "leg_ids": leg_ids_by_group.get(group.id, []),
                 "warnings": _group_warnings(group),
             }
@@ -2483,8 +2274,6 @@ def export_run(session: Session, run: OptimizerRun, file_format: str) -> tuple[s
         "group_ids",
         "rank",
         "selected",
-        "rejected",
-        "note",
         "leg_id",
         "side",
         "ticker",
@@ -2555,12 +2344,6 @@ def export_run(session: Session, run: OptimizerRun, file_format: str) -> tuple[s
                     "group_ids": json.dumps(leg["group_ids"], separators=(",", ":")),
                     "rank": ";".join(str(group["rank"]) for group in linked_groups),
                     "selected": leg["selected"],
-                    "rejected": any(group["rejected"] for group in linked_groups)
-                    if leg["side"] == "SELL"
-                    else "",
-                    "note": ";".join(
-                        cast(str | None, group["note"]) or "" for group in linked_groups
-                    ),
                     "leg_id": leg["leg_id"],
                     "side": leg["side"],
                     "ticker": leg["ticker"],

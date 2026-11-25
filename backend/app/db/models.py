@@ -503,10 +503,6 @@ class RecommendationGroup(Base):
     dependencies: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
     selected: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
 
-    note: Mapped[str | None] = mapped_column(Text)
-    rejected: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
-    rejection_reason: Mapped[str | None] = mapped_column(Text)
-
 
 class RecommendationLeg(Base):
     __tablename__ = "recommendation_leg"

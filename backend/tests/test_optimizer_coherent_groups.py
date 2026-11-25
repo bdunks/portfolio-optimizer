@@ -37,7 +37,6 @@ from app.schemas import (
     OptimizerLotReviewIntentInput,
     OptimizerRunInput,
     OptimizerSelectionInput,
-    RecommendationAnnotationInput,
 )
 from app.services import optimizer_service
 from app.services.errors import AppError
@@ -83,11 +82,8 @@ class _RecommendationLeg(TypedDict):
 class _RecommendationGroup(TypedDict):
     group_id: str
     selected: bool
-    rejected: bool
-    note: str | None
     dependencies: list[str]
-    impact: _RecommendationImpact
-    rejection_reason: str | None
+    impact: _RecommendationImpact | None
 
 
 class _Recommendations(TypedDict):
@@ -512,10 +508,8 @@ async def test_real_writer_reconciles_coherent_component_identity_through_review
         *,
         core_group_id: str,
         selected: bool,
-        rejected: bool = False,
         expected_tickers: set[str],
         expected_lots: set[str],
-        expected_note: str | None = None,
     ) -> str:
         with session_factory() as session:
             run = session.get(OptimizerRun, run_id)
@@ -530,8 +524,6 @@ async def test_real_writer_reconciles_coherent_component_identity_through_review
             group = groups[0]
             assert isinstance(group, dict)
             assert group["selected"] is selected
-            assert group["rejected"] is rejected
-            assert group["note"] == expected_note
             assert result["optimizer_metrics"]["selection_universe"].keys() == {core_group_id}
             assert set(result["optimizer_metrics"]["selection_universe"][core_group_id]) == {
                 "loss-lot",
@@ -582,27 +574,6 @@ async def test_real_writer_reconciles_coherent_component_identity_through_review
     )
 
     with session_factory() as session:
-        await optimizer_service.annotate_real_group(
-            session,
-            run_id,
-            initial_group_id,
-            RecommendationAnnotationInput(note="reviewed coherent opportunity"),
-            supervisor,
-            validation_executor,
-            correlation_id="coherent-note",
-        )
-    assert (
-        assert_readback(
-            core_group_id=canonical_core_id,
-            selected=True,
-            expected_tickers={"AAPL", "MSFT", "NEWETF"},
-            expected_lots={"loss-lot", "msft-loss-lot"},
-            expected_note="reviewed coherent opportunity",
-        )
-        == initial_group_id
-    )
-
-    with session_factory() as session:
         await optimizer_service.apply_real_lot_review_intent(
             session,
             run_id,
@@ -619,7 +590,6 @@ async def test_real_writer_reconciles_coherent_component_identity_through_review
         selected=True,
         expected_tickers={"MSFT", "NEWETF"},
         expected_lots={"msft-loss-lot"},
-        expected_note="reviewed coherent opportunity",
     )
     assert narrowed_group_id == initial_group_id
 
@@ -638,7 +608,6 @@ async def test_real_writer_reconciles_coherent_component_identity_through_review
             selected=False,
             expected_tickers=set(),
             expected_lots=set(),
-            expected_note="reviewed coherent opportunity",
         )
         == initial_group_id
     )
@@ -658,51 +627,6 @@ async def test_real_writer_reconciles_coherent_component_identity_through_review
             selected=True,
             expected_tickers={"AAPL", "MSFT", "NEWETF"},
             expected_lots={"loss-lot", "msft-loss-lot"},
-            expected_note="reviewed coherent opportunity",
-        )
-        == initial_group_id
-    )
-
-    with session_factory() as session:
-        await optimizer_service.annotate_real_group(
-            session,
-            run_id,
-            initial_group_id,
-            RecommendationAnnotationInput(rejected=True, rejection_reason="reviewed"),
-            supervisor,
-            validation_executor,
-            correlation_id="reject-coherent-group",
-        )
-    assert (
-        assert_readback(
-            core_group_id=canonical_core_id,
-            selected=False,
-            rejected=True,
-            expected_tickers=set(),
-            expected_lots=set(),
-            expected_note="reviewed coherent opportunity",
-        )
-        == initial_group_id
-    )
-
-    with session_factory() as session:
-        await optimizer_service.annotate_real_group(
-            session,
-            run_id,
-            initial_group_id,
-            RecommendationAnnotationInput(rejected=False),
-            supervisor,
-            validation_executor,
-            correlation_id="restore-rejected-group",
-        )
-    assert (
-        assert_readback(
-            core_group_id=canonical_core_id,
-            selected=False,
-            rejected=False,
-            expected_tickers=set(),
-            expected_lots=set(),
-            expected_note="reviewed coherent opportunity",
         )
         == initial_group_id
     )
@@ -725,7 +649,6 @@ async def test_real_writer_reconciles_coherent_component_identity_through_review
             selected=True,
             expected_tickers={"AAPL", "MSFT", "NEWETF"},
             expected_lots={"loss-lot", "msft-loss-lot"},
-            expected_note="reviewed coherent opportunity",
         )
         == initial_group_id
     )
@@ -737,7 +660,7 @@ async def test_real_writer_reconciles_coherent_component_identity_through_review
     [(1, 2, "sale:MSFT"), (2, 1, "sale:AAPL")],
 )
 @pytest.mark.asyncio
-async def test_real_writer_restores_original_lots_when_rejected_disjoint_alias_owns_active_sell(
+async def test_real_writer_keeps_disjoint_alias_ownership_and_restores_original_lots(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     review_runtime: _ReviewRuntime,
@@ -866,16 +789,6 @@ async def test_real_writer_restores_original_lots_when_rejected_disjoint_alias_o
         original_public_id = initial_groups[0]["group_id"]
 
     with session_factory() as session:
-        await optimizer_service.annotate_real_group(
-            session,
-            run_id,
-            original_public_id,
-            RecommendationAnnotationInput(note="original selected opportunity"),
-            supervisor,
-            validation_executor,
-            correlation_id="owner-note",
-        )
-    with session_factory() as session:
         await optimizer_service.apply_real_lot_review_intent(
             session,
             run_id,
@@ -905,20 +818,22 @@ async def test_real_writer_restores_original_lots_when_rejected_disjoint_alias_o
         )
         disjoint_public_id = disjoint_group.id
         assert disjoint_group.selected is True
-        assert disjoint_group.rejected is False
+        selected_output = _recommendations(session, run)
+        selected_lot_ids = {
+            lot_id
+            for leg in selected_output["consolidated_legs"]
+            for lot in leg["selected_lots"]
+            for lot_id in [lot["broker_lot_id"]]
+        }
+        assert selected_lot_ids == {"aapl-extra-lot"}
     with session_factory() as session:
-        await optimizer_service.annotate_real_group(
+        await optimizer_service.apply_real_selection(
             session,
             run_id,
-            disjoint_public_id,
-            RecommendationAnnotationInput(
-                rejected=True,
-                rejection_reason="extra lot excluded",
-                note="disjoint-only annotation",
-            ),
+            OptimizerSelectionInput(selected_group_ids=[]),
             supervisor,
             validation_executor,
-            correlation_id="reject-disjoint-aapl-opportunity",
+            correlation_id="clear-disjoint-opportunity",
         )
     with session_factory() as session:
         run = session.get(OptimizerRun, run_id)
@@ -927,32 +842,6 @@ async def test_real_writer_restores_original_lots_when_rejected_disjoint_alias_o
         assert before["consolidated_legs"] == []
         assert run.metrics["basket_revision"] > 0
 
-    with pytest.raises(AppError) as rejected_intent, session_factory() as session:
-        await optimizer_service.apply_real_lot_review_intent(
-            session,
-            run_id,
-            OptimizerLotReviewIntentInput(
-                source_generation=inputs.source_generation,
-                broker_lot_ids=["aapl-extra-lot"],
-            ),
-            supervisor,
-            validation_executor,
-            correlation_id="do-not-restore-rejected-disjoint-lot",
-        )
-    assert rejected_intent.value.code == "rejected_recommendation_group"
-    with pytest.raises(AppError) as rejected_group_selection, session_factory() as session:
-        await optimizer_service.apply_real_selection(
-            session,
-            run_id,
-            OptimizerSelectionInput(
-                selected_group_ids=[disjoint_public_id],
-                selected_sell_lots={disjoint_public_id: ["aapl-extra-lot"]},
-            ),
-            supervisor,
-            validation_executor,
-            correlation_id="do-not-select-rejected-disjoint-group",
-        )
-    assert rejected_group_selection.value.code == "rejected_recommendation_group"
     with session_factory() as session:
         await optimizer_service.apply_real_selection(
             session,
@@ -983,16 +872,6 @@ async def test_real_writer_restores_original_lots_when_rejected_disjoint_alias_o
         assert coherent_owner is not None
         assert coherent_owner.impact["core_group_id"] == coherent_core_id
         coherent_priority_snapshot = capture_priority_snapshot(session, run, coherent_result)
-    with session_factory() as session:
-        await optimizer_service.annotate_real_group(
-            session,
-            run_id,
-            original_public_id,
-            RecommendationAnnotationInput(note="original selected opportunity"),
-            supervisor,
-            validation_executor,
-            correlation_id="annotate-restored-coherent-owner",
-        )
     outcomes[frozenset({"loss-lot", "msft-loss-lot"})] = split_outcome
     with session_factory() as session:
         await optimizer_service.apply_real_lot_review_intent(
@@ -1042,11 +921,7 @@ async def test_real_writer_restores_original_lots_when_rejected_disjoint_alias_o
         for leg in legs:
             if leg["side"] == "SELL":
                 owners = [group_by_id[group_id] for group_id in leg["group_ids"]]
-                assert all(owner["selected"] and not owner["rejected"] for owner in owners)
-        assert any(
-            group["group_id"] == disjoint_public_id and group["rejected"]
-            for group in groups.values()
-        )
+                assert all(owner["selected"] for owner in owners)
         assert {
             lot["broker_lot_id"]
             for leg in legs
@@ -1055,9 +930,6 @@ async def test_real_writer_restores_original_lots_when_rejected_disjoint_alias_o
         } == {"loss-lot", "msft-loss-lot"}
         disjoint = groups[disjoint_public_id]
         assert disjoint["selected"] is False
-        assert disjoint["rejected"] is True
-        assert disjoint["rejection_reason"] == "extra lot excluded"
-        assert disjoint["note"] == "disjoint-only annotation"
         saved_disjoint = session.get(RecommendationGroup, disjoint_public_id)
         assert saved_disjoint is not None
         disjoint_core_id = str(saved_disjoint.impact["core_group_id"])
@@ -1065,10 +937,6 @@ async def test_real_writer_restores_original_lots_when_rejected_disjoint_alias_o
         assert set(selection_universe[disjoint_core_id]) == {"aapl-extra-lot"}
         assert sum("aapl-extra-lot" in lot_ids for lot_ids in selection_universe.values()) == 1
         assert original_public_id in groups
-        assert groups[original_public_id]["rejected"] is False
-        assert (
-            sum(group["note"] == "original selected opportunity" for group in groups.values()) == 1
-        )
 
     async def apply_review_intent(lot_ids: list[str], correlation_id: str) -> None:
         with session_factory() as review_session:
@@ -1135,20 +1003,7 @@ async def test_real_writer_restores_original_lots_when_rejected_disjoint_alias_o
         assert len(active_owners) == 2
         assert original_public_id in active_owners
         assert disjoint_public_id not in active_owners
-        assert all(
-            restored_groups[group_id]["selected"] and not restored_groups[group_id]["rejected"]
-            for group_id in active_owners
-        )
-        assert (
-            sum(
-                group["note"] == "original selected opportunity"
-                for group in restored_groups.values()
-            )
-            == 1
-        )
-        assert restored_groups[disjoint_public_id]["rejected"] is True
-        assert restored_groups[disjoint_public_id]["rejection_reason"] == "extra lot excluded"
-        assert restored_groups[disjoint_public_id]["note"] == "disjoint-only annotation"
+        assert all(restored_groups[group_id]["selected"] for group_id in active_owners)
         restored_universe = restored_metrics["selection_universe"]
         assert sum("aapl-extra-lot" in lot_ids for lot_ids in restored_universe.values()) == 1
         for original_lot_id in ("loss-lot", "msft-loss-lot"):
@@ -1295,8 +1150,7 @@ async def test_real_writer_reserves_inherited_group_id_before_split_fallbacks(
         run = session.get(OptimizerRun, run_id)
         assert run is not None
         readback = _recommendations(session, run)
-        readback_groups = {group["group_id"]: group for group in readback["groups"]}
-        assert readback_groups[inherited_public_id]["note"] is None
+        assert {group["group_id"] for group in readback["groups"]} == {group.id for group in groups}
     engine.dispose()
 
 
@@ -1348,11 +1202,6 @@ async def test_real_writer_cas_rejects_intervening_basket_revision(
             metrics = dict(competing_run.metrics)
             metrics["basket_revision"] += 1
             competing_run.metrics = metrics
-            competing_group = competing_session.scalars(
-                select(RecommendationGroup).where(RecommendationGroup.run_id == run_id)
-            ).first()
-            assert competing_group is not None
-            competing_group.note = "newer concurrent review"
         return outcome
 
     monkeypatch.setattr(
@@ -1377,8 +1226,7 @@ async def test_real_writer_cas_rejects_intervening_basket_revision(
         after = _recommendations(session, run)
         assert run.metrics["basket_revision"] == before_revision + 1
         assert after["consolidated_legs"] == before["consolidated_legs"]
-        assert len(after["groups"]) == len(before["groups"])
-        assert sum(group["note"] == "newer concurrent review" for group in after["groups"]) == 1
+        assert after["groups"] == before["groups"]
     engine.dispose()
 
 
@@ -1418,7 +1266,6 @@ async def test_real_writer_rolls_back_everything_after_post_flush_failure(
         outcome: optimizer_service.ValidatedOptimizerCandidate,
         *,
         selected_groups: Mapping[str, bool] | None = None,
-        annotation_overrides: Mapping[str, Mapping[str, object]] | None = None,
         expected_universe: Mapping[str, list[str]] | None = None,
     ) -> None:
         persist_candidate(
@@ -1427,7 +1274,6 @@ async def test_real_writer_rolls_back_everything_after_post_flush_failure(
             prepared,
             outcome,
             selected_groups=selected_groups,
-            annotation_overrides=annotation_overrides,
             expected_universe=expected_universe,
         )
         session.flush()

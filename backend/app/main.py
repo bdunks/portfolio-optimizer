@@ -63,13 +63,11 @@ from app.schemas import (
     OptimizerLotReviewIntentInput,
     OptimizerRecommendationsResponse,
     OptimizerRunInput,
-    OptimizerRunResponse,
     OptimizerSelectionInput,
     PolicyResponse,
     PolicySaveResponse,
     PolicyUpdateInput,
     PortfolioResponse,
-    RecommendationAnnotationInput,
     SyncResponseDTO,
     WashSalesResponse,
 )
@@ -89,14 +87,12 @@ from app.services.lot_cache import (
 )
 from app.services.optimizer_service import (
     BoundedValidationExecutor,
-    annotate_real_group,
     apply_real_lot_review_intent,
     apply_real_selection,
     create_production_run,
     export_run,
     get_run,
     real_run_recommendations,
-    real_run_summary,
     wash_sales,
 )
 from app.services.policy import (
@@ -921,15 +917,6 @@ def create_app(
         return real_run_recommendations(session, get_run(session, run.id))
 
     @application.get(
-        "/api/v1/optimizer/runs/{run_id}",
-        response_model=OptimizerRunResponse,
-        responses=API_ERROR_RESPONSES,
-    )
-    def optimizer_run_detail(run_id: str, session: Session = session_dependency) -> dict[str, Any]:
-        run = get_run(session, run_id)
-        return real_run_summary(run, session)
-
-    @application.get(
         "/api/v1/optimizer/runs/{run_id}/recommendations",
         response_model=OptimizerRecommendationsResponse,
         responses=API_ERROR_RESPONSES,
@@ -979,29 +966,6 @@ def create_app(
         run = await apply_real_lot_review_intent(
             session,
             run_id,
-            payload,
-            request.app.state.optimizer_supervisor,
-            request.app.state.optimizer_validation_executor,
-            correlation_id=request.state.correlation_id,
-        )
-        return real_run_recommendations(session, get_run(session, run.id))
-
-    @application.patch(
-        "/api/v1/optimizer/runs/{run_id}/recommendations/{group_id}",
-        response_model=OptimizerRecommendationsResponse,
-        responses=API_ERROR_RESPONSES,
-    )
-    async def annotate_recommendation_group(
-        run_id: str,
-        group_id: str,
-        payload: RecommendationAnnotationInput,
-        request: Request,
-        session: Session = session_dependency,
-    ) -> dict[str, Any]:
-        run = await annotate_real_group(
-            session,
-            run_id,
-            group_id,
             payload,
             request.app.state.optimizer_supervisor,
             request.app.state.optimizer_validation_executor,

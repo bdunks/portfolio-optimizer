@@ -12,7 +12,6 @@ from pydantic import (
     StrictInt,
     StrictStr,
     field_validator,
-    model_validator,
 )
 
 SQLITE_INT_MIN = -(2**63)
@@ -279,32 +278,6 @@ class OptimizerLotReviewIntentInput(StrictModel):
         if len(set(value)) != len(value):
             raise ValueError("broker_lot_ids must not contain duplicates")
         return value
-
-
-class RecommendationAnnotationInput(StrictModel):
-    note: str | None = Field(
-        default=None,
-        max_length=2000,
-        description="Optional note (maximum 2000 characters); omitted leaves it unchanged and explicit null clears it.",
-    )
-    rejected: bool | None = Field(
-        default=None,
-        description="Set rejection state; restoring with false clears the reason and does not reselect the group.",
-    )
-    rejection_reason: str | None = Field(
-        default=None,
-        max_length=500,
-        description="Optional rejection reason (maximum 500 characters); may be changed only with rejected=true.",
-    )
-
-    @model_validator(mode="after")
-    def require_annotation(self) -> RecommendationAnnotationInput:
-        fields_set = self.model_fields_set
-        if not fields_set or ("note" not in fields_set and self.rejected is None):
-            raise ValueError("at least one annotation change is required")
-        if "rejection_reason" in fields_set and self.rejected is not True:
-            raise ValueError("a rejection reason may only be supplied with rejected=true")
-        return self
 
 
 # Response DTOs are the authoritative HTTP contracts. Monetary and share values
@@ -632,7 +605,6 @@ class GroupImpactResponse(StrictModel):
     replacement_buy_cost_usd: str | None
     cash_after_usd: str | None
     portfolio_effects: PortfolioEffectsResponse | None
-    risk_tracking_score: str | None
 
 
 class SelectedLotResponse(StrictModel):
@@ -672,9 +644,6 @@ class RecommendationGroupResponse(StrictModel):
     impact: GroupImpactResponse | None
     dependencies: list[str]
     selected: bool
-    rejected: bool
-    note: str | None
-    rejection_reason: str | None
     leg_ids: list[str]
     warnings: list[str]
 

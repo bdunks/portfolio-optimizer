@@ -57,7 +57,6 @@ from app.optimizer.validation import CandidateValidation, validate_candidate
 from app.schemas import (
     OptimizerLotReviewIntentInput,
     OptimizerSelectionInput,
-    RecommendationAnnotationInput,
 )
 from app.services import optimizer_service
 from app.services.errors import AppError
@@ -739,8 +738,6 @@ def _create_sqlite_optimizer_run(
                 impact={"core_group_id": "sale:ABC", "candidate_sell_lot_ids": ["LOT-1"]},
                 dependencies=[],
                 selected=selected,
-                rejected=False,
-                note="initial note",
             )
         )
     return engine, session_factory
@@ -822,7 +819,6 @@ def _create_sqlite_subset_optimizer_run(
                     },
                     dependencies=[],
                     selected=True,
-                    rejected=False,
                 )
             )
             leg_id = f"initial-leg-{ticker.lower()}"
@@ -907,7 +903,7 @@ def _patch_real_run_dependencies(
 
 def _capture_real_run_state(session: Session, run_id: str = _RUN_ID) -> optimizer_service._RunState:
     with session.begin():
-        _run, state, _annotations = optimizer_service._run_state(session, run_id)
+        _run, state = optimizer_service._run_state(session, run_id)
     return state
 
 
@@ -918,20 +914,9 @@ def _persist_test_candidate(
     outcome: optimizer_service.ValidatedOptimizerCandidate,
     *,
     selected_groups: Mapping[str, bool] | None = None,
-    annotation_overrides: Mapping[str, Mapping[str, object]] | None = None,
     expected_universe: Mapping[str, list[str]] | None = None,
 ) -> None:
     del selected_groups, expected_universe
-    if isinstance(annotation_overrides, dict):
-        group = session.scalar(
-            select(RecommendationGroup)
-            .where(RecommendationGroup.id == _GROUP_ID)
-            .execution_options(populate_existing=True)
-        )
-        values = annotation_overrides.get("sale:ABC")
-        note = values.get("note") if isinstance(values, dict) else None
-        if group is not None and isinstance(note, str):
-            group.note = note
     marker = cast(PublicationCandidate, outcome.candidate).marker
     metrics = dict(run.metrics)
     metrics["basket_revision"] = int(metrics["basket_revision"]) + 1
@@ -961,7 +946,6 @@ def _persist_subset_candidate(
     outcome: optimizer_service.ValidatedOptimizerCandidate,
     *,
     selected_groups: Mapping[str, bool] | None = None,
-    annotation_overrides: Mapping[str, Mapping[str, object]] | None = None,
     expected_universe: Mapping[str, list[str]] | None = None,
 ) -> None:
     metrics = dict(run.metrics)
@@ -991,18 +975,12 @@ def _persist_subset_candidate(
         if isinstance(group.impact, dict) and isinstance(group.impact.get("core_group_id"), str)
     }
     active_core_ids = {core_id for leg in outcome.candidate.legs for core_id in leg.group_ids}
-    overrides = annotation_overrides if isinstance(annotation_overrides, dict) else {}
     for core_id, group in groups_by_core.items():
         impact = dict(group.impact)
         impact["candidate_sell_lot_ids"] = universe.get(core_id, [])
         group.impact = impact
         if isinstance(selected_groups, dict):
             group.selected = selected_groups.get(core_id, core_id in active_core_ids)
-        values = overrides.get(core_id)
-        if isinstance(values, dict):
-            for field in ("selected", "rejected", "note", "rejection_reason"):
-                if field in values:
-                    setattr(group, field, values[field])
 
     group_ids = [group.id for group in groups]
     leg_ids = session.scalars(
@@ -1093,7 +1071,7 @@ def _subset_snapshot(
     session_factory: sessionmaker[Session],
 ) -> tuple[
     int,
-    tuple[tuple[str, bool, bool], ...],
+    tuple[tuple[str, bool], ...],
     tuple[str, ...],
     tuple[object, ...],
     int,
@@ -1129,7 +1107,7 @@ def _subset_snapshot(
         event_count = len(session.scalars(select(ActivityEvent.id)).all())
         return (
             int(run.metrics["basket_revision"]),
-            tuple((group.id, group.selected, group.rejected) for group in groups),
+            tuple((group.id, group.selected) for group in groups),
             selected_lot_ids,
             legs,
             event_count,
@@ -1186,7 +1164,6 @@ async def test_concurrent_subset_publication_cannot_overwrite_newer_basket(
                 correlation_id="older-request",
                 event_type="test_publication",
                 event_details={},
-                annotation_overrides={"sale:ABC": {"note": "older stale annotation"}},
             )
         )
         newer_task = asyncio.create_task(
@@ -1201,7 +1178,6 @@ async def test_concurrent_subset_publication_cannot_overwrite_newer_basket(
                 correlation_id="newer-request",
                 event_type="test_publication",
                 event_details={},
-                annotation_overrides={"sale:ABC": {"note": "newer annotation"}},
             )
         )
         await newer_task
@@ -1211,10 +1187,9 @@ async def test_concurrent_subset_publication_cannot_overwrite_newer_basket(
 
         assert error.value.code == "stale_optimizer_basket"
         assert error.value.details == {"basket_unchanged": True}
-        run, group, leg_count = _get_run_rows(session_factory)
+        run, _group, leg_count = _get_run_rows(session_factory)
         assert run.metrics["basket_revision"] == 1
         assert run.metrics["basket_marker"] == "newer"
-        assert group.note == "newer annotation"
         assert leg_count == 1
     finally:
         release_older.set()
@@ -1225,116 +1200,7 @@ async def test_concurrent_subset_publication_cannot_overwrite_newer_basket(
 
 
 @pytest.mark.asyncio
-async def test_inflight_solve_is_invalidated_by_non_solving_rejection(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    engine, session_factory = _create_sqlite_optimizer_run(tmp_path, selected=False)
-    _patch_real_run_dependencies(monkeypatch)
-    monkeypatch.setattr(optimizer_service, "_persist_candidate", _persist_test_candidate)
-    solve_started = asyncio.Event()
-    release_solve = asyncio.Event()
-
-    async def fake_solve(
-        _inputs: FinancialInputs,
-        _supervisor: optimizer_service.ProcessSupervisor,
-        *,
-        sell_lot_ids: tuple[str, ...] | None = None,
-        validation_executor: optimizer_service.BoundedValidationExecutor | None = None,
-    ) -> optimizer_service.ValidatedOptimizerCandidate:
-        del validation_executor
-        assert sell_lot_ids is not None
-        solve_started.set()
-        await release_solve.wait()
-        return _validated_outcome(
-            PublicationCandidate("stale-solve", _sell_legs_for_ids(_inputs, sell_lot_ids)),
-            None,
-            time.monotonic() + 60,
-            "ready",
-        )
-
-    monkeypatch.setattr(optimizer_service, "run_validated_candidate", fake_solve)
-    solve_session = session_factory()
-    annotation_session = session_factory()
-    solve_supervisor = optimizer_service.ProcessSupervisor()
-    validation_executor = optimizer_service.BoundedValidationExecutor()
-    try:
-        captured_state = _capture_real_run_state(solve_session)
-        solve_task = asyncio.create_task(
-            optimizer_service._recompute_real_basket(
-                solve_session,
-                _RUN_ID,
-                captured_state,
-                ("LOT-1",),
-                {"sale:ABC": False},
-                solve_supervisor,
-                validation_executor,
-                correlation_id="inflight-solve",
-                event_type="test_publication",
-                event_details={},
-            )
-        )
-        await solve_started.wait()
-        with annotation_session:
-            await optimizer_service.annotate_real_group(
-                annotation_session,
-                _RUN_ID,
-                _GROUP_ID,
-                RecommendationAnnotationInput(rejected=True, rejection_reason="reviewed"),
-                solve_supervisor,
-                validation_executor,
-                correlation_id="rejection-update",
-            )
-        release_solve.set()
-        with pytest.raises(AppError) as error:
-            await solve_task
-
-        assert error.value.code == "stale_optimizer_basket"
-        run, group, leg_count = _get_run_rows(session_factory)
-        assert run.metrics["basket_revision"] == 1
-        assert run.metrics["basket_marker"] == "initial"
-        assert group.rejected is True
-        assert group.selected is False
-        assert group.rejection_reason == "reviewed"
-        assert leg_count == 0
-    finally:
-        release_solve.set()
-        await validation_executor.aclose()
-        solve_session.close()
-        annotation_session.close()
-        engine.dispose()
-
-
-@pytest.mark.asyncio
-async def test_note_only_annotation_does_not_increment_basket_revision(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    engine, session_factory = _create_sqlite_optimizer_run(tmp_path, selected=False)
-    _patch_real_run_dependencies(monkeypatch)
-    session = session_factory()
-    supervisor = optimizer_service.ProcessSupervisor()
-    validation_executor = optimizer_service.BoundedValidationExecutor()
-    try:
-        with session:
-            await optimizer_service.annotate_real_group(
-                session,
-                _RUN_ID,
-                _GROUP_ID,
-                RecommendationAnnotationInput(note="reviewed without changing eligibility"),
-                supervisor,
-                validation_executor,
-                correlation_id="note-only",
-            )
-        run, group, leg_count = _get_run_rows(session_factory)
-        assert run.metrics["basket_revision"] == 0
-        assert group.note == "reviewed without changing eligibility"
-        assert leg_count == 0
-    finally:
-        session.close()
-        engine.dispose()
-
-
-@pytest.mark.asyncio
-async def test_lot_intent_roundtrip_preserves_actual_selected_lots_and_rejected_groups(
+async def test_lot_intent_roundtrip_preserves_exact_lot_selection(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     optimizer_runtime: tuple[ProcessSupervisor, optimizer_service.BoundedValidationExecutor],
@@ -1381,21 +1247,6 @@ async def test_lot_intent_roundtrip_preserves_actual_selected_lots_and_rejected_
     assert narrow_snapshot[2] == ("LOT-A1", "LOT-B1")
 
     with session_factory() as session:
-        await optimizer_service.annotate_real_group(
-            session,
-            _SUBSET_RUN_ID,
-            _GROUP_B_ID,
-            RecommendationAnnotationInput(rejected=True, rejection_reason="reviewed"),
-            supervisor,
-            validation_executor,
-            correlation_id="reject-group-b",
-        )
-    rejected_snapshot = _subset_snapshot(session_factory)
-    assert solve_lot_sets[-1] == ("LOT-A1",)
-    assert rejected_snapshot[2] == ("LOT-A1",)
-    assert rejected_snapshot[1] == ((_GROUP_A_ID, True, False), (_GROUP_B_ID, False, True))
-
-    with session_factory() as session:
         await optimizer_service.apply_real_selection(
             session,
             _SUBSET_RUN_ID,
@@ -1407,39 +1258,6 @@ async def test_lot_intent_roundtrip_preserves_actual_selected_lots_and_rejected_
     implicit_snapshot = _subset_snapshot(session_factory)
     assert solve_lot_sets[-1] == ("LOT-A1",)
     assert implicit_snapshot[2] == ("LOT-A1",)
-
-    solve_count_before_rejected_intent = len(solve_lot_sets)
-    before_rejected_intent = _subset_snapshot(session_factory)
-    with session_factory() as session, pytest.raises(AppError) as error:
-        await optimizer_service.apply_real_lot_review_intent(
-            session,
-            _SUBSET_RUN_ID,
-            OptimizerLotReviewIntentInput(source_generation=1, broker_lot_ids=["LOT-A1", "LOT-B1"]),
-            supervisor,
-            validation_executor,
-            correlation_id="rejected-lot-intent",
-        )
-    assert error.value.code == "rejected_recommendation_group"
-    details = _error_details(error.value)
-    assert details["basket_unchanged"] is True
-    assert len(solve_lot_sets) == solve_count_before_rejected_intent
-    assert _subset_snapshot(session_factory) == before_rejected_intent
-
-    with session_factory() as session:
-        await optimizer_service.annotate_real_group(
-            session,
-            _SUBSET_RUN_ID,
-            _GROUP_B_ID,
-            RecommendationAnnotationInput(rejected=False),
-            supervisor,
-            validation_executor,
-            correlation_id="explicit-restore-group-b",
-        )
-    restored_snapshot = _subset_snapshot(session_factory)
-    assert restored_snapshot[0] == before_rejected_intent[0] + 1
-    assert restored_snapshot[1] == ((_GROUP_A_ID, True, False), (_GROUP_B_ID, False, False))
-    assert restored_snapshot[2] == ("LOT-A1",)
-    assert len(solve_lot_sets) == solve_count_before_rejected_intent
 
     with session_factory() as session:
         await optimizer_service.apply_real_lot_review_intent(
@@ -1453,7 +1271,7 @@ async def test_lot_intent_roundtrip_preserves_actual_selected_lots_and_rejected_
     final_snapshot = _subset_snapshot(session_factory)
     assert solve_lot_sets[-1] == ("LOT-A1", "LOT-B1")
     assert final_snapshot[2] == ("LOT-A1", "LOT-B1")
-    assert final_snapshot[1] == ((_GROUP_A_ID, True, False), (_GROUP_B_ID, True, False))
+    assert final_snapshot[1] == ((_GROUP_A_ID, True), (_GROUP_B_ID, True))
     engine.dispose()
 
 

@@ -200,11 +200,9 @@ def test_real_optimizer_http_pipeline_persists_fee_adjusted_reviewed_lots_and_re
                 RECENT_LOT_ID,
             }
 
-        summary_response = client.get(f"/api/v1/optimizer/runs/{run_id}")
         recommendations_response = client.get(f"/api/v1/optimizer/runs/{run_id}/recommendations")
-        assert summary_response.status_code == 200, summary_response.text
         assert recommendations_response.status_code == 200, recommendations_response.text
-        assert summary_response.json()["input_fingerprint"] == initial["input_fingerprint"]
+        assert recommendations_response.json()["input_fingerprint"] == initial["input_fingerprint"]
         assert recommendations_response.json()["consolidated_legs"] == legs
 
         # A positive recent lot and positive leg-level ST total must not hide the
@@ -389,7 +387,7 @@ def test_real_optimizer_http_pipeline_persists_fee_adjusted_reviewed_lots_and_re
         assert replacement.status_code == 200, replacement.text
         updated_portfolio = client.get("/api/v1/portfolio").json()
         assert updated_portfolio["active_policy_revision_id"] != policy_revision_id
-        frozen_after_save = client.get(f"/api/v1/optimizer/runs/{run_id}").json()
+        frozen_after_save = client.get(f"/api/v1/optimizer/runs/{run_id}/recommendations").json()
         assert frozen_after_save["policy_revision_id"] == policy_revision_id
         assert frozen_after_save["frozen_display_context"] == confirmed["frozen_display_context"]
         assert (
@@ -402,7 +400,7 @@ def test_real_optimizer_http_pipeline_persists_fee_adjusted_reviewed_lots_and_re
             sleeve for sleeve in updated_policy["sleeves"] if sleeve["is_direct_index_container"]
         )
         assert updated_us_sleeve["etfs"] == [*prior_us_candidates, synthetic_candidate]
-        assert client.get(f"/api/v1/optimizer/runs/{run_id}/recommendations").json() == confirmed
+        assert frozen_after_save == confirmed
         assert client.get("/api/v1/wash-sales").json()["proposed_restrictions"] == []
         assert not hasattr(broker, "submit_approved_order")
 
@@ -410,17 +408,16 @@ def test_real_optimizer_http_pipeline_persists_fee_adjusted_reviewed_lots_and_re
         database_url=database_url, broker=FakeBroker(snapshot), seed_demo_data=False
     )
     with TestClient(reopened_app, base_url="http://localhost") as reopened_client:
-        reopened_summary = reopened_client.get(f"/api/v1/optimizer/runs/{run_id}")
         reopened_recommendations = reopened_client.get(
             f"/api/v1/optimizer/runs/{run_id}/recommendations"
         )
-        assert reopened_summary.status_code == 200, reopened_summary.text
         assert reopened_recommendations.status_code == 200, reopened_recommendations.text
-        assert reopened_recommendations.json() == confirmed
-        assert reopened_summary.json()["policy_revision_id"] == policy_revision_id
-        assert reopened_summary.json()["source_generation"] == initial["source_generation"]
-        assert reopened_summary.json()["input_fingerprint"] == initial["input_fingerprint"]
-        assert reopened_summary.json()["proposed_trade_date"] == TRADE_DATE.isoformat()
+        reopened = reopened_recommendations.json()
+        assert reopened == confirmed
+        assert reopened["policy_revision_id"] == policy_revision_id
+        assert reopened["source_generation"] == initial["source_generation"]
+        assert reopened["input_fingerprint"] == initial["input_fingerprint"]
+        assert reopened["proposed_trade_date"] == TRADE_DATE.isoformat()
         assert reopened_app.state.broker.fetch_count == 0
 
 
@@ -518,14 +515,11 @@ def test_real_optimizer_http_hang_persists_timeout_and_reaps_spawned_worker(
         assert reaped[0][1] is not None
         assert supervisor.active_workers == 0
 
-        summary = client.get(f"/api/v1/optimizer/runs/{run_id}")
         recommendations = client.get(f"/api/v1/optimizer/runs/{run_id}/recommendations")
-        assert summary.status_code == 200, summary.text
         assert recommendations.status_code == 200, recommendations.text
-        assert summary.json()["status"] == "timeout"
+        assert recommendations.json()["status"] == "timeout"
         assert recommendations.json()["groups"] == []
         assert recommendations.json()["consolidated_legs"] == []
-
         with app.state.session_factory() as session:
             saved_run = session.get(OptimizerRun, run_id)
             assert saved_run is not None

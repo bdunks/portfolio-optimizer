@@ -21,7 +21,6 @@ from app.schemas import (
     OptimizerLotReviewIntentInput,
     OptimizerRecommendationsResponse,
     OptimizerRunInput,
-    OptimizerRunResponse,
     PolicyResponse,
     PolicySettingsInput,
     PortfolioReadyResponse,
@@ -256,7 +255,6 @@ def test_unseeded_and_seeded_response_dtos_validate(
     known_legs = set(leg_ids)
     for group in typed_recommendations.groups:
         assert set(group.leg_ids) <= known_legs
-    OptimizerRunResponse.model_validate(client.get(f"/api/v1/optimizer/runs/{run.run_id}").json())
     selection = client.post(
         f"/api/v1/optimizer/runs/{run.run_id}/selection", json=dict[str, object]()
     )

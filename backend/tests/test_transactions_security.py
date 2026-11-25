@@ -124,7 +124,7 @@ def test_unconfigured_and_malformed_origins_cannot_trigger_simple_sync(
         _assert_no_sync_write(app.state.session_factory, broker)
 
 
-def test_empty_origin_allowlist_allows_actual_same_origin_and_local_cli_but_guards_patch(
+def test_empty_origin_allowlist_allows_actual_same_origin_and_local_cli(
     app_factory: AppFactory, tmp_path: Path
 ) -> None:
     broker = FakeBroker()
@@ -134,14 +134,6 @@ def test_empty_origin_allowlist_allows_actual_same_origin_and_local_cli_but_guar
         allowed_origins=[],
     )
     with TestClient(app, base_url="http://localhost:8000") as client:
-        rejected_patch = client.patch(
-            "/api/v1/optimizer/runs/missing/recommendations/missing",
-            headers={"Origin": "http://localhost:7777"},
-            json={},
-        )
-        assert rejected_patch.status_code == 403
-        _assert_no_sync_write(app.state.session_factory, broker)
-
         same_origin = client.post(
             "/api/v1/portfolio/sync", headers={"Origin": "http://LOCALHOST:08000"}
         )

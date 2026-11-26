@@ -31,6 +31,7 @@ from app.domain.portfolio_accounting import (
     evaluate_portfolio,
     mark_price_from_quote,
 )
+from app.services.portfolio_presentation import present_portfolio_evaluation
 
 _NOW = datetime(2026, 11, 5, 12, tzinfo=UTC)
 
@@ -205,6 +206,10 @@ def test_empty_basket_is_current_state_with_flat_us_bucket_metrics() -> None:
     result = evaluate_portfolio(_inputs())
 
     assert result.current == result.proposed
+    assert result.transition is not None
+    assert result.transition.proposed_basket is None
+    assert result.transition.direct_equity_count == 2
+    assert result.transition.completion_etf_tickers == ()
     assert result.current.portfolio_total_usd == Decimal(1940)
     current_values = dict(result.current.sleeve_values_usd)
     assert current_values["us"] == Decimal(1540)
@@ -212,12 +217,94 @@ def test_empty_basket_is_current_state_with_flat_us_bucket_metrics() -> None:
     assert current_values["cash"] == Decimal(100)
     assert dict(result.current.us_etf_values_usd)["us"] == Decimal(500)
     assert result.transition is not None
-    assert result.transition.current.etf.value_usd == Decimal(500)
-    assert result.transition.current.direct_index.value_usd == Decimal(1040)
-    assert result.transition.current.etf.within_us_sleeve_pct == Decimal("32.47")
+    assert result.transition.current.etf_value_usd == Decimal(500)
+    assert result.transition.current.direct_index_value_usd == Decimal(1040)
+    assert result.transition.current.etf_pct == Decimal("32.47")
     targets = {row.sleeve_key: row for row in result.allocation.target.sleeves}
     assert targets["us"].target_whole_portfolio_pct == Decimal(60)
-    assert result.transition.target.etf.within_us_sleeve_pct == Decimal(50)
+    assert result.transition.target.etf_pct == Decimal(50)
+
+
+def test_transition_label_uses_policy_display_name_or_sleeve_key_fallback() -> None:
+    inputs = _inputs()
+    evaluation = evaluate_portfolio(inputs)
+    named_policy = replace(
+        inputs.policy.allocation,
+        sleeves=tuple(
+            replace(sleeve, display_name="United States") if sleeve.key == "us" else sleeve
+            for sleeve in inputs.policy.allocation.sleeves
+        ),
+    )
+
+    named_presentation = present_portfolio_evaluation(evaluation, policy=named_policy)
+    named_transition = named_presentation["us_transition"]
+    assert isinstance(named_transition, dict)
+    assert named_transition["label"] == "United States"
+
+    unnamed_policy = replace(
+        named_policy,
+        sleeves=tuple(
+            replace(sleeve, display_name="") if sleeve.key == "us" else sleeve
+            for sleeve in named_policy.sleeves
+        ),
+    )
+    unnamed_presentation = present_portfolio_evaluation(evaluation, policy=unnamed_policy)
+    unnamed_transition = unnamed_presentation["us_transition"]
+    assert isinstance(unnamed_transition, dict)
+    assert unnamed_transition["label"] == "us"
+
+
+def test_transition_metadata_counts_only_current_direct_index_holdings() -> None:
+    inputs = _inputs()
+    completion_etfs = (
+        PositionInput(
+            "VXF",
+            "ETF",
+            True,
+            Decimal(1),
+            1,
+            _NOW,
+            Decimal(20),
+            SleeveAssignment("us", "direct_index"),
+        ),
+        PositionInput(
+            "VB",
+            "ETF",
+            True,
+            Decimal(1),
+            1,
+            _NOW,
+            Decimal(20),
+            SleeveAssignment("us", "direct_index"),
+        ),
+    )
+    evaluation = evaluate_portfolio(
+        replace(inputs, positions=(*inputs.positions, *completion_etfs))
+    )
+
+    assert evaluation.transition is not None
+    assert evaluation.transition.direct_equity_count == 2
+    assert evaluation.transition.completion_etf_tickers == ("VB", "VXF")
+
+
+def test_zero_us_sleeve_has_null_within_sleeve_percentages() -> None:
+    inputs = _inputs()
+    us_empty = replace(
+        inputs,
+        positions=tuple(
+            position
+            for position in inputs.positions
+            if position.assignment is None or position.assignment.sleeve_key != "us"
+        ),
+        lots=(),
+    )
+
+    evaluation = evaluate_portfolio(us_empty)
+
+    assert evaluation.transition is not None
+    assert evaluation.transition.current.us_sleeve_value_usd == Decimal(0)
+    assert evaluation.transition.current.etf_pct is None
+    assert evaluation.transition.current.direct_index_pct is None
 
 
 def test_consolidated_lots_funding_cash_and_proposed_transition_are_recomputed_exactly() -> None:
@@ -247,8 +334,11 @@ def test_consolidated_lots_funding_cash_and_proposed_transition_are_recomputed_e
     assert proposed_values["us"] == Decimal(1440)
     assert dict(result.proposed.us_etf_values_usd)["us"] == Decimal(700)
     assert result.transition is not None
-    assert result.transition.current.etf.within_us_sleeve_pct == Decimal("32.47")
-    assert result.transition.proposed_basket.etf.within_us_sleeve_pct == Decimal("48.61")
+    assert result.transition.current.etf_pct == Decimal("32.47")
+    assert result.transition.proposed_basket is not None
+    assert result.transition.proposed_basket.etf_pct == Decimal("48.61")
+    assert result.transition.direct_equity_count == 2
+    assert result.transition.completion_etf_tickers == ()
     assert result.realized_st_usd == Decimal(120)
     assert result.realized_lt_usd == Decimal(30)
     assert result.position_count_before == 5

@@ -525,7 +525,6 @@ def create_app(
                     "quote_source": quote.source if quote else None,
                     "quote_as_of": quote.as_of if quote else None,
                     "sleeve_key": assignment.sleeve_key if assignment is not None else None,
-                    "sub_sleeve_key": None,
                 }
             )
 
@@ -534,7 +533,7 @@ def create_app(
         if active_policy:
             presentation = present_portfolio_evaluation(
                 evaluation,
-                transition_label="Percentages are shown both within the US sleeve and across the whole portfolio",
+                policy=inputs.policy.allocation,
             )
             allocation = presentation["allocation"]
             us_transition = presentation["us_transition"]
@@ -553,7 +552,6 @@ def create_app(
             "portfolio_total_usd": str(portfolio_total),
             "position_count": len(positions),
             "positions": position_rows,
-            "active_policy_revision_id": active_policy.save_token if active_policy else None,
             "unassigned_tickers": sorted(set(unresolved)),
             "coverage": state.coverage if state else {},
             "sync": _sync_status(state),

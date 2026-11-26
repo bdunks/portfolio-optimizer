@@ -24,12 +24,8 @@
     </WorkspacePageHeader>
     <div class="tw:grid tw:gap-2" aria-label="Policy request errors">
       <ApiActionError
-        :error="store.actionState.loadPolicy.error"
-        title="Policy could not be loaded"
-      />
-      <ApiActionError
         :error="store.actionState.loadPortfolio.error"
-        title="Portfolio data could not be loaded"
+        title="Portfolio or allocation policy could not be loaded"
       />
       <ApiActionError
         :error="store.actionState.savePolicy.error"
@@ -371,7 +367,6 @@ const confirmedCurrentWeights = computed(() => {
     freshness.health.status !== 'fresh' ||
     freshness.portfolio.status !== 'fresh' ||
     freshness.policy.status !== 'fresh' ||
-    current.active_policy_revision_id !== activePolicy.value.id ||
     !current.sync.complete
   )
     return null;
@@ -386,13 +381,13 @@ const currentUsTransition = computed(() => {
 });
 const currentUsMix = computed(() => ({
   etf:
-    currentUsTransition.value?.current.etf.within_us_sleeve_pct == null
+    currentUsTransition.value?.current.etf_pct == null
       ? 'Unavailable'
-      : `${currentUsTransition.value.current.etf.within_us_sleeve_pct}%`,
+      : `${currentUsTransition.value.current.etf_pct}%`,
   directIndex:
-    currentUsTransition.value?.current.direct_index.within_us_sleeve_pct == null
+    currentUsTransition.value?.current.direct_index_pct == null
       ? 'Unavailable'
-      : `${currentUsTransition.value.current.direct_index.within_us_sleeve_pct}%`,
+      : `${currentUsTransition.value.current.direct_index_pct}%`,
 }));
 const directIndexTarget = computed(() => exactHundredComplement(settings.value.us_etf_target_pct));
 const directIndexTargetDisplay = computed(() =>

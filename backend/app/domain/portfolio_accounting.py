@@ -14,7 +14,6 @@ from typing import Literal, cast
 from app.domain.allocation import AllocationPolicy, SleeveAssignment, resolve_cash, resolve_holding
 from app.domain.decimal_math import (
     exact_difference,
-    exact_percent_product,
     exact_product,
     exact_sum,
     percentage,
@@ -119,39 +118,30 @@ class AllocationEvaluation:
 
 
 @dataclass(frozen=True, slots=True)
-class TransitionMetric:
-    value_usd: Decimal
-    within_us_sleeve_pct: Decimal | None
-    whole_portfolio_pct: Decimal
-
-
-@dataclass(frozen=True, slots=True)
 class TransitionSnapshot:
     us_sleeve_value_usd: Decimal
     us_sleeve_whole_portfolio_pct: Decimal
-    etf: TransitionMetric
-    direct_index: TransitionMetric
-
-
-@dataclass(frozen=True, slots=True)
-class TransitionTargetMetric:
-    within_us_sleeve_pct: Decimal
-    whole_portfolio_pct: Decimal
+    etf_value_usd: Decimal
+    etf_pct: Decimal | None
+    direct_index_value_usd: Decimal
+    direct_index_pct: Decimal | None
 
 
 @dataclass(frozen=True, slots=True)
 class TransitionTarget:
     us_sleeve_whole_portfolio_pct: Decimal
-    etf: TransitionTargetMetric
-    direct_index: TransitionTargetMetric
+    etf_pct: Decimal
+    direct_index_pct: Decimal
 
 
 @dataclass(frozen=True, slots=True)
 class TransitionEvaluation:
     sleeve_key: str
     current: TransitionSnapshot
-    proposed_basket: TransitionSnapshot
+    proposed_basket: TransitionSnapshot | None
     target: TransitionTarget
+    direct_equity_count: int
+    completion_etf_tickers: tuple[str, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -373,20 +363,13 @@ def _transition_snapshot(policy: AllocationPolicy, state: AccountSnapshot) -> Tr
     us_value = values.get(container.key, Decimal(0))
     etf_value = dict(state.us_etf_values_usd).get(container.key, Decimal(0))
     direct_value = exact_difference(us_value, etf_value)
-    denominator = us_value if us_value != 0 else None
     return TransitionSnapshot(
         us_sleeve_value_usd=us_value,
         us_sleeve_whole_portfolio_pct=percentage(us_value, state.portfolio_total_usd),
-        etf=TransitionMetric(
-            etf_value,
-            percentage(etf_value, denominator) if denominator is not None else None,
-            percentage(etf_value, state.portfolio_total_usd),
-        ),
-        direct_index=TransitionMetric(
-            direct_value,
-            percentage(direct_value, denominator) if denominator is not None else None,
-            percentage(direct_value, state.portfolio_total_usd),
-        ),
+        etf_value_usd=etf_value,
+        etf_pct=percentage(etf_value, us_value) if us_value else None,
+        direct_index_value_usd=direct_value,
+        direct_index_pct=percentage(direct_value, us_value) if us_value else None,
     )
 
 
@@ -395,6 +378,7 @@ def _transition_evaluation(
     current: AccountSnapshot,
     proposed: AccountSnapshot,
     target: AllocationTarget,
+    proposed_legs: Sequence[ConsolidatedLeg],
 ) -> TransitionEvaluation | None:
     container = next((sleeve for sleeve in policy.sleeves if sleeve.direct_index_container), None)
     if container is None:
@@ -408,17 +392,21 @@ def _transition_evaluation(
         Decimal(0),
     )
     etf_target = policy.us_etf_target_pct
-    direct_target = exact_difference(Decimal(100), etf_target)
+    direct_positions = tuple(
+        position
+        for position in current.positions
+        if position.assignment is not None
+        and position.assignment.sleeve_key == container.key
+        and position.assignment.us_bucket == "direct_index"
+    )
     return TransitionEvaluation(
         sleeve_key=container.key,
         current=_transition_snapshot(policy, current),
-        proposed_basket=_transition_snapshot(policy, proposed),
-        target=TransitionTarget(
-            us_sleeve_whole_portfolio_pct=us_target,
-            etf=TransitionTargetMetric(etf_target, exact_percent_product(us_target, etf_target)),
-            direct_index=TransitionTargetMetric(
-                direct_target, exact_percent_product(us_target, direct_target)
-            ),
+        proposed_basket=_transition_snapshot(policy, proposed) if proposed_legs else None,
+        target=TransitionTarget(us_target, etf_target, exact_difference(Decimal(100), etf_target)),
+        direct_equity_count=sum(position.asset_type == "EQUITY" for position in direct_positions),
+        completion_etf_tickers=tuple(
+            sorted(position.ticker for position in direct_positions if position.asset_type == "ETF")
         ),
     )
 
@@ -787,7 +775,7 @@ def evaluate_portfolio(
     current = _snapshot(policy, current_positions, current_lots, cash_usd)
     proposed = _snapshot(policy, proposed_positions, proposed_lots, cash)
     target = _allocation_target(policy)
-    transition = _transition_evaluation(policy, current, proposed, target)
+    transition = _transition_evaluation(policy, current, proposed, target, legs)
     return PortfolioEvaluation(
         current=current,
         proposed=proposed,

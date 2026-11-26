@@ -225,7 +225,7 @@ def test_unseeded_and_seeded_response_dtos_validate(
         assert "demo" not in sync.json()
         SyncResponseDTO.model_validate(sync.json())
         ready = PortfolioReadyResponse.model_validate(client.get("/api/v1/portfolio").json())
-        assert ready.active_policy_revision_id is None
+        assert "active_policy_revision_id" not in client.get("/api/v1/portfolio").json()
         assert ready.positions
         assert all(position.sleeve_key is None for position in ready.positions)
         assert ready.unassigned_tickers == sorted(position.ticker for position in ready.positions)
@@ -236,6 +236,35 @@ def test_unseeded_and_seeded_response_dtos_validate(
     _, client = seeded_client
     portfolio_payload = client.get("/api/v1/portfolio").json()
     PortfolioReadyResponse.model_validate(portfolio_payload)
+    assert "active_policy_revision_id" not in portfolio_payload
+    assert all("sub_sleeve_key" not in position for position in portfolio_payload["positions"])
+    transition = portfolio_payload["us_transition"]
+    assert transition is not None
+    assert transition["proposed_basket"] is None
+    assert set(transition) == {
+        "sleeve_key",
+        "label",
+        "current",
+        "proposed_basket",
+        "target",
+        "direct_equity_count",
+        "completion_etf_tickers",
+    }
+    assert set(transition["current"]) == {
+        "us_sleeve_value_usd",
+        "us_sleeve_whole_portfolio_pct",
+        "etf_value_usd",
+        "etf_pct",
+        "direct_index_value_usd",
+        "direct_index_pct",
+    }
+    assert set(transition["target"]) == {
+        "us_sleeve_whole_portfolio_pct",
+        "etf_pct",
+        "direct_index_pct",
+    }
+    assert type(transition["direct_equity_count"]) is int
+    assert isinstance(transition["completion_etf_tickers"], list)
 
     assert "demo" not in portfolio_payload
     LotPageResponse.model_validate(client.get("/api/v1/lots").json())

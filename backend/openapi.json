@@ -2197,17 +2197,6 @@
           "account": {
             "$ref": "#/components/schemas/PortfolioAccountResponse"
           },
-          "active_policy_revision_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Active Policy Revision Id"
-          },
           "allocation": {
             "$ref": "#/components/schemas/AllocationResponse"
           },
@@ -2301,7 +2290,6 @@
           "portfolio_total_usd",
           "position_count",
           "positions",
-          "active_policy_revision_id",
           "unassigned_tickers",
           "coverage",
           "sync",
@@ -2375,17 +2363,6 @@
             ],
             "title": "Sleeve Key"
           },
-          "sub_sleeve_key": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Sub Sleeve Key"
-          },
           "ticker": {
             "title": "Ticker",
             "type": "string"
@@ -2399,8 +2376,7 @@
           "last_price_usd",
           "quote_source",
           "quote_as_of",
-          "sleeve_key",
-          "sub_sleeve_key"
+          "sleeve_key"
         ],
         "title": "PositionResponse",
         "type": "object"
@@ -2893,18 +2869,10 @@
         "title": "SyncStatusResponse",
         "type": "object"
       },
-      "TransitionMetricResponse": {
+      "TransitionStateResponse": {
         "additionalProperties": false,
         "properties": {
-          "value_usd": {
-            "title": "Value Usd",
-            "type": "string"
-          },
-          "whole_portfolio_pct": {
-            "title": "Whole Portfolio Pct",
-            "type": "string"
-          },
-          "within_us_sleeve_pct": {
+          "direct_index_pct": {
             "anyOf": [
               {
                 "type": "string"
@@ -2913,25 +2881,26 @@
                 "type": "null"
               }
             ],
-            "title": "Within Us Sleeve Pct"
-          }
-        },
-        "required": [
-          "value_usd",
-          "within_us_sleeve_pct",
-          "whole_portfolio_pct"
-        ],
-        "title": "TransitionMetricResponse",
-        "type": "object"
-      },
-      "TransitionSnapshotResponse": {
-        "additionalProperties": false,
-        "properties": {
-          "direct_index": {
-            "$ref": "#/components/schemas/TransitionMetricResponse"
+            "title": "Direct Index Pct"
           },
-          "etf": {
-            "$ref": "#/components/schemas/TransitionMetricResponse"
+          "direct_index_value_usd": {
+            "title": "Direct Index Value Usd",
+            "type": "string"
+          },
+          "etf_pct": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Etf Pct"
+          },
+          "etf_value_usd": {
+            "title": "Etf Value Usd",
+            "type": "string"
           },
           "us_sleeve_value_usd": {
             "title": "Us Sleeve Value Usd",
@@ -2945,39 +2914,24 @@
         "required": [
           "us_sleeve_value_usd",
           "us_sleeve_whole_portfolio_pct",
-          "etf",
-          "direct_index"
+          "etf_value_usd",
+          "etf_pct",
+          "direct_index_value_usd",
+          "direct_index_pct"
         ],
-        "title": "TransitionSnapshotResponse",
-        "type": "object"
-      },
-      "TransitionTargetMetricResponse": {
-        "additionalProperties": false,
-        "properties": {
-          "whole_portfolio_pct": {
-            "title": "Whole Portfolio Pct",
-            "type": "string"
-          },
-          "within_us_sleeve_pct": {
-            "title": "Within Us Sleeve Pct",
-            "type": "string"
-          }
-        },
-        "required": [
-          "within_us_sleeve_pct",
-          "whole_portfolio_pct"
-        ],
-        "title": "TransitionTargetMetricResponse",
+        "title": "TransitionStateResponse",
         "type": "object"
       },
       "TransitionTargetResponse": {
         "additionalProperties": false,
         "properties": {
-          "direct_index": {
-            "$ref": "#/components/schemas/TransitionTargetMetricResponse"
+          "direct_index_pct": {
+            "title": "Direct Index Pct",
+            "type": "string"
           },
-          "etf": {
-            "$ref": "#/components/schemas/TransitionTargetMetricResponse"
+          "etf_pct": {
+            "title": "Etf Pct",
+            "type": "string"
           },
           "us_sleeve_whole_portfolio_pct": {
             "title": "Us Sleeve Whole Portfolio Pct",
@@ -2986,8 +2940,8 @@
         },
         "required": [
           "us_sleeve_whole_portfolio_pct",
-          "etf",
-          "direct_index"
+          "etf_pct",
+          "direct_index_pct"
         ],
         "title": "TransitionTargetResponse",
         "type": "object"
@@ -2995,15 +2949,33 @@
       "USTransitionResponse": {
         "additionalProperties": false,
         "properties": {
+          "completion_etf_tickers": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Completion Etf Tickers",
+            "type": "array"
+          },
           "current": {
-            "$ref": "#/components/schemas/TransitionSnapshotResponse"
+            "$ref": "#/components/schemas/TransitionStateResponse"
+          },
+          "direct_equity_count": {
+            "title": "Direct Equity Count",
+            "type": "integer"
           },
           "label": {
             "title": "Label",
             "type": "string"
           },
           "proposed_basket": {
-            "$ref": "#/components/schemas/TransitionSnapshotResponse"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TransitionStateResponse"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "sleeve_key": {
             "title": "Sleeve Key",
@@ -3018,7 +2990,9 @@
           "label",
           "current",
           "proposed_basket",
-          "target"
+          "target",
+          "direct_equity_count",
+          "completion_etf_tickers"
         ],
         "title": "USTransitionResponse",
         "type": "object"

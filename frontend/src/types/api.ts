@@ -358,7 +358,6 @@ export type PortfolioReadyResponse = {
   "portfolio_total_usd": string;
   "position_count": number;
   "positions": Array<PositionResponse>;
-  "active_policy_revision_id": string | null;
   "unassigned_tickers": Array<string>;
   "coverage": Record<string, boolean | string | null>;
   "sync": SyncStatusResponse;
@@ -375,7 +374,6 @@ export type PositionResponse = {
   "quote_source": string | null;
   "quote_as_of": string | null;
   "sleeve_key": string | null;
-  "sub_sleeve_key": string | null;
 };
 
 export type RecommendationGroupResponse = {
@@ -463,36 +461,29 @@ export type SyncStatusResponse = {
   "last_error_summary": string | null;
 };
 
-export type TransitionMetricResponse = {
-  "value_usd": string;
-  "within_us_sleeve_pct": string | null;
-  "whole_portfolio_pct": string;
-};
-
-export type TransitionSnapshotResponse = {
+export type TransitionStateResponse = {
   "us_sleeve_value_usd": string;
   "us_sleeve_whole_portfolio_pct": string;
-  "etf": TransitionMetricResponse;
-  "direct_index": TransitionMetricResponse;
-};
-
-export type TransitionTargetMetricResponse = {
-  "within_us_sleeve_pct": string;
-  "whole_portfolio_pct": string;
+  "etf_value_usd": string;
+  "etf_pct": string | null;
+  "direct_index_value_usd": string;
+  "direct_index_pct": string | null;
 };
 
 export type TransitionTargetResponse = {
   "us_sleeve_whole_portfolio_pct": string;
-  "etf": TransitionTargetMetricResponse;
-  "direct_index": TransitionTargetMetricResponse;
+  "etf_pct": string;
+  "direct_index_pct": string;
 };
 
 export type USTransitionResponse = {
   "sleeve_key": string;
   "label": string;
-  "current": TransitionSnapshotResponse;
-  "proposed_basket": TransitionSnapshotResponse;
+  "current": TransitionStateResponse;
+  "proposed_basket": TransitionStateResponse | null;
   "target": TransitionTargetResponse;
+  "direct_equity_count": number;
+  "completion_etf_tickers": Array<string>;
 };
 
 export type WashAcquisitionResponse = {

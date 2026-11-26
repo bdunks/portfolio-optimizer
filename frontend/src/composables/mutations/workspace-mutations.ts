@@ -20,9 +20,8 @@ type MutationsOptions = {
   perform: Perform;
   reviewController: WorkspaceReviewController;
   refreshWorkspace: () => Promise<void>;
-  loadPolicy: () => Promise<unknown>;
+  acceptPolicySave: (result: PolicySaveResponse & { policyToken: string | null }) => void;
   observeSourceGeneration: (generation: number | null) => void;
-  observeActivePolicyRevision: (token: string | null) => void;
   beginPortfolioSync: () => number;
   isCurrentPortfolioSync: (sequence: number) => boolean;
 };
@@ -92,20 +91,8 @@ export function createWorkspaceMutations(options: MutationsOptions) {
   ): Promise<PolicySaveResponse & { policyToken: string | null }> {
     return options.perform('savePolicy', async () => {
       const result = await savePolicyMutation.mutateAsync(payload);
-      const previous = options.queryClient.getQueryData<
-        Awaited<ReturnType<ApiClient['getPolicy']>>
-      >(workspaceQueryKeys.policy);
-      options.observeActivePolicyRevision(result.policyToken);
-      options.queryClient.setQueryData(workspaceQueryKeys.policy, {
-        policy: result.policy,
-        defaults: previous?.defaults ?? result.policy,
-        policyToken: result.policyToken,
-      });
-      await options.loadPolicy().catch(() => undefined);
+      options.acceptPolicySave(result);
       await options.refreshWorkspace().catch(() => undefined);
-      await options.queryClient
-        .invalidateQueries({ queryKey: workspaceQueryKeys.all })
-        .catch(() => undefined);
       return result;
     });
   }

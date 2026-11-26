@@ -56,42 +56,22 @@ function allResourcesConfirmed(
 }
 
 type PortfolioLabelContextInput = {
-  portfolio: PortfolioResponse | null;
   activePolicy: ActivePolicy | null;
   sleeveKeys: readonly string[];
 };
 
 export function selectPortfolioLabelContext(input: PortfolioLabelContextInput) {
-  const portfolioRevisionId =
-    input.portfolio?.status === 'ready' ? input.portfolio.active_policy_revision_id : null;
-  const policyRevisionId = input.activePolicy?.id ?? null;
-  const revisionsMatch =
-    portfolioRevisionId !== null &&
-    policyRevisionId !== null &&
-    portfolioRevisionId === policyRevisionId;
-  const policyLabels = revisionsMatch
-    ? Object.fromEntries(
-        (input.activePolicy?.sleeves ?? []).map((sleeve) => [
-          sleeve.sleeve_key,
-          sleeve.display_name,
-        ]),
-      )
-    : {};
+  const policyLabels = Object.fromEntries(
+    (input.activePolicy?.sleeves ?? []).map((sleeve) => [sleeve.sleeve_key, sleeve.display_name]),
+  );
   const labels = Object.fromEntries(
     [...new Set(input.sleeveKeys)].map((key) => [
       key,
-      revisionsMatch ? (policyLabels[key] ?? 'Unavailable (active policy label)') : key,
+      input.activePolicy ? (policyLabels[key] ?? 'Unavailable (active policy label)') : key,
     ]),
   );
-  const revisionMismatch =
-    input.portfolio?.status === 'ready' &&
-    (portfolioRevisionId === null ||
-      policyRevisionId === null ||
-      portfolioRevisionId !== policyRevisionId);
-
-  return { labels, revisionsMatch, revisionMismatch, portfolioRevisionId, policyRevisionId };
+  return { labels };
 }
-
 type PortfolioStructureInput = {
   health: HealthResponse | null;
   portfolio: PortfolioResponse | null;
@@ -117,7 +97,6 @@ export function selectPortfolioStructureSummary(input: PortfolioStructureInput) 
     portfolio?.status === 'ready' &&
     portfolio.sync.complete &&
     input.activePolicy !== null &&
-    portfolio.active_policy_revision_id === input.activePolicy.id &&
     isConfirmed(input.freshness, 'health') &&
     isConfirmed(input.freshness, 'portfolio') &&
     isConfirmed(input.freshness, 'policy') &&
@@ -136,11 +115,7 @@ export function selectPortfolioStructureSummary(input: PortfolioStructureInput) 
     sleeves,
     configurationAvailable: input.activePolicy !== null,
     configurationFresh:
-      isConfirmed(input.freshness, 'policy') &&
-      !input.pending &&
-      input.activePolicy !== null &&
-      (portfolio?.status !== 'ready' ||
-        portfolio.active_policy_revision_id === input.activePolicy.id),
+      isConfirmed(input.freshness, 'policy') && !input.pending && input.activePolicy !== null,
     countsCurrent,
     positionCount: countsCurrent && portfolio?.status === 'ready' ? portfolio.position_count : null,
     directStockPositionCount:
@@ -162,7 +137,6 @@ export function selectWorkspaceReadiness(input: ReadinessInput) {
     portfolio?.status === 'ready' &&
     portfolio.sync.complete &&
     activePolicy !== null &&
-    portfolio.active_policy_revision_id === activePolicy.id &&
     allResourcesConfirmed(input.resourceFreshness);
   const pending = Boolean(
     input.syncPending ||
@@ -204,8 +178,7 @@ export function selectRunPresentation(input: RunPresentationInput) {
       !input.health.schema_ready ||
       portfolio?.status !== 'ready' ||
       !portfolio.sync.complete ||
-      !activePolicy ||
-      portfolio.active_policy_revision_id !== activePolicy.id
+      !activePolicy
     ) {
       state = 'unverified';
     } else if (

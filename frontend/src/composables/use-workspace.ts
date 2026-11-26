@@ -47,9 +47,8 @@ export function useWorkspace(): ShallowUnwrapRef<WorkspaceFacade> {
     perform: store.performWorkspaceAction,
     reviewController,
     refreshWorkspace: queries.refreshWorkspace,
-    loadPolicy: queries.loadPolicy,
+    acceptPolicySave: queries.acceptPolicySave,
     observeSourceGeneration: reviewController.observeSourceGeneration,
-    observeActivePolicyRevision: reviewController.observeActivePolicyRevision,
     beginPortfolioSync: store.beginPortfolioSync,
     isCurrentPortfolioSync: store.isCurrentPortfolioSync,
   });

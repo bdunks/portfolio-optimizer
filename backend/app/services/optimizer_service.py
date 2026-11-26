@@ -45,13 +45,10 @@ from app.domain.allocation import resolve_holding
 from app.domain.decimal_math import exact_product, exact_sum
 from app.domain.financial_inputs import FinancialInputs, LotInput, PolicySettings
 from app.domain.portfolio_accounting import (
-    AccountSnapshot,
     ConsolidatedLeg,
     LotAllocation,
     LotEffect,
     PortfolioEvaluation,
-    TransitionMetric,
-    TransitionSnapshot,
 )
 from app.domain.trade_dates import resolve_proposed_trade_date
 from app.optimizer.runtime import (
@@ -71,6 +68,7 @@ from app.services.errors import AppError
 from app.services.financial_input_loader import load_financial_inputs
 from app.services.lot_cache import get_lot_cache_status
 from app.services.policy import validate_saved_policy
+from app.services.portfolio_presentation import present_portfolio_evaluation
 
 
 def _active_policy(session: Session) -> Policy:
@@ -513,10 +511,6 @@ def _app_error_for_worker_error(
     raise exc
 
 
-def _decimal_string(value: object | None) -> str | None:
-    return str(value) if isinstance(value, Decimal) else None
-
-
 def _jsonable(value: object) -> object:
     if isinstance(value, Decimal):
         return str(value)
@@ -531,72 +525,12 @@ def _jsonable(value: object) -> object:
     return str(value)
 
 
-def _account_snapshot_payload(snapshot: AccountSnapshot) -> dict[str, object]:
-    return {
-        "total_portfolio_usd": str(snapshot.portfolio_total_usd),
-        "sleeve_weights_pct": {key: str(value) for key, value in snapshot.sleeve_weights_pct},
-    }
-
-
-def _transition_snapshot_payload(snapshot: TransitionSnapshot) -> dict[str, object]:
-    def metric_payload(metric: TransitionMetric) -> dict[str, object]:
-        return {
-            "value_usd": str(metric.value_usd),
-            "within_us_sleeve_pct": _decimal_string(metric.within_us_sleeve_pct),
-            "whole_portfolio_pct": str(metric.whole_portfolio_pct),
-        }
-
-    return {
-        "us_sleeve_value_usd": str(snapshot.us_sleeve_value_usd),
-        "us_sleeve_whole_portfolio_pct": str(snapshot.us_sleeve_whole_portfolio_pct),
-        "etf": metric_payload(snapshot.etf),
-        "direct_index": metric_payload(snapshot.direct_index),
-    }
-
-
 def _portfolio_effects_payload(
     evaluation: PortfolioEvaluation | None, inputs: FinancialInputs
 ) -> dict[str, object] | None:
     if evaluation is None:
         return None
-    allocation = evaluation.allocation
-    target = {key: str(value) for key, value in allocation.target.top_level_sleeve_weights_pct}
-    transition = evaluation.transition
-    us_transition: dict[str, object] | None = None
-    if transition is not None:
-        sleeve = next(
-            (row for row in inputs.policy.allocation.sleeves if row.key == transition.sleeve_key),
-            None,
-        )
-        us_transition = {
-            "sleeve_key": transition.sleeve_key,
-            "label": sleeve.display_name if sleeve else transition.sleeve_key,
-            "current": _transition_snapshot_payload(transition.current),
-            "proposed_basket": _transition_snapshot_payload(transition.proposed_basket),
-            "target": {
-                "us_sleeve_whole_portfolio_pct": str(
-                    transition.target.us_sleeve_whole_portfolio_pct
-                ),
-                "etf": {
-                    "within_us_sleeve_pct": str(transition.target.etf.within_us_sleeve_pct),
-                    "whole_portfolio_pct": str(transition.target.etf.whole_portfolio_pct),
-                },
-                "direct_index": {
-                    "within_us_sleeve_pct": str(
-                        transition.target.direct_index.within_us_sleeve_pct
-                    ),
-                    "whole_portfolio_pct": str(transition.target.direct_index.whole_portfolio_pct),
-                },
-            },
-        }
-    return {
-        "allocation": {
-            "current": _account_snapshot_payload(allocation.current),
-            "proposed": _account_snapshot_payload(allocation.proposed),
-            "target": {"sleeve_weights_pct": target},
-        },
-        "us_transition": us_transition,
-    }
+    return present_portfolio_evaluation(evaluation, policy=inputs.policy.allocation)
 
 
 def _tax_assessment_payload(validation: object | None) -> dict[str, object] | None:

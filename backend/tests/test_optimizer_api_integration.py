@@ -77,7 +77,7 @@ def test_real_optimizer_http_pipeline_persists_fee_adjusted_reviewed_lots_and_re
         assert isinstance(app.state.optimizer_validation_executor, BoundedValidationExecutor)
         policy_revision_id = activate_test_policy(client)
         portfolio = client.get("/api/v1/portfolio").json()
-        assert portfolio["active_policy_revision_id"] == policy_revision_id
+        assert "active_policy_revision_id" not in portfolio
 
         create_response = client.post(
             "/api/v1/optimizer/runs",
@@ -97,6 +97,24 @@ def test_real_optimizer_http_pipeline_persists_fee_adjusted_reviewed_lots_and_re
         assert initial["constraints_satisfied"] is True
         assert initial["orders_count"] == 2
 
+        effects = initial["portfolio_effects"]
+        assert effects is not None
+        assert set(effects) == {"allocation", "us_transition"}
+        transition = effects["us_transition"]
+        assert transition["proposed_basket"] is not None
+        assert set(transition["current"]) == {
+            "us_sleeve_value_usd",
+            "us_sleeve_whole_portfolio_pct",
+            "etf_value_usd",
+            "etf_pct",
+            "direct_index_value_usd",
+            "direct_index_pct",
+        }
+        assert set(transition["target"]) == {
+            "us_sleeve_whole_portfolio_pct",
+            "etf_pct",
+            "direct_index_pct",
+        }
         wash_sales = client.get("/api/v1/wash-sales").json()
         assert wash_sales["proposed_restrictions"] == [
             {
@@ -239,6 +257,9 @@ def test_real_optimizer_http_pipeline_persists_fee_adjusted_reviewed_lots_and_re
         assert empty_response.status_code == 200, empty_response.text
         empty_basket = empty_response.json()
         assert not any(group["selected"] for group in empty_basket["groups"])
+        empty_effects = empty_basket["portfolio_effects"]
+        assert empty_effects is not None
+        assert empty_effects["us_transition"]["proposed_basket"] is None
         assert all(leg["shares"] == "0" for leg in empty_basket["consolidated_legs"])
         assert client.get(f"/api/v1/optimizer/runs/{run_id}/recommendations").json() == empty_basket
         assert client.get("/api/v1/wash-sales").json()["proposed_restrictions"] == []
@@ -385,8 +406,6 @@ def test_real_optimizer_http_pipeline_persists_fee_adjusted_reviewed_lots_and_re
         frozen_allowed_securities = confirmed["frozen_display_context"]["allowed_securities"]
         replacement = client.put("/api/v1/policy", json=changed_policy)
         assert replacement.status_code == 200, replacement.text
-        updated_portfolio = client.get("/api/v1/portfolio").json()
-        assert updated_portfolio["active_policy_revision_id"] != policy_revision_id
         frozen_after_save = client.get(f"/api/v1/optimizer/runs/{run_id}/recommendations").json()
         assert frozen_after_save["policy_revision_id"] == policy_revision_id
         assert frozen_after_save["frozen_display_context"] == confirmed["frozen_display_context"]
@@ -414,6 +433,7 @@ def test_real_optimizer_http_pipeline_persists_fee_adjusted_reviewed_lots_and_re
         assert reopened_recommendations.status_code == 200, reopened_recommendations.text
         reopened = reopened_recommendations.json()
         assert reopened == confirmed
+        assert reopened["portfolio_effects"]["us_transition"]["proposed_basket"] is not None
         assert reopened["policy_revision_id"] == policy_revision_id
         assert reopened["source_generation"] == initial["source_generation"]
         assert reopened["input_fingerprint"] == initial["input_fingerprint"]

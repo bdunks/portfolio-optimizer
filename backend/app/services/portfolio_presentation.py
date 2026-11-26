@@ -2,11 +2,8 @@
 
 from __future__ import annotations
 
-from app.domain.portfolio_accounting import (
-    PortfolioEvaluation,
-    TransitionMetric,
-    TransitionSnapshot,
-)
+from app.domain.allocation import AllocationPolicy
+from app.domain.portfolio_accounting import PortfolioEvaluation, TransitionSnapshot
 
 
 def _snapshot_view(evaluation: PortfolioEvaluation, *, proposed: bool = False) -> dict[str, object]:
@@ -18,25 +15,20 @@ def _snapshot_view(evaluation: PortfolioEvaluation, *, proposed: bool = False) -
 
 
 def _transition_snapshot_view(state: TransitionSnapshot) -> dict[str, object]:
-    def metric_view(metric: TransitionMetric) -> dict[str, object]:
-        return {
-            "value_usd": str(metric.value_usd),
-            "within_us_sleeve_pct": str(metric.within_us_sleeve_pct)
-            if metric.within_us_sleeve_pct is not None
-            else None,
-            "whole_portfolio_pct": str(metric.whole_portfolio_pct),
-        }
-
     return {
         "us_sleeve_value_usd": str(state.us_sleeve_value_usd),
         "us_sleeve_whole_portfolio_pct": str(state.us_sleeve_whole_portfolio_pct),
-        "etf": metric_view(state.etf),
-        "direct_index": metric_view(state.direct_index),
+        "etf_value_usd": str(state.etf_value_usd),
+        "etf_pct": str(state.etf_pct) if state.etf_pct is not None else None,
+        "direct_index_value_usd": str(state.direct_index_value_usd),
+        "direct_index_pct": str(state.direct_index_pct)
+        if state.direct_index_pct is not None
+        else None,
     }
 
 
 def present_portfolio_evaluation(
-    evaluation: PortfolioEvaluation, *, transition_label: str
+    evaluation: PortfolioEvaluation, *, policy: AllocationPolicy
 ) -> dict[str, object]:
     """Serialize allocation and transition values without redoing financial calculations."""
     target_weights = {
@@ -48,28 +40,32 @@ def present_portfolio_evaluation(
         "target": {"sleeve_weights_pct": target_weights},
     }
     transition = evaluation.transition
-    if transition is None:
-        transition_view: dict[str, object] | None = None
-    else:
+    transition_view = None
+    if transition is not None:
+        sleeve = next(
+            (sleeve for sleeve in policy.sleeves if sleeve.key == transition.sleeve_key),
+            None,
+        )
+        transition_label = (
+            sleeve.display_name
+            if sleeve is not None and sleeve.display_name
+            else transition.sleeve_key
+        )
         transition_view = {
             "sleeve_key": transition.sleeve_key,
             "label": transition_label,
             "current": _transition_snapshot_view(transition.current),
-            "proposed_basket": _transition_snapshot_view(transition.proposed_basket),
+            "proposed_basket": _transition_snapshot_view(transition.proposed_basket)
+            if transition.proposed_basket is not None
+            else None,
             "target": {
                 "us_sleeve_whole_portfolio_pct": str(
                     transition.target.us_sleeve_whole_portfolio_pct
                 ),
-                "etf": {
-                    "within_us_sleeve_pct": str(transition.target.etf.within_us_sleeve_pct),
-                    "whole_portfolio_pct": str(transition.target.etf.whole_portfolio_pct),
-                },
-                "direct_index": {
-                    "within_us_sleeve_pct": str(
-                        transition.target.direct_index.within_us_sleeve_pct
-                    ),
-                    "whole_portfolio_pct": str(transition.target.direct_index.whole_portfolio_pct),
-                },
+                "etf_pct": str(transition.target.etf_pct),
+                "direct_index_pct": str(transition.target.direct_index_pct),
             },
+            "direct_equity_count": transition.direct_equity_count,
+            "completion_etf_tickers": list(transition.completion_etf_tickers),
         }
     return {"allocation": allocation, "us_transition": transition_view}

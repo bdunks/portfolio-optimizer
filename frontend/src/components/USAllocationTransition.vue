@@ -14,9 +14,6 @@
     <Alert v-if="snapshotStatus !== 'confirmed' && snapshotStatus !== 'saved'" role="status"
       ><AlertDescription>{{ snapshotStatusMessage }}</AlertDescription></Alert
     >
-    <Alert v-if="basketStatus !== 'confirmed' && basketStatus !== 'saved'" role="status"
-      ><AlertDescription>{{ basketStatusMessage }}</AlertDescription></Alert
-    >
     <div class="whole-portfolio-summary" aria-label="US sleeve share of whole portfolio">
       <div v-for="summary in summaries" :key="summary.label">
         <span>{{ summary.label }}</span><strong>{{ summary.value }}</strong>
@@ -35,26 +32,22 @@
           ></TableHeader
         >
         <TableBody>
-          <TableRow v-for="kind in kinds" :key="kind.key"
-            ><TableHead scope="row">{{ kind.label }}</TableHead
-            ><TableCell>{{
-              snapshotPercent(transition?.current[kind.key].within_us_sleeve_pct)
-            }}</TableCell
-            ><TableCell>{{ basketPercent(kind.key) }}</TableCell
-            ><TableCell>{{
-              snapshotPercent(transition?.target[kind.key].within_us_sleeve_pct)
-            }}</TableCell></TableRow
-          >
-          <TableRow
-            ><TableHead scope="row">US sleeve · whole portfolio</TableHead
-            ><TableCell>{{
+          <TableRow v-for="kind in kinds" :key="kind.key">
+            <TableHead scope="row">{{ kind.label }}</TableHead>
+            <TableCell>{{ snapshotPercent(transition?.current[kind.key]) }}</TableCell>
+            <TableCell>{{ basketPercent(kind.key) }}</TableCell>
+            <TableCell>{{ snapshotPercent(transition?.target[kind.key]) }}</TableCell>
+          </TableRow>
+          <TableRow>
+            <TableHead scope="row">US sleeve · whole portfolio</TableHead>
+            <TableCell>{{
               snapshotPercent(transition?.current.us_sleeve_whole_portfolio_pct)
-            }}</TableCell
-            ><TableCell>{{ basketWholePortfolioPercent }}</TableCell
-            ><TableCell>{{
+            }}</TableCell>
+            <TableCell>{{ basketWholePortfolioPercent }}</TableCell>
+            <TableCell>{{
               snapshotPercent(transition?.target.us_sleeve_whole_portfolio_pct)
-            }}</TableCell></TableRow
-          >
+            }}</TableCell>
+          </TableRow>
         </TableBody>
       </Table>
     </div>
@@ -78,26 +71,22 @@ import { formatPercent, formatUsd } from '@/utils/display-values';
 import type { USTransitionResponse } from '@/types/api';
 
 type SnapshotStatus = 'confirmed' | 'saved' | 'pending' | 'stale' | 'unverified' | 'unavailable';
-type BasketStatus =
-  'confirmed' | 'saved' | 'no-selection' | 'pending' | 'stale' | 'unverified' | 'unavailable';
 const props = withDefaults(
   defineProps<{
     transition: USTransitionResponse | null;
     labels?: Record<string, string>;
     snapshotStatus?: SnapshotStatus;
-    basketStatus?: BasketStatus;
     provenance?: 'current_portfolio' | 'current_run' | 'saved_run';
   }>(),
   {
     labels: () => ({}),
     snapshotStatus: 'confirmed',
-    basketStatus: 'no-selection',
     provenance: 'current_portfolio',
   },
 );
 const kinds = [
-  { key: 'etf', label: 'ETF' },
-  { key: 'direct_index', label: 'Direct index' },
+  { key: 'etf_pct', label: 'ETF' },
+  { key: 'direct_index_pct', label: 'Direct index' },
 ] as const;
 const transitionLabel = computed(() =>
   props.transition
@@ -106,11 +95,6 @@ const transitionLabel = computed(() =>
 );
 const hasConfirmedSnapshot = computed(
   () => props.snapshotStatus === 'confirmed' || props.snapshotStatus === 'saved',
-);
-const hasBasketValues = computed(
-  () =>
-    hasConfirmedSnapshot.value &&
-    (props.basketStatus === 'confirmed' || props.basketStatus === 'saved'),
 );
 const provenanceLabel = computed(() =>
   props.provenance === 'saved_run'
@@ -126,15 +110,6 @@ const snapshotMessages: Partial<Record<SnapshotStatus, string>> = {
   unavailable: 'Current US transition data is unavailable from the API.',
 };
 const snapshotStatusMessage = computed(() => snapshotMessages[props.snapshotStatus] ?? '');
-const basketMessages: Partial<Record<BasketStatus, string>> = {
-  'no-selection': 'No trades selected. Proposed values are not shown.',
-  pending:
-    'Selected-trade effects are pending API confirmation; prior proposed values are withheld.',
-  stale: 'Selected-trade effects are stale; no proposed values are shown.',
-  unverified: 'Selected-trade context is unverified; no proposed values are shown.',
-  unavailable: 'Selected-trade effects are unavailable; no proposed values are shown.',
-};
-const basketStatusMessage = computed(() => basketMessages[props.basketStatus] ?? '');
 function snapshotPercent(value: string | null | undefined): string {
   return hasConfirmedSnapshot.value
     ? formatPercent(value)
@@ -142,26 +117,19 @@ function snapshotPercent(value: string | null | undefined): string {
       ? 'Pending'
       : `Unavailable (${props.snapshotStatus})`;
 }
-function basketPercent(key: 'etf' | 'direct_index'): string {
-  return hasBasketValues.value && props.transition
-    ? formatPercent(props.transition.proposed_basket[key].within_us_sleeve_pct)
-    : props.basketStatus === 'no-selection'
-      ? '—'
-      : props.basketStatus === 'pending'
-        ? 'Pending'
-        : `Unavailable (${props.basketStatus})`;
+function basketPercent(key: 'etf_pct' | 'direct_index_pct'): string {
+  if (!hasConfirmedSnapshot.value) return snapshotPercent(null);
+  const basket = props.transition?.proposed_basket;
+  return basket ? formatPercent(basket[key]) : '—';
 }
-const basketWholePortfolioPercent = computed(() =>
-  hasBasketValues.value && props.transition
-    ? formatPercent(props.transition.proposed_basket.us_sleeve_whole_portfolio_pct)
-    : props.basketStatus === 'no-selection'
-      ? '—'
-      : props.basketStatus === 'pending'
-        ? 'Pending'
-        : `Unavailable (${props.basketStatus})`,
-);
+const basketWholePortfolioPercent = computed(() => {
+  if (!hasConfirmedSnapshot.value) return snapshotPercent(null);
+  const basket = props.transition?.proposed_basket;
+  return basket ? formatPercent(basket.us_sleeve_whole_portfolio_pct) : '—';
+});
 const summaries = computed(() => {
   const transition = props.transition;
+  const basket = transition?.proposed_basket;
   return [
     {
       label: 'Current US sleeve · whole portfolio',
@@ -171,10 +139,11 @@ const summaries = computed(() => {
     },
     {
       label: 'After selected trades · whole portfolio',
-      value:
-        transition && hasBasketValues.value
-          ? `${formatUsd(transition.proposed_basket.us_sleeve_value_usd)} · ${formatPercent(transition.proposed_basket.us_sleeve_whole_portfolio_pct)}`
-          : basketStatusMessage.value || 'Unavailable',
+      value: hasConfirmedSnapshot.value
+        ? basket
+          ? `${formatUsd(basket.us_sleeve_value_usd)} · ${formatPercent(basket.us_sleeve_whole_portfolio_pct)}`
+          : '—'
+        : snapshotStatusMessage.value || 'Unavailable',
     },
     {
       label: 'Target US sleeve · whole portfolio',

@@ -65,11 +65,7 @@
       />
       <ApiActionError
         :error="store.actionState.loadPortfolio.error"
-        title="Portfolio data could not be loaded"
-      />
-      <ApiActionError
-        :error="store.actionState.loadPolicy.error"
-        title="Allocation policy could not be loaded"
+        title="Portfolio or allocation policy could not be loaded"
       />
       <ApiActionError
         :error="store.actionState.syncPortfolio.error"
@@ -82,19 +78,6 @@
     </div>
 
     <ResourceFreshnessNotice />
-    <Alert
-      v-if="portfolioLabelContext.revisionMismatch"
-      role="status"
-      aria-live="polite"
-      class="tw:border-border"
-    >
-      <AlertDescription>
-        Portfolio effects use policy revision
-        {{ portfolioLabelContext.portfolioRevisionId ?? 'unavailable' }}; the active policy is
-        {{ portfolioLabelContext.policyRevisionId ?? 'unavailable' }}. Cached values remain visible
-        with API sleeve keys until matching policy labels are confirmed.
-      </AlertDescription>
-    </Alert>
 
     <section
       class="summary-grid overview-summary-grid tw:grid tw:grid-cols-1 tw:gap-4 tw:sm:grid-cols-2 tw:xl:grid-cols-4"
@@ -190,7 +173,6 @@
             :transition="usTransition"
             :labels="effectLabels"
             :snapshot-status="transitionSnapshotStatus"
-            :basket-status="transitionBasketStatus"
             :provenance="transitionProvenance"
           />
         </CardContent>
@@ -934,6 +916,33 @@ const currentRunAllocationAvailable = computed(
 const currentRunTransitionAvailable = computed(
   () => currentRunMatches.value && store.currentRun?.portfolio_effects?.us_transition != null,
 );
+const currentPortfolioTransitionStatus = computed(() => {
+  if (store.workspaceResourceLoadPending) return 'pending';
+  const freshness = store.resourceFreshness;
+  if (
+    freshness.health.status === 'stale' ||
+    freshness.portfolio.status === 'stale' ||
+    freshness.policy.status === 'stale'
+  ) {
+    return 'stale';
+  }
+  if (!portfolio.value || portfolio.value.status !== 'ready') return 'unavailable';
+  if (
+    !portfolio.value.sync.complete ||
+    store.health?.status !== 'ok' ||
+    !store.health.schema_ready ||
+    freshness.health.status !== 'fresh' ||
+    freshness.portfolio.status !== 'fresh' ||
+    freshness.policy.status !== 'fresh' ||
+    !activePolicy.value
+  ) {
+    return 'unverified';
+  }
+  return 'confirmed';
+});
+const transitionSnapshotStatus = computed(() =>
+  currentRunTransitionAvailable.value ? 'confirmed' : currentPortfolioTransitionStatus.value,
+);
 const policyLabels = computed(() =>
   Object.fromEntries(
     (activePolicy.value?.sleeves ?? []).map((sleeve) => [sleeve.sleeve_key, sleeve.display_name]),
@@ -949,8 +958,7 @@ const portfolioLabelContext = computed(() => {
     ...(transition ? [transition.sleeve_key] : []),
   ];
   return selectPortfolioLabelContext({
-    portfolio: portfolio.value,
-    activePolicy: activePolicy.value,
+    activePolicy: store.resourceFreshness.portfolio.status === 'fresh' ? activePolicy.value : null,
     sleeveKeys,
   });
 });
@@ -983,56 +991,6 @@ const usTransition = computed(() => {
     return store.currentRun?.portfolio_effects?.us_transition ?? null;
   }
   return portfolio.value?.us_transition ?? null;
-});
-function hasSelectedTradeBasket(run: NonNullable<typeof store.currentRun>): boolean | null {
-  if (!Array.isArray(run.groups) || !Array.isArray(run.consolidated_legs)) return null;
-  try {
-    return (selectionFromRun(run).selected_group_ids?.length ?? 0) > 0;
-  } catch {
-    return null;
-  }
-}
-const currentPortfolioTransitionStatus = computed(() => {
-  if (store.workspaceResourceLoadPending) return 'pending';
-  const freshness = store.resourceFreshness;
-  if (
-    freshness.health.status === 'stale' ||
-    freshness.portfolio.status === 'stale' ||
-    freshness.policy.status === 'stale'
-  ) {
-    return 'stale';
-  }
-  if (!portfolio.value || portfolio.value.status !== 'ready') return 'unavailable';
-  if (
-    !portfolio.value.sync.complete ||
-    store.health?.status !== 'ok' ||
-    !store.health.schema_ready ||
-    freshness.health.status !== 'fresh' ||
-    freshness.portfolio.status !== 'fresh' ||
-    freshness.policy.status !== 'fresh' ||
-    !activePolicy.value ||
-    !portfolioLabelContext.value.revisionsMatch
-  ) {
-    return 'unverified';
-  }
-  return 'confirmed';
-});
-const transitionSnapshotStatus = computed(() =>
-  currentRunTransitionAvailable.value ? 'confirmed' : currentPortfolioTransitionStatus.value,
-);
-const transitionBasketStatus = computed(() => {
-  if (currentRunMatches.value) {
-    const run = store.currentRun;
-    if (!run) return 'unavailable';
-    const hasSelectedTrades = hasSelectedTradeBasket(run);
-    if (hasSelectedTrades === null) return 'unverified';
-    if (!hasSelectedTrades) return 'no-selection';
-    return currentRunTransitionAvailable.value ? 'confirmed' : 'unavailable';
-  }
-  if (runPresentation.value.state === 'pending') return 'pending';
-  if (runPresentation.value.state === 'stale') return 'stale';
-  if (runPresentation.value.state === 'unverified') return 'unverified';
-  return 'no-selection';
 });
 const transitionProvenance = computed(() =>
   currentRunTransitionAvailable.value ? 'current_run' : 'current_portfolio',

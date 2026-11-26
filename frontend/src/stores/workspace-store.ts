@@ -7,7 +7,6 @@ import { createWorkspacePolicyEditor } from './workspace-policy-editor';
 export type WorkspaceAction =
   | 'loadHealth'
   | 'loadPortfolio'
-  | 'loadPolicy'
   | 'loadLots'
   | 'loadWashSales'
   | 'loadActivity'
@@ -30,7 +29,6 @@ type PolicyMutations = {
 const actionNames: WorkspaceAction[] = [
   'loadHealth',
   'loadPortfolio',
-  'loadPolicy',
   'loadLots',
   'loadWashSales',
   'loadActivity',
@@ -85,10 +83,7 @@ export function createWorkspaceStore() {
     let portfolioSyncSequence = 0;
 
     const workspaceResourceLoadPending = computed(
-      () =>
-        actionState.loadHealth.pending ||
-        actionState.loadPortfolio.pending ||
-        actionState.loadPolicy.pending,
+      () => actionState.loadHealth.pending || actionState.loadPortfolio.pending,
     );
 
     async function perform<T>(action: WorkspaceAction, operation: () => Promise<T>): Promise<T> {

@@ -44,11 +44,7 @@
       />
       <ApiActionError
         :error="store.actionState.loadPortfolio.error"
-        title="Portfolio snapshot could not be loaded"
-      />
-      <ApiActionError
-        :error="store.actionState.loadPolicy.error"
-        title="Active policy could not be loaded"
+        title="Portfolio or allocation policy could not be loaded"
       />
       <ApiActionError
         :error="store.actionState.runOptimizer.error"

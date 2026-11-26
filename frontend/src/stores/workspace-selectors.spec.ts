@@ -23,7 +23,7 @@ const health = {
 } satisfies HealthResponse;
 const portfolio = {
   status: 'ready',
-  active_policy_revision_id: 'policy-1',
+
   sync: { generation: 3, complete: true },
 } as unknown as PortfolioReadyResponse;
 const activePolicy = {
@@ -59,7 +59,7 @@ function presentation(overrides: Partial<Parameters<typeof selectRunPresentation
 }
 
 describe('shared workspace lifecycle selectors', () => {
-  it('requires confirmed, matching portfolio and active policy metadata for readiness', () => {
+  it('requires confirmed portfolio and active policy metadata for readiness', () => {
     expect(
       selectWorkspaceReadiness({
         health,
@@ -78,14 +78,6 @@ describe('shared workspace lifecycle selectors', () => {
           policy: { status: 'not-loaded', confirmedAt: null },
         },
       }).canRunOptimizer,
-    ).toBe(false);
-    expect(
-      selectWorkspaceReadiness({
-        health,
-        portfolio,
-        activePolicy: { ...activePolicy, id: 'policy-2' },
-        resourceFreshness: freshResources,
-      }).dataReady,
     ).toBe(false);
     expect(
       selectWorkspaceReadiness({
@@ -118,9 +110,12 @@ describe('shared workspace lifecycle selectors', () => {
     expect(
       presentation({ portfolio: { ...portfolio, sync: { ...portfolio.sync, generation: 4 } } }),
     ).toMatchObject({ state: 'stale', currentRunMatches: false, effectsAvailable: false });
-    expect(
-      presentation({ portfolio: { ...portfolio, active_policy_revision_id: 'policy-2' } }),
-    ).toMatchObject({ state: 'unverified', currentRunMatches: false, effectsAvailable: false });
+
+    expect(presentation({ run: { ...currentRun, policy_revision_id: 'policy-2' } })).toMatchObject({
+      state: 'stale',
+      currentRunMatches: false,
+      effectsAvailable: false,
+    });
     expect(
       presentation({
         resourceFreshness: { ...freshResources, policy: { status: 'stale', confirmedAt: null } },
@@ -172,36 +167,18 @@ describe('shared workspace lifecycle selectors', () => {
       'active policy data is unavailable because the latest request failed.',
     ]);
   });
-  it('uses portfolio API keys unless active-policy and portfolio revisions match', () => {
-    const portfolioForRevision = (revisionId: string | null) =>
-      ({ ...portfolio, active_policy_revision_id: revisionId }) as PortfolioReadyResponse;
-    const policyForRevision = (revisionId: string, label: string) =>
-      ({
-        id: revisionId,
-        sleeves: [{ sleeve_key: 'us', display_name: label }],
-      }) as PolicyDocument & { id: string };
+  it('uses active-policy labels when available and API keys otherwise', () => {
+    const policy = {
+      id: 'policy-1',
+      sleeves: [{ sleeve_key: 'us', display_name: 'Policy US' }],
+    } as unknown as PolicyDocument & { id: string };
     const keys = ['us', 'transition_nested'];
 
-    expect(
-      selectPortfolioLabelContext({
-        portfolio: portfolioForRevision('policy-a'),
-        activePolicy: policyForRevision('policy-b', 'Policy B US'),
-        sleeveKeys: keys,
-      }),
-    ).toMatchObject({
-      revisionMismatch: true,
-      labels: { us: 'us', transition_nested: 'transition_nested' },
+    expect(selectPortfolioLabelContext({ activePolicy: policy, sleeveKeys: keys })).toEqual({
+      labels: { us: 'Policy US', transition_nested: 'Unavailable (active policy label)' },
     });
-    expect(
-      selectPortfolioLabelContext({
-        portfolio: portfolioForRevision('policy-a'),
-        activePolicy: policyForRevision('policy-a', 'Policy A US'),
-        sleeveKeys: keys,
-      }),
-    ).toMatchObject({
-      revisionsMatch: true,
-      revisionMismatch: false,
-      labels: { us: 'Policy A US', transition_nested: 'Unavailable (active policy label)' },
+    expect(selectPortfolioLabelContext({ activePolicy: null, sleeveKeys: keys })).toEqual({
+      labels: { us: 'us', transition_nested: 'transition_nested' },
     });
   });
   it('reports configured sleeves separately and withholds unavailable or stale counts', () => {
@@ -247,18 +224,6 @@ describe('shared workspace lifecycle selectors', () => {
       { key: 'custom', name: 'Custom sleeve' },
     ]);
     expect(staleSummary.configurationAvailable).toBe(true);
-    expect(
-      selectPortfolioStructureSummary({
-        health,
-        portfolio: { ...portfolio, active_policy_revision_id: 'policy-2' },
-        activePolicy: configured,
-        lots: null,
-        lotFilters: {},
-        freshness: freshResources,
-        pending: false,
-        lotsPending: false,
-      }).configurationFresh,
-    ).toBe(false);
 
     expect(
       selectPortfolioStructureSummary({
@@ -334,11 +299,5 @@ describe('shared workspace lifecycle selectors', () => {
       allocationWeights: null,
       lotsCurrent: false,
     });
-    expect(
-      selectPortfolioStructureSummary({
-        ...input,
-        activePolicy: { ...activePolicy, id: 'different-revision' },
-      }),
-    ).toMatchObject({ countsCurrent: false, positionCount: null, allocationWeights: null });
   });
 });

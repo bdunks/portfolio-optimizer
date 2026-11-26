@@ -337,7 +337,6 @@ class PositionResponse(StrictModel):
     quote_source: str | None
     quote_as_of: datetime | None
     sleeve_key: str | None
-    sub_sleeve_key: str | None
 
 
 class AllocationWeightsResponse(StrictModel):
@@ -355,36 +354,29 @@ class AllocationResponse(StrictModel):
     target: AllocationTargetResponse | None
 
 
-class TransitionMetricResponse(StrictModel):
-    value_usd: str
-    within_us_sleeve_pct: str | None
-    whole_portfolio_pct: str
-
-
-class TransitionSnapshotResponse(StrictModel):
+class TransitionStateResponse(StrictModel):
     us_sleeve_value_usd: str
     us_sleeve_whole_portfolio_pct: str
-    etf: TransitionMetricResponse
-    direct_index: TransitionMetricResponse
-
-
-class TransitionTargetMetricResponse(StrictModel):
-    within_us_sleeve_pct: str
-    whole_portfolio_pct: str
+    etf_value_usd: str
+    etf_pct: str | None
+    direct_index_value_usd: str
+    direct_index_pct: str | None
 
 
 class TransitionTargetResponse(StrictModel):
     us_sleeve_whole_portfolio_pct: str
-    etf: TransitionTargetMetricResponse
-    direct_index: TransitionTargetMetricResponse
+    etf_pct: str
+    direct_index_pct: str
 
 
 class USTransitionResponse(StrictModel):
     sleeve_key: str
     label: str
-    current: TransitionSnapshotResponse
-    proposed_basket: TransitionSnapshotResponse
+    current: TransitionStateResponse
+    proposed_basket: TransitionStateResponse | None
     target: TransitionTargetResponse
+    direct_equity_count: int
+    completion_etf_tickers: list[str]
 
 
 class PortfolioAccountResponse(StrictModel):
@@ -419,7 +411,6 @@ class PortfolioReadyResponse(StrictModel):
     portfolio_total_usd: str
     position_count: int
     positions: list[PositionResponse]
-    active_policy_revision_id: str | None
     unassigned_tickers: list[str]
     coverage: dict[str, bool | str | None]
     sync: SyncStatusResponse

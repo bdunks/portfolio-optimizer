@@ -12,6 +12,7 @@ import type {
   LotPageResponse,
   OptimizerRecommendationsResponse,
   SyncResponseDTO,
+  PolicySaveResponse,
   WashSalesResponse,
 } from '../../types/api';
 import type { ApiClient, ActivityQuery, LotQuery, PortfolioResponse } from '../../services/api';
@@ -267,20 +268,115 @@ export function useWorkspaceQueries(
     });
   }
 
-  function loadHealth(): Promise<HealthResponse> {
-    return load('loadHealth', workspaceQueryKeys.health, healthOptions);
-  }
-  function loadPortfolio(): Promise<PortfolioResponse> {
-    return load('loadPortfolio', workspaceQueryKeys.portfolio, portfolioOptions, (value) =>
-      callbacks.observeSourceGeneration(
-        value.status === 'ready' && value.sync.complete ? value.sync.generation : null,
+  function acceptPolicySave(result: PolicySaveResponse & { policyToken: string | null }): void {
+    nextLoadSequence(queryClient, workspaceQueryKeys.portfolio[1]);
+    ensureQueryEntry(workspaceQueryKeys.portfolio, portfolioOptions);
+    ensureQueryEntry(workspaceQueryKeys.policy, policyOptions);
+    const cachedPolicy = queryClient.getQueryData<Awaited<ReturnType<ApiClient['getPolicy']>>>(
+      workspaceQueryKeys.policy,
+    );
+    const acknowledgedPolicy = {
+      ...result,
+      defaults: cachedPolicy?.defaults ?? result.policy,
+    };
+    queryClient.setQueryData(workspaceQueryKeys.policy, acknowledgedPolicy);
+    callbacks.observeActivePolicyRevision(result.policyToken);
+    publishQueryError(
+      workspaceQueryKeys.portfolio,
+      portfolioOptions,
+      new Error(
+        'Policy saved; portfolio refresh is pending. Refresh to confirm current portfolio data.',
       ),
     );
   }
-  function loadPolicy(): Promise<Awaited<ReturnType<ApiClient['getPolicy']>>> {
-    return load('loadPolicy', workspaceQueryKeys.policy, policyOptions, (value) =>
-      callbacks.observeActivePolicyRevision(value.policyToken),
-    );
+
+  function loadPortfolioAndPolicy(): Promise<void> {
+    const request = nextLoadSequence(queryClient, workspaceQueryKeys.portfolio[1]);
+    ensureQueryEntry(workspaceQueryKeys.portfolio, portfolioOptions);
+    ensureQueryEntry(workspaceQueryKeys.policy, policyOptions);
+    return perform('loadPortfolio', async () => {
+      type PolicyData = Awaited<ReturnType<ApiClient['getPolicy']>>;
+      const publishPolicy = (value: PolicyData) => {
+        queryClient.setQueryData(workspaceQueryKeys.policy, value);
+        callbacks.observeActivePolicyRevision(value.policyToken);
+      };
+      const failPortfolio = (error: unknown) => {
+        if (request.isCurrent())
+          publishQueryError(workspaceQueryKeys.portfolio, portfolioOptions, error);
+      };
+      const failOpeningPolicyRead = (error: unknown) => {
+        failPortfolio(error);
+        if (!request.isCurrent()) return;
+        const latestReadable =
+          latestPolicy ?? queryClient.getQueryData<PolicyData>(workspaceQueryKeys.policy);
+        if (latestReadable) publishPolicy(latestReadable);
+        publishQueryError(workspaceQueryKeys.policy, policyOptions, error);
+      };
+      let latestPolicy: PolicyData | null = null;
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        if (!request.isCurrent()) return;
+        let before: PolicyData;
+        try {
+          before = await client.getPolicy();
+        } catch (error) {
+          failOpeningPolicyRead(error);
+          if (!request.isCurrent()) return;
+          throw error;
+        }
+        let portfolioValue: PortfolioResponse;
+        try {
+          portfolioValue = await client.getPortfolio();
+        } catch (error) {
+          if (!request.isCurrent()) return;
+          failPortfolio(error);
+          publishPolicy(before);
+          throw error;
+        }
+        let after: PolicyData;
+        try {
+          after = await client.getPolicy();
+        } catch (error) {
+          failPortfolio(error);
+          if (!request.isCurrent()) return;
+          publishPolicy(before);
+          publishQueryError(workspaceQueryKeys.policy, policyOptions, error);
+          throw error;
+        }
+        latestPolicy = after;
+        if (!request.isCurrent()) return;
+        const bracketMatches =
+          (before.policy === null &&
+            after.policy === null &&
+            before.policyToken === null &&
+            after.policyToken === null) ||
+          (before.policy !== null &&
+            before.policy !== undefined &&
+            after.policy !== null &&
+            after.policy !== undefined &&
+            typeof before.policyToken === 'string' &&
+            before.policyToken.length > 0 &&
+            before.policyToken === after.policyToken);
+        if (bracketMatches) {
+          // Publish both caches in one continuation only after the policy bracket matches.
+          publishPolicy(after);
+          queryClient.setQueryData(workspaceQueryKeys.portfolio, portfolioValue);
+          callbacks.observeSourceGeneration(
+            portfolioValue.status === 'ready' && portfolioValue.sync.complete
+              ? portfolioValue.sync.generation
+              : null,
+          );
+          return;
+        }
+      }
+      const terminalError = new Error('policy changed while loading portfolio; refresh');
+      if (!request.isCurrent()) return;
+      failPortfolio(terminalError);
+      if (latestPolicy) publishPolicy(latestPolicy);
+      throw terminalError;
+    });
+  }
+  function loadHealth(): Promise<HealthResponse> {
+    return load('loadHealth', workspaceQueryKeys.health, healthOptions);
   }
   function loadLots(query?: LotQuery): Promise<LotPageResponse> {
     if (query) filters.lotFilters.value = { ...query };
@@ -311,10 +407,11 @@ export function useWorkspaceQueries(
     const requests: Promise<unknown>[] = [];
     if (queryClient.getQueryData(workspaceQueryKeys.health) === undefined)
       requests.push(loadHealth());
-    if (queryClient.getQueryData(workspaceQueryKeys.portfolio) === undefined)
-      requests.push(loadPortfolio());
-    if (queryClient.getQueryData(workspaceQueryKeys.policy) === undefined)
-      requests.push(loadPolicy());
+    if (
+      queryClient.getQueryData(workspaceQueryKeys.portfolio) === undefined ||
+      queryClient.getQueryData(workspaceQueryKeys.policy) === undefined
+    )
+      requests.push(loadPortfolioAndPolicy());
     const tracked = Promise.allSettled(requests)
       .then(() => undefined)
       .finally(() => {
@@ -329,8 +426,7 @@ export function useWorkspaceQueries(
     await perform('refreshWorkspace', async () => {
       await Promise.allSettled([
         loadHealth(),
-        loadPortfolio(),
-        loadPolicy(),
+        loadPortfolioAndPolicy(),
         loadLots(),
         loadWashSales(),
         loadActivity(),
@@ -360,13 +456,12 @@ export function useWorkspaceQueries(
     resourceFreshness,
     initialWorkspacePending: initialState.pending,
     loadHealth,
-    loadPortfolio,
-    loadPolicy,
     loadLots,
     loadWashSales,
     loadActivity,
     ensureInitialWorkspace,
     refreshWorkspace,
+    acceptPolicySave,
     queryClient,
   };
 }

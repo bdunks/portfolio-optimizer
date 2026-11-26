@@ -12,6 +12,266 @@ import type {
   WashSalesResponse,
 } from '../src/types/api';
 
+test('portfolio loading retries when policy changes during the portfolio request', async ({
+  seededApp,
+  page,
+}) => {
+  const initialResponse = await page.request.get(`${seededApp.apiBaseUrl}/api/v1/policy`);
+  expect(initialResponse.ok()).toBeTruthy();
+  const initialPolicy = (await initialResponse.json()) as PolicyResponse;
+  const initialDocument = initialPolicy.policy ?? initialPolicy.defaults;
+  const targetA = initialDocument.settings.us_etf_target_pct;
+  const targetB = targetA === '64' ? '65' : '64';
+  let signalPortfolioStarted!: () => void;
+  let releaseFirstPortfolio!: () => void;
+  const portfolioStarted = new Promise<void>((resolve) => {
+    signalPortfolioStarted = resolve;
+  });
+  const releasePortfolio = new Promise<void>((resolve) => {
+    releaseFirstPortfolio = resolve;
+  });
+  let signalRetryPortfolioStarted!: () => void;
+  let releaseRetryPortfolio!: () => void;
+  const retryPortfolioStarted = new Promise<void>((resolve) => {
+    signalRetryPortfolioStarted = resolve;
+  });
+  const releaseRetry = new Promise<void>((resolve) => {
+    releaseRetryPortfolio = resolve;
+  });
+  let firstPortfolio: PortfolioReadyResponse | null = null;
+  let retriedPortfolio: PortfolioReadyResponse | null = null;
+  let portfolioRequests = 0;
+  const observedPolicyTargets: string[] = [];
+  let signalPolicyReadsComplete!: () => void;
+  const policyReadsComplete = new Promise<void>((resolve) => {
+    signalPolicyReadsComplete = resolve;
+  });
+
+  await page.route('**/api/v1/policy', async (route) => {
+    const response = await route.fetch();
+    const body = (await response.json()) as PolicyResponse;
+    observedPolicyTargets.push((body.policy ?? body.defaults).settings.us_etf_target_pct);
+    if (observedPolicyTargets.length === 4) signalPolicyReadsComplete();
+    await route.fulfill({ response, json: body });
+  });
+  await page.route('**/api/v1/portfolio', async (route) => {
+    portfolioRequests += 1;
+    const response = await route.fetch();
+    const body = (await response.json()) as PortfolioReadyResponse;
+    if (portfolioRequests === 1) {
+      firstPortfolio = body;
+      signalPortfolioStarted();
+      await releasePortfolio;
+      await route.fulfill({ response, json: body });
+      return;
+    }
+    retriedPortfolio = body;
+    signalRetryPortfolioStarted();
+    await releaseRetry;
+    await route.fulfill({ response, json: body });
+  });
+
+  await page.goto(new URL('/', seededApp.baseUrl).toString());
+  await portfolioStarted;
+  try {
+    const changedPolicy = await page.request.put(`${seededApp.apiBaseUrl}/api/v1/policy`, {
+      headers: { 'If-Match': initialResponse.headers()['etag'] ?? '' },
+      data: {
+        settings: { ...initialDocument.settings, us_etf_target_pct: targetB },
+        sleeves: initialDocument.sleeves,
+      },
+    });
+    expect(changedPolicy.ok()).toBeTruthy();
+  } finally {
+    releaseFirstPortfolio();
+  }
+
+  await retryPortfolioStarted;
+  const transitionTable = page.getByRole('table', {
+    name: 'Current, after selected trades, and configured target percentages within the US sleeve.',
+  });
+  const etfRow = transitionTable.getByRole('row').filter({
+    hasText: /^ETF/,
+  });
+  const targetCell = etfRow.getByRole('cell').last();
+  try {
+    await expect(page.getByRole('heading', { name: 'Overview', exact: true })).toBeVisible();
+    await expect(targetCell).toHaveText('Pending');
+    await expect(targetCell).not.toHaveText(`${targetA}%`);
+  } finally {
+    releaseRetryPortfolio();
+  }
+  await expect(targetCell).toHaveText(`${targetB}%`);
+  await policyReadsComplete;
+  expect(firstPortfolio).not.toBeNull();
+  expect(retriedPortfolio).not.toBeNull();
+  expect(portfolioRequests).toBe(2);
+  expect(observedPolicyTargets).toEqual([targetA, targetB, targetB, targetB]);
+});
+
+test('saved policy reads without ETags cannot confirm a portfolio transition', async ({
+  seededApp,
+  page,
+}) => {
+  const initialResponse = await page.request.get(`${seededApp.apiBaseUrl}/api/v1/policy`);
+  expect(initialResponse.ok()).toBeTruthy();
+  const initialPolicy = (await initialResponse.json()) as PolicyResponse;
+  const savedDocument = initialPolicy.policy;
+  expect(savedDocument).not.toBeNull();
+  if (!savedDocument) throw new Error('Expected the fixture to have a saved policy.');
+
+  let policyReads = 0;
+  let portfolioReads = 0;
+  let signalPolicyReadsComplete!: () => void;
+  const policyReadsComplete = new Promise<void>((resolve) => {
+    signalPolicyReadsComplete = resolve;
+  });
+  await page.route('**/api/v1/policy', async (route) => {
+    const response = await route.fetch();
+    const headers = { ...response.headers() };
+    delete headers.etag;
+    const body = (await response.json()) as PolicyResponse;
+    expect(body.policy).not.toBeNull();
+    policyReads += 1;
+    if (policyReads === 4) signalPolicyReadsComplete();
+    await route.fulfill({ status: response.status(), headers, json: body });
+  });
+  await page.route('**/api/v1/portfolio', async (route) => {
+    portfolioReads += 1;
+    await route.continue();
+  });
+
+  await page.goto(new URL('/', seededApp.baseUrl).toString());
+  await expect(page.getByRole('heading', { name: 'Overview', exact: true })).toBeVisible();
+  await policyReadsComplete;
+  await expect(page.getByText('policy changed while loading portfolio; refresh')).toBeVisible();
+  await expect(
+    page.getByRole('status').filter({ hasText: 'Current US transition data is unavailable' }),
+  ).toBeVisible();
+  const transitionTable = page.getByRole('table', {
+    name: 'Current, after selected trades, and configured target percentages within the US sleeve.',
+  });
+  const etfRow = transitionTable.getByRole('row').filter({
+    hasText: /^ETF/,
+  });
+  await expect(etfRow.getByRole('cell').last()).not.toHaveText(
+    `${savedDocument.settings.us_etf_target_pct}%`,
+  );
+  expect(policyReads).toBe(4);
+  expect(portfolioReads).toBe(2);
+
+  await page.goto(new URL('/#/policy', seededApp.baseUrl).toString());
+  await expect(page.getByRole('heading', { name: 'Allocation Policy' })).toBeVisible();
+  await expect(page.getByRole('textbox', { name: 'ETF target within US sleeve' })).toHaveValue(
+    savedDocument.settings.us_etf_target_pct,
+  );
+});
+test('an acknowledged policy survives a superseding failed workspace refresh', async ({
+  seededApp,
+  page,
+}) => {
+  let putSucceeded = false;
+  let postSavePolicyGets = 0;
+  let signalHeldPolicyGet!: () => void;
+  let releaseHeldPolicyGet!: () => void;
+  let signalFailedPolicyGet!: () => void;
+  const heldPolicyGet = new Promise<void>((resolve) => {
+    signalHeldPolicyGet = resolve;
+  });
+  const releaseHeldGet = new Promise<void>((resolve) => {
+    releaseHeldPolicyGet = resolve;
+  });
+  const failedPolicyGet = new Promise<void>((resolve) => {
+    signalFailedPolicyGet = resolve;
+  });
+  await page.route('**/api/v1/policy', async (route) => {
+    const method = route.request().method();
+    if (method === 'GET' && putSucceeded) {
+      postSavePolicyGets += 1;
+      if (postSavePolicyGets === 1) {
+        const response = await route.fetch();
+        signalHeldPolicyGet();
+        await releaseHeldGet;
+        await route.fulfill({ response });
+        return;
+      }
+      if (postSavePolicyGets >= 2) {
+        signalFailedPolicyGet();
+        await route.fulfill({
+          status: 503,
+          json: {
+            code: 'policy_read_unavailable',
+            message: 'Injected newer policy read failure',
+            correlation_id: 'synthetic-policy-refresh-failure',
+            details: {},
+          },
+        });
+        return;
+      }
+    }
+    const response = await route.fetch();
+    if (method === 'PUT' && response.ok()) putSucceeded = true;
+    await route.fulfill({ response });
+  });
+
+  const initialResponse = await page.request.get(`${seededApp.apiBaseUrl}/api/v1/policy`);
+  expect(initialResponse.ok()).toBeTruthy();
+  const initialPolicy = (await initialResponse.json()) as PolicyResponse;
+  const initialDocument = initialPolicy.policy ?? initialPolicy.defaults;
+  const savedTarget = initialDocument.settings.us_etf_target_pct === '60' ? '61' : '60';
+
+  await page.goto(new URL('/#/policy', seededApp.baseUrl).toString());
+  await expect(page.getByRole('heading', { name: 'Allocation Policy' })).toBeVisible();
+  await page.getByRole('textbox', { name: 'ETF target within US sleeve' }).fill(savedTarget);
+  const saveResponsePromise = page.waitForResponse(
+    (response) =>
+      response.url().includes('/api/v1/policy') && response.request().method() === 'PUT',
+  );
+  await page.getByRole('button', { name: 'Save Policy' }).click();
+  const saveResponse = await saveResponsePromise;
+  expect(saveResponse.ok()).toBeTruthy();
+  await heldPolicyGet;
+  expect(postSavePolicyGets).toBe(1);
+
+  await page.getByRole('link', { name: /^Overview/ }).click();
+  await expect(page.getByRole('heading', { name: 'Overview', exact: true })).toBeVisible();
+  const syncResponsePromise = page.waitForResponse(
+    (response) =>
+      response.url().includes('/api/v1/portfolio/sync') && response.request().method() === 'POST',
+  );
+  await page.getByRole('button', { name: 'Sync portfolio' }).click();
+  expect((await syncResponsePromise).ok()).toBeTruthy();
+  await failedPolicyGet;
+  const policyReadError = page.getByRole('alert').filter({ hasText: 'policy_read_unavailable' });
+  await expect(policyReadError.getByText('policy_read_unavailable', { exact: true })).toBeVisible();
+  await expect(policyReadError.getByText('Injected newer policy read failure')).toBeVisible();
+  await expect(
+    policyReadError.getByText('Correlation ID: synthetic-policy-refresh-failure'),
+  ).toBeVisible();
+  expect(postSavePolicyGets).toBe(2);
+  const transitionTable = page.getByRole('table', {
+    name: 'Current, after selected trades, and configured target percentages within the US sleeve.',
+  });
+  const usEtfRow = transitionTable.getByRole('row').filter({ hasText: /^ETF/ });
+  await expect(usEtfRow.getByRole('cell').last()).not.toHaveText(
+    `${initialDocument.settings.us_etf_target_pct}%`,
+  );
+
+  try {
+    releaseHeldPolicyGet();
+    await page.getByRole('link', { name: /^Allocation Policy/ }).click();
+    await expect(page.getByRole('heading', { name: 'Allocation Policy' })).toBeVisible();
+    // The persistent editor leaves its Saving label only when the save operation has settled.
+    await expect(page.getByRole('button', { name: 'Save Policy' })).toBeEnabled();
+    await page.getByRole('link', { name: /^Overview/ }).click();
+    await expect(page.getByRole('heading', { name: 'Overview', exact: true })).toBeVisible();
+    await expect(page.getByText(`Configured ETF target: ${savedTarget}%`)).toBeVisible();
+  } finally {
+    releaseHeldPolicyGet();
+  }
+  expect(postSavePolicyGets).toBeGreaterThanOrEqual(2);
+});
+
 test('flat allocation policy and exact ETF split save through the real policy endpoint', async ({
   seededApp,
   page,
@@ -314,15 +574,9 @@ test('flat allocation policy and exact ETF split save through the real policy en
   await expect(secondAddedRow.getByRole('textbox').nth(2)).toHaveValue('');
   await expect(secondAddedRow.getByRole('cell').first()).toHaveText('Unavailable');
 
-  const staleToken = '"00000000-0000-4000-8000-000000000001"';
-  expect(saved.headers()['etag']).not.toBe(staleToken);
-  await page.route('**/api/v1/policy', async (route) => {
-    const response = await route.fetch();
-    await route.fulfill({ response, headers: { ...response.headers(), etag: staleToken } });
-  });
   await page.reload();
   await expect(etfTarget).toHaveValue('65.00000000000000000001');
-  await expect(allocationRegion.getByRole('cell', { name: 'Unavailable' }).first()).toBeVisible();
+  await expect(allocationRegion.getByRole('cell', { name: 'Outside band' })).toBeVisible();
 });
 test('new sleeves append after sparse saved order through real delete, save, and reload', async ({
   seededApp,

@@ -1,188 +1,339 @@
 <template>
-  <section class="transition-panel tw:min-w-0 tw:space-y-3" aria-labelledby="transition-title">
-    <header class="transition-heading">
+  <section class="transition-hero tw:min-w-0 tw:space-y-4" aria-labelledby="transition-title">
+    <header class="tw:flex tw:flex-wrap tw:items-start tw:justify-between tw:gap-3">
       <div class="tw:min-w-0">
         <h2 id="transition-title" class="tw:m-0! tw:text-lg tw:font-semibold">
           US Equities Transition
         </h2>
-        <p class="tw:mt-1 tw:text-sm tw:text-muted-foreground">
-          ETF and direct-index transition values within {{ transitionLabel }}.
-        </p>
+        <p class="tw:mt-1 tw:text-sm tw:text-muted-foreground">Direct Indexing → ETFs</p>
       </div>
-      <Badge variant="secondary">{{ provenanceLabel }}</Badge>
+      <Badge v-if="transition" variant="secondary" class="tw:shrink-0">
+        Target · {{ formatPercent(transition.target.us_sleeve_whole_portfolio_pct) }} of portfolio
+      </Badge>
+      <div v-if="transition" class="tw:ml-auto tw:grid tw:min-w-36 tw:gap-1 tw:text-right">
+        <template v-if="transition.current.etf_pct !== null">
+          <p class="progress-label">
+            <strong>{{ formatPercent(transition.current.etf_pct) }}</strong> in ETFs today
+          </p>
+          <div
+            class="progress-track"
+            role="progressbar"
+            aria-label="Current ETF share of US sleeve"
+            :aria-valuenow="clampedCurrentEtfPct"
+            aria-valuemin="0"
+            aria-valuemax="100"
+            :aria-valuetext="formatPercent(transition.current.etf_pct)"
+          >
+            <span :style="{ width: `${clampedCurrentEtfPct}%` }" />
+          </div>
+        </template>
+        <p v-else class="progress-label">Current ETF share unavailable</p>
+      </div>
     </header>
-    <Alert v-if="snapshotStatus !== 'confirmed' && snapshotStatus !== 'saved'" role="status"
-      ><AlertDescription>{{ snapshotStatusMessage }}</AlertDescription></Alert
-    >
-    <div class="whole-portfolio-summary" aria-label="US sleeve share of whole portfolio">
-      <div v-for="summary in summaries" :key="summary.label">
-        <span>{{ summary.label }}</span><strong>{{ summary.value }}</strong>
+
+    <p v-if="!transition" role="status" class="tw:m-0! tw:text-sm tw:text-muted-foreground">
+      US transition data unavailable.
+    </p>
+    <template v-else>
+      <div class="transition-grid">
+        <section class="transition-values" aria-label="US allocation percentages">
+          <div class="value-group">
+            <h3>Current</h3>
+            <dl>
+              <div>
+                <dt>ETF sleeve</dt>
+                <dd>{{ formatPercent(transition.current.etf_pct) }}</dd>
+              </div>
+              <div>
+                <dt>Direct indexing</dt>
+                <dd>{{ formatPercent(transition.current.direct_index_pct) }}</dd>
+              </div>
+            </dl>
+          </div>
+          <div class="value-group">
+            <h3>Proposed basket</h3>
+            <dl v-if="transition.proposed_basket">
+              <div>
+                <dt>ETF sleeve</dt>
+                <dd>{{ formatPercent(transition.proposed_basket.etf_pct) }}</dd>
+              </div>
+              <div>
+                <dt>Direct indexing</dt>
+                <dd>{{ formatPercent(transition.proposed_basket.direct_index_pct) }}</dd>
+              </div>
+            </dl>
+            <p v-else class="tw:m-0! tw:text-sm tw:text-muted-foreground">
+              No proposed basket returned.
+            </p>
+          </div>
+          <div class="value-group" role="region" aria-label="Policy target">
+            <h3>Policy target</h3>
+            <dl>
+              <div>
+                <dt>ETF sleeve</dt>
+                <dd>{{ formatPercent(transition.target.etf_pct) }}</dd>
+              </div>
+              <div>
+                <dt>Direct indexing</dt>
+                <dd>{{ formatPercent(transition.target.direct_index_pct) }}</dd>
+              </div>
+            </dl>
+          </div>
+        </section>
+
+        <section
+          class="transition-flow"
+          aria-label="Current and proposed allocation flow to target"
+        >
+          <div class="tw:flex tw:flex-wrap tw:justify-between tw:gap-2 tw:text-sm tw:font-medium">
+            <p class="tw:m-0! tw:text-xs tw:text-muted-foreground">
+              Percentages within the US sleeve
+            </p>
+            <span>Current (within US sleeve)</span>
+            <span>Proposed basket → Policy target</span>
+          </div>
+          <div class="flow-track" aria-hidden="true">
+            <div class="flow-pair">
+              <span class="flow-node">ETF {{ formatPercent(transition.current.etf_pct) }}</span>
+              <span class="flow-node"
+                >DI {{ formatPercent(transition.current.direct_index_pct) }}</span
+              >
+            </div>
+            <svg class="flow-arrow" viewBox="0 0 48 24" focusable="false">
+              <path d="M2 12h40m-9-9 9 9-9 9" />
+            </svg>
+            <div class="flow-pair">
+              <span class="flow-node"
+                >ETF {{ formatPercent(transition.proposed_basket?.etf_pct, '—') }}</span
+              >
+              <span class="flow-node"
+                >DI {{ formatPercent(transition.proposed_basket?.direct_index_pct, '—') }}</span
+              >
+            </div>
+            <svg class="flow-arrow" viewBox="0 0 48 24" focusable="false">
+              <path d="M2 12h40m-9-9 9 9-9 9" />
+            </svg>
+            <div class="flow-pair">
+              <span class="flow-node">ETF {{ formatPercent(transition.target.etf_pct) }}</span>
+              <span class="flow-node"
+                >DI {{ formatPercent(transition.target.direct_index_pct) }}</span
+              >
+            </div>
+          </div>
+        </section>
+
+        <section class="transition-details" aria-label="ETF candidates and direct-index holdings">
+          <div class="detail-group">
+            <h3>Target ETF sleeve</h3>
+            <ul v-if="allowedEtfTickers.length" class="ticker-list">
+              <li v-for="ticker in allowedEtfTickers" :key="ticker">
+                <Badge variant="outline">{{ ticker }}</Badge>
+              </li>
+            </ul>
+            <p v-else class="tw:m-0! tw:text-sm tw:text-muted-foreground">
+              No allowed ETF tickers.
+            </p>
+          </div>
+          <div class="detail-group">
+            <h3>Current direct-index sleeve</h3>
+            <p class="tw:m-0! tw:text-sm">
+              {{ transition.direct_equity_count }} individual equities
+            </p>
+            <p class="tw:mt-1! tw:text-xs tw:text-muted-foreground">Completion tickers</p>
+            <ul v-if="transition.completion_etf_tickers.length" class="ticker-list">
+              <li v-for="ticker in transition.completion_etf_tickers" :key="ticker">
+                <Badge variant="secondary">{{ ticker }}</Badge>
+              </li>
+            </ul>
+            <p v-else class="tw:m-0! tw:text-sm tw:text-muted-foreground">
+              No completion tickers returned.
+            </p>
+          </div>
+        </section>
       </div>
-    </div>
-    <div class="tw:overflow-x-auto tw:rounded-md tw:border">
-      <Table aria-label="US allocation transition comparison">
-        <TableCaption
-          >Current, after selected trades, and configured target percentages within the US
-          sleeve.</TableCaption
-        >
-        <TableHeader
-          ><TableRow
-            ><TableHead>Allocation</TableHead><TableHead>Current</TableHead
-            ><TableHead>After selected trades</TableHead><TableHead>Target</TableHead></TableRow
-          ></TableHeader
-        >
-        <TableBody>
-          <TableRow v-for="kind in kinds" :key="kind.key">
-            <TableHead scope="row">{{ kind.label }}</TableHead>
-            <TableCell>{{ snapshotPercent(transition?.current[kind.key]) }}</TableCell>
-            <TableCell>{{ basketPercent(kind.key) }}</TableCell>
-            <TableCell>{{ snapshotPercent(transition?.target[kind.key]) }}</TableCell>
-          </TableRow>
-          <TableRow>
-            <TableHead scope="row">US sleeve · whole portfolio</TableHead>
-            <TableCell>{{
-              snapshotPercent(transition?.current.us_sleeve_whole_portfolio_pct)
-            }}</TableCell>
-            <TableCell>{{ basketWholePortfolioPercent }}</TableCell>
-            <TableCell>{{
-              snapshotPercent(transition?.target.us_sleeve_whole_portfolio_pct)
-            }}</TableCell>
-          </TableRow>
-        </TableBody>
-      </Table>
-    </div>
+    </template>
   </section>
 </template>
 
 <script setup lang="ts">
 import { computed } from 'vue';
-import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
-import {
-  Table,
-  TableBody,
-  TableCaption,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table';
-import { formatPercent, formatUsd } from '@/utils/display-values';
+import { formatPercent } from '@/utils/display-values';
 import type { USTransitionResponse } from '@/types/api';
 
-type SnapshotStatus = 'confirmed' | 'saved' | 'pending' | 'stale' | 'unverified' | 'unavailable';
-const props = withDefaults(
-  defineProps<{
-    transition: USTransitionResponse | null;
-    labels?: Record<string, string>;
-    snapshotStatus?: SnapshotStatus;
-    provenance?: 'current_portfolio' | 'current_run' | 'saved_run';
-  }>(),
-  {
-    labels: () => ({}),
-    snapshotStatus: 'confirmed',
-    provenance: 'current_portfolio',
-  },
-);
-const kinds = [
-  { key: 'etf_pct', label: 'ETF' },
-  { key: 'direct_index_pct', label: 'Direct index' },
-] as const;
-const transitionLabel = computed(() =>
-  props.transition
-    ? (props.labels[props.transition.sleeve_key] ?? props.transition.sleeve_key)
-    : 'Unavailable',
-);
-const hasConfirmedSnapshot = computed(
-  () => props.snapshotStatus === 'confirmed' || props.snapshotStatus === 'saved',
-);
-const provenanceLabel = computed(() =>
-  props.provenance === 'saved_run'
-    ? 'Saved run · frozen context · read-only'
-    : props.provenance === 'current_run'
-      ? 'Current selected-basket API context'
-      : 'Current portfolio API context',
-);
-const snapshotMessages: Partial<Record<SnapshotStatus, string>> = {
-  pending: 'Current US transition data is pending confirmation; values are withheld.',
-  stale: 'Current US transition data is stale; values are withheld.',
-  unverified: 'Current US transition provenance is unverified; values are withheld.',
-  unavailable: 'Current US transition data is unavailable from the API.',
-};
-const snapshotStatusMessage = computed(() => snapshotMessages[props.snapshotStatus] ?? '');
-function snapshotPercent(value: string | null | undefined): string {
-  return hasConfirmedSnapshot.value
-    ? formatPercent(value)
-    : props.snapshotStatus === 'pending'
-      ? 'Pending'
-      : `Unavailable (${props.snapshotStatus})`;
-}
-function basketPercent(key: 'etf_pct' | 'direct_index_pct'): string {
-  if (!hasConfirmedSnapshot.value) return snapshotPercent(null);
-  const basket = props.transition?.proposed_basket;
-  return basket ? formatPercent(basket[key]) : '—';
-}
-const basketWholePortfolioPercent = computed(() => {
-  if (!hasConfirmedSnapshot.value) return snapshotPercent(null);
-  const basket = props.transition?.proposed_basket;
-  return basket ? formatPercent(basket.us_sleeve_whole_portfolio_pct) : '—';
-});
-const summaries = computed(() => {
-  const transition = props.transition;
-  const basket = transition?.proposed_basket;
-  return [
-    {
-      label: 'Current US sleeve · whole portfolio',
-      value: transition
-        ? `${hasConfirmedSnapshot.value ? formatUsd(transition.current.us_sleeve_value_usd) : snapshotPercent(null)} · ${snapshotPercent(transition.current.us_sleeve_whole_portfolio_pct)}`
-        : 'Unavailable',
-    },
-    {
-      label: 'After selected trades · whole portfolio',
-      value: hasConfirmedSnapshot.value
-        ? basket
-          ? `${formatUsd(basket.us_sleeve_value_usd)} · ${formatPercent(basket.us_sleeve_whole_portfolio_pct)}`
-          : '—'
-        : snapshotStatusMessage.value || 'Unavailable',
-    },
-    {
-      label: 'Target US sleeve · whole portfolio',
-      value: transition
-        ? `${snapshotPercent(transition.target.us_sleeve_whole_portfolio_pct)} · dollar value unavailable`
-        : 'Unavailable',
-    },
-  ];
+const props = defineProps<{
+  transition: USTransitionResponse | null;
+  allowedEtfTickers: readonly string[];
+}>();
+const clampedCurrentEtfPct = computed(() => {
+  const value = props.transition?.current.etf_pct;
+  if (value === null || value === undefined) return 0;
+  const numeric = Number(value);
+  return Number.isFinite(numeric) ? Math.min(100, Math.max(0, numeric)) : 0;
 });
 </script>
 
 <style scoped>
-.transition-heading {
-  display: flex;
-  min-width: 0;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 16px;
+.transition-hero {
+  container-type: inline-size;
 }
-.whole-portfolio-summary {
+.transition-grid {
   display: grid;
   min-width: 0;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
-  gap: 8px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
 }
-.whole-portfolio-summary > div {
+.value-group,
+.detail-group {
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 8px;
+}
+.value-group + .value-group,
+.detail-group + .detail-group {
+  margin-top: 8px;
+}
+.value-group h3,
+.detail-group h3 {
+  margin: 0 0 8px;
+  font-size: var(--tw-text-sm);
+  font-weight: 600;
+}
+.value-group dl {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+}
+.value-group dl > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: var(--tw-text-sm);
+}
+.value-group dt {
+  color: var(--muted-foreground);
+}
+.value-group dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+.transition-flow {
+  display: grid;
+  align-content: center;
+  gap: 12px;
+  min-width: 0;
+  border-block: 1px solid var(--border);
+  padding: 12px 0;
+}
+.flow-track {
   display: grid;
   min-width: 0;
   gap: 4px;
+}
+.flow-pair {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: center;
+  gap: 8px;
+}
+.flow-node {
+  min-width: 0;
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  padding: 10px 12px;
+  padding: 8px 4px;
+  font-size: var(--tw-text-xs);
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
 }
-.whole-portfolio-summary span {
-  color: var(--muted-foreground);
+.flow-arrow {
+  width: 16px;
+  height: 14px;
+  justify-self: center;
+  transform: rotate(90deg);
+  fill: none;
+  stroke: var(--muted-foreground);
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 2;
+}
+.progress-label {
+  margin: 0;
   font-size: var(--tw-text-xs);
 }
-.whole-portfolio-summary strong {
-  color: var(--foreground);
-  font-size: var(--tw-text-sm);
+.progress-label strong {
+  font-variant-numeric: tabular-nums;
+}
+.progress-track {
+  height: 6px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--muted);
+}
+.progress-track span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--primary);
+}
+.ticker-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+@container (min-width: 60rem) {
+  .transition-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 16px;
+  }
+  .transition-grid > .transition-values,
+  .transition-grid > .transition-flow,
+  .transition-grid > .transition-details {
+    min-width: 0;
+  }
+  .value-group,
+  .detail-group {
+    border: 1px solid var(--border);
+    padding: 12px;
+  }
+  .value-group + .value-group,
+  .detail-group + .detail-group {
+    margin-top: 10px;
+  }
+  .transition-flow {
+    border-block: 0;
+    border-inline: 1px solid var(--border);
+    padding: 12px 16px;
+  }
+  .flow-track {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+  }
+  .flow-pair {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 0;
+    gap: 4px;
+  }
+  .flow-node {
+    width: 100%;
+    padding: 8px;
+    overflow-wrap: anywhere;
+  }
+  .flow-arrow {
+    width: 20px;
+    height: 24px;
+    min-width: 0;
+    flex: 0 1 20px;
+    transform: none;
+  }
 }
 </style>

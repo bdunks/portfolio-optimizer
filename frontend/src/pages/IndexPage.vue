@@ -171,93 +171,21 @@
         <CardContent class="tw:pt-4">
           <USAllocationTransition
             :transition="usTransition"
-            :labels="effectLabels"
-            :snapshot-status="transitionSnapshotStatus"
-            :provenance="transitionProvenance"
+            :allowed-etf-tickers="transitionEtfTickers"
           />
         </CardContent>
       </Card>
 
       <Card class="workspace-card allocation-card tw:min-w-0">
         <CardContent class="tw:pt-4">
-          <div class="tw:mb-4 tw:flex tw:flex-wrap tw:items-start tw:justify-between tw:gap-3">
-            <div class="tw:grid tw:gap-1">
-              <h2 class="tw:m-0! tw:text-lg! tw:font-semibold!">ETF Look-Through</h2>
-              <p class="tw:m-0! tw:text-sm tw:text-muted-foreground">
-                Refresh cached fund holdings explicitly. A new recommendation run will use refreshed
-                data; saved runs and targets are unchanged.
-              </p>
-              <p
-                v-if="exposureLoadError"
-                role="status"
-                aria-live="polite"
-                class="tw:m-0! tw:text-sm"
-              >
-                {{ exposureLoadError }}
-              </p>
-              <p
-                v-if="exposureError"
-                role="alert"
-                aria-live="assertive"
-                class="tw:m-0! tw:text-sm tw:text-destructive"
-              >
-                {{ exposureError }}
-              </p>
-              <ul
-                v-if="exposureCache?.length"
-                class="tw:m-0! tw:list-none tw:p-0 tw:text-sm"
-                aria-label="ETF look-through cache status"
-              >
-                <li v-for="item in exposureCache" :key="item.ticker">
-                  {{ item.ticker }}:
-                  {{ item.freshness === 'configured_missing' ? 'not yet cached' : item.freshness }}
-                  <template v-if="item.as_of_date">
-                    · holdings as of {{ item.as_of_date }}</template
-                  >
-                  <template v-if="item.dimensions.length">
-                    · observed coverage fractions
-                    {{
-                      item.dimensions
-                        .map((dimension) => `${dimension.dimension} ${dimension.covered_weight}`)
-                        .join(', ')
-                    }}
-                  </template>
-                  <template v-if="item.last_attempt_status === 'failure'">
-                    · latest refresh failed{{
-                      item.last_error_summary ? `: ${item.last_error_summary}` : ''
-                    }}
-                  </template>
-                </li>
-              </ul>
-              <p
-                v-else-if="exposureCache && !exposureCache.length"
-                role="status"
-                class="tw:m-0! tw:text-sm"
-              >
-                No look-through source is configured.
-              </p>
-            </div>
-            <Button
-              type="button"
-              variant="outline"
-              :disabled="exposurePending"
-              :aria-busy="exposurePending"
-              @click="refreshExposure"
-            >
-              <LoaderCircle
-                v-if="exposurePending"
-                aria-hidden="true"
-                data-icon="inline-start"
-                class="tw:animate-spin"
-              />
-              <RefreshCw v-else aria-hidden="true" data-icon="inline-start" />
-              {{ exposurePending ? 'Refreshing ETF Look-Through…' : 'Refresh ETF Look-Through' }}
-            </Button>
-          </div>
           <AllocationTargets
             :allocation="allocation"
             :labels="effectLabels"
-            :show-no-current-basket="!currentRunAllocationAvailable"
+            :exposure-cache="exposureCache"
+            :exposure-pending="exposurePending"
+            :exposure-error="exposureError"
+            :exposure-load-error="exposureLoadError"
+            @refresh="refreshExposure"
           />
         </CardContent>
       </Card>
@@ -435,15 +363,6 @@
               </ReviewTradesModal>
             </div>
           </section>
-          <RunSummary
-            v-if="store.currentRun"
-            mode="overview"
-            :run="store.currentRun"
-            :context="runDisplayContext"
-            :pending="runPresentation.reviewMutationPending"
-            :show-metrics="currentRunMatches"
-            :view="store.currentRunView"
-          />
           <section class="tw:grid tw:gap-2" aria-label="Supporting current portfolio context">
             <h3 class="tw:m-0! tw:text-sm! tw:font-semibold!">Current portfolio context</h3>
             <dl
@@ -741,13 +660,13 @@ import { LoaderCircle, Play, RefreshCw } from '@lucide/vue';
 import { RouterLink, useRouter } from 'vue-router';
 import AllocationTargets from '@/components/AllocationTargets.vue';
 import ApiActionError from '@/components/ApiActionError.vue';
-import RunSummary from '@/components/RunSummary.vue';
+
 import ReviewTradesModal from '@/components/ReviewTradesModal.vue';
 import WorkspacePageHeader from '@/components/WorkspacePageHeader.vue';
 import { formatPercent, formatUsd } from '@/utils/display-values';
 import USAllocationTransition from '@/components/USAllocationTransition.vue';
 import { useWorkspace } from '@/composables/use-workspace';
-import { displayCount } from './overview-state';
+
 import {
   canonicalLegs,
   groupLegs,
@@ -914,35 +833,25 @@ const currentRunAllocationAvailable = computed(
   () => currentRunMatches.value && store.currentRun?.portfolio_effects?.allocation != null,
 );
 const currentRunTransitionAvailable = computed(
-  () => currentRunMatches.value && store.currentRun?.portfolio_effects?.us_transition != null,
+  () =>
+    currentRunMatches.value &&
+    !store.reviewMutationPending &&
+    store.currentRun?.portfolio_effects?.us_transition != null,
 );
-const currentPortfolioTransitionStatus = computed(() => {
-  if (store.workspaceResourceLoadPending) return 'pending';
+const portfolioTransitionConfirmed = computed(() => {
   const freshness = store.resourceFreshness;
-  if (
-    freshness.health.status === 'stale' ||
-    freshness.portfolio.status === 'stale' ||
-    freshness.policy.status === 'stale'
-  ) {
-    return 'stale';
-  }
-  if (!portfolio.value || portfolio.value.status !== 'ready') return 'unavailable';
-  if (
-    !portfolio.value.sync.complete ||
-    store.health?.status !== 'ok' ||
-    !store.health.schema_ready ||
-    freshness.health.status !== 'fresh' ||
-    freshness.portfolio.status !== 'fresh' ||
-    freshness.policy.status !== 'fresh' ||
-    !activePolicy.value
-  ) {
-    return 'unverified';
-  }
-  return 'confirmed';
+  return (
+    !store.workspaceResourceLoadPending &&
+    portfolio.value?.status === 'ready' &&
+    portfolio.value.sync.complete &&
+    store.health?.status === 'ok' &&
+    store.health.schema_ready &&
+    freshness.health.status === 'fresh' &&
+    freshness.portfolio.status === 'fresh' &&
+    freshness.policy.status === 'fresh' &&
+    Boolean(activePolicy.value)
+  );
 });
-const transitionSnapshotStatus = computed(() =>
-  currentRunTransitionAvailable.value ? 'confirmed' : currentPortfolioTransitionStatus.value,
-);
 const policyLabels = computed(() =>
   Object.fromEntries(
     (activePolicy.value?.sleeves ?? []).map((sleeve) => [sleeve.sleeve_key, sleeve.display_name]),
@@ -990,16 +899,22 @@ const usTransition = computed(() => {
   if (currentRunTransitionAvailable.value) {
     return store.currentRun?.portfolio_effects?.us_transition ?? null;
   }
-  return portfolio.value?.us_transition ?? null;
+  return portfolioTransitionConfirmed.value ? (portfolio.value?.us_transition ?? null) : null;
 });
-const transitionProvenance = computed(() =>
-  currentRunTransitionAvailable.value ? 'current_run' : 'current_portfolio',
-);
+const transitionEtfTickers = computed(() => {
+  if (store.resourceFreshness.policy.status !== 'fresh') return [];
+  const transition = usTransition.value;
+  if (!transition) return [];
+  return (
+    activePolicy.value?.sleeves.find((sleeve) => sleeve.sleeve_key === transition.sleeve_key)
+      ?.etfs ?? []
+  );
+});
 const coverageEntries = computed(() => Object.entries(portfolio.value?.coverage ?? {}));
 const positionCount = computed(() => {
   const value = portfolio.value;
   if (!value) return 'Unavailable';
-  return displayCount(value.status === 'ready' ? value.position_count : value.positions.length);
+  return String(value.status === 'ready' ? value.position_count : value.positions.length);
 });
 const accountLabel = computed(() => {
   const value = portfolio.value;

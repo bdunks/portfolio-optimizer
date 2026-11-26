@@ -71,6 +71,7 @@ test('portfolio loading retries when policy changes during the portfolio request
     await route.fulfill({ response, json: body });
   });
 
+  await page.setViewportSize({ width: 768, height: 900 });
   await page.goto(new URL('/', seededApp.baseUrl).toString());
   await portfolioStarted;
   try {
@@ -87,21 +88,26 @@ test('portfolio loading retries when policy changes during the portfolio request
   }
 
   await retryPortfolioStarted;
-  const transitionTable = page.getByRole('table', {
-    name: 'Current, after selected trades, and configured target percentages within the US sleeve.',
-  });
-  const etfRow = transitionTable.getByRole('row').filter({
-    hasText: /^ETF/,
-  });
-  const targetCell = etfRow.getByRole('cell').last();
+  const policyTarget = page.getByRole('region', { name: 'Policy target' });
   try {
     await expect(page.getByRole('heading', { name: 'Overview', exact: true })).toBeVisible();
-    await expect(targetCell).toHaveText('Pending');
-    await expect(targetCell).not.toHaveText(`${targetA}%`);
+    await expect(
+      page.getByRole('status').filter({ hasText: 'US transition data unavailable.' }),
+    ).toBeVisible();
+    await expect(policyTarget).toHaveCount(0);
   } finally {
     releaseRetryPortfolio();
   }
-  await expect(targetCell).toHaveText(`${targetB}%`);
+  await expect(policyTarget).toBeVisible();
+  await expect(policyTarget).toContainText(`${targetB}%`);
+  await expect(page.getByText('Percentages within the US sleeve')).toBeVisible();
+  const confirmedEtfPct = (retriedPortfolio as PortfolioReadyResponse | null)?.us_transition
+    ?.current.etf_pct;
+  if (confirmedEtfPct !== null && confirmedEtfPct !== undefined) {
+    await expect(
+      page.getByRole('progressbar', { name: 'Current ETF share of US sleeve' }),
+    ).toHaveAttribute('aria-valuetext', `${confirmedEtfPct}%`);
+  }
   await policyReadsComplete;
   expect(firstPortfolio).not.toBeNull();
   expect(retriedPortfolio).not.toBeNull();
@@ -146,17 +152,9 @@ test('saved policy reads without ETags cannot confirm a portfolio transition', a
   await policyReadsComplete;
   await expect(page.getByText('policy changed while loading portfolio; refresh')).toBeVisible();
   await expect(
-    page.getByRole('status').filter({ hasText: 'Current US transition data is unavailable' }),
+    page.getByRole('status').filter({ hasText: 'US transition data unavailable.' }),
   ).toBeVisible();
-  const transitionTable = page.getByRole('table', {
-    name: 'Current, after selected trades, and configured target percentages within the US sleeve.',
-  });
-  const etfRow = transitionTable.getByRole('row').filter({
-    hasText: /^ETF/,
-  });
-  await expect(etfRow.getByRole('cell').last()).not.toHaveText(
-    `${savedDocument.settings.us_etf_target_pct}%`,
-  );
+  await expect(page.getByRole('region', { name: 'Policy target' })).toHaveCount(0);
   expect(policyReads).toBe(4);
   expect(portfolioReads).toBe(2);
 
@@ -249,13 +247,10 @@ test('an acknowledged policy survives a superseding failed workspace refresh', a
     policyReadError.getByText('Correlation ID: synthetic-policy-refresh-failure'),
   ).toBeVisible();
   expect(postSavePolicyGets).toBe(2);
-  const transitionTable = page.getByRole('table', {
-    name: 'Current, after selected trades, and configured target percentages within the US sleeve.',
-  });
-  const usEtfRow = transitionTable.getByRole('row').filter({ hasText: /^ETF/ });
-  await expect(usEtfRow.getByRole('cell').last()).not.toHaveText(
-    `${initialDocument.settings.us_etf_target_pct}%`,
-  );
+  await expect(
+    page.getByRole('status').filter({ hasText: 'US transition data unavailable.' }),
+  ).toBeVisible();
+  await expect(page.getByRole('region', { name: 'Policy target' })).toHaveCount(0);
 
   try {
     releaseHeldPolicyGet();
@@ -823,6 +818,7 @@ test('sync explicitly, run recommendations, and review seeded records', async ({
   expect(initialResponse.ok()).toBeTruthy();
   const initialPortfolio = (await initialResponse.json()) as PortfolioReadyResponse;
   let optimizerPostCount = 0;
+  let exposureRefreshPostCount = 0;
   page.on('request', (request) => {
     if (
       request.method() === 'POST' &&
@@ -830,10 +826,19 @@ test('sync explicitly, run recommendations, and review seeded records', async ({
     ) {
       optimizerPostCount += 1;
     }
+    if (
+      request.method() === 'POST' &&
+      new URL(request.url()).pathname === '/api/v1/market-data/exposures/refresh'
+    ) {
+      exposureRefreshPostCount += 1;
+    }
   });
 
   await page.goto(new URL('/', seededApp.baseUrl).toString());
   await expect(page.getByRole('heading', { name: 'Overview' })).toBeVisible();
+  const exposureFooter = page.locator('footer.exposure-footer');
+  await expect(exposureFooter).toContainText('Look-through: not configured · as of unavailable');
+  expect(exposureRefreshPostCount).toBe(0);
   const syncResponsePromise = page.waitForResponse(
     (response) =>
       new URL(response.url()).pathname === '/api/v1/portfolio/sync' &&
@@ -852,6 +857,26 @@ test('sync explicitly, run recommendations, and review seeded records', async ({
   const generationTerm = page.locator('dt').filter({ hasText: 'Sync generation' });
   const generationDescription = generationTerm.locator('xpath=following-sibling::dd[1]');
   await expect(generationDescription).toHaveText(String(sync.generation));
+  expect(exposureRefreshPostCount).toBe(0);
+  const exposureRefreshResponsePromise = page.waitForResponse(
+    (response) =>
+      new URL(response.url()).pathname === '/api/v1/market-data/exposures/refresh' &&
+      response.request().method() === 'POST',
+  );
+  await page.getByRole('button', { name: 'Refresh ETF Look-Through' }).click();
+  const exposureRefreshResponse = await exposureRefreshResponsePromise;
+  expect(exposureRefreshResponse.status()).toBe(503);
+  const exposureRefreshError = (await exposureRefreshResponse.json()) as {
+    code: string;
+    message: string;
+  };
+  expect(exposureRefreshError.code).toBe('exposure_sources_unconfigured');
+  expect(exposureRefreshError.message).toBe('No look-through exposure sources are configured');
+  expect(exposureRefreshPostCount).toBe(1);
+  await expect(exposureFooter).toContainText('Look-through: refresh failed · as of unavailable');
+  await expect(page.getByRole('alert')).toContainText(
+    'No look-through exposure sources are configured',
+  );
   expect(optimizerPostCount).toBe(0);
 
   await page.goto(new URL('/#/recommendations', seededApp.baseUrl).toString());

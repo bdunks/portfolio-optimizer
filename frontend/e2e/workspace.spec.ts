@@ -259,8 +259,11 @@ test('an acknowledged policy survives a superseding failed workspace refresh', a
     // The persistent editor leaves its Saving label only when the save operation has settled.
     await expect(page.getByRole('button', { name: 'Save Policy' })).toBeEnabled();
     await page.getByRole('link', { name: /^Overview/ }).click();
-    await expect(page.getByRole('heading', { name: 'Overview', exact: true })).toBeVisible();
-    await expect(page.getByText(`Configured ETF target: ${savedTarget}%`)).toBeVisible();
+    await page.getByRole('link', { name: /^Allocation Policy/ }).click();
+    await expect(page.getByRole('heading', { name: 'Allocation Policy' })).toBeVisible();
+    await expect(page.getByRole('textbox', { name: 'ETF target within US sleeve' })).toHaveValue(
+      savedTarget,
+    );
   } finally {
     releaseHeldPolicyGet();
   }
@@ -815,8 +818,15 @@ test('sync explicitly, run recommendations, and review seeded records', async ({
   page,
 }) => {
   const initialResponse = await page.request.get(`${seededApp.apiBaseUrl}/api/v1/portfolio`);
+  const initialLotsResponse = await page.request.get(
+    `${seededApp.apiBaseUrl}/api/v1/lots?limit=1&offset=0`,
+  );
+  expect(initialLotsResponse.ok()).toBeTruthy();
+  const initialLots = (await initialLotsResponse.json()) as LotPageResponse;
+
   expect(initialResponse.ok()).toBeTruthy();
   const initialPortfolio = (await initialResponse.json()) as PortfolioReadyResponse;
+  expect(initialLots.source_generation).toBe(initialPortfolio.sync.generation);
   let optimizerPostCount = 0;
   let exposureRefreshPostCount = 0;
   page.on('request', (request) => {
@@ -836,6 +846,11 @@ test('sync explicitly, run recommendations, and review seeded records', async ({
 
   await page.goto(new URL('/', seededApp.baseUrl).toString());
   await expect(page.getByRole('heading', { name: 'Overview' })).toBeVisible();
+  await expect(
+    page.getByText(
+      `Account positions: ${initialPortfolio.position_count} · Tax lots: ${initialLots.total}`,
+    ),
+  ).toBeVisible();
   const exposureFooter = page.locator('footer.exposure-footer');
   await expect(exposureFooter).toContainText('Look-through: not configured · as of unavailable');
   expect(exposureRefreshPostCount).toBe(0);
@@ -854,9 +869,17 @@ test('sync explicitly, run recommendations, and review seeded records', async ({
   expect(refreshedPortfolio.status).toBe('ready');
   expect(refreshedPortfolio.sync.generation).toBe(sync.generation);
   expect(refreshedPortfolio.sync.generation).toBeGreaterThan(initialPortfolio.sync.generation);
-  const generationTerm = page.locator('dt').filter({ hasText: 'Sync generation' });
+  await page.getByRole('button', { name: /^As of/ }).click();
+  const syncStatus = page
+    .getByRole('dialog', { name: /^As of/ })
+    .filter({ has: page.getByRole('heading', { name: 'Portfolio sync status' }) });
+  const generationTerm = syncStatus.locator('dt').filter({ hasText: 'Sync generation' });
   const generationDescription = generationTerm.locator('xpath=following-sibling::dd[1]');
   await expect(generationDescription).toHaveText(String(sync.generation));
+  await expect(generationDescription).not.toHaveText(String(initialPortfolio.sync.generation));
+  await page.keyboard.press('Escape');
+  await expect(syncStatus).not.toBeVisible();
+  await expect(page.getByRole('button', { name: /^As of/ })).toBeFocused();
   expect(exposureRefreshPostCount).toBe(0);
   const exposureRefreshResponsePromise = page.waitForResponse(
     (response) =>
@@ -879,8 +902,6 @@ test('sync explicitly, run recommendations, and review seeded records', async ({
   );
   expect(optimizerPostCount).toBe(0);
 
-  await page.goto(new URL('/#/recommendations', seededApp.baseUrl).toString());
-  await expect(page.getByRole('heading', { name: 'Recommendations', exact: true })).toBeVisible();
   expect(optimizerPostCount).toBe(0);
 
   const runResponsePromise = page.waitForResponse(
@@ -898,6 +919,13 @@ test('sync explicitly, run recommendations, and review seeded records', async ({
   expect(run.source_generation).toBe(sync.generation);
   expect(run.proposed_trade_date).toBe('2026-11-15');
 
+  await expect(page.getByRole('heading', { name: 'Overview', exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Recommendations', exact: true })).toBeVisible();
+  const recommendationsNavLink = page
+    .getByRole('navigation', { name: 'Primary navigation' })
+    .getByRole('link', { name: /^Recommendations\b/ });
+  await recommendationsNavLink.click();
+  await expect(page.getByRole('heading', { name: 'Recommendations', exact: true })).toBeVisible();
   const recommendationsResponse = await page.request.get(
     `${seededApp.apiBaseUrl}/api/v1/optimizer/runs/${run.run_id}/recommendations`,
   );
@@ -1202,7 +1230,7 @@ test('sync explicitly, run recommendations, and review seeded records', async ({
   await expect(overviewDialog).toBeHidden();
   await expect(overviewTrigger).toBeFocused();
 
-  await page.getByRole('link', { name: 'Review ranked recommendations', exact: true }).click();
+  await recommendationsNavLink.click();
   await expect(page.getByRole('heading', { name: 'Recommendations', exact: true })).toBeVisible();
   const optimizerGetPaths: string[] = [];
   page.on('request', (request) => {
@@ -1414,6 +1442,153 @@ test('sync explicitly, run recommendations, and review seeded records', async ({
   await expect(page.locator('footer[aria-label="Selected basket summary"]')).toContainText(
     /\d+ orders selected/,
   );
+  await page.getByRole('link', { name: /^Overview/ }).click();
+  await expect(page.getByRole('heading', { name: 'Overview', exact: true })).toBeVisible();
+  for (const heading of [
+    'Selected gross losses',
+    'Estimated tax benefit',
+    'ST / LT realized P/L',
+    'Direct equities',
+    'US ETF transition',
+  ]) {
+    await expect(page.getByRole('heading', { name: heading, exact: true })).toBeVisible();
+  }
+  const reviewTradesTrigger = page.getByRole('button', { name: /Review Trades/ });
+  await reviewTradesTrigger.click();
+  const reviewTradesDialog = page.getByRole('dialog', { name: 'Review selected trade orders' });
+  await expect(reviewTradesDialog).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(reviewTradesDialog).toBeHidden();
+  await expect(reviewTradesTrigger).toBeFocused();
+
+  const buyLegs = selectedAgain.consolidated_legs.filter((leg) => leg.side === 'BUY');
+  expect(buyLegs.length).toBeGreaterThan(0);
+  for (const leg of buyLegs) {
+    await expect(
+      page.getByRole('checkbox', {
+        name: `BUY leg ${leg.sequence} selection is API-controlled in run ${freshRun.run_id}`,
+      }),
+    ).toBeDisabled();
+  }
+
+  const removeSellGroup = page.getByRole('checkbox', {
+    name: `Select SELL group rank ${selectedGroup.rank} for run ${freshRun.run_id}`,
+  });
+  const overviewBasket = page.locator('footer [aria-label="Selected basket summary"]');
+  const initialOverviewBasket = (await overviewBasket.textContent()) ?? '';
+  const overviewFilters = page.getByRole('group', { name: 'Filter recommendations by sleeve' });
+  const sleeveButton = overviewFilters.getByRole('button').nth(1);
+  await expect(sleeveButton).toBeVisible();
+  await sleeveButton.click();
+  await expect(sleeveButton).toHaveAttribute('data-state', 'on');
+  await expect(overviewBasket).toHaveText(initialOverviewBasket);
+  const allSleevesButton = overviewFilters.getByRole('button', { name: 'All', exact: true });
+  await allSleevesButton.click();
+  await expect(allSleevesButton).toHaveAttribute('data-state', 'on');
+  await expect(overviewBasket).toHaveText(initialOverviewBasket);
+  let releaseOverviewSelection!: () => void;
+  let signalOverviewSelection!: () => void;
+  const overviewSelectionStarted = new Promise<void>((resolve) => {
+    signalOverviewSelection = resolve;
+  });
+  const releaseOverviewSelectionPromise = new Promise<void>((resolve) => {
+    releaseOverviewSelection = resolve;
+  });
+  await page.route(`**${selectionPath}`, async (route) => {
+    const response = await route.fetch();
+    signalOverviewSelection();
+    await releaseOverviewSelectionPromise;
+    await route.fulfill({ response });
+  });
+  const overviewSelectionResponsePromise = page.waitForResponse(
+    (response) =>
+      new URL(response.url()).pathname === selectionPath && response.request().method() === 'POST',
+  );
+  await removeSellGroup.click();
+  await overviewSelectionStarted;
+  await expect(
+    page.getByRole('status').filter({
+      hasText: 'Selection recalculation is pending API confirmation',
+    }),
+  ).toBeVisible();
+  await expect(overviewBasket).toBeHidden();
+  releaseOverviewSelection();
+  const overviewSelectionResponse = await overviewSelectionResponsePromise;
+  await page.unroute(`**${selectionPath}`);
+  expect(overviewSelectionResponse.status()).toBe(200);
+  expect(overviewSelectionResponse.request().postDataJSON()).toEqual({
+    selected_group_ids: [],
+    selected_sell_lots: {},
+  });
+  const overviewEmptySelection =
+    (await overviewSelectionResponse.json()) as OptimizerRecommendationsResponse;
+  await expect(overviewBasket).toContainText('0 orders selected');
+  await expect(overviewBasket).toContainText(/Unavailable \(no confirmed selection metrics\)/i);
+  const emptySelectionReadback = await page.request.get(
+    `${seededApp.apiBaseUrl}/api/v1/optimizer/runs/${freshRun.run_id}/recommendations`,
+  );
+  expect(emptySelectionReadback.ok()).toBeTruthy();
+  const persistedEmptySelection =
+    (await emptySelectionReadback.json()) as OptimizerRecommendationsResponse;
+  expect(persistedEmptySelection.consolidated_legs).toEqual(
+    overviewEmptySelection.consolidated_legs,
+  );
+
+  await expect(page.getByRole('heading', { name: 'Overview', exact: true })).toBeVisible();
+  const regressionRunPromise = page.waitForResponse(
+    (response) =>
+      new URL(response.url()).pathname === '/api/v1/optimizer/runs' &&
+      response.request().method() === 'POST',
+  );
+  await page.getByRole('button', { name: 'Run Optimizer' }).click();
+  const regressionRunResponse = await regressionRunPromise;
+  expect(regressionRunResponse.status()).toBe(201);
+  const regressionRun = (await regressionRunResponse.json()) as OptimizerRecommendationsResponse;
+  const regressionSell = regressionRun.groups.find((group) =>
+    regressionRun.consolidated_legs.some(
+      (leg) => leg.side === 'SELL' && leg.group_ids.includes(group.group_id),
+    ),
+  );
+  expect(regressionSell).toBeDefined();
+  await expect(page.getByRole('heading', { name: 'Recommendations', exact: true })).toBeVisible();
+  const regressionCheckbox = page.getByRole('checkbox', {
+    name: `Select SELL group rank ${regressionSell!.rank} for run ${regressionRun.run_id}`,
+  });
+  await expect(regressionCheckbox).toBeChecked();
+  const staleSelectionPath = `/api/v1/optimizer/runs/${regressionRun.run_id}/selection`;
+  await page.route(
+    `**${staleSelectionPath}`,
+    async (route) => {
+      await route.fulfill({
+        status: 409,
+        contentType: 'application/json',
+        json: {
+          code: 'stale_optimizer_input',
+          message: 'The saved optimizer run no longer matches current account or policy inputs',
+          correlation_id: 'synthetic-stale-optimizer-input',
+          details: { basket_unchanged: true },
+        },
+      });
+    },
+    { times: 1 },
+  );
+  const stalePostPromise = page.waitForResponse(
+    (response) =>
+      new URL(response.url()).pathname === staleSelectionPath &&
+      response.request().method() === 'POST',
+  );
+  await regressionCheckbox.click();
+  const staleResponse = await stalePostPromise;
+  expect(staleResponse.status()).toBe(409);
+  await expect(page.getByRole('alert')).toContainText('stale_optimizer_input');
+  await expect(page.getByRole('alert')).toContainText(
+    'The saved optimizer run no longer matches current account or policy inputs',
+  );
+  await expect(page.getByRole('button', { name: 'Review Basket', exact: true })).toBeHidden();
+  await expect(page.getByRole('button', { name: /Review Trades/ })).toBeDisabled();
+  await expect(overviewBasket).toBeHidden();
+  await page.unroute(`**${staleSelectionPath}`);
+
   const lotsResponse = await page.request.get(
     `${seededApp.apiBaseUrl}/api/v1/lots?limit=100&offset=0`,
   );

@@ -5,6 +5,40 @@ import type {
   RecommendationLegResponse,
 } from '@/types/api';
 import { isNegativeExactUsd, isZeroExactUsd, sumExactUsd } from '@/utils/exact-usd';
+/** Explain optimizer terminal outcomes using its detailed metric code when available. */
+export function optimizerOutcomeMessage(
+  run: Pick<OptimizerRecommendationsResponse, 'status' | 'optimizer_metrics' | 'no_trade_reason'>,
+): string | null {
+  const metricCode = run.optimizer_metrics?.optimizer_status;
+  const code = typeof metricCode === 'string' ? metricCode.toLowerCase() : run.status.toLowerCase();
+  const reason =
+    typeof run.no_trade_reason === 'string'
+      ? run.no_trade_reason.trim()
+      : typeof run.no_trade_reason === 'object' &&
+          run.no_trade_reason !== null &&
+          !Array.isArray(run.no_trade_reason) &&
+          typeof run.no_trade_reason.message === 'string'
+        ? run.no_trade_reason.message.trim()
+        : '';
+  switch (code) {
+    case 'no_trade':
+      return `No trade was recommended.${reason ? ` ${reason}` : ''}`;
+    case 'infeasible':
+      return 'The confirmed optimizer run is infeasible.';
+    case 'search_incomplete':
+      return 'The optimizer search was incomplete; feasibility is not established.';
+    case 'deadline_exceeded':
+    case 'timeout':
+      return 'The optimizer exceeded its time limit.';
+    case 'failed':
+    case 'error':
+      return `The confirmed optimizer run failed (${code}).`;
+    case 'configuration_required':
+      return 'Optimizer configuration is required before recommendations can be generated.';
+    default:
+      return null;
+  }
+}
 
 /** Return each canonical API leg once, ordered by the API execution sequence. */
 export function canonicalLegs(run: OptimizerRecommendationsResponse): RecommendationLegResponse[] {

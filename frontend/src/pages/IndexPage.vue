@@ -10,6 +10,7 @@
       subtitle="Current account state and API-supplied allocation context for a single local workspace."
     >
       <template #actions>
+        <OverviewSyncStatus />
         <Button
           type="button"
           variant="outline"
@@ -25,11 +26,11 @@
             class="tw:animate-spin"
           />
           <RefreshCw v-else aria-hidden="true" data-icon="inline-start" />
-          {{ store.actionState.syncPortfolio.pending ? 'Syncing portfolio…' : 'Sync portfolio' }}
+          {{ store.actionState.syncPortfolio.pending ? 'Syncing portfolio…' : 'Sync Portfolio' }}
         </Button>
         <Button
           type="button"
-          variant="default"
+          variant="outline"
           class="overview-page-action tw:min-w-0 tw:whitespace-normal"
           :disabled="!canRunOptimizer"
           :aria-busy="store.actionState.runOptimizer.pending"
@@ -42,45 +43,22 @@
             class="tw:animate-spin"
           />
           <Play v-else aria-hidden="true" data-icon="inline-start" />
-          {{
-            store.actionState.runOptimizer.pending
-              ? 'Running recommendations…'
-              : 'Run recommendations'
-          }}
+          {{ store.actionState.runOptimizer.pending ? 'Running optimizer…' : 'Run Optimizer' }}
         </Button>
+        <ReviewTradesModal
+          :run="overviewRun"
+          :presentation-state="overviewRun ? 'current' : overviewPending ? 'pending' : 'none'"
+        >
+          <Button variant="default" size="sm" :disabled="!overviewRun">
+            Review Trades <span aria-hidden="true">→</span>
+          </Button>
+        </ReviewTradesModal>
       </template>
     </WorkspacePageHeader>
 
-    <Alert v-if="!canRunOptimizer" role="status" aria-live="polite" class="tw:border-border">
-      <AlertDescription>
-        Recommendations require a ready portfolio snapshot and a valid active policy. Nothing runs
-        automatically.
-      </AlertDescription>
-    </Alert>
-
-    <div class="tw:grid tw:gap-2" aria-label="Workspace request errors">
-      <ApiActionError
-        :error="store.actionState.loadHealth.error"
-        title="Application health could not be loaded"
-      />
-      <ApiActionError
-        :error="store.actionState.loadPortfolio.error"
-        title="Portfolio or allocation policy could not be loaded"
-      />
-      <ApiActionError
-        :error="store.actionState.syncPortfolio.error"
-        title="Portfolio sync or refresh failed"
-      />
-      <ApiActionError
-        :error="store.actionState.runOptimizer.error"
-        title="Recommendation run failed"
-      />
-    </div>
-
-    <ResourceFreshnessNotice />
-
+    <OverviewStatusAlert :data-ready="workspaceReadiness.dataReady" />
     <section
-      class="summary-grid overview-summary-grid tw:grid tw:grid-cols-1 tw:gap-4 tw:sm:grid-cols-2 tw:xl:grid-cols-4"
+      class="summary-grid overview-summary-grid tw:grid tw:grid-cols-1 tw:gap-4 tw:sm:grid-cols-2 tw:xl:grid-cols-5"
       aria-label="Current optimization outcomes"
     >
       <Card class="summary-card tw:min-w-0">
@@ -134,18 +112,14 @@
             aria-level="2"
             class="tw:text-sm tw:font-medium tw:text-muted-foreground"
           >
-            Estimated realized P/L
+            ST / LT realized P/L
           </CardTitle>
         </CardHeader>
         <CardContent class="tw:grid tw:gap-1">
-          <dl class="tw:m-0! tw:grid tw:grid-cols-[auto_1fr] tw:gap-x-2 tw:text-sm tw:tabular-nums">
-            <dt class="tw:text-muted-foreground">ST</dt>
-            <dd class="tw:m-0! tw:text-right">{{ overviewRealizedStLabel }}</dd>
-            <dt class="tw:text-muted-foreground">LT</dt>
-            <dd class="tw:m-0! tw:text-right">{{ overviewRealizedLtLabel }}</dd>
-            <dt class="tw:font-medium">Net</dt>
-            <dd class="tw:m-0! tw:text-right tw:font-medium">{{ overviewRealizedNetLabel }}</dd>
-          </dl>
+          <p class="tw:m-0! tw:text-base tw:font-medium tw:tabular-nums">
+            ST {{ overviewRealizedStLabel }} <span class="tw:text-muted-foreground">/</span> LT
+            {{ overviewRealizedLtLabel }}
+          </p>
           <CardDescription>Signed run estimates for the selected current basket</CardDescription>
         </CardContent>
       </Card>
@@ -156,533 +130,166 @@
             aria-level="2"
             class="tw:text-sm tw:font-medium tw:text-muted-foreground"
           >
-            Risk tracking
+            Direct equities
           </CardTitle>
         </CardHeader>
         <CardContent class="tw:grid tw:gap-1">
-          <p class="tw:m-0! tw:text-2xl tw:font-semibold tw:tracking-tight">Unavailable</p>
-          <CardDescription>No risk estimate is provided by this workflow</CardDescription>
+          <p class="tw:m-0! tw:text-2xl tw:font-semibold tw:tracking-tight tw:tabular-nums">
+            {{ usTransition?.direct_equity_count ?? 'Unavailable' }}
+          </p>
+          <CardDescription>Direct equity positions in US transition</CardDescription>
+          <p class="tw:m-0! tw:text-xs tw:text-muted-foreground">
+            Account positions: {{ accountCounts.positionCount ?? 'Unavailable' }} · Tax lots:
+            {{ accountCounts.lotCount ?? 'Unavailable' }}
+          </p>
+        </CardContent>
+      </Card>
+      <Card class="summary-card tw:min-w-0">
+        <CardHeader class="tw:gap-1 tw:pb-2">
+          <CardTitle
+            role="heading"
+            aria-level="2"
+            class="tw:text-sm tw:font-medium tw:text-muted-foreground"
+          >
+            US ETF transition
+          </CardTitle>
+        </CardHeader>
+        <CardContent class="tw:grid tw:gap-1">
+          <p class="tw:m-0! tw:text-2xl tw:font-semibold tw:tracking-tight tw:tabular-nums">
+            {{
+              usTransition?.current.etf_pct == null
+                ? 'Unavailable'
+                : formatPercent(usTransition.current.etf_pct)
+            }}
+          </p>
+          <progress
+            v-if="usTransition?.current.etf_pct != null"
+            class="tw:h-1 tw:w-full"
+            :value="Math.min(100, Math.max(0, Number(usTransition.current.etf_pct)))"
+            max="100"
+            aria-label="US ETF transition percentage"
+          />
+          <CardDescription>Current ETF allocation</CardDescription>
         </CardContent>
       </Card>
     </section>
+    <section class="workspace-card transition-card tw:min-w-0">
+      <USAllocationTransition
+        :transition="usTransition"
+        :allowed-etf-tickers="transitionEtfTickers"
+      />
+    </section>
 
-    <section class="content-grid tw:grid tw:items-start tw:gap-4 tw:lg:grid-cols-2">
-      <Card class="workspace-card transition-card tw:min-w-0 tw:lg:col-span-full">
-        <CardContent class="tw:pt-4">
-          <USAllocationTransition
-            :transition="usTransition"
-            :allowed-etf-tickers="transitionEtfTickers"
-          />
-        </CardContent>
-      </Card>
-
-      <Card class="workspace-card allocation-card tw:min-w-0">
-        <CardContent class="tw:pt-4">
-          <AllocationTargets
-            :allocation="allocation"
-            :labels="effectLabels"
-            :exposure-cache="exposureCache"
-            :exposure-pending="exposurePending"
-            :exposure-error="exposureError"
-            :exposure-load-error="exposureLoadError"
-            @refresh="refreshExposure"
-          />
-        </CardContent>
-      </Card>
-      <Card class="workspace-card run-card tw:min-w-0">
-        <CardHeader
-          class="tw:gap-3 tw:md:flex tw:md:flex-row tw:md:items-start tw:md:justify-between"
-        >
-          <div class="tw:grid tw:gap-2">
-            <h2 class="tw:m-0! tw:text-lg! tw:font-semibold! tw:leading-tight!">
-              Latest recommendations
-            </h2>
-            <CardDescription>
-              Metrics are shown only for a run matching this current portfolio and active policy.
-            </CardDescription>
-          </div>
-          <Badge v-if="currentRunMatches" as="span" variant="outline" class="tw:shrink-0">
-            NON-ACTIONABLE
-          </Badge>
-        </CardHeader>
-        <CardContent class="tw:grid tw:gap-4">
-          <Empty
-            v-if="!overviewRun"
-            role="status"
-            aria-live="polite"
-            class="tw:border-border tw:p-4"
+    <section
+      class="content-grid tw:grid tw:items-start tw:gap-4 tw:grid-cols-1 tw:lg:grid-cols-[345px_minmax(0,1fr)]"
+    >
+      <div class="tw:grid tw:min-w-0 tw:content-start tw:gap-4">
+        <Card class="workspace-card allocation-card tw:min-w-0">
+          <CardContent class="tw:pt-4">
+            <AllocationTargets
+              :allocation="allocation"
+              :labels="effectLabels"
+              :exposure-cache="exposureCache"
+              :exposure-pending="exposurePending"
+              :exposure-error="exposureError"
+              :exposure-load-error="exposureLoadError"
+              @refresh="refreshExposure"
+            />
+          </CardContent>
+        </Card>
+        <Card class="workspace-card policy-card tw:min-w-0">
+          <CardHeader
+            class="tw:flex tw:flex-row tw:items-center tw:justify-between tw:gap-2 tw:pb-2"
           >
-            <EmptyHeader class="tw:max-w-none">
-              <EmptyTitle role="heading" aria-level="3">{{
-                runPresentation.reviewMutationPending
-                  ? 'Updating current selection'
-                  : 'No current matching recommendation run'
-              }}</EmptyTitle>
-              <EmptyDescription>
-                {{
-                  runPresentation.reviewMutationPending
-                    ? 'Current totals and previews are withheld until the API confirms the changed selection.'
-                    : 'Saved or stale runs are not used as current portfolio comparisons.'
-                }}
-              </EmptyDescription>
-            </EmptyHeader>
-          </Empty>
-          <Empty
-            v-else-if="!overviewHasSelectedBasket"
-            role="status"
-            aria-live="polite"
-            class="tw:border-border tw:p-4"
-          >
-            <EmptyHeader class="tw:max-w-none">
-              <EmptyTitle role="heading" aria-level="3"
-                >No selected recommendation groups</EmptyTitle
-              >
-              <EmptyDescription>
-                Select coherent groups in Recommendations to populate an overview preview; no
-                proposed trades are assumed.
-              </EmptyDescription>
-            </EmptyHeader>
-          </Empty>
-          <section v-else class="tw:grid tw:gap-4" aria-labelledby="overview-preview-title">
-            <div class="tw:grid tw:gap-1">
-              <h3
-                id="overview-preview-title"
-                class="tw:m-0! tw:text-base! tw:font-semibold! tw:leading-tight"
-              >
-                Selected ranked trade groups
-              </h3>
-              <p class="tw:m-0! tw:text-sm tw:text-muted-foreground">
-                Highest priorities first. Selection and filtering remain in Recommendations.
-              </p>
-            </div>
-            <ol v-if="overviewPreviewGroups.length" class="tw:m-0! tw:grid tw:gap-3 tw:p-0!">
-              <li
-                v-for="preview in overviewPreviewGroups"
-                :key="preview.group.group_id"
-                class="tw:list-none tw:rounded-md tw:border tw:border-border tw:p-3"
-              >
-                <article class="tw:grid tw:gap-2">
-                  <div class="tw:flex tw:flex-wrap tw:items-center tw:gap-2">
-                    <Badge as="span" variant="secondary">Priority {{ preview.group.rank }}</Badge>
-                    <strong
-                      >SELL ·
-                      {{
-                        preview.group.sleeve_key !== null
-                          ? (effectLabels[preview.group.sleeve_key] ?? preview.group.sleeve_key)
-                          : 'Sleeve unavailable (not returned by API)'
-                      }}</strong
-                    >
-                  </div>
-                  <p class="tw:m-0! tw:text-sm">{{ preview.group.rationale }}</p>
-                  <div v-if="preview.sells.length" class="tw:grid tw:gap-2">
-                    <div
-                      v-for="sell in preview.sells"
-                      :key="sell.leg.leg_id"
-                      class="tw:grid tw:gap-1 tw:border-l-2 tw:border-border tw:pl-3"
-                    >
-                      <strong class="tw:text-sm"
-                        >SELL {{ sell.leg.ticker ?? 'Security unavailable' }}</strong
-                      >
-                      <ul v-if="sell.lots.length" class="tw:m-0! tw:grid tw:gap-1 tw:p-0!">
-                        <li
-                          v-for="lot in sell.lots"
-                          :key="lot.broker_lot_id"
-                          class="tw:list-none tw:break-words tw:text-sm tw:text-muted-foreground"
-                        >
-                          {{ lot.shares }} shares · lot {{ lot.broker_lot_id }} · {{ lot.st_lt }} ·
-                          P/L {{ formatUsd(lot.realized_pl_usd) }}
-                        </li>
-                      </ul>
-                      <p v-else class="tw:m-0! tw:text-sm tw:text-muted-foreground">
-                        Selected SELL leg returned no selected lot details.
-                      </p>
-                    </div>
-                  </div>
-                  <p v-else class="tw:m-0! tw:text-sm tw:text-muted-foreground">
-                    No selected SELL leg was returned for this group.
-                  </p>
-                  <p class="tw:m-0! tw:text-sm tw:text-muted-foreground">
-                    Signed group P/L · ST
-                    {{
-                      formatUsd(
-                        preview.group.impact?.realized_st_usd,
-                        'Unavailable (not returned by API)',
-                      )
-                    }}
-                    · LT
-                    {{
-                      formatUsd(
-                        preview.group.impact?.realized_lt_usd,
-                        'Unavailable (not returned by API)',
-                      )
-                    }}
-                  </p>
-                </article>
-              </li>
-            </ol>
-            <p
-              v-if="overviewSelectedGroupIds.length > overviewPreviewGroups.length"
-              class="tw:m-0! tw:text-sm tw:text-muted-foreground"
-            >
-              Showing {{ overviewPreviewGroups.length }} of
-              {{ overviewSelectedGroupIds.length }} selected groups; see the full ranked list in
-              Recommendations.
-            </p>
-            <section class="tw:grid tw:gap-2" aria-labelledby="shared-buy-preview-title">
-              <h4 id="shared-buy-preview-title" class="tw:m-0! tw:text-sm! tw:font-semibold!">
-                Shared replacement BUY preview
-              </h4>
-              <p class="tw:m-0! tw:text-sm tw:text-muted-foreground">
-                Canonical BUY legs are shown once, not repeated across trade groups.
-              </p>
-              <ul v-if="overviewSelectedBuyLegs.length" class="tw:m-0! tw:grid tw:gap-1 tw:p-0!">
+            <h2 class="tw:m-0! tw:text-base! tw:font-semibold!">Allowed ETF Sets</h2>
+            <Button as-child variant="outline" size="sm">
+              <RouterLink to="/policy">Edit <span aria-hidden="true">→</span></RouterLink>
+            </Button>
+          </CardHeader>
+          <CardContent class="tw:grid tw:gap-3">
+            <template v-if="activePolicy">
+              <ul class="tw:m-0! tw:grid tw:gap-2 tw:p-0!">
                 <li
-                  v-for="leg in overviewSelectedBuyLegs"
-                  :key="leg.leg_id"
-                  class="tw:list-none tw:break-words tw:text-sm"
+                  v-for="sleeve in activePolicy.sleeves"
+                  :key="sleeve.sleeve_key"
+                  class="tw:flex tw:flex-wrap tw:items-center tw:justify-between tw:gap-2 tw:list-none"
                 >
-                  BUY {{ leg.shares }} shares {{ leg.ticker ?? 'security unavailable' }} ·
-                  {{ formatUsd(leg.estimated_notional_usd) }} notional
+                  <span class="tw:text-sm">{{ sleeve.display_name }}</span>
+                  <span v-if="sleeve.etfs.length" class="tw:flex tw:flex-wrap tw:gap-1">
+                    <Badge v-for="ticker in sleeve.etfs" :key="ticker" variant="outline">{{
+                      ticker
+                    }}</Badge>
+                  </span>
+                  <span v-else class="tw:text-xs tw:text-muted-foreground"
+                    >No replacement candidates</span
+                  >
                 </li>
               </ul>
-              <p v-else class="tw:m-0! tw:text-sm tw:text-muted-foreground">
-                No selected replacement BUY leg was returned.
-              </p>
-            </section>
-            <div class="tw:flex tw:flex-wrap tw:gap-2">
-              <Button as-child variant="outline" size="sm">
-                <RouterLink to="/recommendations">Review ranked recommendations</RouterLink>
-              </Button>
-              <ReviewTradesModal
-                :run="store.currentRun"
-                :presentation-state="runPresentation.state"
-              >
-                <Button variant="outline" size="sm"
-                  >Review Basket<span aria-hidden="true">→</span></Button
-                >
-              </ReviewTradesModal>
-            </div>
-          </section>
-          <section class="tw:grid tw:gap-2" aria-label="Supporting current portfolio context">
-            <h3 class="tw:m-0! tw:text-sm! tw:font-semibold!">Current portfolio context</h3>
-            <dl
-              class="tw:m-0! tw:grid tw:grid-cols-1 tw:gap-x-4 tw:gap-y-1 tw:text-sm tw:sm:grid-cols-3"
-            >
-              <div class="tw:flex tw:justify-between tw:gap-2 tw:sm:block">
-                <dt class="tw:text-muted-foreground">Portfolio value</dt>
-                <dd class="tw:m-0! tw:font-medium">
-                  {{ formatUsd(portfolio?.portfolio_total_usd) }}
-                </dd>
-              </div>
-              <div class="tw:flex tw:justify-between tw:gap-2 tw:sm:block">
-                <dt class="tw:text-muted-foreground">Cash</dt>
-                <dd class="tw:m-0! tw:font-medium">{{ formatUsd(portfolio?.cash_usd) }}</dd>
-              </div>
-              <div class="tw:flex tw:justify-between tw:gap-2 tw:sm:block">
-                <dt class="tw:text-muted-foreground">Positions</dt>
-                <dd class="tw:m-0! tw:font-medium">{{ positionCount }}</dd>
-              </div>
-            </dl>
-          </section>
-        </CardContent>
-      </Card>
-
-      <Card class="workspace-card policy-card tw:min-w-0">
-        <CardHeader
-          class="tw:gap-3 tw:md:flex tw:md:flex-row tw:md:items-start tw:md:justify-between"
-        >
-          <div class="tw:grid tw:gap-2">
-            <h2 class="tw:m-0! tw:text-lg! tw:font-semibold! tw:leading-tight!">
-              Active allocation policy
-            </h2>
-            <CardDescription
-              >Policy settings and allowed securities supplied by the API</CardDescription
-            >
-          </div>
-          <Badge as="span" :variant="activePolicy ? 'secondary' : 'outline'" class="tw:shrink-0">
-            {{ activePolicy ? 'Policy saved' : 'No saved policy' }}
-          </Badge>
-        </CardHeader>
-        <CardContent class="tw:grid tw:gap-4">
-          <Empty
-            v-if="!activePolicy"
-            role="status"
-            aria-live="polite"
-            class="tw:border-border tw:p-4"
+            </template>
+            <p v-else class="tw:m-0! tw:text-sm tw:text-muted-foreground">
+              Saved ETF sets unavailable.
+            </p>
+          </CardContent>
+        </Card>
+        <Card class="workspace-card transition-rules-card tw:min-w-0">
+          <CardHeader class="tw:pb-2"
+            ><h2 class="tw:m-0! tw:text-base! tw:font-semibold!">Transition Rules</h2></CardHeader
           >
-            <EmptyHeader class="tw:max-w-none">
-              <EmptyTitle role="heading" aria-level="3">No active policy returned</EmptyTitle>
-              <EmptyDescription
-                >Allocation targets are unavailable until a policy loads.</EmptyDescription
-              >
-            </EmptyHeader>
-          </Empty>
-          <template v-else>
-            <div class="tw:grid tw:gap-4">
-              <section class="tw:grid tw:gap-2" aria-labelledby="active-sleeves-title">
-                <h3 id="active-sleeves-title" class="tw:m-0! tw:text-sm! tw:font-semibold!">
-                  Active allocation targets
-                </h3>
-                <ul
-                  v-if="enabledSleeves.length"
-                  class="tw:m-0! tw:flex tw:flex-wrap tw:gap-2 tw:p-0!"
-                >
-                  <li
-                    v-for="sleeve in enabledSleeves"
-                    :key="sleeve.sleeve_key"
-                    class="tw:list-none tw:rounded-md tw:border tw:border-border tw:px-2 tw:py-1 tw:text-sm"
-                  >
-                    {{ sleeve.display_name }} · {{ formatPercent(sleeve.target_pct) }}
-                  </li>
-                </ul>
-                <p v-else class="tw:m-0! tw:text-sm tw:text-muted-foreground">
-                  No enabled targets returned.
-                </p>
-              </section>
-              <section class="tw:grid tw:gap-2" aria-labelledby="direct-index-context-title">
-                <h3 id="direct-index-context-title" class="tw:m-0! tw:text-sm! tw:font-semibold!">
-                  U.S. direct-index transition
-                </h3>
-                <p class="tw:m-0! tw:text-sm">
-                  ETF membership is resolved before routing. Existing individual U.S. equities and
-                  VB/VXF positions route to direct indexing if no configured ETF membership matches.
-                  Configured ETF target: {{ activeSettings?.us_etf_target_pct ?? 'unavailable' }}%
-                  of the US sleeve. VB/VXF are reserved direct-index holdings, not replacement
-                  purchase candidates.
-                </p>
-              </section>
-              <section class="tw:grid tw:gap-2" aria-labelledby="policy-rules-title">
-                <h3 id="policy-rules-title" class="tw:m-0! tw:text-sm! tw:font-semibold!">
-                  Configured rules
-                </h3>
-                <dl
-                  v-if="activeSettings"
-                  class="tw:m-0! tw:grid tw:grid-cols-[minmax(0,1fr)_auto] tw:gap-x-3 tw:gap-y-1 tw:text-sm"
-                >
-                  <dt>Gain budget</dt>
-                  <dd class="tw:m-0! tw:text-right">{{ gainBudgetLabel }}</dd>
-                  <dt>Sell batch limits</dt>
-                  <dd class="tw:m-0! tw:text-right">
-                    {{ activeSettings.max_sell_tickers_per_batch }} tickers ·
-                    {{ activeSettings.max_sell_lots_per_batch }} lots ·
-                    {{ activeSettings.max_total_orders_per_batch }} total orders
-                  </dd>
-                </dl>
-                <p v-else class="tw:m-0! tw:text-sm tw:text-muted-foreground">
-                  Policy settings unavailable.
-                </p>
-                <p class="tw:m-0! tw:text-sm tw:text-muted-foreground">
-                  Small legacy and DRIP lots are not blocked by a minimum SELL notional; cleanup is
-                  rewarded and multiple lots of one ticker are consolidated into a single SELL
-                  order. No order submission is available; any future order remains separately
-                  user-directed and individually reviewed.
-                </p>
-              </section>
-              <section
-                id="replacement-sets"
-                class="tw:grid tw:gap-2"
-                aria-labelledby="replacement-sets-title"
-              >
-                <div class="tw:flex tw:flex-wrap tw:items-center tw:justify-between tw:gap-2">
-                  <h3 id="replacement-sets-title" class="tw:m-0! tw:text-sm! tw:font-semibold!">
-                    Active replacement sets
-                  </h3>
-                  <Button as-child variant="outline" size="sm">
-                    <RouterLink to="/policy#replacement-sets">View policy details</RouterLink>
-                  </Button>
-                </div>
-                <p class="tw:m-0! tw:text-sm tw:text-muted-foreground">
-                  Candidates are projected directly from the ordered lists in the confirmed active
-                  policy.
-                </p>
-                <ul
-                  v-if="activePolicy.sleeves.some((sleeve) => sleeve.etfs.length)"
-                  class="tw:m-0! tw:grid tw:gap-2 tw:p-0!"
-                >
-                  <li
-                    v-for="sleeve in activePolicy.sleeves"
-                    :key="sleeve.sleeve_key"
-                    class="tw:list-none tw:rounded-md tw:border tw:border-border tw:p-3"
-                  >
-                    <strong>{{ policyLabels[sleeve.sleeve_key] ?? sleeve.display_name }}</strong>
-                    <span v-if="sleeve.etfs.length"> · {{ sleeve.etfs.join(' · ') }}</span>
-                    <span v-else class="tw:text-muted-foreground">
-                      · No replacement candidates</span
-                    >
-                  </li>
-                </ul>
-                <p v-else class="tw:m-0! tw:text-sm tw:text-muted-foreground">
-                  No active-policy replacement candidates returned; no new destination is assumed.
-                </p>
-              </section>
-            </div>
-          </template>
-        </CardContent>
-      </Card>
-      <Card class="workspace-card account-card tw:min-w-0">
-        <CardHeader
-          class="tw:gap-3 tw:md:flex tw:md:flex-row tw:md:items-start tw:md:justify-between"
-        >
-          <div class="tw:grid tw:gap-2">
-            <h2 class="tw:m-0! tw:text-lg! tw:font-semibold! tw:leading-tight!">Portfolio data</h2>
-            <CardDescription>Source status and coverage from the backend API</CardDescription>
-          </div>
-          <Badge as="span" variant="secondary" class="tw:shrink-0">
-            {{ portfolioStatusLabel }}
-          </Badge>
-        </CardHeader>
-        <CardContent class="tw:grid tw:gap-4">
-          <dl class="data-list tw:m-0! tw:grid tw:gap-0">
-            <div
-              class="tw:grid tw:grid-cols-1 tw:gap-1 tw:border-b tw:border-border tw:py-3 tw:sm:grid-cols-[minmax(10rem,0.8fr)_minmax(0,1.2fr)] tw:sm:gap-2"
-            >
-              <dt class="tw:text-sm tw:text-muted-foreground">Account</dt>
-              <dd class="tw:m-0! tw:break-words tw:text-sm tw:font-medium">{{ accountLabel }}</dd>
-            </div>
-            <div
-              class="tw:grid tw:grid-cols-1 tw:gap-1 tw:border-b tw:border-border tw:py-3 tw:sm:grid-cols-[minmax(10rem,0.8fr)_minmax(0,1.2fr)] tw:sm:gap-2"
-            >
-              <dt class="tw:text-sm tw:text-muted-foreground">Application status</dt>
-              <dd class="tw:m-0! tw:break-words tw:text-sm tw:font-medium">
-                {{ store.health?.status ?? 'Unavailable' }}
-              </dd>
-            </div>
-            <div
-              class="tw:grid tw:grid-cols-1 tw:gap-1 tw:border-b tw:border-border tw:py-3 tw:sm:grid-cols-[minmax(10rem,0.8fr)_minmax(0,1.2fr)] tw:sm:gap-2"
-            >
-              <dt class="tw:text-sm tw:text-muted-foreground">Database schema</dt>
-              <dd class="tw:m-0! tw:break-words tw:text-sm tw:font-medium">
-                {{
-                  store.health ? (store.health.schema_ready ? 'Ready' : 'Not ready') : 'Unavailable'
-                }}
-              </dd>
-            </div>
-            <div
-              class="tw:grid tw:grid-cols-1 tw:gap-1 tw:border-b tw:border-border tw:py-3 tw:sm:grid-cols-[minmax(10rem,0.8fr)_minmax(0,1.2fr)] tw:sm:gap-2"
-            >
-              <dt class="tw:text-sm tw:text-muted-foreground">Source</dt>
-              <dd class="tw:m-0! tw:break-words tw:text-sm tw:font-medium">
-                {{ portfolio?.status === 'ready' ? portfolio.source : 'Unavailable' }}
-              </dd>
-            </div>
-            <div
-              class="tw:grid tw:grid-cols-1 tw:gap-1 tw:border-b tw:border-border tw:py-3 tw:sm:grid-cols-[minmax(10rem,0.8fr)_minmax(0,1.2fr)] tw:sm:gap-2"
-            >
-              <dt class="tw:text-sm tw:text-muted-foreground">Data as of</dt>
-              <dd class="tw:m-0! tw:break-words tw:text-sm tw:font-medium">
-                {{ portfolio?.as_of ?? 'Unavailable' }}
-              </dd>
-            </div>
-            <div
-              class="tw:grid tw:grid-cols-1 tw:gap-1 tw:border-b tw:border-border tw:py-3 tw:sm:grid-cols-[minmax(10rem,0.8fr)_minmax(0,1.2fr)] tw:sm:gap-2"
-            >
-              <dt class="tw:text-sm tw:text-muted-foreground">Sync generation</dt>
-              <dd class="tw:m-0! tw:break-words tw:text-sm tw:font-medium">
-                {{ portfolio ? String(portfolio.sync.generation) : 'Unavailable' }}
-              </dd>
-            </div>
-            <div
-              class="tw:grid tw:grid-cols-1 tw:gap-1 tw:border-b tw:border-border tw:py-3 tw:sm:grid-cols-[minmax(10rem,0.8fr)_minmax(0,1.2fr)] tw:sm:gap-2"
-            >
-              <dt class="tw:text-sm tw:text-muted-foreground">Last completed sync</dt>
-              <dd class="tw:m-0! tw:break-words tw:text-sm tw:font-medium">
-                {{ portfolio?.sync.completed_at ?? 'Unavailable' }}
-              </dd>
-            </div>
-            <div
-              class="tw:grid tw:grid-cols-1 tw:gap-1 tw:border-b tw:border-border tw:py-3 tw:sm:grid-cols-[minmax(10rem,0.8fr)_minmax(0,1.2fr)] tw:sm:gap-2"
-            >
-              <dt class="tw:text-sm tw:text-muted-foreground">Last sync error</dt>
-              <dd class="tw:m-0! tw:break-words tw:text-sm tw:font-medium">
-                <template v-if="portfolio?.sync.last_error_code">
-                  {{ portfolio.sync.last_error_code }}:
-                  {{ portfolio.sync.last_error_summary ?? 'No summary returned' }}
-                </template>
-                <template v-else>None reported</template>
-              </dd>
-            </div>
-          </dl>
-
-          <Alert v-if="portfolio?.status === 'not_synced'" role="status" aria-live="polite">
-            <AlertDescription>
-              The current portfolio snapshot has not been synchronized. Use Sync portfolio to fetch
-              the configured brokerage snapshot.
-            </AlertDescription>
-          </Alert>
-
-          <section class="coverage-block tw:grid tw:gap-3" aria-labelledby="coverage-title">
-            <h3
-              id="coverage-title"
-              class="tw:m-0! tw:text-sm! tw:font-semibold! tw:leading-tight! tw:uppercase tw:tracking-wide"
-            >
-              Data coverage
-            </h3>
-            <Empty
-              v-if="coverageEntries.length === 0"
-              role="status"
-              aria-live="polite"
-              class="tw:border-border tw:p-4"
-            >
-              <EmptyHeader class="tw:max-w-none">
-                <EmptyTitle role="heading" aria-level="4">Coverage unavailable</EmptyTitle>
-                <EmptyDescription
-                  >Coverage is unavailable until portfolio data loads.</EmptyDescription
-                >
-              </EmptyHeader>
-            </Empty>
-            <ul v-else class="coverage-list tw:m-0! tw:grid tw:list-none tw:gap-0 tw:p-0!">
-              <li
-                v-for="[key, covered] in coverageEntries"
-                :key="key"
-                class="tw:flex tw:min-w-0 tw:flex-wrap tw:items-center tw:justify-between tw:gap-2 tw:border-b tw:border-border tw:py-3"
-              >
-                <span class="tw:min-w-0 tw:break-all tw:text-sm">{{ key }}</span>
-                <Badge as="span" :variant="covered ? 'secondary' : 'outline'" class="tw:shrink-0">
-                  {{ covered ? 'Available' : 'Unavailable' }}
-                </Badge>
+          <CardContent>
+            <ul class="tw:m-0! tw:grid tw:gap-1 tw:p-0! tw:text-sm">
+              <li class="tw:list-none">
+                ✓ Gain budget: {{ activeSettings ? gainBudgetLabel : 'unavailable' }}
+              </li>
+              <li class="tw:list-none">
+                ✓ Sell ticker batch limit:
+                {{ activeSettings?.max_sell_tickers_per_batch ?? 'unavailable' }}
+              </li>
+              <li class="tw:list-none">
+                ✓ Sell lot batch limit:
+                {{ activeSettings?.max_sell_lots_per_batch ?? 'unavailable' }}
+              </li>
+              <li class="tw:list-none">
+                ✓ Total order batch limit:
+                {{ activeSettings?.max_total_orders_per_batch ?? 'unavailable' }}
               </li>
             </ul>
-          </section>
-        </CardContent>
-      </Card>
+          </CardContent>
+        </Card>
+      </div>
+      <OverviewRecommendations :run="overviewRun" :pending="overviewPending" class="tw:min-w-0" />
     </section>
   </section>
 </template>
 
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue';
-import { Alert, AlertDescription } from '@/components/ui/alert';
+
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
-import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from '@/components/ui/empty';
 import { LoaderCircle, Play, RefreshCw } from '@lucide/vue';
-import { RouterLink, useRouter } from 'vue-router';
+import { RouterLink } from 'vue-router';
 import AllocationTargets from '@/components/AllocationTargets.vue';
-import ApiActionError from '@/components/ApiActionError.vue';
 
+import OverviewRecommendations from './OverviewRecommendations.vue';
 import ReviewTradesModal from '@/components/ReviewTradesModal.vue';
 import WorkspacePageHeader from '@/components/WorkspacePageHeader.vue';
-import { formatPercent, formatUsd } from '@/utils/display-values';
+import { formatPercent, formatSignedUsd, formatUsd } from '@/utils/display-values';
+import { isZeroExactUsd } from '@/utils/exact-usd';
 import USAllocationTransition from '@/components/USAllocationTransition.vue';
 import { useWorkspace } from '@/composables/use-workspace';
-
 import {
   canonicalLegs,
-  groupLegs,
   selectedSellGrossLossUsd,
   selectionFromRun,
+  unlinkedLegs,
 } from './recommendations-state';
-import { sumExactUsd } from '@/utils/exact-usd';
-
 import { api } from '@/services/api';
 import { completeFrozenRunSleeveLabels } from './run-context';
-import {
-  selectPortfolioLabelContext,
-  selectRunPresentation,
-  selectWorkspaceReadiness,
-} from '@/stores/workspace-selectors';
-import ResourceFreshnessNotice from '@/components/ResourceFreshnessNotice.vue';
+import { useQuery } from '@tanstack/vue-query';
+import { selectRunPresentation, selectWorkspaceReadiness } from '@/stores/workspace-selectors';
+import OverviewStatusAlert from './OverviewStatusAlert.vue';
+import OverviewSyncStatus from './OverviewSyncStatus.vue';
 
 const store = useWorkspace();
 const exposureCache = ref<Awaited<ReturnType<typeof api.getExposureCache>> | null>(null);
@@ -721,7 +328,6 @@ async function refreshExposure(): Promise<void> {
     exposurePending.value = false;
   }
 }
-const router = useRouter();
 const portfolio = computed(() => store.portfolio);
 const activePolicy = computed(() => store.activePolicy);
 const runPresentation = computed(() =>
@@ -742,9 +348,25 @@ const runPresentation = computed(() =>
 const runDisplayContext = computed(() => runPresentation.value.displayContext);
 const currentRunMatches = computed(() => runPresentation.value.currentRunMatches);
 
-const overviewRun = computed(() =>
-  currentRunMatches.value && !runPresentation.value.reviewMutationPending ? store.currentRun : null,
+const overviewPending = computed(
+  () =>
+    store.workspaceResourceLoadPending ||
+    store.actionState.syncPortfolio.pending ||
+    store.actionState.runOptimizer.pending ||
+    store.reviewMutationPending,
 );
+const overviewRun = computed(() => {
+  const run = store.currentRun;
+  if (!run || !currentRunMatches.value || overviewPending.value) return null;
+  try {
+    const canonicalIds = new Set(canonicalLegs(run).map((leg) => leg.leg_id));
+    if (unlinkedLegs(run).length > 0) return null;
+    if (run.groups.some((group) => group.leg_ids.some((id) => !canonicalIds.has(id)))) return null;
+    return run;
+  } catch {
+    return null;
+  }
+});
 const overviewSelection = computed(() => {
   const run = overviewRun.value;
   if (!run) return null;
@@ -756,39 +378,6 @@ const overviewSelection = computed(() => {
 });
 const overviewSelectedGroupIds = computed(() => overviewSelection.value?.selected_group_ids ?? []);
 const overviewHasSelectedBasket = computed(() => overviewSelectedGroupIds.value.length > 0);
-const overviewPreviewGroups = computed(() => {
-  const run = overviewRun.value;
-  if (!run) return [];
-  const selectedIds = new Set(overviewSelectedGroupIds.value);
-  return [...run.groups]
-    .filter((group) => selectedIds.has(group.group_id))
-    .sort((left, right) => left.rank - right.rank)
-    .slice(0, 3)
-    .map((group) => ({
-      group,
-      sells: groupLegs(run, group)
-        .filter((leg) => leg.side === 'SELL' && leg.selected)
-        .map((leg) => ({
-          leg,
-          lots: leg.selected_lots.filter((lot) => lot.selected),
-        })),
-    }));
-});
-const overviewSelectedBuyLegs = computed(() => {
-  const run = overviewRun.value;
-  if (!run) return [];
-  const selectedIds = new Set(overviewSelectedGroupIds.value);
-  try {
-    return canonicalLegs(run).filter(
-      (leg) =>
-        leg.side === 'BUY' &&
-        leg.selected &&
-        leg.group_ids.some((groupId) => selectedIds.has(groupId)),
-    );
-  } catch {
-    return [];
-  }
-});
 const overviewGrossLossUsd = computed(() => {
   const run = overviewRun.value;
   if (!run || !overviewHasSelectedBasket.value) return null;
@@ -815,91 +404,38 @@ const overviewTaxBenefitExplanation = computed(() => {
 });
 const overviewRealizedStLabel = computed(() =>
   overviewRun.value && overviewHasSelectedBasket.value
-    ? formatUsd(overviewRun.value.estimated_realized_st_usd)
+    ? formatSignedUsd(overviewRun.value.estimated_realized_st_usd)
     : 'Unavailable',
 );
 const overviewRealizedLtLabel = computed(() =>
   overviewRun.value && overviewHasSelectedBasket.value
-    ? formatUsd(overviewRun.value.estimated_realized_lt_usd)
+    ? formatSignedUsd(overviewRun.value.estimated_realized_lt_usd)
     : 'Unavailable',
 );
-const overviewRealizedNetLabel = computed(() => {
-  const run = overviewRun.value;
-  if (!run || !overviewHasSelectedBasket.value) return 'Unavailable';
-  const net = sumExactUsd([run.estimated_realized_st_usd, run.estimated_realized_lt_usd]);
-  return net === null ? 'Unavailable' : formatUsd(net);
-});
-const currentRunAllocationAvailable = computed(
-  () => currentRunMatches.value && store.currentRun?.portfolio_effects?.allocation != null,
-);
-const currentRunTransitionAvailable = computed(
-  () =>
-    currentRunMatches.value &&
-    !store.reviewMutationPending &&
-    store.currentRun?.portfolio_effects?.us_transition != null,
-);
-const portfolioTransitionConfirmed = computed(() => {
-  const freshness = store.resourceFreshness;
-  return (
-    !store.workspaceResourceLoadPending &&
-    portfolio.value?.status === 'ready' &&
-    portfolio.value.sync.complete &&
-    store.health?.status === 'ok' &&
-    store.health.schema_ready &&
-    freshness.health.status === 'fresh' &&
-    freshness.portfolio.status === 'fresh' &&
-    freshness.policy.status === 'fresh' &&
-    Boolean(activePolicy.value)
-  );
-});
 const policyLabels = computed(() =>
   Object.fromEntries(
     (activePolicy.value?.sleeves ?? []).map((sleeve) => [sleeve.sleeve_key, sleeve.display_name]),
   ),
 );
-const portfolioLabelContext = computed(() => {
-  const allocation = portfolio.value?.allocation;
-  const transition = portfolio.value?.us_transition;
+const runAllocation = computed(() => overviewRun.value?.portfolio_effects?.allocation ?? null);
+const allocation = computed(() => runAllocation.value ?? portfolio.value?.allocation ?? null);
+const effectLabels = computed(() => {
+  if (!runAllocation.value) return policyLabels.value;
   const sleeveKeys = [
-    ...Object.keys(allocation?.current?.sleeve_weights_pct ?? {}),
-    ...Object.keys(allocation?.proposed?.sleeve_weights_pct ?? {}),
-    ...Object.keys(allocation?.target?.sleeve_weights_pct ?? {}),
-    ...(transition ? [transition.sleeve_key] : []),
-  ];
-  return selectPortfolioLabelContext({
-    activePolicy: store.resourceFreshness.portfolio.status === 'fresh' ? activePolicy.value : null,
-    sleeveKeys,
-  });
-});
-const runContextLabels = computed(() => {
-  const run = store.currentRun;
-  const allocation = run?.portfolio_effects?.allocation;
-  const transition = run?.portfolio_effects?.us_transition;
-  const sleeveKeys = [
-    ...(run?.groups
-      .map((group) => group.sleeve_key)
-      .filter((sleeveKey): sleeveKey is string => sleeveKey !== null) ?? []),
-    ...Object.keys(allocation?.current?.sleeve_weights_pct ?? {}),
-    ...Object.keys(allocation?.proposed?.sleeve_weights_pct ?? {}),
-    ...Object.keys(allocation?.target?.sleeve_weights_pct ?? {}),
-    ...(transition ? [transition.sleeve_key] : []),
+    ...Object.keys(runAllocation.value.current?.sleeve_weights_pct ?? {}),
+    ...Object.keys(runAllocation.value.proposed?.sleeve_weights_pct ?? {}),
+    ...Object.keys(runAllocation.value.target?.sleeve_weights_pct ?? {}),
   ];
   return completeFrozenRunSleeveLabels(runDisplayContext.value, sleeveKeys);
 });
-const effectLabels = computed(() =>
-  currentRunMatches.value ? runContextLabels.value : portfolioLabelContext.value.labels,
-);
-const allocation = computed(() => {
-  if (currentRunAllocationAvailable.value) {
-    return store.currentRun?.portfolio_effects?.allocation ?? null;
-  }
-  return portfolio.value?.allocation ?? null;
-});
 const usTransition = computed(() => {
-  if (currentRunTransitionAvailable.value) {
-    return store.currentRun?.portfolio_effects?.us_transition ?? null;
-  }
-  return portfolioTransitionConfirmed.value ? (portfolio.value?.us_transition ?? null) : null;
+  const runTransition = overviewRun.value?.portfolio_effects?.us_transition;
+  if (runTransition) return runTransition;
+  return workspaceReadiness.value.dataReady &&
+    !store.workspaceResourceLoadPending &&
+    !store.actionState.syncPortfolio.pending
+    ? (portfolio.value?.us_transition ?? null)
+    : null;
 });
 const transitionEtfTickers = computed(() => {
   if (store.resourceFreshness.policy.status !== 'fresh') return [];
@@ -910,27 +446,14 @@ const transitionEtfTickers = computed(() => {
       ?.etfs ?? []
   );
 });
-const coverageEntries = computed(() => Object.entries(portfolio.value?.coverage ?? {}));
-const positionCount = computed(() => {
-  const value = portfolio.value;
-  if (!value) return 'Unavailable';
-  return String(value.status === 'ready' ? value.position_count : value.positions.length);
-});
-const accountLabel = computed(() => {
-  const value = portfolio.value;
-  if (!value) return 'Unavailable';
-  return value.status === 'ready' ? value.account.display_name : 'No synchronized account';
-});
-const portfolioStatusLabel = computed(() => {
-  const value = portfolio.value;
-  if (!value) return 'Loading';
-  return value.status === 'ready' ? 'Snapshot ready' : 'Not synchronized';
-});
-const enabledSleeves = computed(() => activePolicy.value?.sleeves ?? []);
+
 const activeSettings = computed(() => activePolicy.value?.settings ?? null);
 const gainBudgetLabel = computed(() => {
   const budget = activeSettings.value?.gain_budget_usd;
-  return budget == null || budget.trim() === '' ? 'Not configured' : formatUsd(budget);
+  if (budget == null) return 'Uncapped';
+  const isZero = isZeroExactUsd(budget);
+  if (isZero === null) return 'Unavailable';
+  return isZero ? 'Blocks appreciated gains' : `${formatUsd(budget)} cap`;
 });
 const workspaceReadiness = computed(() =>
   selectWorkspaceReadiness({
@@ -945,6 +468,37 @@ const workspaceReadiness = computed(() =>
   }),
 );
 const canRunOptimizer = computed(() => workspaceReadiness.value.canRunOptimizer);
+const lotTotalQuery = useQuery({
+  queryKey: computed(() => ['overview-lot-total', workspaceReadiness.value.sourceGeneration]),
+  queryFn: () => api.getLots({ limit: 1, offset: 0 }),
+  enabled: computed(
+    () =>
+      workspaceReadiness.value.dataReady &&
+      !store.workspaceResourceLoadPending &&
+      !store.actionState.syncPortfolio.pending,
+  ),
+});
+const accountCounts = computed(() => {
+  const confirmedPortfolio =
+    workspaceReadiness.value.dataReady &&
+    !store.workspaceResourceLoadPending &&
+    !store.actionState.syncPortfolio.pending
+      ? portfolio.value
+      : null;
+  const response = lotTotalQuery.data.value;
+  const lotCount =
+    confirmedPortfolio &&
+    lotTotalQuery.isSuccess.value &&
+    !lotTotalQuery.isFetching.value &&
+    response?.source_generation === confirmedPortfolio.sync.generation
+      ? response.total
+      : null;
+  return {
+    positionCount:
+      confirmedPortfolio?.status === 'ready' ? confirmedPortfolio.position_count : null,
+    lotCount,
+  };
+});
 
 async function syncPortfolio(): Promise<void> {
   try {
@@ -958,7 +512,6 @@ async function runOptimizer(): Promise<void> {
   if (!canRunOptimizer.value) return;
   try {
     await store.runOptimizer({});
-    await router.push('/recommendations');
   } catch {
     // The store retains a structured ApiError for visible presentation in this page.
   }

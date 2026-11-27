@@ -7,7 +7,6 @@ import type {
 import type { PortfolioReadyResponse } from '../types/api';
 import type { WorkspaceResourceFreshness } from '../types/workspace-resources';
 import {
-  selectPortfolioLabelContext,
   selectPortfolioStructureSummary,
   selectResourceFreshnessNotices,
   selectRunPresentation,
@@ -166,20 +165,6 @@ describe('shared workspace lifecycle selectors', () => {
       'The latest portfolio request failed; cached data is being shown. Last confirmed 2026-01-01T00:00:00Z.',
       'active policy data is unavailable because the latest request failed.',
     ]);
-  });
-  it('uses active-policy labels when available and API keys otherwise', () => {
-    const policy = {
-      id: 'policy-1',
-      sleeves: [{ sleeve_key: 'us', display_name: 'Policy US' }],
-    } as unknown as PolicyDocument & { id: string };
-    const keys = ['us', 'transition_nested'];
-
-    expect(selectPortfolioLabelContext({ activePolicy: policy, sleeveKeys: keys })).toEqual({
-      labels: { us: 'Policy US', transition_nested: 'Unavailable (active policy label)' },
-    });
-    expect(selectPortfolioLabelContext({ activePolicy: null, sleeveKeys: keys })).toEqual({
-      labels: { us: 'us', transition_nested: 'transition_nested' },
-    });
   });
   it('reports configured sleeves separately and withholds unavailable or stale counts', () => {
     const summary = selectPortfolioStructureSummary({

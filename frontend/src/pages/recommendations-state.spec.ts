@@ -13,6 +13,7 @@ import {
   postTradeNetLossUsd,
   selectedSellGainUsd,
   selectedSellGrossLossUsd,
+  optimizerOutcomeMessage,
 } from './recommendations-state';
 
 const frozenDisplayContext = {
@@ -361,6 +362,42 @@ describe('recommendations selection state', () => {
     ).toBeNull();
   });
 
+  it('maps detailed optimizer outcomes before top-level statuses without inferring infeasibility', () => {
+    expect(
+      optimizerOutcomeMessage({
+        status: 'complete',
+        optimizer_metrics: { optimizer_status: 'no_trade' },
+        no_trade_reason: { message: 'No candidates.' },
+      }),
+    ).toBe('No trade was recommended. No candidates.');
+    expect(
+      optimizerOutcomeMessage({
+        status: 'failed',
+        optimizer_metrics: { optimizer_status: 'search_incomplete' },
+        no_trade_reason: null,
+      }),
+    ).toContain('feasibility is not established');
+    expect(
+      optimizerOutcomeMessage({
+        status: 'infeasible',
+        optimizer_metrics: { optimizer_status: 'infeasible' },
+        no_trade_reason: null,
+      }),
+    ).toBe('The confirmed optimizer run is infeasible.');
+    expect(
+      optimizerOutcomeMessage({
+        status: 'complete',
+        optimizer_metrics: { optimizer_status: 'ready' },
+        no_trade_reason: null,
+      }),
+    ).toBeNull();
+    expect(optimizerOutcomeMessage({ status: 'timeout', no_trade_reason: null })).toContain(
+      'time limit',
+    );
+    expect(optimizerOutcomeMessage({ status: 'failed', no_trade_reason: null })).toContain(
+      'failed',
+    );
+  });
   it('keeps a canonical shared BUY leg unique and links it from both groups', () => {
     expect(canonicalLegs(run).filter((leg) => leg.leg_id === 'buy-shared')).toHaveLength(1);
   });
@@ -396,6 +433,26 @@ describe('recommendations selection state', () => {
     expect(requestLotSelection(selectedRun, 'group-a', 'broker-lot-a', false)).toEqual({
       selected_group_ids: [],
       selected_sell_lots: {},
+    });
+  });
+  it('removes one selected group while retaining only the other exact SELL lots', () => {
+    const selectedRun: OptimizerRecommendationsResponse = {
+      ...run,
+      groups: run.groups.map((group) => ({ ...group, selected: true })),
+      consolidated_legs: run.consolidated_legs.map((leg) =>
+        leg.side === 'SELL'
+          ? {
+              ...leg,
+              selected: true,
+              selected_lots: leg.selected_lots.map((lot) => ({ ...lot, selected: true })),
+            }
+          : { ...leg, selected: true },
+      ),
+    };
+
+    expect(requestGroupSelection(selectedRun, 'group-a', false)).toEqual({
+      selected_group_ids: ['group-b'],
+      selected_sell_lots: { 'group-b': ['broker-lot-b'] },
     });
   });
   it('re-adds a lot without dropping the existing selected lot subset', () => {

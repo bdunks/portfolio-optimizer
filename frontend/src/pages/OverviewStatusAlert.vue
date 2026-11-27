@@ -1,0 +1,79 @@
+<template>
+  <Alert
+    v-if="!dataReady || hasErrors || warnings.length > 0"
+    :variant="hasErrors ? 'destructive' : 'default'"
+    :role="hasErrors ? 'alert' : 'status'"
+  >
+    <AlertDescription>
+      <p v-if="!dataReady">
+        Portfolio data is not ready yet. Load health, portfolio, and policy data before relying on
+        recommendations.
+      </p>
+      <ul v-if="actionErrors.length">
+        <li v-for="item in actionErrors" :key="item.name">
+          {{ actionLabels[item.name] }}: <code>{{ item.error.code }}</code> —
+          {{ item.error.message }}
+          <span v-if="item.error.correlationId">
+            (Correlation ID: {{ item.error.correlationId }})</span
+          >
+        </li>
+      </ul>
+      <ul v-if="warnings.length">
+        <li v-for="warning in warnings" :key="warning">{{ warning }}</li>
+      </ul>
+    </AlertDescription>
+  </Alert>
+</template>
+
+<script setup lang="ts">
+import { computed } from 'vue';
+import { Alert, AlertDescription } from '@/components/ui/alert';
+import { useWorkspace } from '@/composables/use-workspace';
+import { selectResourceFreshnessNotices } from '@/stores/workspace-selectors';
+
+defineProps<{ dataReady: boolean }>();
+const store = useWorkspace();
+const names = [
+  'loadHealth',
+  'loadPortfolio',
+  'syncPortfolio',
+  'runOptimizer',
+  'recalculateSelection',
+] as const;
+const actionLabels: Record<(typeof names)[number], string> = {
+  loadHealth: 'Load health',
+  loadPortfolio: 'Load portfolio',
+  syncPortfolio: 'Sync portfolio',
+  runOptimizer: 'Run optimizer',
+  recalculateSelection: 'Recalculate selection',
+};
+const actionErrors = computed(() =>
+  names.flatMap((name) => {
+    const error = store.actionState[name]?.error;
+    return error ? [{ name, error }] : [];
+  }),
+);
+const warnings = computed(() => {
+  const result = selectResourceFreshnessNotices(store.resourceFreshness, [
+    'health',
+    'portfolio',
+    'policy',
+  ]);
+  const portfolio = store.portfolio;
+  if (portfolio) {
+    if (portfolio.status === 'not_synced') result.push('Portfolio has not been synced.');
+    if (!portfolio.sync.complete) result.push('Portfolio sync is incomplete.');
+    if (portfolio.sync.last_error_code || portfolio.sync.last_error_summary) {
+      result.push(
+        `Sync error: ${portfolio.sync.last_error_code ?? ''} ${portfolio.sync.last_error_summary ?? ''}`.trim(),
+      );
+    }
+    const coverage = portfolio.coverage;
+    for (const key of ['positions', 'lots', 'transactions', 'balances', 'quotes'] as const) {
+      if (coverage[key] !== true) result.push(`Required portfolio coverage is missing: ${key}.`);
+    }
+  }
+  return result;
+});
+const hasErrors = computed(() => actionErrors.value.length > 0);
+</script>

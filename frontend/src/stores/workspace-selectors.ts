@@ -55,23 +55,6 @@ function allResourcesConfirmed(
   );
 }
 
-type PortfolioLabelContextInput = {
-  activePolicy: ActivePolicy | null;
-  sleeveKeys: readonly string[];
-};
-
-export function selectPortfolioLabelContext(input: PortfolioLabelContextInput) {
-  const policyLabels = Object.fromEntries(
-    (input.activePolicy?.sleeves ?? []).map((sleeve) => [sleeve.sleeve_key, sleeve.display_name]),
-  );
-  const labels = Object.fromEntries(
-    [...new Set(input.sleeveKeys)].map((key) => [
-      key,
-      input.activePolicy ? (policyLabels[key] ?? 'Unavailable (active policy label)') : key,
-    ]),
-  );
-  return { labels };
-}
 type PortfolioStructureInput = {
   health: HealthResponse | null;
   portfolio: PortfolioResponse | null;

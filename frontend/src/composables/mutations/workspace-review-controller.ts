@@ -278,6 +278,14 @@ function createWorkspaceReviewController({ queryClient, state, perform }: Contro
     }
   }
 
+  function mutationContextIsCurrent(context: RunContext): boolean {
+    return (
+      context.replacementGeneration === replacementGeneration &&
+      context.reviewGeneration === reviewGeneration &&
+      currentRun()?.run_id === context.runId &&
+      state.currentRunView === 'current'
+    );
+  }
   function enqueueReviewMutation(
     action: ReviewMutation,
     runId: string,
@@ -289,7 +297,20 @@ function createWorkspaceReviewController({ queryClient, state, perform }: Contro
     const queued = reviewQueue.then(() =>
       perform(action, async () => {
         assertMutationContext(context);
-        const result = await request();
+        let result: OptimizerRecommendationsResponse;
+        try {
+          result = await request();
+        } catch (error) {
+          if (
+            error instanceof ApiError &&
+            error.status === 409 &&
+            (error.code === 'stale_run_source' || error.code === 'stale_optimizer_input') &&
+            mutationContextIsCurrent(context)
+          ) {
+            markCurrentRunStale();
+          }
+          throw error;
+        }
         if (result.run_id !== runId) {
           throw new ApiError('run_id_mismatch', 'The API returned a different review run');
         }

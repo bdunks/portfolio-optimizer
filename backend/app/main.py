@@ -57,7 +57,6 @@ from app.schemas import (
     EtradeAuthVerifyInput,
     ExposureCacheTickerResponse,
     HealthResponse,
-    LotCacheStatusResponse,
     LotPageResponse,
     OptimizerExportJSONResponse,
     OptimizerLotReviewIntentInput,
@@ -80,11 +79,6 @@ from app.services.exposure_cache import (
 )
 from app.services.financial_input_loader import load_allocation_policy, load_financial_inputs
 from app.services.ishares_market_data import ITOT_URL, IsharesFundConfig
-from app.services.lot_cache import (
-    PortfolioWithLotsReader,
-    get_lot_cache_status,
-    refresh_portfolio_lots,
-)
 from app.services.optimizer_service import (
     BoundedValidationExecutor,
     apply_real_lot_review_intent,
@@ -101,7 +95,7 @@ from app.services.policy import (
     validate_and_save_policy,
 )
 from app.services.portfolio_presentation import present_portfolio_evaluation
-from app.services.sync import sync_portfolio
+from app.services.sync import get_lot_cache_status, sync_portfolio
 
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
 DEFAULT_ORIGINS = [
@@ -238,7 +232,6 @@ def create_app(
     publication_hook: Callable[[], None] | None = None,
     allowed_origins: list[str] | None = None,
     etrade_oauth: EtradeOAuthService | None = None,
-    portfolio_lot_reader: PortfolioWithLotsReader | None = None,
     exposure_sources: tuple[ExposureSourceConfig, ...] = (),
     exposure_vanguard_client: httpx.Client | None = None,
     exposure_ishares_client: httpx.Client | None = None,
@@ -596,35 +589,6 @@ def create_app(
             )
         return [_exposure_cache_response(status) for status in statuses]
 
-    @application.post(
-        "/api/v1/lots/refresh",
-        response_model=LotCacheStatusResponse,
-        responses=API_ERROR_RESPONSES,
-    )
-    def refresh_lots_endpoint(request: Request) -> dict[str, Any]:
-        if portfolio_lot_reader is None:
-            raise AppError(
-                "lot_refresh_unavailable",
-                "Portfolio and lot refresh is unavailable unless a broker reader is explicitly configured",
-                status_code=503,
-                details={"available": False},
-            )
-        status = refresh_portfolio_lots(
-            sessions,
-            portfolio_lot_reader,
-            correlation_id=request.state.correlation_id,
-            publication_hook=publication_hook,
-        )
-        return asdict(status)
-
-    @application.get(
-        "/api/v1/lots/cache",
-        response_model=LotCacheStatusResponse,
-        responses=API_ERROR_RESPONSES,
-    )
-    def lot_cache_status(session: Session = session_dependency) -> dict[str, Any]:
-        return asdict(get_lot_cache_status(session))
-
     @application.get("/api/v1/lots", response_model=LotPageResponse, responses=API_ERROR_RESPONSES)
     def lots(
         session: Session = session_dependency,
@@ -659,7 +623,7 @@ def create_app(
         limit: int = Query(default=100, ge=1, le=500),
     ) -> dict[str, Any]:
         sync_state = session.get(SyncState, 1)
-        cache_status = asdict(get_lot_cache_status(session))
+        cache_status = get_lot_cache_status(session).model_dump()
         source_generation = (
             sync_state.current_generation
             if sync_state is not None and sync_state.complete

@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import json
 from collections import defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 from pydantic import ValidationError
 from sqlalchemy import delete, select
@@ -21,14 +23,152 @@ from app.db.models import (
     CurrentQuote,
     CurrentTaxLot,
     ExposureCacheState,
-    LotCacheState,
     Security,
     SecurityExposure,
     SyncState,
 )
 from app.domain.decimal_math import exact_product, exact_sum
-from app.schemas import BrokerSnapshot
+from app.schemas import BrokerSnapshot, LotCacheStatusResponse
 from app.services.errors import AppError
+
+_UTC_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+_EASTERN = ZoneInfo("America/New_York")
+
+
+def _encode_product_id(value: object) -> str | None:
+    if value is None:
+        return None
+
+    def normalize(item: object) -> object:
+        if item is None or isinstance(item, (str, bool, int)):
+            return item
+        if isinstance(item, Decimal):
+            if not item.is_finite():
+                raise ValueError("product decimal must be finite")
+            return {"$decimal": str(item)}
+        if isinstance(item, Mapping):
+            if any(not isinstance(key, str) for key in item):
+                raise ValueError("product keys must be strings")
+            return {key: normalize(item[key]) for key in sorted(item)}
+        if isinstance(item, (list, tuple)):
+            return [normalize(value) for value in item]
+        raise ValueError("unsupported product value")
+
+    if isinstance(value, (bool, float)):
+        raise TypeError("unsupported product value")
+    return json.dumps(normalize(value), sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+
+
+def _encode_acquired_date_source(value: Decimal | int | str) -> str:
+    if isinstance(value, bool) or not isinstance(value, (Decimal, int, str)):
+        raise TypeError("unsupported acquired-date source")
+    if isinstance(value, Decimal):
+        if not value.is_finite():
+            raise ValueError("acquired-date source must be finite")
+        tagged = {"type": "decimal", "value": str(value)}
+    elif isinstance(value, int):
+        tagged = {"type": "integer", "value": str(value)}
+    else:
+        tagged = {"type": "string", "value": value}
+    return json.dumps(tagged, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+
+
+def _acquired_date_from_source(value: Decimal | int | str) -> date:
+    if isinstance(value, bool) or not isinstance(value, (Decimal, int, str)):
+        raise TypeError("unsupported acquired-date source")
+    try:
+        milliseconds = value if isinstance(value, Decimal) else Decimal(value)
+        if not milliseconds.is_finite() or milliseconds != milliseconds.to_integral_value():
+            raise ValueError("acquired-date source must be integral milliseconds")
+        return (_UTC_EPOCH + timedelta(milliseconds=int(milliseconds))).astimezone(_EASTERN).date()
+    except (ArithmeticError, TypeError, ValueError) as exc:
+        raise ValueError("invalid acquired-date source") from exc
+
+
+def get_lot_cache_status(session: Session) -> LotCacheStatusResponse:
+    account = session.get(Account, 1)
+    state = session.get(SyncState, 1)
+    positions = (
+        session.scalars(
+            select(CurrentPosition)
+            .where(CurrentPosition.account_id == 1)
+            .order_by(CurrentPosition.security_id)
+        ).all()
+        if account is not None
+        else []
+    )
+    lots = (
+        session.scalars(
+            select(CurrentTaxLot)
+            .where(CurrentTaxLot.account_id == 1)
+            .order_by(CurrentTaxLot.broker_lot_id)
+        ).all()
+        if account is not None
+        else []
+    )
+    position_by_security = {position.security_id: position for position in positions}
+    lots_by_security: dict[int, list[CurrentTaxLot]] = defaultdict(list)
+    orphan_lot = False
+    for lot in lots:
+        if lot.security_id not in position_by_security:
+            orphan_lot = True
+        lots_by_security[lot.security_id].append(lot)
+    generation = state.current_generation if state is not None else None
+    covered = 0
+    rows_current = generation is not None and generation > 0
+    for position in positions:
+        position_lots = lots_by_security.get(position.security_id, [])
+        lineage = position.sync_generation == generation and all(
+            lot.sync_generation == generation for lot in position_lots
+        )
+        try:
+            quantities = (
+                position.shares.is_finite()
+                and position.shares > 0
+                and exact_sum(lot.shares for lot in position_lots) == position.shares
+            )
+        except ArithmeticError, TypeError, ValueError:
+            quantities = False
+        if lineage and quantities:
+            covered += 1
+        else:
+            rows_current = False
+    if orphan_lot or any(lot.sync_generation != generation for lot in lots):
+        rows_current = False
+    coverage = (
+        account is not None
+        and generation is not None
+        and generation > 0
+        and not orphan_lot
+        and covered == len(positions)
+        and rows_current
+    )
+    provenance = (
+        account is not None
+        and generation is not None
+        and generation > 0
+        and state is not None
+        and state.complete
+        and state.completed_at is not None
+        and account.as_of is not None
+    )
+    freshness = "unknown" if not provenance else ("current" if coverage else "stale")
+    return LotCacheStatusResponse(
+        freshness=freshness,
+        current_generation=generation,
+        cache_revision=None,
+        source_generation=generation if provenance else None,
+        source_as_of=account.as_of if provenance and account is not None else None,
+        cached_at=state.completed_at if provenance and state is not None else None,
+        last_attempted_at=state.started_at if state is not None else None,
+        last_error_code=state.last_error_code if state is not None else None,
+        last_error_summary=state.last_error_summary if state is not None else None,
+        position_count=len(positions),
+        covered_position_count=covered,
+        lot_count=len(lots),
+        quantity_coverage_complete=coverage,
+    )
+
 
 REQUIRED_COVERAGE = ("positions", "lots", "transactions", "balances", "quotes")
 
@@ -70,13 +210,6 @@ def _validate_snapshot_metadata(snapshot: BrokerSnapshot) -> _SnapshotProvenance
         snapshot.broker_lot_metadata
     ) != len(snapshot.lots):
         raise _invalid_snapshot_metadata()
-
-    # Reuse the explicit-refresh path's strict product/date encodings and source-date decoding.
-    from app.services.lot_cache import (
-        _acquired_date_from_source,
-        _encode_acquired_date_source,
-        _encode_product_id,
-    )
 
     position_inputs = {position.ticker: position for position in snapshot.positions}
     positions: dict[str, _PositionProvenance] = {}
@@ -341,11 +474,8 @@ def sync_portfolio(
     correlation_id: str,
     publication_hook: Callable[[], None] | None = None,
 ) -> dict[str, object]:
-    """Capture cache revision before fetching; validate outside SQL writes, then publish only if unchanged."""
+    """Capture and validate a broker snapshot before atomically publishing its full generation."""
     started_at = datetime.now(UTC)
-    with factory() as session:
-        cache_state = session.get(LotCacheState, 1)
-        baseline_cache_revision = cache_state.revision if cache_state is not None else 0
     try:
         raw_snapshot = broker.fetch_snapshot()
         snapshot = BrokerSnapshot.model_validate(raw_snapshot)
@@ -389,14 +519,6 @@ def sync_portfolio(
     try:
         with factory.begin() as session:
             session.connection(execution_options={"sqlite_begin_mode": "IMMEDIATE"})
-            cache_state = session.get(LotCacheState, 1)
-            current_cache_revision = cache_state.revision if cache_state is not None else 0
-            if current_cache_revision != baseline_cache_revision:
-                raise AppError(
-                    "stale_sync_publication",
-                    "Portfolio cache revision changed while broker data was being fetched; sync was not published",
-                    status_code=409,
-                )
             account = session.get(Account, 1)
             if account is not None and account.broker_account_id_key != snapshot.account_id_key:
                 raise AppError(
@@ -618,10 +740,6 @@ def sync_portfolio(
             state.complete = True
             state.last_error_code = None
             state.last_error_summary = None
-            if cache_state is not None:
-                cache_state.source_generation = None
-                cache_state.source_as_of = None
-                cache_state.cached_at = None
             session.add(
                 ActivityEvent(
                     id=str(uuid4()),

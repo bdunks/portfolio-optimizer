@@ -341,6 +341,9 @@ def test_composed_sync_publishes_exact_generation_readback_and_restart(
             lot_page = client.get("/api/v1/lots?ticker=AAA").json()
             assert lot_page["source_generation"] == 1
             assert lot_page["cache"]["quantity_coverage_complete"] is True
+            filtered_empty = client.get("/api/v1/lots?ticker=NOT-HELD").json()
+            assert filtered_empty["items"] == []
+            assert filtered_empty["cache"] == lot_page["cache"]
             assert lot_page["total"] == 1
             lot = lot_page["items"][0]
             assert lot["broker_lot_id"] == "lot-aaa-1"
@@ -353,7 +356,7 @@ def test_composed_sync_publishes_exact_generation_readback_and_restart(
             assert wash["history"][0]["broker_transaction_key"] == "transaction-1"
             assert wash["history"][0]["source"] == "ETRADE"
             assert wash["acquisitions"][0]["trade_date"] == date(2026, 11, 10).isoformat()
-            cache = client.get("/api/v1/lots/cache").json()
+            cache = client.get("/api/v1/lots").json()["cache"]
             assert cache["current_generation"] == 1
             assert cache["quantity_coverage_complete"] is True
 
@@ -456,10 +459,8 @@ def test_composed_sync_publishes_exact_generation_readback_and_restart(
                     ]
                     == "transaction-1"
                 )
-                assert (
-                    restarted_client.get("/api/v1/lots/cache").json()["quantity_coverage_complete"]
-                    is True
-                )
+                restarted_lots = restarted_client.get("/api/v1/lots").json()
+                assert restarted_lots["cache"]["quantity_coverage_complete"] is True
         finally:
             restarted_engine.dispose()
     finally:
@@ -488,7 +489,7 @@ def test_empty_composed_portfolio_publishes_complete_first_binding(
             assert portfolio["coverage"]["positions"] is True
             assert portfolio["coverage"]["lots"] is True
             assert client.get("/api/v1/lots").json()["items"] == []
-            assert client.get("/api/v1/lots/cache").json()["quantity_coverage_complete"] is True
+            assert client.get("/api/v1/lots").json()["cache"]["quantity_coverage_complete"] is True
             with factory() as session:
                 account = session.get(Account, 1)
                 state = session.get(SyncState, 1)
@@ -529,6 +530,15 @@ def test_failed_composed_publication_retains_all_prior_financial_rows(
             successful = client.post("/api/v1/portfolio/sync")
             assert successful.status_code == 200, successful.text
             assert successful.json()["generation"] == 1
+            published = client.get("/api/v1/lots").json()["cache"]
+            assert published["source_generation"] == 1
+            assert published["source_as_of"] == client.get("/api/v1/portfolio").json()["as_of"]
+            assert (
+                published["cached_at"]
+                == client.get("/api/v1/portfolio").json()["sync"]["completed_at"]
+            )
+            assert published["cache_revision"] is None
+            before_cache = published.copy()
             _seed_independent_exposure(factory)
             before = _financial_signature(factory)
             if kind == "metadata_mismatch":
@@ -541,6 +551,12 @@ def test_failed_composed_publication_retains_all_prior_financial_rows(
             assert portfolio["sync"]["generation"] == 1
             assert portfolio["sync"]["complete"] is True
             assert portfolio["sync"]["last_error_code"] == expected_code
+            lots_cache = client.get("/api/v1/lots").json()["cache"]
+            for key in ("source_generation", "source_as_of", "cached_at", "cache_revision"):
+                assert lots_cache[key] == before_cache[key]
+            assert lots_cache["current_generation"] == 1
+            assert lots_cache["last_error_code"] == expected_code
+            assert lots_cache["freshness"] == "current"
             assert portfolio["coverage"]["lookthrough"] is True
             failures = client.get("/api/v1/activity?event_type=sync&status=failed").json()
             assert failures["total"] == 1
@@ -560,6 +576,19 @@ def test_first_account_binding_waits_for_a_successful_post_flush_commit(
             failed = client.post("/api/v1/portfolio/sync")
             assert failed.status_code == 500
             assert failed.json()["code"] == "sync_publish_failed"
+            failed_lots = client.get("/api/v1/lots")
+            assert failed_lots.status_code == 200, failed_lots.text
+            failed_lots_payload = failed_lots.json()
+            failed_cache = failed_lots_payload["cache"]
+            assert failed_lots_payload["source_generation"] is None
+            assert failed_cache["source_generation"] is None
+            assert failed_cache["source_as_of"] is None
+            assert failed_cache["cached_at"] is None
+            assert failed_cache["cache_revision"] is None
+            assert failed_cache["freshness"] == "unknown"
+            assert failed_cache["quantity_coverage_complete"] is False
+            assert failed_cache["last_error_code"] == "sync_publish_failed"
+
             assert {
                 "insert into current_position",
                 "insert into current_tax_lot",

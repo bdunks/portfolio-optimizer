@@ -66,9 +66,9 @@ from app.schemas import (
 )
 from app.services.errors import AppError
 from app.services.financial_input_loader import load_financial_inputs
-from app.services.lot_cache import get_lot_cache_status
 from app.services.policy import validate_saved_policy
 from app.services.portfolio_presentation import present_portfolio_evaluation
+from app.services.sync import get_lot_cache_status
 
 
 def _active_policy(session: Session) -> Policy:

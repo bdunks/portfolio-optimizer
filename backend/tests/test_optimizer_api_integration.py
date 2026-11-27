@@ -20,6 +20,7 @@ from sqlalchemy import select
 from app.broker.fake import FakeBroker
 from app.db.models import (
     Account,
+    CurrentPosition,
     OptimizerRun,
     Policy,
     RecommendationGroup,
@@ -556,3 +557,26 @@ def test_real_optimizer_http_hang_persists_timeout_and_reaps_spawned_worker(
                 == 0
             )
         assert broker.fetch_count == 1
+
+
+def test_persisted_lot_quantity_mismatch_fails_optimizer_closed(
+    app_factory: AppFactory, tmp_path: Path
+) -> None:
+    app = app_factory(
+        database_url=f"sqlite:///{tmp_path / 'persisted-lot-mismatch.sqlite3'}",
+        broker=FakeBroker(),
+        seed_demo_data=True,
+    )
+    with TestClient(app, base_url="http://localhost") as client:
+        activate_test_policy(client)
+        with app.state.session_factory.begin() as session:
+            position = session.scalar(select(CurrentPosition))
+            assert position is not None
+            position.shares += Decimal("0.25")
+        status = client.get("/api/v1/lots").json()["cache"]
+        assert status["freshness"] == "stale"
+        assert status["quantity_coverage_complete"] is False
+        rejected = client.post("/api/v1/optimizer/runs", json={})
+        assert rejected.status_code == 422, rejected.text
+        assert rejected.json()["code"] == "incomplete_lots"
+    app.state.engine.dispose()

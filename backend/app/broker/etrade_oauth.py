@@ -9,7 +9,7 @@ from urllib.parse import parse_qs, urlencode
 from zoneinfo import ZoneInfo
 
 import requests
-from requests.adapters import BaseAdapter
+from requests.adapters import BaseAdapter, HTTPAdapter
 from requests_oauthlib import OAuth1Session
 
 from app.services.errors import AppError
@@ -45,21 +45,21 @@ class _AccessToken:
 
 
 class EtradeOAuthService:
-    """In-memory OAuth lifecycle requiring an explicitly injected HTTP transport."""
+    """In-memory OAuth lifecycle with an owned HTTP transport."""
 
     def __init__(
         self,
         consumer_key: str | None,
         consumer_secret: str | None,
         *,
-        transport: BaseAdapter,
+        transport: BaseAdapter | None = None,
         clock: Callable[[], datetime] | None = None,
     ) -> None:
         self._consumer_key = consumer_key if consumer_key and consumer_key.strip() else None
         self._consumer_secret = (
             consumer_secret if consumer_secret and consumer_secret.strip() else None
         )
-        self._transport = transport
+        self._transport = transport if transport is not None else HTTPAdapter()
         self._clock = clock or (lambda: datetime.now(UTC))
         self._lock = threading.RLock()
         self._pending: _PendingToken | None = None

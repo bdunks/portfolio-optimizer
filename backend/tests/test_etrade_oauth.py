@@ -14,12 +14,104 @@ from zoneinfo import ZoneInfo
 import pytest
 import requests
 from fastapi.testclient import TestClient
-from requests.adapters import BaseAdapter
+from requests.adapters import BaseAdapter, HTTPAdapter
 
+from app.broker.etrade_factory import build_etrade_services_from_env
 from app.broker.etrade_oauth import EtradeOAuthService
+from app.broker.etrade_read import EtradeReadAdapter
 from app.broker.fake import FakeBroker
 from app.services.errors import AppError
 from tests.test_support import AppFactory
+
+
+def test_default_oauth_transport_is_standard_adapter() -> None:
+    service = EtradeOAuthService("key", "secret")
+    try:
+        assert isinstance(service._transport, HTTPAdapter)
+    finally:
+        service.close()
+
+
+@pytest.mark.parametrize(
+    ("key", "secret"),
+    [(None, "secret"), ("key", None), ("   ", "secret"), ("key", "  ")],
+)
+def test_etrade_factory_requires_nonblank_credentials(
+    monkeypatch: pytest.MonkeyPatch, key: str | None, secret: str | None
+) -> None:
+    if key is None:
+        monkeypatch.delenv("ETRADE_CONSUMER_KEY", raising=False)
+    else:
+        monkeypatch.setenv("ETRADE_CONSUMER_KEY", key)
+    if secret is None:
+        monkeypatch.delenv("ETRADE_CONSUMER_SECRET", raising=False)
+    else:
+        monkeypatch.setenv("ETRADE_CONSUMER_SECRET", secret)
+    assert build_etrade_services_from_env() is None
+
+
+def test_etrade_factory_composes_production_reader_without_sending(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tripwire = StubAdapter([])
+    monkeypatch.setattr(HTTPAdapter, "send", tripwire.send)
+    monkeypatch.setenv("ETRADE_CONSUMER_KEY", " key-verbatim ")
+    monkeypatch.setenv("ETRADE_CONSUMER_SECRET", " secret-verbatim ")
+    monkeypatch.setenv("ETRADE_ACCOUNT_ID_KEY", "1234567890")
+    oauth, reader = build_etrade_services_from_env() or pytest.fail("Expected configured services")
+    try:
+        assert oauth.available is True
+        assert isinstance(reader, EtradeReadAdapter)
+        assert reader._oauth is oauth
+        assert reader._base_url == "https://api.etrade.com/v1"
+        assert reader._configured_account_id_key == "1234567890"
+        assert oauth._consumer_key == " key-verbatim "
+        assert oauth._consumer_secret == " secret-verbatim "
+        assert tripwire.calls == []
+    finally:
+        oauth.close()
+
+
+@pytest.mark.parametrize("account_id_key", [None, " \t "])
+def test_etrade_factory_blank_account_key_becomes_unconfigured(
+    monkeypatch: pytest.MonkeyPatch, account_id_key: str | None
+) -> None:
+    monkeypatch.setenv("ETRADE_CONSUMER_KEY", "key")
+    monkeypatch.setenv("ETRADE_CONSUMER_SECRET", "secret")
+    if account_id_key is None:
+        monkeypatch.delenv("ETRADE_ACCOUNT_ID_KEY", raising=False)
+    else:
+        monkeypatch.setenv("ETRADE_ACCOUNT_ID_KEY", account_id_key)
+    oauth, reader = build_etrade_services_from_env() or pytest.fail("Expected configured services")
+    try:
+        assert reader._configured_account_id_key is None
+    finally:
+        oauth.close()
+
+
+def test_factory_closes_oauth_when_invalid_account_key_rejects_reader(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("ETRADE_CONSUMER_KEY", "key")
+    monkeypatch.setenv("ETRADE_CONSUMER_SECRET", "secret")
+    monkeypatch.setenv("ETRADE_ACCOUNT_ID_KEY", "invalid-account-key!")
+    tripwire = StubAdapter([])
+    monkeypatch.setattr(HTTPAdapter, "send", tripwire.send)
+    original_close = HTTPAdapter.close
+    close_calls = 0
+
+    def close_spy(adapter: HTTPAdapter) -> None:
+        nonlocal close_calls
+        close_calls += 1
+        original_close(adapter)
+
+    monkeypatch.setattr(HTTPAdapter, "close", close_spy)
+    with pytest.raises(AppError) as error:
+        build_etrade_services_from_env()
+
+    assert error.value.code == "etrade_read_account_id_invalid"
+    assert close_calls == 1
+    assert tripwire.calls == []
 
 
 class FixedClock:

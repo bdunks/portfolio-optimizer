@@ -629,7 +629,7 @@ def test_non_sector_coverage_does_not_gain_unit_sum_assumption(dimension: str) -
     assert aggregate.coverage.complete is True
 
 
-def test_exposure_and_known_source_metadata_round_trip_and_legacy_absence_stays_unknown() -> None:
+def test_exposure_and_known_source_metadata_round_trip() -> None:
     inputs = _inputs(
         exposures=(_exposure("VTI", "AAA", "0.4", as_of_date=TRADE_DATE - timedelta(days=1)),),
         metadata=_metadata(
@@ -641,13 +641,6 @@ def test_exposure_and_known_source_metadata_round_trip_and_legacy_absence_stays_
     restored = financial_inputs_from_provenance(bundle)
 
     assert restored == inputs
-    legacy_bundle = dict(bundle)
-    legacy_bundle.pop("exposures")
-    legacy_bundle.pop("source_metadata")
-    legacy_restored = financial_inputs_from_provenance(legacy_bundle)
-    assert legacy_restored.exposures == ()
-    assert legacy_restored.source_metadata.transaction_history_complete is None
-    assert legacy_restored.source_metadata.lookthrough_complete is None
 
 
 @pytest.mark.parametrize(

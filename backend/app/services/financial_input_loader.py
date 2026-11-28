@@ -46,7 +46,6 @@ from app.domain.financial_inputs import (
     SecurityInput,
     TransactionInput,
 )
-from app.schemas import PolicySettingsInput
 from app.services.errors import AppError
 
 
@@ -148,11 +147,30 @@ def load_allocation_policy(session: Session, revision_id: int) -> AllocationPoli
 
 def load_policy_input(session: Session, revision: Policy) -> PolicyInput:
     allocation = load_allocation_policy(session, revision.id)
-    settings = {field: getattr(revision, field) for field in PolicySettingsInput.model_fields}
+    settings = PolicySettings(
+        short_term_tax_rate=revision.short_term_tax_rate,
+        long_term_tax_rate=revision.long_term_tax_rate,
+        st_loss_carryforward_usd=revision.st_loss_carryforward_usd,
+        lt_loss_carryforward_usd=revision.lt_loss_carryforward_usd,
+        ytd_realized_st_usd=revision.ytd_realized_st_usd,
+        ytd_realized_lt_usd=revision.ytd_realized_lt_usd,
+        target_retained_net_loss_usd=revision.target_retained_net_loss_usd,
+        min_tlh_loss_pct=revision.min_tlh_loss_pct,
+        min_tlh_loss_usd=revision.min_tlh_loss_usd,
+        gain_budget_usd=revision.gain_budget_usd,
+        max_incremental_tax_cost_usd=revision.max_incremental_tax_cost_usd,
+        max_sell_tickers_per_batch=revision.max_sell_tickers_per_batch,
+        max_sell_lots_per_batch=revision.max_sell_lots_per_batch,
+        max_total_orders_per_batch=revision.max_total_orders_per_batch,
+        objective_band_weight=revision.objective_band_weight,
+        objective_allocation_weight=revision.objective_allocation_weight,
+        objective_tax_weight=revision.objective_tax_weight,
+        objective_cleanup_weight=revision.objective_cleanup_weight,
+    )
     return PolicyInput(
         revision_id=revision.save_token,
         allocation=allocation,
-        settings=PolicySettings.from_mapping(settings),
+        settings=settings,
         revision_number=None,
         status="",
         created_at=revision.saved_at,
@@ -236,7 +254,10 @@ def load_financial_inputs(
             or cache_state.as_of_date is None
         ):
             continue
-        successful_cache_states[cache_state.ticker] = (cache_state.provider, cache_state.as_of_date)
+        successful_cache_states[cache_state.ticker] = (
+            cache_state.provider,
+            cache_state.as_of_date,
+        )
         if dimension_coverage is not None:
             cache_dimensions.setdefault(cache_state.ticker, []).append(
                 ExposureDimensionCoverageInput(
@@ -256,7 +277,7 @@ def load_financial_inputs(
     policy = (
         load_policy_input(session, revision)
         if revision is not None
-        else PolicyInput("", AllocationPolicy((), ()), PolicySettings.from_mapping({}))
+        else PolicyInput("", AllocationPolicy((), ()), PolicySettings())
     )
     security_by_id = {row.id: row for row in securities}
 

@@ -52,8 +52,10 @@ class TaxProfile:
     target_retained_net_loss_usd: Decimal = _DEFAULT_RETAINED_LOSS
 
     def __post_init__(self) -> None:
-        for name in ("short_term_tax_rate", "long_term_tax_rate"):
-            rate = getattr(self, name)
+        for name, rate in (
+            ("short_term_tax_rate", self.short_term_tax_rate),
+            ("long_term_tax_rate", self.long_term_tax_rate),
+        ):
             if rate is not None:
                 _finite_decimal(rate, name)
                 if not _ZERO <= rate <= _ONE:
@@ -65,14 +67,15 @@ class TaxProfile:
         ):
             raise ValueError("short_term_tax_rate must be at least long_term_tax_rate")
 
-        for name in (
-            "st_loss_carryforward_usd",
-            "lt_loss_carryforward_usd",
-            "ytd_realized_st_usd",
-            "ytd_realized_lt_usd",
-            "target_retained_net_loss_usd",
+        for name, value in (
+            ("st_loss_carryforward_usd", self.st_loss_carryforward_usd),
+            ("lt_loss_carryforward_usd", self.lt_loss_carryforward_usd),
+            ("ytd_realized_st_usd", self.ytd_realized_st_usd),
+            ("ytd_realized_lt_usd", self.ytd_realized_lt_usd),
+            ("target_retained_net_loss_usd", self.target_retained_net_loss_usd),
         ):
-            _finite_decimal(getattr(self, name), name)
+            _finite_decimal(value, name)
+
         if self.st_loss_carryforward_usd < 0 or self.lt_loss_carryforward_usd < 0:
             raise ValueError("loss carryforwards cannot be negative")
         if self.target_retained_net_loss_usd < 0:
@@ -81,28 +84,14 @@ class TaxProfile:
     @classmethod
     def from_policy_settings(cls, settings: PolicySettings) -> TaxProfile:
         """Build a tax profile from immutable policy settings, applying documented defaults."""
-        values = dict(settings.values)
-
-        def required_setting(name: str, default: Decimal) -> Decimal:
-            if name not in values:
-                return default
-            return _finite_decimal(values[name], name)
-
-        def optional_setting(name: str) -> Decimal | None:
-            if name not in values or values[name] is None:
-                return None
-            return _finite_decimal(values[name], name)
-
         return cls(
-            short_term_tax_rate=optional_setting("short_term_tax_rate"),
-            long_term_tax_rate=optional_setting("long_term_tax_rate"),
-            st_loss_carryforward_usd=required_setting("st_loss_carryforward_usd", _ZERO),
-            lt_loss_carryforward_usd=required_setting("lt_loss_carryforward_usd", _ZERO),
-            ytd_realized_st_usd=required_setting("ytd_realized_st_usd", _ZERO),
-            ytd_realized_lt_usd=required_setting("ytd_realized_lt_usd", _ZERO),
-            target_retained_net_loss_usd=required_setting(
-                "target_retained_net_loss_usd", _DEFAULT_RETAINED_LOSS
-            ),
+            short_term_tax_rate=settings.short_term_tax_rate,
+            long_term_tax_rate=settings.long_term_tax_rate,
+            st_loss_carryforward_usd=settings.st_loss_carryforward_usd,
+            lt_loss_carryforward_usd=settings.lt_loss_carryforward_usd,
+            ytd_realized_st_usd=settings.ytd_realized_st_usd,
+            ytd_realized_lt_usd=settings.ytd_realized_lt_usd,
+            target_retained_net_loss_usd=settings.target_retained_net_loss_usd,
         )
 
     @property

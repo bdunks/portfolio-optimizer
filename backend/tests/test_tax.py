@@ -132,16 +132,14 @@ def test_incomplete_rates_keep_realized_results_and_null_tax_estimates() -> None
 
 
 def test_policy_settings_conversion_preserves_nullable_rates_and_configured_targets() -> None:
-    settings = PolicySettings.from_mapping(
-        {
-            "short_term_tax_rate": "0.37",
-            "long_term_tax_rate": None,
-            "st_loss_carryforward_usd": "1200.25",
-            "lt_loss_carryforward_usd": "300.50",
-            "ytd_realized_st_usd": "-50",
-            "ytd_realized_lt_usd": "750",
-            "target_retained_net_loss_usd": "4500",
-        }
+    settings = PolicySettings(
+        short_term_tax_rate=Decimal("0.37"),
+        long_term_tax_rate=None,
+        st_loss_carryforward_usd=Decimal("1200.25"),
+        lt_loss_carryforward_usd=Decimal("300.50"),
+        ytd_realized_st_usd=Decimal(-50),
+        ytd_realized_lt_usd=Decimal(750),
+        target_retained_net_loss_usd=Decimal(4500),
     )
     assumptions = TaxProfile.from_policy_settings(settings)
 
@@ -153,7 +151,7 @@ def test_policy_settings_conversion_preserves_nullable_rates_and_configured_targ
     assert assumptions.ytd_realized_lt_usd == dec("750")
     assert assumptions.target_retained_net_loss_usd == dec("4500")
 
-    defaults = TaxProfile.from_policy_settings(PolicySettings.from_mapping({}))
+    defaults = TaxProfile.from_policy_settings(PolicySettings())
     assert defaults.target_retained_net_loss_usd == dec("3000")
     assert defaults.st_loss_carryforward_usd == dec("0")
 

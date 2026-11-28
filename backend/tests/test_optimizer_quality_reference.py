@@ -41,21 +41,21 @@ def _inputs(
     cash: Decimal = Decimal(100),
     max_incremental_tax_cost_usd: Decimal = Decimal(100),
 ) -> FinancialInputs:
-    settings: dict[str, object] = {
-        "short_term_tax_rate": Decimal("0.30"),
-        "long_term_tax_rate": Decimal("0.15"),
-        "st_loss_carryforward_usd": Decimal(0),
-        "lt_loss_carryforward_usd": Decimal(0),
-        "gain_budget_usd": Decimal(100),
-        "max_incremental_tax_cost_usd": max_incremental_tax_cost_usd,
-        "max_sell_tickers_per_batch": 1,
-        "max_sell_lots_per_batch": 2,
-        "max_total_orders_per_batch": 2,
-        "objective_band_weight": Decimal(0),
-        "objective_allocation_weight": Decimal(0),
-        "objective_tax_weight": Decimal(0),
-        "objective_cleanup_weight": Decimal(1),
-    }
+    settings = PolicySettings(
+        short_term_tax_rate=Decimal("0.30"),
+        long_term_tax_rate=Decimal("0.15"),
+        st_loss_carryforward_usd=Decimal(0),
+        lt_loss_carryforward_usd=Decimal(0),
+        gain_budget_usd=Decimal(100),
+        max_incremental_tax_cost_usd=max_incremental_tax_cost_usd,
+        max_sell_tickers_per_batch=1,
+        max_sell_lots_per_batch=2,
+        max_total_orders_per_batch=2,
+        objective_band_weight=Decimal(0),
+        objective_allocation_weight=Decimal(0),
+        objective_tax_weight=Decimal(0),
+        objective_cleanup_weight=Decimal(1),
+    )
     allocation = AllocationPolicy(
         sleeves=(
             AllocationSleeve(
@@ -93,7 +93,7 @@ def _inputs(
         policy=PolicyInput(
             "synthetic-quality-policy",
             allocation,
-            PolicySettings.from_mapping(settings),
+            settings,
             status="ACTIVE",
         ),
         securities=(
@@ -213,9 +213,12 @@ def test_tiny_exact_reference_enumerates_no_trade_and_consolidated_multilot_opti
 
 def test_exact_reference_orders_sells_deterministically_by_proceeds() -> None:
     base = _inputs(cash=Decimal(0))
-    settings: dict[str, object] = dict(base.policy.settings.values)
-    settings.update({"max_sell_tickers_per_batch": 2, "max_total_orders_per_batch": 2})
-    policy = replace(base.policy, settings=PolicySettings.from_mapping(settings))
+    settings = replace(
+        base.policy.settings,
+        max_sell_tickers_per_batch=2,
+        max_total_orders_per_batch=2,
+    )
+    policy = replace(base.policy, settings=settings)
     inputs = replace(
         base,
         policy=policy,

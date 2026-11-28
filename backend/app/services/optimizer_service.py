@@ -43,7 +43,7 @@ from app.db.models import (
 )
 from app.domain.allocation import resolve_holding
 from app.domain.decimal_math import exact_product, exact_sum
-from app.domain.financial_inputs import FinancialInputs, LotInput, PolicySettings
+from app.domain.financial_inputs import FinancialInputs, LotInput
 from app.domain.portfolio_accounting import (
     ConsolidatedLeg,
     LotAllocation,
@@ -138,29 +138,43 @@ def _frozen_input(
 
 def _run_display_context(run: OptimizerRun) -> dict[str, object]:
     policy = run.frozen_input_bundle.get("policy")
-    if isinstance(policy, dict) and policy.get("id") == run.policy_revision_id:
+    if isinstance(policy, dict) and policy.get("revision_id") == run.policy_revision_id:
+        allocation = policy.get("allocation")
         settings = policy.get("settings")
-        sleeves = policy.get("sleeves")
-        allowed = policy.get("allowed_securities")
-        revision_number = policy.get("revision_number")
-        if (
-            isinstance(settings, dict)
-            and isinstance(sleeves, list)
-            and isinstance(allowed, list)
-            and (revision_number is None or isinstance(revision_number, int))
-        ):
-            return {
-                "available": True,
-                "source": "frozen_input_bundle",
-                "policy_revision_id": run.policy_revision_id,
-                "revision_number": revision_number,
-                "created_at": policy.get("created_at"),
-                "activated_at": policy.get("activated_at"),
-                "sleeves": sleeves,
-                "settings": settings,
-                "allowed_securities": allowed,
-                "unavailable_reason": None,
-            }
+        if isinstance(allocation, dict) and isinstance(settings, dict):
+            sleeves = allocation.get("sleeves")
+            allowed = allocation.get("allowed_securities")
+            if (
+                isinstance(sleeves, list)
+                and all(isinstance(sleeve, Mapping) for sleeve in sleeves)
+                and isinstance(allowed, list)
+            ):
+                display_sleeves = [
+                    {
+                        "sleeve_key": sleeve.get("key"),
+                        "display_name": sleeve.get("display_name"),
+                        "sort_order": sleeve.get("sort_order"),
+                        "target_pct": sleeve.get("target_pct"),
+                        "drift_band_pp": sleeve.get("drift_band_pp"),
+                        "is_direct_index_container": sleeve.get("direct_index_container"),
+                        "is_cash_sleeve": sleeve.get("cash_sleeve"),
+                    }
+                    for sleeve in sleeves
+                ]
+                display_settings = dict(settings)
+                display_settings["us_etf_target_pct"] = allocation.get("us_etf_target_pct")
+                return {
+                    "available": True,
+                    "source": "frozen_input_bundle",
+                    "policy_revision_id": run.policy_revision_id,
+                    "revision_number": policy.get("revision_number"),
+                    "created_at": policy.get("created_at"),
+                    "activated_at": policy.get("activated_at"),
+                    "sleeves": display_sleeves,
+                    "settings": display_settings,
+                    "allowed_securities": allowed,
+                    "unavailable_reason": None,
+                }
     return {
         "available": False,
         "source": None,
@@ -271,9 +285,16 @@ def apply_run_batch_limits(
     """Apply request limits as an immutable policy tightening for this saved run."""
     settings = inputs.policy.settings
     configured: dict[str, int] = {}
-    for key in _BATCH_LIMIT_KEYS:
-        value = settings.get(key)
-        if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+    for key, value in zip(
+        _BATCH_LIMIT_KEYS,
+        (
+            settings.max_sell_tickers_per_batch,
+            settings.max_sell_lots_per_batch,
+            settings.max_total_orders_per_batch,
+        ),
+        strict=True,
+    ):
+        if value is None or value <= 0:
             raise AppError(
                 "optimizer_configuration_required",
                 f"A positive {key} policy limit is required before optimization",
@@ -305,9 +326,13 @@ def apply_run_batch_limits(
             )
         effective[key] = requested
 
-    setting_values = settings.to_provenance()
-    setting_values.update(effective)
-    limited_policy = replace(inputs.policy, settings=PolicySettings.from_mapping(setting_values))
+    limited_settings = replace(
+        settings,
+        max_sell_tickers_per_batch=effective["max_sell_tickers_per_batch"],
+        max_sell_lots_per_batch=effective["max_sell_lots_per_batch"],
+        max_total_orders_per_batch=effective["max_total_orders_per_batch"],
+    )
+    limited_policy = replace(inputs.policy, settings=limited_settings)
     limited_inputs = replace(inputs, policy=limited_policy)
     batch_settings: dict[str, int | str] = {
         **effective,

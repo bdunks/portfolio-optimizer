@@ -145,8 +145,7 @@ def _check_deadline(deadline: float) -> None:
         raise _DeadlineExpired
 
 
-def _setting_int(inputs: FinancialInputs, key: str) -> int | None:
-    value = inputs.policy.settings.get(key)
+def _positive_batch_limit(value: int | None) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else None
 
 
@@ -193,10 +192,11 @@ def _blank_pool(
 def _build_pool(inputs: FinancialInputs, deadline: float) -> _PoolBuild:
     """Bound pool discovery by the same deadline used for generation and validation."""
     objective_policy, _ = read_objective_policy(inputs)
+    settings = inputs.policy.settings
     limits = (
-        _setting_int(inputs, "max_sell_tickers_per_batch"),
-        _setting_int(inputs, "max_sell_lots_per_batch"),
-        _setting_int(inputs, "max_total_orders_per_batch"),
+        _positive_batch_limit(settings.max_sell_tickers_per_batch),
+        _positive_batch_limit(settings.max_sell_lots_per_batch),
+        _positive_batch_limit(settings.max_total_orders_per_batch),
     )
     if objective_policy is None:
         return _PoolBuild(_blank_pool(limits), None, False)

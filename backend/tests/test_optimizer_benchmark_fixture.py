@@ -69,9 +69,9 @@ def test_optimizer_benchmark_fixture_is_deterministic_complete_and_full_sized() 
                 ),
                 start=Decimal(0),
             ) == Decimal(1)
-    assert first.policy.settings.get("max_sell_tickers_per_batch") == 10
-    assert first.policy.settings.get("max_sell_lots_per_batch") == 20
-    assert first.policy.settings.get("max_total_orders_per_batch") == 12
+    assert first.policy.settings.max_sell_tickers_per_batch == 10
+    assert first.policy.settings.max_sell_lots_per_batch == 20
+    assert first.policy.settings.max_total_orders_per_batch == 12
     assert any(lot.shares == Decimal("0.01") for lot in first.lots)
     above_quote: list[bool] = []
     below_quote: list[bool] = []

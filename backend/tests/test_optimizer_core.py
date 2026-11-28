@@ -5,7 +5,7 @@ from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
-from typing import cast
+from typing import Any, cast
 
 import cvxpy as cp
 import numpy as np
@@ -28,7 +28,6 @@ from app.domain.financial_inputs import (
     FinancialInputs,
     LookThroughExposureInput,
     LotInput,
-    PolicySettings,
     PositionInput,
     QuoteInput,
     SecurityInput,
@@ -200,17 +199,15 @@ def _us_mix_sale_inputs(
             AllowedSecurity("VTI", "equity", 1),
         ),
     )
-    settings = dict(inputs.policy.settings.values)
-    settings.update(
-        {
-            "max_sell_tickers_per_batch": 1,
-            "min_tlh_loss_usd": min_tlh_loss_usd,
-            "min_tlh_loss_pct": min_tlh_loss_pct,
-            "objective_band_weight": Decimal(0),
-            "objective_allocation_weight": Decimal(1),
-            "objective_tax_weight": Decimal(0),
-            "objective_cleanup_weight": Decimal(0),
-        }
+    settings = replace(
+        inputs.policy.settings,
+        max_sell_tickers_per_batch=1,
+        min_tlh_loss_usd=min_tlh_loss_usd,
+        min_tlh_loss_pct=min_tlh_loss_pct,
+        objective_band_weight=Decimal(0),
+        objective_allocation_weight=Decimal(1),
+        objective_tax_weight=Decimal(0),
+        objective_cleanup_weight=Decimal(0),
     )
     return replace(
         inputs,
@@ -218,7 +215,7 @@ def _us_mix_sale_inputs(
         policy=replace(
             inputs.policy,
             allocation=allocation,
-            settings=PolicySettings(tuple(sorted(settings.items()))),
+            settings=settings,
         ),
         securities=(*inputs.securities, SecurityInput(SecurityIdentity("VTI", "ETF"))),
         positions=(equity, etf),
@@ -237,10 +234,8 @@ def _us_mix_sale_inputs(
     )
 
 
-def test_screen_cutoff_prefers_eligible_sale_improving_us_etf_mix(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _install_objective_accessor(monkeypatch)
+def test_screen_cutoff_prefers_eligible_sale_improving_us_etf_mix() -> None:
+
     inputs = _us_mix_sale_inputs()
     config, config_errors = read_objective_policy(inputs)
     assert config is not None
@@ -255,10 +250,8 @@ def test_screen_cutoff_prefers_eligible_sale_improving_us_etf_mix(
     assert {candidate.lot.ticker for candidate in screen.sales} == {"VTI"}
 
 
-def test_screen_cutoff_uses_marked_value_when_sale_quote_differs(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _install_objective_accessor(monkeypatch)
+def test_screen_cutoff_uses_marked_value_when_sale_quote_differs() -> None:
+
     inputs = _us_mix_sale_inputs()
     equity, cash = inputs.policy.allocation.sleeves
     allocation = replace(
@@ -311,10 +304,8 @@ def test_screen_cutoff_uses_marked_value_when_sale_quote_differs(
     assert {candidate.lot.ticker for candidate in screen.sales} == {"VTI"}
 
 
-def test_immaterial_etf_loss_is_not_cleanup_eligible(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _install_objective_accessor(monkeypatch)
+def test_immaterial_etf_loss_is_not_cleanup_eligible() -> None:
+
     inputs = _us_mix_sale_inputs(
         cash_usd=Decimal(100),
         min_tlh_loss_usd=Decimal(100),
@@ -340,16 +331,8 @@ def test_immaterial_etf_loss_is_not_cleanup_eligible(
     assert all(candidate.lot.ticker != "VTI" for candidate in screen.sales)
 
 
-def _install_objective_accessor(monkeypatch: pytest.MonkeyPatch) -> None:
-    def decimal_value(settings: PolicySettings, key: str) -> Decimal | None:
-        value = settings.get(key)
-        return value if isinstance(value, Decimal) else None
+def test_worker_requires_persisted_objective_settings() -> None:
 
-    monkeypatch.setattr(PolicySettings, "decimal", decimal_value, raising=False)
-
-
-def test_worker_requires_persisted_objective_settings(monkeypatch: pytest.MonkeyPatch) -> None:
-    _install_objective_accessor(monkeypatch)
     result = optimize_worker(
         OptimizerRequest(_inputs(objective_settings=False)), time.monotonic() + 1
     )
@@ -359,7 +342,7 @@ def test_worker_requires_persisted_objective_settings(monkeypatch: pytest.Monkey
     assert result.legs == ()
 
 
-def test_policy_settings_get_provides_typed_objective_decimals() -> None:
+def test_objective_policy_reads_typed_objective_decimals() -> None:
     config, reasons = read_objective_policy(_inputs())
 
     assert config is not None
@@ -373,10 +356,8 @@ def test_policy_settings_get_provides_typed_objective_decimals() -> None:
     }
 
 
-def test_owner_applies_market_value_pricing_with_zero_fee_and_wash_check(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _install_objective_accessor(monkeypatch)
+def test_owner_applies_market_value_pricing_with_zero_fee_and_wash_check() -> None:
+
     inputs = _inputs()
     inputs = replace(
         inputs,
@@ -432,13 +413,11 @@ def test_owner_applies_market_value_pricing_with_zero_fee_and_wash_check(
     )
 
 
-def test_worker_blocks_positive_gain_lots_under_zero_gain_budget(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _install_objective_accessor(monkeypatch)
+def test_worker_blocks_positive_gain_lots_under_zero_gain_budget() -> None:
+
     inputs = _inputs()
-    settings = dict(inputs.policy.settings.values)
-    assert settings["gain_budget_usd"] == 0
+
+    assert inputs.policy.settings.gain_budget_usd == Decimal(0)
     allocation = replace(
         inputs.policy.allocation,
         sleeves=(
@@ -468,7 +447,6 @@ def test_worker_blocks_positive_gain_lots_under_zero_gain_budget(
         policy=replace(
             inputs.policy,
             allocation=allocation,
-            settings=PolicySettings(tuple(sorted(settings.items()))),
         ),
     )
 
@@ -497,17 +475,13 @@ def test_worker_blocks_positive_gain_lots_under_zero_gain_budget(
     assert "stock_tlh" in result.metadata.candidate_types
 
 
-def test_consolidated_multi_lot_sell_preserves_exact_gross_and_zero_fee(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _install_objective_accessor(monkeypatch)
+def test_consolidated_multi_lot_sell_preserves_exact_gross_and_zero_fee() -> None:
+
     inputs = _inputs()
-    settings = dict(inputs.policy.settings.values)
-    settings.update(
-        {
-            "gain_budget_usd": Decimal(4),
-            "max_incremental_tax_cost_usd": Decimal(2),
-        }
+    settings = replace(
+        inputs.policy.settings,
+        gain_budget_usd=Decimal(4),
+        max_incremental_tax_cost_usd=Decimal(2),
     )
     allocation = replace(
         inputs.policy.allocation,
@@ -542,7 +516,7 @@ def test_consolidated_multi_lot_sell_preserves_exact_gross_and_zero_fee(
         policy=replace(
             inputs.policy,
             allocation=allocation,
-            settings=PolicySettings(tuple(sorted(settings.items()))),
+            settings=settings,
         ),
     )
     sale = ConsolidatedLeg(
@@ -614,10 +588,8 @@ def test_buy_allowed_security_validation_preserves_unrelated_equity_and_cash_exa
     ) == SleeveAssignment("international")
 
 
-def test_validator_rejects_buy_funding_shortfall_with_zero_fee(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _install_objective_accessor(monkeypatch)
+def test_validator_rejects_buy_funding_shortfall_with_zero_fee() -> None:
+
     inputs = _inputs()
     inputs = replace(
         inputs,
@@ -705,14 +677,13 @@ def test_execution_validation_rejects_incomplete_cache_managed_buy_candidate() -
     ],
 )
 def test_validator_enforces_asymmetric_sleeve_bounds_and_boundaries(
-    monkeypatch: pytest.MonkeyPatch,
     equity_value: int,
     cash_value: int,
     side: str,
     shares: int,
     accepted: bool,
 ) -> None:
-    _install_objective_accessor(monkeypatch)
+
     inputs = _drift_test_inputs(equity_value, cash_value)
     leg = (
         ConsolidatedLeg(
@@ -753,9 +724,9 @@ def test_validator_enforces_asymmetric_sleeve_bounds_and_boundaries(
     ],
 )
 def test_owner_rechecks_frozen_tradability_and_quote_provenance(
-    monkeypatch: pytest.MonkeyPatch, case: str, expected_reason: str
+    case: str, expected_reason: str
 ) -> None:
-    _install_objective_accessor(monkeypatch)
+
     inputs = _drift_test_inputs(700, 300)
     leg = ConsolidatedLeg(
         "sell:AAPL",
@@ -859,7 +830,6 @@ def test_validation_rejects_deadline_exceeded_during_wash(monkeypatch: pytest.Mo
 
     monkeypatch.setattr(validation_module, "time", SimpleNamespace(monotonic=lambda: clock[0]))
     monkeypatch.setattr(validation_module, "_wash_validation", delayed_wash)
-    _install_objective_accessor(monkeypatch)
 
     validation = validate_candidate(_inputs(), (), deadline)
 
@@ -871,7 +841,7 @@ def test_validation_rejects_deadline_exceeded_during_wash(monkeypatch: pytest.Mo
 def test_validation_catches_wash_owner_deadline_and_rejects_candidate(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _install_objective_accessor(monkeypatch)
+
     deadline = time.monotonic() + 10
     forwarded_deadlines: list[float | None] = []
 
@@ -906,7 +876,6 @@ def test_worker_owner_rechecks_deadline_after_group_priorities(
     monkeypatch.setattr(validation_module, "time", fake_time)
 
     monkeypatch.setattr(wash_module, "time", fake_time)
-    _install_objective_accessor(monkeypatch)
 
     def expire_after_ranking(*_args: object) -> tuple[tuple[object, ...], tuple[str, ...]]:
         clock[0] = deadline
@@ -930,7 +899,7 @@ def test_worker_metadata_separates_solve_and_repair_rank_timings(
     monkeypatch.setattr(validation_module, "time", fake_time)
 
     monkeypatch.setattr(wash_module, "time", fake_time)
-    _install_objective_accessor(monkeypatch)
+
     calls = {"model": 0, "solve": 0, "repair": 0, "rank": 0}
     original_model = core_module._model_region
     original_solve = core_module._solve_problem
@@ -998,8 +967,8 @@ def test_worker_metadata_separates_solve_and_repair_rank_timings(
     )
 
 
-def test_no_trade_preserves_baseline_objective(monkeypatch: pytest.MonkeyPatch) -> None:
-    _install_objective_accessor(monkeypatch)
+def test_no_trade_preserves_baseline_objective() -> None:
+
     inputs = _inputs()
     inputs = replace(inputs, lots=(replace(inputs.lots[0], adjusted_unit_basis_usd=Decimal(100)),))
 
@@ -1010,10 +979,8 @@ def test_no_trade_preserves_baseline_objective(monkeypatch: pytest.MonkeyPatch) 
     assert result.metadata.objective_value == result.metadata.baseline_objective_value
 
 
-def test_worker_uncapped_gain_budget_allows_positive_gain_cleanup(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _install_objective_accessor(monkeypatch)
+def test_worker_uncapped_gain_budget_allows_positive_gain_cleanup() -> None:
+
     inputs = _inputs()
     inputs = replace(
         inputs,
@@ -1056,16 +1023,14 @@ def test_worker_uncapped_gain_budget_allows_positive_gain_cleanup(
             ),
         ),
     )
-    overrides: dict[str, Decimal | None] = {
-        "gain_budget_usd": None,
-        "max_incremental_tax_cost_usd": None,
-        "objective_tax_weight": Decimal(0),
-        "objective_cleanup_weight": Decimal(1),
-    }
-    settings = tuple(
-        (key, overrides.get(key, value)) for key, value in inputs.policy.settings.values
+    settings = replace(
+        inputs.policy.settings,
+        gain_budget_usd=None,
+        max_incremental_tax_cost_usd=None,
+        objective_tax_weight=Decimal(0),
+        objective_cleanup_weight=Decimal(1),
     )
-    inputs = replace(inputs, policy=replace(inputs.policy, settings=PolicySettings(settings)))
+    inputs = replace(inputs, policy=replace(inputs.policy, settings=settings))
 
     result = optimize_worker(OptimizerRequest(inputs), time.monotonic() + 10)
 
@@ -1081,17 +1046,17 @@ def test_worker_uncapped_gain_budget_allows_positive_gain_cleanup(
     assert result.metadata.objective_value < result.metadata.baseline_objective_value
 
 
-def test_worker_never_publishes_no_trade_when_baseline_is_infeasible(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _install_objective_accessor(monkeypatch)
+def test_worker_never_publishes_no_trade_when_baseline_is_infeasible() -> None:
+
     inputs = _inputs()
     inputs = replace(inputs, lots=(replace(inputs.lots[0], adjusted_unit_basis_usd=Decimal(100)),))
-    settings = tuple(
-        (key, Decimal(-1) if key == "max_incremental_tax_cost_usd" else value)
-        for key, value in inputs.policy.settings.values
+    inputs = replace(
+        inputs,
+        policy=replace(
+            inputs.policy,
+            settings=replace(inputs.policy.settings, max_incremental_tax_cost_usd=Decimal(-1)),
+        ),
     )
-    inputs = replace(inputs, policy=replace(inputs.policy, settings=PolicySettings(settings)))
 
     result = optimize_worker(OptimizerRequest(inputs), time.monotonic() + 10)
 
@@ -1165,10 +1130,8 @@ def test_independent_buy_only_components_keep_deterministic_separate_ranks() -> 
     assert all(item.priority_score is not None for item in forward)
 
 
-def test_joint_loss_harvest_is_independently_validated_and_prioritized(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _install_objective_accessor(monkeypatch)
+def test_joint_loss_harvest_is_independently_validated_and_prioritized() -> None:
+
     inputs = _inputs()
     request = OptimizerRequest(inputs)
 
@@ -1227,10 +1190,8 @@ def test_joint_loss_harvest_is_independently_validated_and_prioritized(
     } == {"loss-lot"}
 
 
-def test_subset_requires_a_positive_whole_share_for_each_selected_lot(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _install_objective_accessor(monkeypatch)
+def test_subset_requires_a_positive_whole_share_for_each_selected_lot() -> None:
+
     inputs = _inputs()
     inputs = replace(
         inputs,
@@ -1249,7 +1210,7 @@ def test_subset_requires_a_positive_whole_share_for_each_selected_lot(
 def test_subset_rejects_repair_that_drops_a_requested_lot(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _install_objective_accessor(monkeypatch)
+
     inputs = _inputs()
     empty_validation = validate_candidate(inputs, ())
 
@@ -1269,15 +1230,11 @@ def test_subset_rejects_repair_that_drops_a_requested_lot(
     assert "selected_lot_set_mismatch" in result.metadata.solver_statuses
 
 
-def test_worker_fills_buy_slot_after_filtering_wash_blocked_priority_candidate(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _install_objective_accessor(monkeypatch)
+def test_worker_fills_buy_slot_after_filtering_wash_blocked_priority_candidate() -> None:
+
     inputs = _inputs()
-    settings = tuple(
-        (key, Decimal(1) if key == "objective_allocation_weight" else value)
-        for key, value in inputs.policy.settings.values
-    )
+
+    settings = replace(inputs.policy.settings, objective_allocation_weight=Decimal(1))
     allocation = replace(
         inputs.policy.allocation,
         allowed_securities=(
@@ -1300,7 +1257,7 @@ def test_worker_fills_buy_slot_after_filtering_wash_blocked_priority_candidate(
     )
     inputs = replace(
         inputs,
-        policy=replace(inputs.policy, allocation=allocation, settings=PolicySettings(settings)),
+        policy=replace(inputs.policy, allocation=allocation, settings=settings),
         securities=(*inputs.securities, SecurityInput(SecurityIdentity("ALTETF", "ETF"))),
         quotes=(
             *inputs.quotes,
@@ -1374,10 +1331,12 @@ def _add_msft_loss_candidate(inputs: FinancialInputs) -> FinancialInputs:
 
 
 def _strict_equity_order_budget_inputs(inputs: FinancialInputs) -> FinancialInputs:
-    settings = tuple(
-        (key, 2 if key in {"max_sell_tickers_per_batch", "max_total_orders_per_batch"} else value)
-        for key, value in inputs.policy.settings.values
+    settings = replace(
+        inputs.policy.settings,
+        max_sell_tickers_per_batch=2,
+        max_total_orders_per_batch=2,
     )
+
     equity, cash = inputs.policy.allocation.sleeves
     allocation = replace(
         inputs.policy.allocation,
@@ -1391,7 +1350,7 @@ def _strict_equity_order_budget_inputs(inputs: FinancialInputs) -> FinancialInpu
         policy=replace(
             inputs.policy,
             allocation=allocation,
-            settings=PolicySettings(settings),
+            settings=settings,
         ),
     )
 
@@ -1416,18 +1375,11 @@ def _small_cash_funding_inputs() -> FinancialInputs:
         else row
         for row in inputs.quotes
     )
-    settings = tuple(
-        (
-            key,
-            Decimal(10)
-            if key == "objective_cleanup_weight"
-            else Decimal(1)
-            if key == "objective_allocation_weight"
-            else Decimal(0)
-            if key == "objective_tax_weight"
-            else value,
-        )
-        for key, value in inputs.policy.settings.values
+    settings = replace(
+        inputs.policy.settings,
+        objective_cleanup_weight=Decimal(10),
+        objective_allocation_weight=Decimal(1),
+        objective_tax_weight=Decimal(0),
     )
     return replace(
         inputs,
@@ -1436,28 +1388,22 @@ def _small_cash_funding_inputs() -> FinancialInputs:
             cash_usd=Decimal(100),
             settled_buying_power_usd=Decimal(100),
         ),
-        policy=replace(inputs.policy, settings=PolicySettings(settings)),
+        policy=replace(inputs.policy, settings=settings),
         positions=positions,
         lots=lots,
         quotes=quotes,
     )
 
 
-def test_total_order_cap_keeps_feasible_single_sell(monkeypatch: pytest.MonkeyPatch) -> None:
-    _install_objective_accessor(monkeypatch)
+def test_total_order_cap_keeps_feasible_single_sell() -> None:
+
     inputs = _add_msft_loss_candidate(_inputs())
-    settings = tuple(
-        (
-            key,
-            2
-            if key == "max_sell_tickers_per_batch"
-            else 1
-            if key == "max_total_orders_per_batch"
-            else value,
-        )
-        for key, value in inputs.policy.settings.values
+    settings = replace(
+        inputs.policy.settings,
+        max_sell_tickers_per_batch=2,
+        max_total_orders_per_batch=1,
     )
-    inputs = replace(inputs, policy=replace(inputs.policy, settings=PolicySettings(settings)))
+    inputs = replace(inputs, policy=replace(inputs.policy, settings=settings))
 
     result = optimize_worker(OptimizerRequest(inputs), time.monotonic() + 10)
 
@@ -1469,10 +1415,8 @@ def test_total_order_cap_keeps_feasible_single_sell(monkeypatch: pytest.MonkeyPa
     assert validate_candidate(inputs, result.legs).accepted
 
 
-def test_total_order_budget_keeps_fundable_replacement_ahead_of_unrelated_priority_buy(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _install_objective_accessor(monkeypatch)
+def test_total_order_budget_keeps_fundable_replacement_ahead_of_unrelated_priority_buy() -> None:
+
     inputs = _strict_equity_order_budget_inputs(_add_msft_loss_candidate(_inputs()))
     unrelated = SecurityInput(SecurityIdentity("OTHERETF", "ETF"))
     allocation = replace(
@@ -1513,10 +1457,8 @@ def test_total_order_budget_keeps_fundable_replacement_ahead_of_unrelated_priori
     assert validate_candidate(inputs, result.legs).accepted
 
 
-def test_order_budget_funds_minimum_buy_with_existing_cash_and_small_loss_sale(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _install_objective_accessor(monkeypatch)
+def test_order_budget_funds_minimum_buy_with_existing_cash_and_small_loss_sale() -> None:
+
     inputs = _small_cash_funding_inputs()
 
     result = optimize_worker(OptimizerRequest(inputs), time.monotonic() + 10)
@@ -1547,11 +1489,10 @@ def test_order_budget_funds_minimum_buy_with_existing_cash_and_small_loss_sale(
     ids=("unsettled-cash-is-not-available-cash", "settled-buying-power-below-buy-price"),
 )
 def test_screen_does_not_reserve_unfundable_buy_capacity(
-    monkeypatch: pytest.MonkeyPatch,
     cash_usd: Decimal,
     settled_buying_power_usd: Decimal,
 ) -> None:
-    _install_objective_accessor(monkeypatch)
+
     inputs = _small_cash_funding_inputs()
     inputs = replace(
         inputs,
@@ -1584,9 +1525,9 @@ def test_screen_does_not_reserve_unfundable_buy_capacity(
     ids=("exact-high-precision-funding", "funding-just-below-price"),
 )
 def test_buy_screen_uses_exact_funding_and_whole_share_floor(
-    monkeypatch: pytest.MonkeyPatch, funding: Decimal, expected_shares: Decimal
+    funding: Decimal, expected_shares: Decimal
 ) -> None:
-    _install_objective_accessor(monkeypatch)
+
     inputs = _inputs()
     last_only_price = Decimal("1.0000000000000000000000000004")
     inputs = replace(
@@ -1621,10 +1562,8 @@ def test_buy_screen_uses_exact_funding_and_whole_share_floor(
         assert candidate.execution_price == last_only_price
 
 
-def test_ineligible_replacement_does_not_reserve_buy_capacity(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _install_objective_accessor(monkeypatch)
+def test_ineligible_replacement_does_not_reserve_buy_capacity() -> None:
+
     inputs = _small_cash_funding_inputs()
     blocked_loss = TransactionInput(
         "recent-loss",
@@ -1655,19 +1594,11 @@ def test_ineligible_replacement_does_not_reserve_buy_capacity(
     assert any("buy_wash_sale_ineligible:NEWETF" in warning for warning in screen.warnings)
 
 
-def test_total_order_budget_keeps_sale_only_candidates_when_buy_is_unneeded(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _install_objective_accessor(monkeypatch)
+def test_total_order_budget_keeps_sale_only_candidates_when_buy_is_unneeded() -> None:
+
     inputs = _add_msft_loss_candidate(_inputs())
-    settings = tuple(
-        (key, 2 if key == "max_sell_tickers_per_batch" else value)
-        for key, value in inputs.policy.settings.values
-    )
-    inputs = replace(
-        inputs,
-        policy=replace(inputs.policy, settings=PolicySettings(settings)),
-    )
+    settings = replace(inputs.policy.settings, max_sell_tickers_per_batch=2)
+    inputs = replace(inputs, policy=replace(inputs.policy, settings=settings))
     config, config_errors = read_objective_policy(inputs)
     assert config is not None
     assert config_errors == ()
@@ -1682,10 +1613,8 @@ def test_total_order_budget_keeps_sale_only_candidates_when_buy_is_unneeded(
     assert screen.buys == ()
 
 
-def test_wash_clearance_bundle_is_atomic_under_lot_capacity(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _install_objective_accessor(monkeypatch)
+def test_wash_clearance_bundle_is_atomic_under_lot_capacity() -> None:
+
     inputs = _add_msft_loss_candidate(_inputs())
     recent_date = TRADE_DATE - timedelta(days=10)
     recent_lot = replace(
@@ -1696,21 +1625,13 @@ def test_wash_clearance_bundle_is_atomic_under_lot_capacity(
         available_shares=Decimal(1),
         adjusted_unit_basis_usd=Decimal(95),
     )
-    base_settings = tuple(
-        (
-            key,
-            Decimal(100)
-            if key
-            in {
-                "gain_budget_usd",
-                "max_incremental_tax_cost_usd",
-            }
-            else 2
-            if key == "max_sell_tickers_per_batch"
-            else value,
-        )
-        for key, value in inputs.policy.settings.values
+    base_settings = replace(
+        inputs.policy.settings,
+        gain_budget_usd=Decimal(100),
+        max_incremental_tax_cost_usd=Decimal(100),
+        max_sell_tickers_per_batch=2,
     )
+
     inputs = replace(
         inputs,
         positions=(
@@ -1733,7 +1654,7 @@ def test_wash_clearance_bundle_is_atomic_under_lot_capacity(
                 None,
             ),
         ),
-        policy=replace(inputs.policy, settings=PolicySettings(base_settings)),
+        policy=replace(inputs.policy, settings=base_settings),
     )
 
     clearance_sale = ConsolidatedLeg(
@@ -1756,15 +1677,13 @@ def test_wash_clearance_bundle_is_atomic_under_lot_capacity(
         (1, {"msft-loss-lot"}),
         (2, {"loss-lot", "recent-aapl-clearance-lot"}),
     ):
-        settings = tuple(
-            (key, lot_limit if key == "max_sell_lots_per_batch" else value)
-            for key, value in base_settings
-        )
+        settings = replace(base_settings, max_sell_lots_per_batch=lot_limit)
+
         case_inputs = replace(
             inputs,
             policy=replace(
                 inputs.policy,
-                settings=PolicySettings(settings),
+                settings=settings,
             ),
         )
         config, config_errors = read_objective_policy(case_inputs)
@@ -1779,10 +1698,8 @@ def test_wash_clearance_bundle_is_atomic_under_lot_capacity(
         assert {candidate.lot.broker_lot_id for candidate in screen.sales} == expected_lots
 
 
-def test_wash_blocked_sell_does_not_consume_sell_screen_slot(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _install_objective_accessor(monkeypatch)
+def test_wash_blocked_sell_does_not_consume_sell_screen_slot() -> None:
+
     inputs = _add_msft_loss_candidate(_inputs())
     inputs = replace(
         inputs,
@@ -1834,22 +1751,15 @@ def test_wash_blocked_sell_does_not_consume_sell_screen_slot(
     )
     assert validate_candidate(inputs, result.legs).accepted
 
-
-def test_allocation_objective_uses_squared_decimal_drift(monkeypatch: pytest.MonkeyPatch) -> None:
-    _install_objective_accessor(monkeypatch)
     inputs = _drift_test_inputs(700, 300)
-    settings = tuple(
-        (
-            key,
-            Decimal(1)
-            if key == "objective_allocation_weight"
-            else Decimal(0)
-            if key.startswith("objective_")
-            else value,
-        )
-        for key, value in inputs.policy.settings.values
+    settings = replace(
+        inputs.policy.settings,
+        objective_band_weight=Decimal(0),
+        objective_allocation_weight=Decimal(1),
+        objective_tax_weight=Decimal(0),
+        objective_cleanup_weight=Decimal(0),
     )
-    inputs = replace(inputs, policy=replace(inputs.policy, settings=PolicySettings(settings)))
+    inputs = replace(inputs, policy=replace(inputs.policy, settings=settings))
     leg = ConsolidatedLeg(
         "sell:AAPL",
         "SELL",
@@ -1904,22 +1814,17 @@ def test_us_etf_mix_objective_uses_exact_proposed_dollar_values() -> None:
     assert four_dollar_distance - no_etf_distance == Decimal("1.6e-9")
 
 
-def test_mix_term_handles_zero_current_us_value_and_positive_proposed_us(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _install_objective_accessor(monkeypatch)
+def test_mix_term_handles_zero_current_us_value_and_positive_proposed_us() -> None:
+
     inputs = _inputs()
-    settings = tuple(
-        (
-            key,
-            Decimal(1)
-            if key == "objective_allocation_weight"
-            else Decimal(0)
-            if key.startswith("objective_")
-            else value,
-        )
-        for key, value in inputs.policy.settings.values
+    settings = replace(
+        inputs.policy.settings,
+        objective_band_weight=Decimal(0),
+        objective_allocation_weight=Decimal(1),
+        objective_tax_weight=Decimal(0),
+        objective_cleanup_weight=Decimal(0),
     )
+
     inputs = replace(
         inputs,
         account=replace(
@@ -1929,7 +1834,7 @@ def test_mix_term_handles_zero_current_us_value_and_positive_proposed_us(
         ),
         positions=(),
         lots=(),
-        policy=replace(inputs.policy, settings=PolicySettings(settings)),
+        policy=replace(inputs.policy, settings=settings),
     )
 
     result = optimize_worker(OptimizerRequest(inputs), time.monotonic() + 10)
@@ -1938,24 +1843,18 @@ def test_mix_term_handles_zero_current_us_value_and_positive_proposed_us(
     assert any(leg.side == "BUY" and leg.ticker == "NEWETF" for leg in result.legs)
 
 
-def test_zero_current_us_mix_term_changes_fixed_buy_objective(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _install_objective_accessor(monkeypatch)
+def test_zero_current_us_mix_term_changes_fixed_buy_objective() -> None:
 
     def fixed_buy_objective(us_etf_target_pct: Decimal) -> float:
         inputs = _inputs()
-        settings = tuple(
-            (
-                key,
-                Decimal(1)
-                if key == "objective_allocation_weight"
-                else Decimal(0)
-                if key.startswith("objective_")
-                else value,
-            )
-            for key, value in inputs.policy.settings.values
+        settings = replace(
+            inputs.policy.settings,
+            objective_band_weight=Decimal(0),
+            objective_allocation_weight=Decimal(1),
+            objective_tax_weight=Decimal(0),
+            objective_cleanup_weight=Decimal(0),
         )
+
         allocation = replace(
             inputs.policy.allocation,
             us_etf_target_pct=us_etf_target_pct,
@@ -1972,7 +1871,7 @@ def test_zero_current_us_mix_term_changes_fixed_buy_objective(
             policy=replace(
                 inputs.policy,
                 allocation=allocation,
-                settings=PolicySettings(settings),
+                settings=settings,
             ),
         )
         config, config_errors = read_objective_policy(inputs)
@@ -2003,10 +1902,8 @@ def test_zero_current_us_mix_term_changes_fixed_buy_objective(
     assert zero_target_objective - full_target_objective > 0.01
 
 
-def test_mix_term_conditions_tiny_positive_us_strategic_target(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _install_objective_accessor(monkeypatch)
+def test_mix_term_conditions_tiny_positive_us_strategic_target() -> None:
+
     inputs = _drift_test_inputs(50, 50)
     equity, cash = inputs.policy.allocation.sleeves
     tiny_target = Decimal("1e-400")
@@ -2017,23 +1914,20 @@ def test_mix_term_conditions_tiny_positive_us_strategic_target(
             replace(cash, target_pct=exact_difference(Decimal(100), tiny_target)),
         ),
     )
-    settings = tuple(
-        (
-            key,
-            Decimal(1)
-            if key == "objective_allocation_weight"
-            else Decimal(0)
-            if key.startswith("objective_")
-            else value,
-        )
-        for key, value in inputs.policy.settings.values
+    settings = replace(
+        inputs.policy.settings,
+        objective_band_weight=Decimal(0),
+        objective_allocation_weight=Decimal(1),
+        objective_tax_weight=Decimal(0),
+        objective_cleanup_weight=Decimal(0),
     )
+
     inputs = replace(
         inputs,
         policy=replace(
             inputs.policy,
             allocation=allocation,
-            settings=PolicySettings(settings),
+            settings=settings,
         ),
     )
 
@@ -2041,21 +1935,15 @@ def test_mix_term_conditions_tiny_positive_us_strategic_target(
 
     assert result.status == "ready"
 
-
-def test_buy_only_trade_group_is_ranked(monkeypatch: pytest.MonkeyPatch) -> None:
-    _install_objective_accessor(monkeypatch)
     inputs = _inputs()
-    settings = tuple(
-        (
-            key,
-            Decimal(1)
-            if key == "objective_allocation_weight"
-            else Decimal(0)
-            if key.startswith("objective_")
-            else value,
-        )
-        for key, value in inputs.policy.settings.values
+    settings = replace(
+        inputs.policy.settings,
+        objective_band_weight=Decimal(0),
+        objective_allocation_weight=Decimal(1),
+        objective_tax_weight=Decimal(0),
+        objective_cleanup_weight=Decimal(0),
     )
+
     inputs = replace(
         inputs,
         account=replace(
@@ -2063,7 +1951,7 @@ def test_buy_only_trade_group_is_ranked(monkeypatch: pytest.MonkeyPatch) -> None
         ),
         positions=(),
         lots=(),
-        policy=replace(inputs.policy, settings=PolicySettings(settings)),
+        policy=replace(inputs.policy, settings=settings),
     )
 
     result = optimize_worker(OptimizerRequest(inputs), time.monotonic() + 10)
@@ -2148,7 +2036,6 @@ def test_worker_rejects_ready_basket_when_metadata_work_exceeds_deadline(
     clock = [started]
     deadline = started + 10.0
     monkeypatch.setattr(core_module, "time", SimpleNamespace(monotonic=lambda: clock[0]))
-    _install_objective_accessor(monkeypatch)
 
     def delayed_versions() -> tuple[tuple[str, str], ...]:
         clock[0] = deadline + 0.1
@@ -2166,9 +2053,7 @@ def test_worker_rejects_ready_basket_when_metadata_work_exceeds_deadline(
     assert "computation_deadline_exceeded" in result.metadata.warnings
 
 
-def test_infeasible_inaccurate_status_retries_with_clarabel(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_infeasible_inaccurate_status_retries_with_clarabel() -> None:
     calls: list[str] = []
 
     class FakeProblem:
@@ -2189,7 +2074,6 @@ def test_infeasible_inaccurate_status_retries_with_clarabel(
 
 
 def test_unproven_infeasible_status_remains_incomplete(monkeypatch: pytest.MonkeyPatch) -> None:
-    _install_objective_accessor(monkeypatch)
 
     def unproven_solve(
         problem: cp.Problem, deadline: float, regions_remaining: int
@@ -2210,7 +2094,7 @@ def test_unproven_infeasible_status_remains_incomplete(monkeypatch: pytest.Monke
 def test_all_regions_inaccurate_multi_solver_is_search_incomplete(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _install_objective_accessor(monkeypatch)
+
     inputs = _inputs()
 
     def both_solvers_inaccurate(
@@ -2232,8 +2116,8 @@ def test_all_regions_inaccurate_multi_solver_is_search_incomplete(
     )
 
 
-def test_expired_deadline_returns_no_legs(monkeypatch: pytest.MonkeyPatch) -> None:
-    _install_objective_accessor(monkeypatch)
+def test_expired_deadline_returns_no_legs() -> None:
+
     result = optimize_worker(OptimizerRequest(_inputs()), time.monotonic() - 1)
 
     assert result.status == "deadline_exceeded"
@@ -2241,10 +2125,8 @@ def test_expired_deadline_returns_no_legs(monkeypatch: pytest.MonkeyPatch) -> No
     assert "computation_deadline_exceeded" in result.metadata.warnings
 
 
-def test_worker_sells_full_recent_wash_clearance_quantity(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _install_objective_accessor(monkeypatch)
+def test_worker_sells_full_recent_wash_clearance_quantity() -> None:
+
     inputs = _fee_safety_inputs()
 
     result = optimize_worker(OptimizerRequest(inputs), time.monotonic() + 10)
@@ -2254,9 +2136,9 @@ def test_worker_sells_full_recent_wash_clearance_quantity(
     buys = [leg for leg in result.legs if leg.side == "BUY"]
     assert len(sells) == 1
     assert len(buys) == 1
-    max_orders = inputs.policy.settings.get("max_total_orders_per_batch")
-    max_tickers = inputs.policy.settings.get("max_sell_tickers_per_batch")
-    max_lots = inputs.policy.settings.get("max_sell_lots_per_batch")
+    max_orders = inputs.policy.settings.max_total_orders_per_batch
+    max_tickers = inputs.policy.settings.max_sell_tickers_per_batch
+    max_lots = inputs.policy.settings.max_sell_lots_per_batch
     assert isinstance(max_orders, int)
     assert isinstance(max_tickers, int)
     assert isinstance(max_lots, int)
@@ -2285,10 +2167,8 @@ def test_worker_sells_full_recent_wash_clearance_quantity(
     assert {effect.term for effect in validation.evaluation.lot_effects} == {"ST", "LT"}
 
 
-def test_shared_wash_clearance_does_not_merge_independent_losses(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _install_objective_accessor(monkeypatch)
+def test_shared_wash_clearance_does_not_merge_independent_losses() -> None:
+
     inputs = _wash_clearance_inputs(add_second_loss=True, lot_limit=2)
     config, config_errors = read_objective_policy(inputs)
     assert config is not None
@@ -2309,7 +2189,7 @@ def test_shared_wash_clearance_does_not_merge_independent_losses(
 def test_recent_loss_clearance_over_batch_cap_skips_owner_assessment(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _install_objective_accessor(monkeypatch)
+
     inputs = _wash_clearance_inputs(lot_limit=2)
     recent_date = TRADE_DATE - timedelta(days=10)
     recent_lots = tuple(
@@ -2376,7 +2256,7 @@ def test_recent_loss_clearance_over_batch_cap_skips_owner_assessment(
 def test_wash_dependency_owner_assessment_call_count_is_bounded_for_2500_lots(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _install_objective_accessor(monkeypatch)
+
     inputs = _wash_clearance_inputs()
     recent_lot = inputs.lots[-1]
     lots = tuple(
@@ -2442,7 +2322,7 @@ def test_wash_dependency_owner_assessment_call_count_is_bounded_for_2500_lots(
 def test_wash_dependency_checks_deadline_after_owner_assessment(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _install_objective_accessor(monkeypatch)
+
     clock = [0.0]
     deadline = 5.0
     monkeypatch.setattr(core_module, "time", SimpleNamespace(monotonic=lambda: clock[0]))
@@ -2484,7 +2364,7 @@ def test_wash_dependency_checks_deadline_after_owner_assessment(
 def test_wash_owner_deadline_exception_stops_screen_without_partial_assessment(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _install_objective_accessor(monkeypatch)
+
     monkeypatch.setattr(core_module, "time", SimpleNamespace(monotonic=lambda: 0.0))
 
     def expired_assessment(
@@ -2508,10 +2388,8 @@ def test_wash_owner_deadline_exception_stops_screen_without_partial_assessment(
     assert errors == ("deadline_during_sell_wash_screening",)
 
 
-def test_fractional_recent_lot_cannot_clear_an_older_loss(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _install_objective_accessor(monkeypatch)
+def test_fractional_recent_lot_cannot_clear_an_older_loss() -> None:
+
     inputs = _wash_clearance_inputs(recent_shares=Decimal("1.5"), lot_limit=2)
     config, config_errors = read_objective_policy(inputs)
     assert config is not None
@@ -2528,14 +2406,10 @@ def test_fractional_recent_lot_cannot_clear_an_older_loss(
 
 def _with_policy_settings(
     inputs: FinancialInputs,
-    updates: dict[str, Decimal | int | bool | None],
+    **updates: Decimal | int | bool | None,
 ) -> FinancialInputs:
-    merged: dict[str, object] = dict(inputs.policy.settings.values)
-    merged.update(updates)
-    return replace(
-        inputs,
-        policy=replace(inputs.policy, settings=PolicySettings.from_mapping(merged)),
-    )
+    settings = replace(inputs.policy.settings, **cast(Any, updates))
+    return replace(inputs, policy=replace(inputs.policy, settings=settings))
 
 
 def test_market_value_pricing_uses_bid_ask_midpoint_last_and_single_sided_fallbacks() -> None:
@@ -2608,14 +2482,12 @@ def test_market_value_pricing_uses_bid_ask_midpoint_last_and_single_sided_fallba
     assert "execution_price_not_frozen_quote_derivation:NEWETF" in rejected_buy.reasons
 
 
-def test_gain_budget_usd_regimes_cover_negative_zero_capped_and_uncapped(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _install_objective_accessor(monkeypatch)
+def test_gain_budget_usd_regimes_cover_negative_zero_capped_and_uncapped() -> None:
+
     base = _inputs()
     base = replace(base, lots=(replace(base.lots[0], adjusted_unit_basis_usd=Decimal(10)),))
 
-    negative_budget_inputs = _with_policy_settings(base, {"gain_budget_usd": Decimal(-1)})
+    negative_budget_inputs = _with_policy_settings(base, gain_budget_usd=Decimal(-1))
     neg_val = validate_candidate(negative_budget_inputs, ())
     assert not neg_val.accepted
     assert "invalid_configuration:gain_budget_usd" in neg_val.reasons
@@ -2650,17 +2522,15 @@ def test_gain_budget_usd_regimes_cover_negative_zero_capped_and_uncapped(
         ),
     )
 
-    zero_budget_inputs = _with_policy_settings(base, {"gain_budget_usd": Decimal(0)})
+    zero_budget_inputs = _with_policy_settings(base, gain_budget_usd=Decimal(0))
     zero_val = validate_candidate(zero_budget_inputs, one_share_gain)
     assert not zero_val.accepted
     assert "gain_budget_usd_exceeded" in zero_val.reasons
 
     capped_inputs = _with_policy_settings(
         base,
-        {
-            "gain_budget_usd": Decimal(150),
-            "max_incremental_tax_cost_usd": None,
-        },
+        gain_budget_usd=Decimal(150),
+        max_incremental_tax_cost_usd=None,
     )
     assert validate_candidate(capped_inputs, one_share_gain).accepted
     over_cap = validate_candidate(capped_inputs, two_share_gain)
@@ -2669,18 +2539,14 @@ def test_gain_budget_usd_regimes_cover_negative_zero_capped_and_uncapped(
 
     uncapped_inputs = _with_policy_settings(
         base,
-        {
-            "gain_budget_usd": None,
-            "max_incremental_tax_cost_usd": None,
-        },
+        gain_budget_usd=None,
+        max_incremental_tax_cost_usd=None,
     )
     assert validate_candidate(uncapped_inputs, two_share_gain).accepted
 
 
-def test_min_tlh_loss_thresholds_filter_small_losses_and_respect_zero_disabling(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _install_objective_accessor(monkeypatch)
+def test_min_tlh_loss_thresholds_filter_small_losses_and_respect_zero_disabling() -> None:
+
     base = _inputs()
     base = replace(
         base,
@@ -2705,7 +2571,7 @@ def test_min_tlh_loss_thresholds_filter_small_losses_and_respect_zero_disabling(
     )
 
     both_block = _with_policy_settings(
-        base, {"min_tlh_loss_pct": Decimal(2), "min_tlh_loss_usd": Decimal(5)}
+        base, min_tlh_loss_pct=Decimal(2), min_tlh_loss_usd=Decimal(5)
     )
     config_block, _ = read_objective_policy(both_block)
     assert config_block is not None
@@ -2717,7 +2583,7 @@ def test_min_tlh_loss_thresholds_filter_small_losses_and_respect_zero_disabling(
     assert screen_pct_block.sales == ()
 
     pct_disabled = _with_policy_settings(
-        base, {"min_tlh_loss_pct": Decimal(0), "min_tlh_loss_usd": Decimal(5)}
+        base, min_tlh_loss_pct=Decimal(0), min_tlh_loss_usd=Decimal(5)
     )
     config_pct_off, _ = read_objective_policy(pct_disabled)
     assert config_pct_off is not None
@@ -2729,7 +2595,7 @@ def test_min_tlh_loss_thresholds_filter_small_losses_and_respect_zero_disabling(
     assert {row.lot.broker_lot_id for row in screen_pct_off.sales} == {"loss-lot"}
 
     usd_blocks = _with_policy_settings(
-        base, {"min_tlh_loss_pct": Decimal(0), "min_tlh_loss_usd": Decimal(20)}
+        base, min_tlh_loss_pct=Decimal(0), min_tlh_loss_usd=Decimal(20)
     )
     config_usd_block, _ = read_objective_policy(usd_blocks)
     assert config_usd_block is not None
@@ -2741,7 +2607,7 @@ def test_min_tlh_loss_thresholds_filter_small_losses_and_respect_zero_disabling(
     assert screen_usd_block.sales == ()
 
     usd_disabled = _with_policy_settings(
-        base, {"min_tlh_loss_pct": Decimal("0.5"), "min_tlh_loss_usd": Decimal(0)}
+        base, min_tlh_loss_pct=Decimal("0.5"), min_tlh_loss_usd=Decimal(0)
     )
     config_usd_off, _ = read_objective_policy(usd_disabled)
     assert config_usd_off is not None
@@ -2752,16 +2618,14 @@ def test_min_tlh_loss_thresholds_filter_small_losses_and_respect_zero_disabling(
     assert screen_usd_off is not None
     assert {row.lot.broker_lot_id for row in screen_usd_off.sales} == {"loss-lot"}
 
-    invalid_pct = _with_policy_settings(base, {"min_tlh_loss_pct": Decimal(101)})
+    invalid_pct = _with_policy_settings(base, min_tlh_loss_pct=Decimal(101))
     res_invalid = optimize_worker(OptimizerRequest(invalid_pct), time.monotonic() + 10)
     assert res_invalid.status == "configuration_required"
     assert "invalid_configuration:min_tlh_loss_pct" in res_invalid.metadata.warnings
 
 
-def test_sub_centipercentage_overweight_keeps_allocation_exit_eligible(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _install_objective_accessor(monkeypatch)
+def test_sub_centipercentage_overweight_keeps_allocation_exit_eligible() -> None:
+
     inputs = _inputs()
     equity, cash = inputs.policy.allocation.sleeves
     allocation = replace(
@@ -2772,12 +2636,10 @@ def test_sub_centipercentage_overweight_keeps_allocation_exit_eligible(
         ),
         us_etf_target_pct=Decimal(0),
     )
-    settings = dict(inputs.policy.settings.values)
-    settings.update(
-        {
-            "min_tlh_loss_pct": Decimal(100),
-            "min_tlh_loss_usd": Decimal(100),
-        }
+    settings = replace(
+        inputs.policy.settings,
+        min_tlh_loss_pct=Decimal(100),
+        min_tlh_loss_usd=Decimal(100),
     )
     quote_price = Decimal("0.50004")
     inputs = replace(
@@ -2790,7 +2652,7 @@ def test_sub_centipercentage_overweight_keeps_allocation_exit_eligible(
         policy=replace(
             inputs.policy,
             allocation=allocation,
-            settings=PolicySettings(tuple(sorted(settings.items()))),
+            settings=settings,
         ),
         positions=(
             replace(inputs.positions[0], shares=Decimal(100), market_value_usd=Decimal("50.004")),
@@ -2825,10 +2687,8 @@ def test_sub_centipercentage_overweight_keeps_allocation_exit_eligible(
     assert "allocation_exit" in screen.sales[0].categories
 
 
-def test_tlh_thresholds_preserve_di_cleanup_rebalancing_etf_tlh_and_etf_only_buys(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _install_objective_accessor(monkeypatch)
+def test_tlh_thresholds_preserve_di_cleanup_rebalancing_etf_tlh_and_etf_only_buys() -> None:
+
     base = _inputs()
     allocation = AllocationPolicy(
         sleeves=(
@@ -2862,20 +2722,14 @@ def test_tlh_thresholds_preserve_di_cleanup_rebalancing_etf_tlh_and_etf_only_buy
         policy=replace(
             base.policy,
             allocation=allocation,
-            settings=PolicySettings(
-                tuple(
-                    sorted(
-                        {
-                            **dict(base.policy.settings.values),
-                            "min_tlh_loss_pct": Decimal(25),
-                            "min_tlh_loss_usd": Decimal(500),
-                            "gain_budget_usd": Decimal(100),
-                            "max_sell_tickers_per_batch": 3,
-                            "max_sell_lots_per_batch": 3,
-                            "max_total_orders_per_batch": 4,
-                        }.items()
-                    )
-                )
+            settings=replace(
+                base.policy.settings,
+                min_tlh_loss_pct=Decimal(25),
+                min_tlh_loss_usd=Decimal(500),
+                gain_budget_usd=Decimal(100),
+                max_sell_tickers_per_batch=3,
+                max_sell_lots_per_batch=3,
+                max_total_orders_per_batch=4,
             ),
         ),
         securities=(
@@ -2986,22 +2840,13 @@ def test_tlh_thresholds_preserve_di_cleanup_rebalancing_etf_tlh_and_etf_only_buy
     assert "buy_not_etf:BADSTOCK" in buy_validation.reasons
 
 
-def test_objective_policy_normalizes_four_core_weights_and_ignores_removed_settings() -> None:
+def test_objective_policy_normalizes_four_core_weights() -> None:
     inputs = _with_policy_settings(
         _inputs(),
-        {
-            "objective_band_weight": Decimal(2),
-            "objective_allocation_weight": Decimal(1),
-            "objective_tax_weight": Decimal(1),
-            "objective_cleanup_weight": Decimal(0),
-            # Legacy keys must be cleanly ignored when still present in snapshots.
-            "objective_trading_cost_weight": Decimal(99),
-            "objective_turnover_weight": Decimal(99),
-            "estimated_spread_bps": Decimal(25),
-            "estimated_fee_per_order_usd": Decimal(10),
-            "cash_reserve_usd": Decimal(5000),
-            "min_buy_order_notional_usd": Decimal(5000),
-        },
+        objective_band_weight=Decimal(2),
+        objective_allocation_weight=Decimal(1),
+        objective_tax_weight=Decimal(1),
+        objective_cleanup_weight=Decimal(0),
     )
 
     config, reasons = read_objective_policy(inputs)
@@ -3030,7 +2875,7 @@ def test_objective_policy_normalizes_four_core_weights_and_ignores_removed_setti
         "objective_cleanup_weight",
     )
 
-    negative_weight = _with_policy_settings(inputs, {"objective_cleanup_weight": Decimal(-1)})
+    negative_weight = _with_policy_settings(inputs, objective_cleanup_weight=Decimal(-1))
     bad_config, bad_reasons = read_objective_policy(negative_weight)
     assert bad_config is None
     assert "invalid_configuration:objective_cleanup_weight" in bad_reasons

@@ -6,7 +6,7 @@ from dataclasses import replace
 from decimal import Decimal
 
 from app.domain.allocation import AllocationSleeve
-from app.domain.financial_inputs import FinancialInputs, PolicySettings
+from app.domain.financial_inputs import FinancialInputs
 from app.domain.portfolio_accounting import ConsolidatedLeg, LotAllocation
 from app.optimizer.validation import validate_candidate
 from tests.optimizer_quality_cases import build_small_quality_case
@@ -50,7 +50,7 @@ def _coupled_trade_inputs() -> FinancialInputs:
         replace(inputs.lots[1], shares=Decimal(4), available_shares=Decimal(4)),
         replace(inputs.lots[2], shares=Decimal(3), available_shares=Decimal(3)),
     )
-    settings: dict[str, object] = dict(inputs.policy.settings.values)
+
     sleeves = tuple(
         AllocationSleeve(
             sleeve.key,
@@ -73,7 +73,6 @@ def _coupled_trade_inputs() -> FinancialInputs:
         policy=replace(
             inputs.policy,
             allocation=replace(inputs.policy.allocation, sleeves=sleeves),
-            settings=PolicySettings.from_mapping(settings),
         ),
         positions=positions,
         lots=lots,
@@ -121,13 +120,11 @@ def test_seeded_search_finds_funded_coupled_trade_when_isolated_legs_fail() -> N
 
 def test_coupled_sample_funding_uses_cash_settled_min_plus_sampled_proceeds() -> None:
     inputs = _coupled_trade_inputs()
-    settings: dict[str, object] = dict(inputs.policy.settings.values)
-    settings.update(
-        {
-            "max_sell_tickers_per_batch": 1,
-            "max_sell_lots_per_batch": 1,
-            "max_total_orders_per_batch": 2,
-        }
+    settings = replace(
+        inputs.policy.settings,
+        max_sell_tickers_per_batch=1,
+        max_sell_lots_per_batch=1,
+        max_total_orders_per_batch=2,
     )
     sale_price = Decimal(100)
     inputs = replace(
@@ -151,7 +148,7 @@ def test_coupled_sample_funding_uses_cash_settled_min_plus_sampled_proceeds() ->
         ),
         policy=replace(
             inputs.policy,
-            settings=PolicySettings.from_mapping(settings),
+            settings=settings,
         ),
     )
 

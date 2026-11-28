@@ -68,7 +68,7 @@ def _inputs() -> FinancialInputs:
     policy_input = PolicyInput(
         "policy",
         policy,
-        PolicySettings.from_mapping({}),
+        PolicySettings(),
     )
     positions = (
         PositionInput(
@@ -457,7 +457,7 @@ def test_full_position_exit_closes_lots_and_preserves_exact_account_value() -> N
 
 def test_unassigned_current_state_is_explicitly_display_only() -> None:
     inputs = _inputs()
-    no_policy = PolicyInput("no-policy", AllocationPolicy((), ()), PolicySettings.from_mapping({}))
+    no_policy = PolicyInput("no-policy", AllocationPolicy((), ()), PolicySettings())
     display_inputs = replace(
         inputs,
         policy=no_policy,
@@ -679,14 +679,10 @@ def test_buy_fee_reduces_cash_and_portfolio_value_and_enforces_nonnegative_cash(
     assert cash_error.value.code == "insufficient_cash"
 
 
-def test_sell_fee_cannot_make_cash_negative_and_ignores_configured_cash_reserve() -> None:
+def test_sell_fee_cannot_make_cash_negative() -> None:
     base = _inputs()
     inputs = replace(
         base,
-        policy=replace(
-            base.policy,
-            settings=PolicySettings.from_mapping({"cash_reserve_usd": Decimal(500)}),
-        ),
         account=replace(base.account, cash_usd=Decimal(0), settled_buying_power_usd=Decimal(0)),
     )
     sale = ConsolidatedLeg(

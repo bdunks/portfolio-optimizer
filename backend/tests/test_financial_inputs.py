@@ -1,12 +1,15 @@
 from __future__ import annotations
 
-from datetime import UTC, date, datetime
+import json
+from dataclasses import replace
+from datetime import UTC, date, datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
 from typing import cast
 
 import pytest
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
 from sqlalchemy import select
 
 from app.broker.fake import FakeBroker
@@ -351,95 +354,44 @@ def test_large_portfolio_loads_and_round_trips_immutable_inputs(
         assert inputs.source_metadata.lookthrough_complete is True
         accounting = evaluate_portfolio(inputs)
         assert accounting.current == accounting.proposed
+        long_cash = Decimal("123456789012345678901234567890.00000000000000000000000000000012300")
+        offset_as_of = datetime(
+            2026,
+            11,
+            5,
+            15,
+            2,
+            3,
+            456789,
+            tzinfo=timezone(timedelta(hours=5, minutes=30)),
+        )
+        precise_inputs = replace(
+            inputs,
+            account=replace(inputs.account, cash_usd=long_cash, as_of=offset_as_of),
+        )
+        provenance = precise_inputs.to_provenance()
         restored = financial_inputs_from_provenance(
-            inputs.to_provenance(), proposed_trade_date=TEST_TRADE_DATE
+            json.loads(json.dumps(provenance)), proposed_trade_date=TEST_TRADE_DATE
         )
-        assert restored == inputs
-        frozen_policy_provenance = cast(dict[str, object], inputs.to_provenance()["policy"])
-        frozen_sleeves = frozen_policy_provenance["sleeves"]
-        frozen_settings = cast(
-            dict[str, Decimal | str],
-            frozen_policy_provenance["settings"],
-        )
-        assert isinstance(frozen_settings, dict)
-        assert Decimal(frozen_settings["objective_band_weight"]) == Decimal("1.0")
-        assert "sector_bands" not in frozen_policy_provenance
-        restored_settings = dict(restored.policy.settings.values)
-        assert restored_settings["objective_band_weight"] == Decimal("1.0")
-        assert restored_settings["min_tlh_loss_pct"] == Decimal("3.0")
-        assert restored_settings["min_tlh_loss_usd"] == Decimal("100.00")
-        frozen_allowed = cast(
-            list[dict[str, object]], frozen_policy_provenance["allowed_securities"]
-        )
-        assert all(
-            "replacement_set_id" not in row and "exposure_suitability" not in row
-            for row in frozen_allowed
-        )
-        assert isinstance(frozen_sleeves, list)
-        assert Decimal(frozen_settings["us_etf_target_pct"]) == Decimal(100)
-        assert restored_settings["us_etf_target_pct"] == Decimal(100)
-        assert isinstance(restored.account.cash_usd, Decimal)
-        assert isinstance(restored.positions[0].as_of, datetime)
-        assert isinstance(restored.lots[0].acquired_date, date)
-        assert inputs.to_provenance()["schema"] == "optimizer-run-input-v1"
-        legacy_bundle = inputs.to_provenance()
-        legacy_bundle["schema"] = "demo-run-input-v1"
-        legacy_bundle.pop("proposed_trade_date")
-        legacy_lots = cast(list[dict[str, object]], legacy_bundle["lots"])
-        legacy_lots[0].pop("sync_generation")
-        with pytest.raises(TypeError, match="frozen lot has no sync_generation"):
-            financial_inputs_from_provenance(
-                legacy_bundle,
-                proposed_trade_date=TEST_TRADE_DATE,
-            )
-        current_bundle_missing_lot_generation = inputs.to_provenance()
-        cast(list[dict[str, object]], current_bundle_missing_lot_generation["lots"])[0].pop(
-            "sync_generation"
-        )
-        with pytest.raises(TypeError, match="frozen lot has no sync_generation"):
-            financial_inputs_from_provenance(
-                current_bundle_missing_lot_generation,
-                proposed_trade_date=TEST_TRADE_DATE,
-            )
+        assert restored == precise_inputs
+        assert restored.account.cash_usd.as_tuple() == long_cash.as_tuple()
+        assert restored.account.as_of.isoformat() == offset_as_of.isoformat()
+        assert restored.proposed_trade_date == TEST_TRADE_DATE
 
-        malformed_exposure_bundle = inputs.to_provenance()
-        exposure_rows = malformed_exposure_bundle["exposures"]
-        assert isinstance(exposure_rows, list)
-        exposure_rows.append(None)
-        with pytest.raises(TypeError, match="frozen exposure data is malformed"):
-            financial_inputs_from_provenance(
-                malformed_exposure_bundle,
-                proposed_trade_date=TEST_TRADE_DATE,
-            )
+        mismatched_date = dict(provenance)
+        with pytest.raises(ValueError, match="do not match"):
+            financial_inputs_from_provenance(mismatched_date, proposed_trade_date=date(2026, 11, 6))
+        missing_schema = dict(provenance)
+        missing_schema.pop("schema")
+        with pytest.raises(ValueError, match="unsupported schema"):
+            financial_inputs_from_provenance(missing_schema)
+        unsupported_schema = {**provenance, "schema": "unsupported-run-input"}
+        with pytest.raises(ValueError, match="unsupported schema"):
+            financial_inputs_from_provenance(unsupported_schema)
 
-        legacy_metadata_bundle = inputs.to_provenance()
-        legacy_meta_policy = cast(dict[str, object], legacy_metadata_bundle["policy"])
-        legacy_meta_policy["sector_bands"] = [
-            {"sector_key": "Technology", "target_weight_pct": "100", "band_pct": "5"}
-        ]
-        legacy_meta_settings = cast(dict[str, object], legacy_meta_policy["settings"])
-        legacy_meta_settings.update(
-            {
-                "ytd_source": "manual adjustment",
-                "ytd_as_of": "2026-11-05",
-                "budget_period": "calendar_year",
-                "min_buy_order_notional_usd": "500.00",
-                "cash_reserve_usd": "0.00",
-                "prefer_etf_buys": True,
-                "allow_gain_sales": False,
-                "permit_etf_harvest": False,
-                "permit_muni_exit": False,
-                "objective_trading_cost_weight": "1.0",
-                "objective_turnover_weight": "1.0",
-                "estimated_spread_bps": "5.0",
-                "estimated_fee_per_order_usd": "1.00",
-            }
-        )
-        for row in cast(list[dict[str, object]], legacy_meta_policy["allowed_securities"]):
-            row["replacement_set_id"] = "legacy-set"
-            row["exposure_suitability"] = "legacy suitability note"
-        rehydrated_legacy = financial_inputs_from_provenance(
-            legacy_metadata_bundle,
-            proposed_trade_date=TEST_TRADE_DATE,
-        )
-        assert rehydrated_legacy == inputs
+        unknown_setting = cast(dict[str, object], json.loads(json.dumps(provenance)))
+        frozen_policy = cast(dict[str, object], unknown_setting["policy"])
+        frozen_settings = cast(dict[str, object], frozen_policy["settings"])
+        frozen_settings["unrecognized_optimizer_setting"] = "reject"
+        with pytest.raises(ValidationError):
+            financial_inputs_from_provenance(unknown_setting)

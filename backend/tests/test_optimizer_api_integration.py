@@ -31,6 +31,7 @@ from app.main import create_app
 from app.optimizer.core import OptimizerRequest
 from app.optimizer.runtime import ProcessSupervisor, WorkerResult
 from app.optimizer.validation import validate_candidate
+from app.schemas import OptimizerRunInput
 from app.services import optimizer_service
 from app.services.optimizer_service import BoundedValidationExecutor
 from tests.optimizer_fixture import (
@@ -90,6 +91,22 @@ def test_real_optimizer_http_pipeline_persists_fee_adjusted_reviewed_lots_and_re
         assert initial["status"] == "complete", initial["optimizer_metrics"]
         assert initial["frozen_display_context"]["policy_revision_id"] == policy_revision_id
         assert initial["frozen_display_context"]["revision_number"] is None
+        display_context = initial["frozen_display_context"]
+        assert display_context["available"] is True
+        assert display_context["source"] == "frozen_input_bundle"
+        saved_policy = client.get("/api/v1/policy").json()["policy"]
+        assert saved_policy is not None
+        assert (
+            display_context["settings"]["us_etf_target_pct"]
+            == saved_policy["settings"]["us_etf_target_pct"]
+        )
+        display_sleeve = display_context["sleeves"][0]
+        saved_sleeve = saved_policy["sleeves"][0]
+        assert display_sleeve["sleeve_key"] == saved_sleeve["sleeve_key"]
+        assert (
+            display_sleeve["is_direct_index_container"] is saved_sleeve["is_direct_index_container"]
+        )
+        assert display_sleeve["is_cash_sleeve"] is saved_sleeve["is_cash_sleeve"]
 
         assert "demo" not in initial
         assert initial["solver_version"] != "DEMO"
@@ -211,13 +228,27 @@ def test_real_optimizer_http_pipeline_persists_fee_adjusted_reviewed_lots_and_re
             assert source_metadata["transaction_history_end_date"] == TRADE_DATE.isoformat()
             assert source_metadata["lookthrough_complete"] is True
             policy_provenance = provenance["policy"]
-            assert policy_provenance["id"] == policy_revision_id
+            assert policy_provenance["revision_id"] == policy_revision_id
+            allocation_provenance = policy_provenance["allocation"]
+            assert (
+                allocation_provenance["us_etf_target_pct"]
+                == saved_policy["settings"]["us_etf_target_pct"]
+            )
+            assert "us_etf_target_pct" not in policy_provenance["settings"]
             assert policy_provenance["settings"]["gain_budget_usd"] == "100"
             assert policy_provenance["settings"]["short_term_tax_rate"] == "0.3"
             assert {lot["broker_lot_id"] for lot in provenance["lots"]} == {
                 OLD_LOT_ID,
                 RECENT_LOT_ID,
             }
+            recomputed = optimizer_service.prepare_optimizer_run(
+                session,
+                OptimizerRunInput(proposed_trade_date=TRADE_DATE),
+                proposed_trade_date=TRADE_DATE,
+            )
+            assert recomputed.input_fingerprint == saved_run.input_fingerprint
+            assert recomputed.input_fingerprint == initial["input_fingerprint"]
+            assert recomputed.frozen_input_bundle["source_checksum"] == initial["source_checksum"]
 
         recommendations_response = client.get(f"/api/v1/optimizer/runs/{run_id}/recommendations")
         assert recommendations_response.status_code == 200, recommendations_response.text

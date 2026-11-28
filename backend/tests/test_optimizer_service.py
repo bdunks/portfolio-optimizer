@@ -35,7 +35,6 @@ from app.domain.decimal_math import exact_difference, exact_product, exact_sum
 from app.domain.financial_inputs import (
     FinancialInputs,
     LotInput,
-    PolicySettings,
     PositionInput,
     QuoteInput,
     SecurityInput,
@@ -197,20 +196,15 @@ def _core_contract_for(
 
 def _batch_inputs() -> FinancialInputs:
     inputs = _inputs()
-    settings = inputs.policy.settings.to_provenance()
-    settings.update(
-        {
-            "max_sell_tickers_per_batch": 5,
-            "max_sell_lots_per_batch": 8,
-            "max_total_orders_per_batch": 6,
-        }
+    settings = replace(
+        inputs.policy.settings,
+        max_sell_tickers_per_batch=5,
+        max_sell_lots_per_batch=8,
+        max_total_orders_per_batch=6,
     )
     return replace(
         inputs,
-        policy=replace(
-            inputs.policy,
-            settings=PolicySettings.from_mapping(settings),
-        ),
+        policy=replace(inputs.policy, settings=settings),
     )
 
 
@@ -300,10 +294,8 @@ def test_batch_overrides_are_immutable_tightenings() -> None:
     assert settings["max_sell_tickers_per_batch"] == 3
     assert settings["max_sell_lots_per_batch"] == 8
     assert settings["max_total_orders_per_batch"] == 4
-    assert limited.policy.settings.get("max_sell_tickers_per_batch") == 3
-    assert inputs.policy.settings.get("max_sell_tickers_per_batch") == 5
-    assert "cash_reserve_usd" not in settings
-    assert "min_buy_order_notional_usd" not in settings
+    assert limited.policy.settings.max_sell_tickers_per_batch == 3
+    assert inputs.policy.settings.max_sell_tickers_per_batch == 5
 
 
 def test_batch_override_cannot_widen_active_policy() -> None:
@@ -1515,9 +1507,9 @@ async def test_create_run_persists_native_fee_adjusted_multilot_basket(
     batch_settings = cast(
         dict[str, int | str],
         {
-            "max_sell_tickers_per_batch": settings.get("max_sell_tickers_per_batch"),
-            "max_sell_lots_per_batch": settings.get("max_sell_lots_per_batch"),
-            "max_total_orders_per_batch": settings.get("max_total_orders_per_batch"),
+            "max_sell_tickers_per_batch": settings.max_sell_tickers_per_batch,
+            "max_sell_lots_per_batch": settings.max_sell_lots_per_batch,
+            "max_total_orders_per_batch": settings.max_total_orders_per_batch,
         },
     )
     frozen_bundle = inputs.to_provenance()

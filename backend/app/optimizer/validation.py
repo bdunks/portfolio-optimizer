@@ -48,7 +48,6 @@ _OBJECTIVE_WEIGHT_KEYS = (
     "objective_tax_weight",
     "objective_cleanup_weight",
 )
-_REQUIRED_DECIMAL_KEYS = _OBJECTIVE_WEIGHT_KEYS
 
 
 @dataclass(frozen=True, slots=True)
@@ -80,22 +79,19 @@ def read_objective_policy(
 ) -> tuple[ObjectivePolicy | None, tuple[str, ...]]:
     """Read required objective/cost settings as exact Decimals, without adding policy defaults."""
     settings = inputs.policy.settings
-    accessor = getattr(settings, "decimal", None)
-    if not callable(accessor):
-        accessor = getattr(settings, "get", None)
-    if not callable(accessor):
-        return None, ("configuration_required:typed_policy_settings_accessor",)
+    configured = (
+        ("objective_band_weight", settings.objective_band_weight),
+        ("objective_allocation_weight", settings.objective_allocation_weight),
+        ("objective_tax_weight", settings.objective_tax_weight),
+        ("objective_cleanup_weight", settings.objective_cleanup_weight),
+    )
     values: dict[str, Decimal] = {}
     missing: list[str] = []
     invalid: list[str] = []
-    for key in _REQUIRED_DECIMAL_KEYS:
-        try:
-            value = accessor(key)
-        except KeyError, TypeError, ValueError, AttributeError:
-            value = None
+    for key, value in configured:
         if value is None:
             missing.append(key)
-        elif not isinstance(value, Decimal) or not value.is_finite() or value < 0:
+        elif not value.is_finite() or value < 0:
             invalid.append(key)
         else:
             values[key] = value
@@ -110,22 +106,6 @@ def read_objective_policy(
         return None, ("configuration_required:positive_objective_weight_sum",)
     normalized = tuple((key, values[key] / weight_sum) for key in _OBJECTIVE_WEIGHT_KEYS)
     return ObjectivePolicy(normalized), ()
-
-
-def _setting_decimal(
-    inputs: FinancialInputs, key: str, default: Decimal | None = None
-) -> Decimal | None:
-    value = inputs.policy.settings.get(key, default)
-    if value is None:
-        return None
-    if not isinstance(value, Decimal) or not value.is_finite():
-        raise ValueError(f"invalid decimal policy setting: {key}")
-    return value
-
-
-def _setting_int(inputs: FinancialInputs, key: str) -> int | None:
-    value = inputs.policy.settings.get(key)
-    return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
 def _frozen_leg_input_errors(
@@ -253,9 +233,10 @@ def _cash_and_limits(
     reasons: list[str] = []
     sells = tuple(leg for leg in legs if leg.side == "SELL")
     buys = tuple(leg for leg in legs if leg.side == "BUY")
-    max_tickers = _setting_int(inputs, "max_sell_tickers_per_batch")
-    max_lots = _setting_int(inputs, "max_sell_lots_per_batch")
-    max_orders = _setting_int(inputs, "max_total_orders_per_batch")
+    settings = inputs.policy.settings
+    max_tickers = settings.max_sell_tickers_per_batch
+    max_lots = settings.max_sell_lots_per_batch
+    max_orders = settings.max_total_orders_per_batch
     if max_tickers is None or max_tickers <= 0:
         reasons.append("configuration_required:max_sell_tickers_per_batch")
     if max_lots is None or max_lots <= 0:
@@ -300,23 +281,17 @@ def _cash_and_limits(
         effect.realized_pl_usd for effect in evaluation.lot_effects if effect.realized_pl_usd > 0
     ]
     gross_gain = exact_sum(positive_gains)
-    for key, actual in (("gain_budget_usd", gross_gain),):
-        try:
-            limit = _setting_decimal(inputs, key)
-        except ValueError:
-            reasons.append(f"invalid_configuration:{key}")
-            continue
-        if limit is not None:
-            if limit < 0:
-                reasons.append(f"invalid_configuration:{key}")
-            elif actual > limit:
-                reasons.append(f"{key}_exceeded")
 
+    gain_budget = settings.gain_budget_usd
+    if gain_budget is not None:
+        if not gain_budget.is_finite() or gain_budget < 0:
+            reasons.append("invalid_configuration:gain_budget_usd")
+        elif gross_gain > gain_budget:
+            reasons.append("gain_budget_usd_exceeded")
     tax_profile = TaxProfile.from_policy_settings(inputs.policy.settings)
     tax = evaluate_tax(tax_profile, evaluation.realized_st_usd, evaluation.realized_lt_usd)
-    try:
-        max_tax = _setting_decimal(inputs, "max_incremental_tax_cost_usd")
-    except ValueError:
+    max_tax = settings.max_incremental_tax_cost_usd
+    if max_tax is not None and not max_tax.is_finite():
         reasons.append("invalid_configuration:max_incremental_tax_cost_usd")
         max_tax = None
     if tax.incremental_tax_cost_usd is None:
@@ -326,7 +301,6 @@ def _cash_and_limits(
             reasons.append("positive_gain_unverifiable_with_incomplete_rates")
     elif max_tax is not None and tax.incremental_tax_cost_usd > max_tax:
         reasons.append("max_incremental_tax_cost_exceeded")
-
     return reasons
 
 

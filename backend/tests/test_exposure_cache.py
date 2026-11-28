@@ -4,7 +4,6 @@ import csv
 import io
 import json
 from collections.abc import Sequence
-from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -931,14 +930,6 @@ def test_itot_cache_evidence_loads_and_freezes_after_restart(tmp_path: Path) -> 
             frozen = json.loads(json.dumps(inputs.to_provenance()))
             assert "exposure_cache" in frozen
             assert financial_inputs_from_provenance(frozen) == inputs
-            legacy_bundle = dict(frozen)
-            legacy_bundle.pop("exposure_cache")
-            assert financial_inputs_from_provenance(legacy_bundle).exposure_cache == ()
-            without_cache = replace(inputs, exposure_cache=())
-            assert "exposure_cache" not in without_cache.to_provenance()
-            assert (
-                financial_inputs_from_provenance(without_cache.to_provenance()).exposure_cache == ()
-            )
         assert len(requested_urls) == 3
         assert all(url == ITOT_URL for url in requested_urls)
     finally:

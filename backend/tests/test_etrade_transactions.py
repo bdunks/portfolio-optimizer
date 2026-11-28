@@ -291,7 +291,7 @@ def _wash_inputs(history: EtradeTransactionHistory) -> FinancialInputs:
         policy=PolicyInput(
             "synthetic-policy",
             AllocationPolicy((), ()),
-            PolicySettings(()),
+            PolicySettings(),
         ),
         securities=(),
         positions=(),

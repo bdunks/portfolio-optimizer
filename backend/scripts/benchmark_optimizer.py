@@ -88,19 +88,16 @@ def _measured_worker(
 
 
 def _fixture_dimensions(inputs: FinancialInputs) -> dict[str, Any]:
-    settings = dict(inputs.policy.settings.values)
+    settings = inputs.policy.settings
     return {
         "held_position_count": len(inputs.positions),
         "security_count": len(inputs.securities),
         "lot_count": len(inputs.lots),
         "available_lot_count": sum(lot.available_shares > 0 for lot in inputs.lots),
         "controlled_restrictions": {
-            key: settings.get(key)
-            for key in (
-                "max_sell_tickers_per_batch",
-                "max_sell_lots_per_batch",
-                "max_total_orders_per_batch",
-            )
+            "max_sell_tickers_per_batch": settings.max_sell_tickers_per_batch,
+            "max_sell_lots_per_batch": settings.max_sell_lots_per_batch,
+            "max_total_orders_per_batch": settings.max_total_orders_per_batch,
         },
     }
 

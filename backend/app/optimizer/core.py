@@ -176,22 +176,6 @@ class _RegionSolve:
     status: str
 
 
-def _setting_decimal(
-    inputs: FinancialInputs, key: str, default: Decimal | None = None
-) -> Decimal | None:
-    value = inputs.policy.settings.get(key, default)
-    if value is None:
-        return None
-    if not isinstance(value, Decimal) or not value.is_finite():
-        raise ValueError(f"invalid decimal policy setting: {key}")
-    return value
-
-
-def _setting_int(inputs: FinancialInputs, key: str) -> int | None:
-    value = inputs.policy.settings.get(key)
-    return value if isinstance(value, int) and not isinstance(value, bool) else None
-
-
 def _whole_floor(value: Decimal) -> Decimal:
     return value.to_integral_value(rounding=ROUND_FLOOR)
 
@@ -306,15 +290,16 @@ def _validate_target_sums(inputs: FinancialInputs) -> tuple[str, ...]:
 def _configured_limits(
     inputs: FinancialInputs,
 ) -> tuple[int, int, int] | None:
-    sell_ticker_limit = _setting_int(inputs, "max_sell_tickers_per_batch")
-    sell_lot_limit = _setting_int(inputs, "max_sell_lots_per_batch")
-    order_limit = _setting_int(inputs, "max_total_orders_per_batch")
+    settings = inputs.policy.settings
+    sell_ticker_limit = settings.max_sell_tickers_per_batch
+    sell_lot_limit = settings.max_sell_lots_per_batch
+    order_limit = settings.max_total_orders_per_batch
     if (
         sell_ticker_limit is None
-        or sell_lot_limit is None
-        or order_limit is None
         or sell_ticker_limit <= 0
+        or sell_lot_limit is None
         or sell_lot_limit <= 0
+        or order_limit is None
         or order_limit <= 0
     ):
         return None
@@ -324,34 +309,21 @@ def _configured_limits(
 def _read_screening_policy(
     inputs: FinancialInputs,
 ) -> tuple[Decimal | None, Decimal, Decimal, tuple[str, ...]]:
+    settings = inputs.policy.settings
     errors: list[str] = []
-    gain_budget: Decimal | None = None
-    try:
-        gain_budget = _setting_decimal(inputs, "gain_budget_usd")
-        if gain_budget is not None and gain_budget < _ZERO:
-            errors.append("invalid_configuration:gain_budget_usd")
-    except ValueError:
+    gain_budget = settings.gain_budget_usd
+    if gain_budget is not None and (not gain_budget.is_finite() or gain_budget < _ZERO):
         errors.append("invalid_configuration:gain_budget_usd")
 
-    min_tlh_loss_pct = _ZERO
-    try:
-        parsed_pct = _setting_decimal(inputs, "min_tlh_loss_pct", _ZERO)
-        if parsed_pct is None or parsed_pct < _ZERO or parsed_pct > _HUNDRED:
-            errors.append("invalid_configuration:min_tlh_loss_pct")
-        else:
-            min_tlh_loss_pct = parsed_pct
-    except ValueError:
+    min_tlh_loss_pct = settings.min_tlh_loss_pct
+    if not min_tlh_loss_pct.is_finite() or min_tlh_loss_pct < _ZERO or min_tlh_loss_pct > _HUNDRED:
         errors.append("invalid_configuration:min_tlh_loss_pct")
+        min_tlh_loss_pct = _ZERO
 
-    min_tlh_loss_usd = _ZERO
-    try:
-        parsed_usd = _setting_decimal(inputs, "min_tlh_loss_usd", _ZERO)
-        if parsed_usd is None or parsed_usd < _ZERO:
-            errors.append("invalid_configuration:min_tlh_loss_usd")
-        else:
-            min_tlh_loss_usd = parsed_usd
-    except ValueError:
+    min_tlh_loss_usd = settings.min_tlh_loss_usd
+    if not min_tlh_loss_usd.is_finite() or min_tlh_loss_usd < _ZERO:
         errors.append("invalid_configuration:min_tlh_loss_usd")
+        min_tlh_loss_usd = _ZERO
 
     return gain_budget, min_tlh_loss_pct, min_tlh_loss_usd, tuple(errors)
 
@@ -1222,10 +1194,13 @@ def _model_region(
         _cp_float(inputs.account.settled_buying_power_usd) + sell_proceeds - buy_spend >= 0
     )
 
-    gain_budget = _setting_decimal(inputs, "gain_budget_usd")
+    gain_budget = inputs.policy.settings.gain_budget_usd
     if gain_budget is not None:
         constraints.append(net_st_gain_budget + net_lt_gain_budget <= _cp_float(gain_budget))
 
+    max_tax = inputs.policy.settings.max_incremental_tax_cost_usd
+    if max_tax is not None and not max_tax.is_finite():
+        raise ValueError("invalid decimal policy setting: max_incremental_tax_cost_usd")
     incremental_tax: Any = cp.Constant(0.0)
     if region is not None:
         post_st = _cp_float(profile.baseline_st_net_usd) + realized_st
@@ -1244,15 +1219,11 @@ def _model_region(
             + _cp_float(region.constant_usd)
             - _cp_float(baseline_tax)
         )
-        max_tax = _setting_decimal(inputs, "max_incremental_tax_cost_usd")
         if max_tax is not None:
             constraints.append(incremental_tax <= _cp_float(max_tax))
-    else:
-        max_tax = _setting_decimal(inputs, "max_incremental_tax_cost_usd")
-        if max_tax is not None and (screen.sales or screen.buys):
-            # Without complete rates the configured tax-cost cap cannot be independently proven.
-            constraints.extend(variable == 0 for variable in (*sell_vars, *buy_vars))
-
+    elif max_tax is not None and (screen.sales or screen.buys):
+        # Without complete rates the configured tax-cost cap cannot be independently proven.
+        constraints.extend(variable == 0 for variable in (*sell_vars, *buy_vars))
     total = baseline.current.portfolio_total_usd
     sleeve_by_key = {row.key: row for row in inputs.policy.allocation.sleeves}
     target_by_key = {row.sleeve_key: row for row in baseline.allocation.target.sleeves}

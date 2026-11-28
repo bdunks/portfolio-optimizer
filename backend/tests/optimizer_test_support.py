@@ -33,26 +33,22 @@ NOW = datetime(2026, 11, 13, 16, 0, tzinfo=UTC)
 
 
 def _inputs(*, objective_settings: bool = True) -> FinancialInputs:
-    settings: dict[str, Decimal | bool | int | None] = {
-        "short_term_tax_rate": Decimal("0.30"),
-        "long_term_tax_rate": Decimal("0.15"),
-        "min_tlh_loss_pct": Decimal(0),
-        "min_tlh_loss_usd": Decimal(0),
-        "gain_budget_usd": Decimal(0),
-        "max_incremental_tax_cost_usd": Decimal(0),
-        "max_sell_tickers_per_batch": 1,
-        "max_sell_lots_per_batch": 2,
-        "max_total_orders_per_batch": 2,
-    }
-    if objective_settings:
-        settings.update(
-            {
-                "objective_band_weight": Decimal(0),
-                "objective_allocation_weight": Decimal(0),
-                "objective_tax_weight": Decimal(1),
-                "objective_cleanup_weight": Decimal(0),
-            }
-        )
+    settings = PolicySettings(
+        short_term_tax_rate=Decimal("0.30"),
+        long_term_tax_rate=Decimal("0.15"),
+        min_tlh_loss_pct=Decimal(0),
+        min_tlh_loss_usd=Decimal(0),
+        gain_budget_usd=Decimal(0),
+        max_incremental_tax_cost_usd=Decimal(0),
+        max_sell_tickers_per_batch=1,
+        max_sell_lots_per_batch=2,
+        max_total_orders_per_batch=2,
+        objective_band_weight=Decimal(0) if objective_settings else None,
+        objective_allocation_weight=Decimal(0) if objective_settings else None,
+        objective_tax_weight=Decimal(1) if objective_settings else None,
+        objective_cleanup_weight=Decimal(0) if objective_settings else None,
+    )
+
     allocation = AllocationPolicy(
         sleeves=(
             AllocationSleeve(
@@ -79,7 +75,7 @@ def _inputs(*, objective_settings: bool = True) -> FinancialInputs:
         policy=PolicyInput(
             "test-policy",
             allocation,
-            PolicySettings(tuple(sorted(settings.items()))),
+            settings,
             status="ACTIVE",
         ),
         securities=(
@@ -144,14 +140,15 @@ def _shared_funding_case() -> tuple[
     tuple[ConsolidatedLeg, ...],
 ]:
     inputs = _inputs()
-    settings = dict(inputs.policy.settings.values)
-    settings["max_sell_tickers_per_batch"] = 2
-    settings["max_total_orders_per_batch"] = 3
     inputs = replace(
         inputs,
         policy=replace(
             inputs.policy,
-            settings=PolicySettings(tuple(sorted(settings.items()))),
+            settings=replace(
+                inputs.policy.settings,
+                max_sell_tickers_per_batch=2,
+                max_total_orders_per_batch=3,
+            ),
         ),
     )
     msft = SecurityInput(SecurityIdentity("MSFT", "EQUITY"))
@@ -269,15 +266,13 @@ def _wash_clearance_inputs(
         ),
         adjusted_unit_basis_usd=Decimal(95),
     )
-    settings = dict(inputs.policy.settings.values)
-    settings.update(
-        {
-            "gain_budget_usd": Decimal(100),
-            "max_incremental_tax_cost_usd": Decimal(100),
-            "max_sell_lots_per_batch": lot_limit,
-            "max_sell_tickers_per_batch": 1,
-            "max_total_orders_per_batch": 2,
-        }
+    settings = replace(
+        inputs.policy.settings,
+        gain_budget_usd=Decimal(100),
+        max_incremental_tax_cost_usd=Decimal(100),
+        max_sell_lots_per_batch=lot_limit,
+        max_sell_tickers_per_batch=1,
+        max_total_orders_per_batch=2,
     )
     extra_lots = (recent_lot,)
     extra_shares = recent_shares
@@ -320,7 +315,7 @@ def _wash_clearance_inputs(
         ),
         policy=replace(
             inputs.policy,
-            settings=PolicySettings(tuple(sorted(settings.items()))),
+            settings=settings,
         ),
     )
 

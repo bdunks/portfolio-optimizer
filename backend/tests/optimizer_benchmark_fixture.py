@@ -68,14 +68,6 @@ def _apply_benchmark_scenario(inputs: FinancialInputs, scenario: str) -> Financi
             lot = replace(lot, available_shares=Decimal(0))
         lots.append(lot)
 
-    settings: dict[str, object] = dict(inputs.policy.settings.values)
-    settings.update(
-        {
-            "max_sell_tickers_per_batch": 1,
-            "max_sell_lots_per_batch": 2,
-            "max_total_orders_per_batch": 2,
-        }
-    )
     target_pct = {
         "us": Decimal(100),
         "intl": Decimal(0),
@@ -115,7 +107,12 @@ def _apply_benchmark_scenario(inputs: FinancialInputs, scenario: str) -> Financi
             inputs.policy,
             revision_id=f"benchmark-policy-{scenario}-r1",
             allocation=allocation,
-            settings=PolicySettings.from_mapping(settings),
+            settings=replace(
+                inputs.policy.settings,
+                max_sell_tickers_per_batch=1,
+                max_sell_lots_per_batch=2,
+                max_total_orders_per_batch=2,
+            ),
         ),
         positions=tuple(
             replace(position, assignment=SleeveAssignment("us", "direct_index"))
@@ -162,27 +159,25 @@ def build_optimizer_benchmark_inputs(
             + [AllowedSecurity("VXUS", "intl", 0)]
         ),
     )
-    settings = PolicySettings.from_mapping(
-        {
-            "short_term_tax_rate": "0.37",
-            "long_term_tax_rate": "0.20",
-            "st_loss_carryforward_usd": "1200",
-            "lt_loss_carryforward_usd": "800",
-            "ytd_realized_st_usd": "2400",
-            "ytd_realized_lt_usd": "-900",
-            "target_retained_net_loss_usd": "500",
-            "min_tlh_loss_pct": "0",
-            "min_tlh_loss_usd": "0",
-            "gain_budget_usd": "1800",
-            "max_incremental_tax_cost_usd": "600",
-            "objective_band_weight": "1.0",
-            "objective_allocation_weight": "0.7",
-            "objective_tax_weight": "0.8",
-            "objective_cleanup_weight": "0.3",
-            "max_sell_tickers_per_batch": 10,
-            "max_sell_lots_per_batch": 20,
-            "max_total_orders_per_batch": 12,
-        }
+    settings = PolicySettings(
+        short_term_tax_rate=Decimal("0.37"),
+        long_term_tax_rate=Decimal("0.20"),
+        st_loss_carryforward_usd=Decimal(1200),
+        lt_loss_carryforward_usd=Decimal(800),
+        ytd_realized_st_usd=Decimal(2400),
+        ytd_realized_lt_usd=Decimal(-900),
+        target_retained_net_loss_usd=Decimal(500),
+        min_tlh_loss_pct=Decimal(0),
+        min_tlh_loss_usd=Decimal(0),
+        gain_budget_usd=Decimal(1800),
+        max_incremental_tax_cost_usd=Decimal(600),
+        max_sell_tickers_per_batch=10,
+        max_sell_lots_per_batch=20,
+        max_total_orders_per_batch=12,
+        objective_band_weight=Decimal("1.0"),
+        objective_allocation_weight=Decimal("0.7"),
+        objective_tax_weight=Decimal("0.8"),
+        objective_cleanup_weight=Decimal("0.3"),
     )
     policy_input = PolicyInput(
         "benchmark-policy-r1",

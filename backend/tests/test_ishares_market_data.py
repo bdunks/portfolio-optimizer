@@ -16,7 +16,7 @@ from app.schemas import ExposureInput
 from app.services.ishares_market_data import (
     ITOT_URL,
     MAX_RESPONSE_BYTES,
-    IsharesDimensionCoverage,
+    DimensionCoverage,
     IsharesExposureResult,
     IsharesFundConfig,
     IsharesMarketDataError,
@@ -75,13 +75,12 @@ def test_captured_itot_excerpt_uses_market_values_and_exact_normalized_basket() 
     assert result.holdings[-1].market_value == Decimal("1620449.58")
     assert result.holdings[-1].weight > 0
     coverage = {row.dimension: row for row in result.coverage}
-    assert all(isinstance(row, IsharesDimensionCoverage) for row in result.coverage)
-    assert coverage["sector"].total_weight == Decimal(1)
+    assert all(isinstance(row, DimensionCoverage) for row in result.coverage)
+    assert coverage["sector"].covered_weight == Decimal(1)
     assert coverage["sector"].complete is True
     assert exact_sum(_weights(result, "sector").values()) == Decimal(1)
     assert exact_sum(_weights(result, "country").values()) == Decimal(1)
-    assert coverage["security"].shortfall > 0
-    assert coverage["security"].total_weight == Decimal(1)
+    assert coverage["security"].covered_weight < 1
 
 
 def test_positive_equity_rounded_zero_weight_foreign_and_placeholders_count_in_denominator() -> (
@@ -98,8 +97,8 @@ def test_positive_equity_rounded_zero_weight_foreign_and_placeholders_count_in_d
     assert tgls.location == "Colombia"
     assert tgls.weight.quantize(Decimal("1e-12")) == Decimal("0.000138876331")
     assert next(row for row in eligible if row.ticker == "-").weight > 0
-    assert result.coverage[0].eligible_holdings == 6
-    assert result.coverage[0].observed_holdings == 2
+    assert result.coverage[0].scope_item_count == 6
+    assert result.coverage[0].observed_item_count == 2
 
 
 def test_zero_market_value_equity_is_retained_diagnostically_but_excluded() -> None:
@@ -342,4 +341,4 @@ def test_blank_equity_ticker_and_location_remain_in_denominator_with_gaps() -> N
     assert coverage["country"].complete is False
     assert "AAPL" not in _weights(result, "security")
     assert "" not in _weights(result, "country")
-    assert coverage["country"].shortfall > 0
+    assert coverage["country"].covered_weight < 1

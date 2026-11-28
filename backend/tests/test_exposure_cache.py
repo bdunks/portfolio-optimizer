@@ -26,7 +26,7 @@ from app.db.models import (
     SyncState,
 )
 from app.db.session import create_database_engine, make_session_factory
-from app.domain.exposure import aggregate_lookthrough_exposure
+from app.domain.exposure import DimensionCoverage, aggregate_lookthrough_exposure
 from app.domain.financial_inputs import financial_inputs_from_provenance
 from app.schemas import ExposureInput
 from app.services.errors import AppError
@@ -89,6 +89,19 @@ def _client(body: bytes, expected_url: str | None = None) -> httpx.Client:
         if expected_url is not None:
             assert str(request.url) == expected_url
         return httpx.Response(200, content=body)
+
+    return httpx.Client(transport=httpx.MockTransport(handle))
+
+
+def _routing_client(
+    responses: dict[str, tuple[int, bytes]],
+) -> httpx.Client:
+    def handle(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if url not in responses:
+            raise AssertionError(f"Unexpected URL: {url}")
+        status, body = responses[url]
+        return httpx.Response(status, content=body, request=request)
 
     return httpx.Client(transport=httpx.MockTransport(handle))
 
@@ -201,15 +214,16 @@ def test_migration_and_multi_source_refresh_preserve_security_and_record_coverag
 
     vanguard_body = (FIXTURE_DIR / "vanguard" / "vb.json").read_bytes()
     ishares_body = (FIXTURE_DIR / "ishares" / "itot_excerpt.csv").read_bytes()
-    with (
-        _client(vanguard_body, vanguard_url) as vanguard_client,
-        _client(ishares_body, ITOT_URL) as ishares_client,
-    ):
+    with _routing_client(
+        {
+            vanguard_url: (200, vanguard_body),
+            ITOT_URL: (200, ishares_body),
+        }
+    ) as client:
         statuses = refresh_exposure_cache(
             factory,
             [vanguard, ishares, local],
-            vanguard_client=vanguard_client,
-            ishares_client=ishares_client,
+            client=client,
             clock=lambda: FETCHED_AT,
         )
 
@@ -276,6 +290,7 @@ def test_local_parser_requires_exact_format_and_reports_incomplete_dimension(
         [("security", "AAA", "0.6"), ("sector", "Utilities", "0.75")],
     )
     parsed = parse_local_exposure_csv(LocalCsvExposureConfig("SCHD", path))
+    assert all(isinstance(row, DimensionCoverage) for row in parsed.coverage)
     assert parsed.as_of_date == date(2026, 11, 18)
     assert [row.weight for row in parsed.exposures] == [Decimal("0.6"), Decimal("0.75")]
     coverage = {row.dimension: row for row in parsed.coverage}
@@ -313,11 +328,13 @@ def test_local_parser_accepts_exact_byte_limit_and_rejects_one_byte_over(
     from app.services import exposure_cache
 
     path = tmp_path / "boundary.csv"
-    content = b"ticker,as_of_date,dimension,exposure_key,weight\nSCHD,2026-11-18,security,AAA,1\n"
-    path.write_bytes(content)
-    monkeypatch.setattr(exposure_cache, "MAX_LOCAL_CSV_BYTES", len(content))
+    valid_bytes = (
+        b"ticker,as_of_date,dimension,exposure_key,weight\nSCHD,2026-11-18,security,AAA,1\n"
+    )
+    monkeypatch.setattr(exposure_cache, "MAX_LOCAL_CSV_BYTES", len(valid_bytes))
+    path.write_bytes(valid_bytes)
     assert len(parse_local_exposure_csv(LocalCsvExposureConfig("SCHD", path)).exposures) == 1
-    monkeypatch.setattr(exposure_cache, "MAX_LOCAL_CSV_BYTES", len(content) - 1)
+    path.write_bytes(valid_bytes + b" ")
     with pytest.raises(LocalExposureCsvError, match="size limit"):
         parse_local_exposure_csv(LocalCsvExposureConfig("SCHD", path))
 
@@ -357,27 +374,19 @@ def test_failed_mixed_provider_refresh_rolls_back_staged_changes_and_both_cache_
     vb_body = (FIXTURE_DIR / "vanguard" / "vb.json").read_bytes()
     itot_body = (FIXTURE_DIR / "ishares" / "itot_excerpt.csv").read_bytes()
 
-    def clients(vb_status: int, vb_payload: bytes) -> tuple[httpx.Client, httpx.Client]:
-        def vanguard_handler(request: httpx.Request) -> httpx.Response:
-            assert str(request.url) == vanguard_url
-            return httpx.Response(vb_status, content=vb_payload)
-
-        def ishares_handler(request: httpx.Request) -> httpx.Response:
-            assert str(request.url) == ITOT_URL
-            return httpx.Response(200, content=itot_body)
-
-        return (
-            httpx.Client(transport=httpx.MockTransport(vanguard_handler)),
-            httpx.Client(transport=httpx.MockTransport(ishares_handler)),
+    def client(vb_status: int, vb_payload: bytes) -> httpx.Client:
+        return _routing_client(
+            {
+                vanguard_url: (vb_status, vb_payload),
+                ITOT_URL: (200, itot_body),
+            }
         )
 
-    initial_clients = clients(200, vb_body)
-    with initial_clients[0] as vanguard_client, initial_clients[1] as ishares_client:
+    with client(200, vb_body) as transport_client:
         refresh_exposure_cache(
             factory,
             [vanguard, ishares],
-            vanguard_client=vanguard_client,
-            ishares_client=ishares_client,
+            client=transport_client,
             clock=lambda: FETCHED_AT,
         )
 
@@ -416,17 +425,14 @@ def test_failed_mixed_provider_refresh_rolls_back_staged_changes_and_both_cache_
     changed_path = tmp_path / "staged.csv"
     staged_local = LocalCsvExposureConfig("SCHD", changed_path)
     _simple_csv(changed_path, "SCHD", date(2026, 11, 19), security_key="STAGED")
-    current_clients = clients(vb_status, vb_body)
     with (
-        current_clients[0] as vanguard_client,
-        current_clients[1] as ishares_client,
+        client(vb_status, vb_body) as transport_client,
         pytest.raises(AppError),
     ):
         refresh_exposure_cache(
             factory,
             [staged_local, vanguard, ishares],
-            vanguard_client=vanguard_client,
-            ishares_client=ishares_client,
+            client=transport_client,
             clock=lambda: FETCHED_AT + timedelta(days=1),
         )
 
@@ -478,16 +484,10 @@ def test_malformed_captured_provider_response_rolls_back_sqlite_publication(
     staged_path = tmp_path / "staged.csv"
     staged = LocalCsvExposureConfig("SCHD", staged_path)
     _simple_csv(staged_path, "SCHD", date(2026, 11, 19), security_key="STAGED")
-    if provider == "vanguard":
-        with _client(payload, vanguard_url) as client:
-            refresh_exposure_cache(
-                factory, [source], vanguard_client=client, clock=lambda: FETCHED_AT
-            )
-    else:
-        with _client(payload, ITOT_URL) as client:
-            refresh_exposure_cache(
-                factory, [source], ishares_client=client, clock=lambda: FETCHED_AT
-            )
+    with _client(
+        payload, source.url if isinstance(source, VanguardFundConfig) else ITOT_URL
+    ) as client:
+        refresh_exposure_cache(factory, [source], client=client, clock=lambda: FETCHED_AT)
 
     ticker = source.ticker
     with factory() as session:
@@ -509,20 +509,19 @@ def test_malformed_captured_provider_response_rolls_back_sqlite_publication(
         ]
         success_before = (state.as_of_date, state.cached_at, state.publication_revision)
 
-    if provider == "vanguard":
-        bad_vanguard, bad_ishares = _client(malformed, vanguard_url), _client(b"", ITOT_URL)
-    else:
-        bad_vanguard, bad_ishares = _client(b"", vanguard_url), _client(malformed, ITOT_URL)
     with (
-        bad_vanguard as vanguard_client,
-        bad_ishares as ishares_client,
+        _routing_client(
+            {
+                vanguard_url: (200, malformed) if provider == "vanguard" else (200, b""),
+                ITOT_URL: (200, malformed) if provider == "ishares" else (200, b""),
+            }
+        ) as client,
         pytest.raises(AppError),
     ):
         refresh_exposure_cache(
             factory,
             [staged, source],
-            vanguard_client=vanguard_client,
-            ishares_client=ishares_client,
+            client=client,
             clock=lambda: FETCHED_AT + timedelta(days=1),
         )
 
@@ -693,57 +692,60 @@ def test_omitted_dimensions_are_replaced_and_post_write_failure_rolls_back(
     tmp_path: Path,
 ) -> None:
     engine, factory = _database(tmp_path)
-    path = tmp_path / "dimensions.csv"
-    source = LocalCsvExposureConfig("SCHD", path)
     current_date = date(2026, 11, 17)
-    _simple_csv(path, "SCHD", current_date, sector="Utilities")
-    refresh_exposure_cache(factory, [source], clock=lambda: FETCHED_AT)
-    with factory() as session:
-        assert {row.dimension for row in _rows_for_ticker(session, "SCHD")} == {
-            "security",
-            "sector",
-        }
-        first_state = session.get(ExposureCacheState, "SCHD")
-        assert first_state is not None
-        first_receipt = first_state.cached_at
+    configs = (
+        LocalCsvExposureConfig("SCHD", tmp_path / "first.csv"),
+        LocalCsvExposureConfig("VTI", tmp_path / "second.csv"),
+    )
+    for source, key in zip(configs, ("AAA", "BBB"), strict=True):
+        _simple_csv(source.path, source.ticker, current_date, security_key=key, sector="Utilities")
+    refresh_exposure_cache(factory, configs, clock=lambda: FETCHED_AT)
 
-    # The next successful snapshot explicitly omits sector, clearing both its rows and metadata.
-    _simple_csv(path, "SCHD", current_date, security_key="BBB")
-    refresh_exposure_cache(factory, [source], clock=lambda: FETCHED_AT + timedelta(days=1))
-    with factory() as session:
-        assert {row.dimension for row in _rows_for_ticker(session, "SCHD")} == {"security"}
-        assert session.get(ExposureDimensionCoverage, ("SCHD", "sector")) is None
-        state = session.get(ExposureCacheState, "SCHD")
-        assert state is not None
-        second_receipt = state.cached_at
-        assert second_receipt != first_receipt
-        assert state.publication_revision == 2
+    for source, key in zip(configs, ("CCC", "DDD"), strict=True):
+        _simple_csv(source.path, source.ticker, current_date, security_key=key)
+    statuses = refresh_exposure_cache(
+        factory, configs, clock=lambda: FETCHED_AT + timedelta(days=1)
+    )
+    assert all(
+        [item.dimension for item in status.dimensions] == ["security"] for status in statuses
+    )
 
-    _simple_csv(path, "SCHD", current_date, security_key="CCC")
-
-    def fail_after_writes() -> None:
-        raise RuntimeError("injected post-write rollback")
+    for source, key in zip(configs, ("EEE", "FFF"), strict=True):
+        _simple_csv(source.path, source.ticker, current_date, security_key=key, sector="Consumer")
+    with factory.begin() as session:
+        session.execute(
+            text(
+                """
+                CREATE TRIGGER reject_second_cache_success
+                BEFORE UPDATE ON exposure_cache_state
+                WHEN NEW.ticker = 'VTI'
+                  AND NEW.last_attempt_status = 'success'
+                  AND NEW.publication_revision = 3
+                BEGIN
+                    SELECT RAISE(ABORT, 'injected post-write rollback');
+                END
+                """
+            )
+        )
 
     with pytest.raises(AppError) as error:
-        refresh_exposure_cache(
-            factory,
-            [source],
-            clock=lambda: FETCHED_AT + timedelta(days=2),
-            publication_hook=fail_after_writes,
-        )
+        refresh_exposure_cache(factory, configs, clock=lambda: FETCHED_AT + timedelta(days=2))
     assert error.value.code == "exposure_cache_publish_failed"
     with factory() as session:
-        rows = _rows_for_ticker(session, "SCHD")
-        state = session.get(ExposureCacheState, "SCHD")
-        assert [(row.dimension, row.exposure_key, row.as_of_date) for row in rows] == [
-            ("security", "BBB", current_date)
-        ]
-        assert state is not None
-        assert state.provider == "manual_csv"
-        assert state.as_of_date == current_date
-        assert state.cached_at == second_receipt
-        assert state.publication_revision == 2
-        assert state.last_attempt_status == "failure"
+        after_statuses = get_exposure_cache_status(session, configs, evaluation_date=current_date)
+        for before, after, ticker, key in zip(
+            statuses, after_statuses, ("SCHD", "VTI"), ("CCC", "DDD"), strict=True
+        ):
+            assert after.dimensions == before.dimensions
+            assert after.publication_revision == before.publication_revision == 2
+            assert after.cached_at == before.cached_at
+            assert after.last_attempt_status == "failure"
+            assert after.last_error_code == "exposure_cache_publish_failed"
+            rows = _rows_for_ticker(session, ticker)
+            assert [
+                (row.dimension, row.exposure_key, row.weight, row.as_of_date) for row in rows
+            ] == [("security", key, Decimal(1), current_date)]
+            assert all(row.dimension != "sector" for row in rows)
     engine.dispose()
 
 
@@ -771,7 +773,7 @@ def test_newer_overlapping_publication_rejects_superseded_provider_attempt(tmp_p
         refresh_exposure_cache(
             factory,
             [vanguard],
-            vanguard_client=client,
+            client=client,
             clock=lambda: FETCHED_AT,
         )
     assert error.value.code == "exposure_refresh_superseded"
@@ -851,17 +853,15 @@ def test_itot_cache_evidence_loads_and_freezes_after_restart(tmp_path: Path) -> 
         session.add(Security(ticker="ITOT", asset_type="EQUITY"))
 
     with respond(200) as client:
-        refresh_exposure_cache(factory, [source], ishares_client=client, clock=lambda: FETCHED_AT)
+        refresh_exposure_cache(factory, [source], client=client, clock=lambda: FETCHED_AT)
     second_receipt = FETCHED_AT + timedelta(days=1)
     with respond(200) as client:
-        refresh_exposure_cache(
-            factory, [source], ishares_client=client, clock=lambda: second_receipt
-        )
+        refresh_exposure_cache(factory, [source], client=client, clock=lambda: second_receipt)
     with respond(206) as client, pytest.raises(AppError):
         refresh_exposure_cache(
             factory,
             [source],
-            ishares_client=client,
+            client=client,
             clock=lambda: FETCHED_AT + timedelta(days=2),
         )
 
@@ -952,7 +952,7 @@ def test_broker_sync_preserves_successful_cache_and_updates_legacy_exposures(
     source = IsharesFundConfig("ITOT", ITOT_URL)
     itot_body = (FIXTURE_DIR / "ishares" / "itot_excerpt.csv").read_bytes()
     with _client(itot_body, ITOT_URL) as client:
-        refresh_exposure_cache(factory, [source], ishares_client=client, clock=lambda: FETCHED_AT)
+        refresh_exposure_cache(factory, [source], client=client, clock=lambda: FETCHED_AT)
 
     failed_path = tmp_path / "failed-first.csv"
     failed_path.write_text("ticker,as_of_date,dimension,exposure_key,weight\n", encoding="utf-8")

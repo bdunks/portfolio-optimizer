@@ -20,7 +20,7 @@ from typing import Literal, cast
 
 import httpx
 from pydantic import ValidationError
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -33,6 +33,7 @@ from app.db.models import (
 from app.domain.decimal_math import exact_sum
 from app.domain.exposure import (
     EXPOSURE_CACHE_MAX_AGE_DAYS,
+    DimensionCoverage,
     _normalise_dimension,
     _normalise_key,
 )
@@ -51,7 +52,6 @@ from app.services.market_data import (
 
 MAX_LOCAL_CSV_BYTES = 8 * 1024 * 1024
 _PROVIDER_VALUES = ("vanguard", "ishares", "manual_csv")
-_SECURITY_DIMENSIONS = frozenset({"security", "ticker", "constituent", "constituent_ticker"})
 _LOCAL_HEADER = ("ticker", "as_of_date", "dimension", "exposure_key", "weight")
 _LOCAL_TICKER = re.compile(r"[A-Z0-9][A-Z0-9.-]{0,31}\Z")
 _LOCAL_DIMENSION = re.compile(r"[a-z][a-z0-9_]{0,31}\Z")
@@ -109,29 +109,11 @@ class ExposureCacheTickerStatus:
 
 
 @dataclass(frozen=True, slots=True)
-class LocalCsvDimensionCoverage:
-    dimension: str
-    covered_weight: Decimal
-    complete: bool
-    observed_item_count: int
-    scope_item_count: int
-
-
-@dataclass(frozen=True, slots=True)
 class LocalCsvExposureResult:
     ticker: str
     as_of_date: date
     exposures: tuple[ExposureInput, ...]
-    coverage: tuple[LocalCsvDimensionCoverage, ...]
-
-
-@dataclass(frozen=True, slots=True)
-class _DimensionCoverage:
-    dimension: str
-    covered_weight: Decimal
-    complete: bool
-    observed_item_count: int
-    scope_item_count: int
+    coverage: tuple[DimensionCoverage, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -141,7 +123,7 @@ class _StagedTicker:
     as_of_date: date
     received_at: datetime
     exposures: tuple[ExposureInput, ...]
-    coverage: tuple[_DimensionCoverage, ...]
+    coverage: tuple[DimensionCoverage, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -268,14 +250,14 @@ def parse_local_exposure_csv(config: LocalCsvExposureConfig) -> LocalCsvExposure
 
     if source_date is None:
         raise LocalExposureCsvError("configured local exposure CSV contains no holdings")
-    coverage: list[LocalCsvDimensionCoverage] = []
+    coverage: list[DimensionCoverage] = []
     for dimension in sorted(dimension_weights):
         covered_weight = exact_sum(dimension_weights[dimension])
         if covered_weight > 1:
             raise LocalExposureCsvError(f"configured local exposure {dimension} weights exceed one")
         count = dimension_counts[dimension]
         coverage.append(
-            LocalCsvDimensionCoverage(
+            DimensionCoverage(
                 dimension=dimension,
                 covered_weight=covered_weight,
                 complete=covered_weight == 1,
@@ -291,9 +273,7 @@ def refresh_exposure_cache(
     sources: Sequence[ExposureSourceConfig],
     *,
     clock: Callable[[], datetime],
-    vanguard_client: httpx.Client | None = None,
-    ishares_client: httpx.Client | None = None,
-    publication_hook: Callable[[], None] | None = None,
+    client: httpx.Client | None = None,
 ) -> tuple[ExposureCacheTickerStatus, ...]:
     """Stage configured sources then atomically replace all requested ticker snapshots.
 
@@ -325,8 +305,7 @@ def refresh_exposure_cache(
                 source,
                 provider=provider,
                 ticker=ticker,
-                vanguard_client=vanguard_client,
-                ishares_client=ishares_client,
+                client=client,
                 clock=clock,
             )
             if value.as_of_date > value.received_at.date():
@@ -356,7 +335,6 @@ def refresh_exposure_cache(
             staged,
             baseline,
             attempted_at=attempted_at,
-            publication_hook=publication_hook,
         )
     except _SupersededPublication as exc:
         raise AppError(
@@ -493,71 +471,32 @@ def _fetch_source(
     *,
     provider: Provider,
     ticker: str,
-    vanguard_client: httpx.Client | None,
-    ishares_client: httpx.Client | None,
+    client: httpx.Client | None,
     clock: Callable[[], datetime],
 ) -> _StagedTicker:
     try:
         if isinstance(source, VanguardFundConfig):
-            if vanguard_client is None:
+            if client is None:
                 raise _StageFailure("exposure_source_unavailable")
-            result = fetch_vanguard_exposures(source, vanguard_client)
-            result_ticker = result.fund_ticker
-            exposures = result.exposures
+            result = fetch_vanguard_exposures(source, client)
             as_of_date = result.as_of_date
-            coverage = tuple(
-                _DimensionCoverage(
-                    dimension=row.dimension,
-                    covered_weight=row.covered_weight,
-                    complete=row.complete,
-                    observed_item_count=row.observed_constituents,
-                    scope_item_count=row.total_constituents,
-                )
-                for row in result.coverage
-            )
+            exposures = result.exposures
+            coverage = result.coverage
             received_at = _utc_datetime(clock())
         elif isinstance(source, IsharesFundConfig):
-            if ishares_client is None:
+            if client is None:
                 raise _StageFailure("exposure_source_unavailable")
-            result = fetch_ishares_exposures(source, ishares_client, clock=clock)
-            result_ticker = result.fund_ticker
-            exposures = result.exposures
+            result = fetch_ishares_exposures(source, client, clock=clock)
             as_of_date = result.as_of_date
-            coverage = tuple(
-                _DimensionCoverage(
-                    dimension=row.dimension,
-                    covered_weight=row.covered_weight,
-                    complete=row.complete,
-                    observed_item_count=row.observed_holdings,
-                    scope_item_count=row.eligible_holdings,
-                )
-                for row in result.coverage
-            )
+            exposures = result.exposures
+            coverage = result.coverage
             received_at = _utc_datetime(result.fetched_at)
         else:
             result = parse_local_exposure_csv(source)
-            result_ticker = result.ticker
-            exposures = result.exposures
             as_of_date = result.as_of_date
-            coverage = tuple(
-                _DimensionCoverage(
-                    dimension=row.dimension,
-                    covered_weight=row.covered_weight,
-                    complete=row.complete,
-                    observed_item_count=row.observed_item_count,
-                    scope_item_count=row.scope_item_count,
-                )
-                for row in result.coverage
-            )
+            exposures = result.exposures
+            coverage = result.coverage
             received_at = _utc_datetime(clock())
-        _validate_source_result(
-            ticker=ticker,
-            provider=provider,
-            result_ticker=result_ticker,
-            as_of_date=as_of_date,
-            exposures=exposures,
-            coverage=coverage,
-        )
         return _StagedTicker(ticker, provider, as_of_date, received_at, exposures, coverage)
     except _StageFailure:
         raise
@@ -569,83 +508,14 @@ def _fetch_source(
         raise _StageFailure("exposure_source_failed") from None
 
 
-def _validate_source_result(
-    *,
-    ticker: str,
-    provider: Provider,
-    result_ticker: str,
-    as_of_date: date,
-    exposures: tuple[ExposureInput, ...],
-    coverage: tuple[_DimensionCoverage, ...],
-) -> None:
-    if _canonical_ticker(result_ticker) != ticker or not isinstance(as_of_date, date):
-        raise ValueError("source identity or holdings date is inconsistent")
-    if provider not in _PROVIDER_VALUES:
-        raise ValueError("source provider is invalid")
-    exposure_totals: dict[str, list[Decimal]] = defaultdict(list)
-    exposure_counts: dict[str, int] = defaultdict(int)
-    seen_exposures: set[tuple[str, str]] = set()
-    for row in exposures:
-        if (
-            not isinstance(row, ExposureInput)
-            or row.ticker != ticker
-            or row.provider != provider
-            or row.as_of_date != as_of_date
-            or not row.dimension
-            or row.dimension != row.dimension.strip()
-            or not row.exposure_key
-            or row.exposure_key != row.exposure_key.strip()
-            or not row.weight.is_finite()
-            or row.weight < 0
-            or row.weight > 1
-        ):
-            raise ValueError("source exposure is inconsistent")
-        normalized_key = (
-            row.exposure_key.upper()
-            if row.dimension.strip().lower() in _SECURITY_DIMENSIONS
-            else row.exposure_key
-        )
-        identity = row.dimension, normalized_key
-        if identity in seen_exposures:
-            raise ValueError("source exposure key is duplicated")
-        seen_exposures.add(identity)
-        exposure_totals[row.dimension].append(row.weight)
-        exposure_counts[row.dimension] += 1
-    coverage_by_dimension: dict[str, _DimensionCoverage] = {}
-    for row in coverage:
-        if (
-            not row.dimension
-            or row.dimension != row.dimension.strip()
-            or row.dimension in coverage_by_dimension
-            or not row.covered_weight.is_finite()
-            or row.covered_weight < 0
-            or row.covered_weight > 1
-            or row.observed_item_count < 0
-            or row.scope_item_count < row.observed_item_count
-        ):
-            raise ValueError("source dimension coverage is inconsistent")
-        if row.complete and (
-            row.covered_weight != 1 or row.observed_item_count != row.scope_item_count
-        ):
-            raise ValueError("complete dimension does not cover its observed scope")
-        coverage_by_dimension[row.dimension] = row
-    if not set(exposure_totals).issubset(coverage_by_dimension):
-        raise ValueError("source exposure dimension lacks coverage metadata")
-    for dimension, metadata in coverage_by_dimension.items():
-        covered_weight = exact_sum(exposure_totals.get(dimension, ()))
-        if covered_weight != metadata.covered_weight:
-            raise ValueError("source exposure weights disagree with coverage metadata")
-        if exposure_counts.get(dimension, 0) > metadata.observed_item_count:
-            raise ValueError("source exposure count exceeds observed scope")
-
-
-def _persisted_exposure_date(session: Session, ticker: str) -> date | None:
-    dates = session.scalars(
-        select(SecurityExposure.as_of_date)
+def _persisted_exposure_dates(session: Session, tickers: tuple[str, ...]) -> dict[str, date]:
+    rows = session.execute(
+        select(Security.ticker, func.max(SecurityExposure.as_of_date))
         .join(Security, Security.id == SecurityExposure.security_id)
-        .where(Security.ticker == ticker)
+        .where(Security.ticker.in_(tickers))
+        .group_by(Security.ticker)
     ).all()
-    return max(dates, default=None)
+    return {ticker: as_of_date for ticker, as_of_date in rows if as_of_date is not None}
 
 
 def _capture_baseline(
@@ -656,7 +526,7 @@ def _capture_baseline(
             select(ExposureCacheState).where(ExposureCacheState.ticker.in_(tickers))
         ).all()
         existing = {state.ticker: state for state in states}
-        persisted_dates = {ticker: _persisted_exposure_date(session, ticker) for ticker in tickers}
+        persisted_dates = _persisted_exposure_dates(session, tickers)
     return {
         ticker: _BaselineTicker(
             publication_revision=(
@@ -677,35 +547,44 @@ def _capture_baseline(
     }
 
 
+def _guard_cache_states(
+    session: Session,
+    tickers: tuple[str, ...],
+    baseline: dict[str, _BaselineTicker],
+    attempted_at: datetime,
+) -> dict[str, ExposureCacheState]:
+    states = {
+        state.ticker: state
+        for state in session.scalars(
+            select(ExposureCacheState).where(ExposureCacheState.ticker.in_(tickers))
+        ).all()
+    }
+    for ticker in tickers:
+        state = states.get(ticker)
+        current_revision = state.publication_revision if state is not None else 0
+        current_attempt = state.last_attempted_at if state is not None else None
+        if current_revision != baseline[ticker].publication_revision or (
+            current_attempt is not None and current_attempt > attempted_at
+        ):
+            raise _SupersededPublication
+    return states
+
+
 def _publish_batch(
     factory: sessionmaker[Session],
     staged: dict[str, _StagedTicker],
     baseline: dict[str, _BaselineTicker],
     *,
     attempted_at: datetime,
-    publication_hook: Callable[[], None] | None,
 ) -> None:
+    tickers = tuple(staged)
     with factory.begin() as session:
         session.connection(execution_options={"sqlite_begin_mode": "IMMEDIATE"})
-        states = {
-            state.ticker: state
-            for state in session.scalars(
-                select(ExposureCacheState).where(ExposureCacheState.ticker.in_(tuple(staged)))
-            ).all()
-        }
-        for ticker, baseline_value in baseline.items():
-            state = states.get(ticker)
-            current_revision = state.publication_revision if state is not None else 0
-            current_attempt = state.last_attempted_at if state is not None else None
-            if current_revision != baseline_value.publication_revision or (
-                current_attempt is not None and current_attempt > attempted_at
-            ):
-                raise _SupersededPublication
-            current_exposure_date = _persisted_exposure_date(session, ticker)
-            if (
-                current_exposure_date is not None
-                and staged[ticker].as_of_date < current_exposure_date
-            ):
+        states = _guard_cache_states(session, tickers, baseline, attempted_at)
+        current_exposure_dates = _persisted_exposure_dates(session, tickers)
+        for ticker, value in staged.items():
+            current_exposure_date = current_exposure_dates.get(ticker)
+            if current_exposure_date is not None and value.as_of_date < current_exposure_date:
                 raise _SupersededPublication
 
         for ticker, value in staged.items():
@@ -755,7 +634,6 @@ def _publish_batch(
                     last_attempt_status="success",
                 )
                 session.add(state)
-                states[ticker] = state
             state.provider = value.provider
             state.as_of_date = value.as_of_date
             state.cached_at = value.received_at
@@ -766,8 +644,6 @@ def _publish_batch(
             state.last_error_code = None
             state.last_error_summary = None
         session.flush()
-        if publication_hook is not None:
-            publication_hook()
 
 
 def _record_failures_or_raise(
@@ -803,22 +679,8 @@ def _record_failed_attempt(
     with factory.begin() as session:
         session.connection(execution_options={"sqlite_begin_mode": "IMMEDIATE"})
         tickers = tuple(ticker for ticker, _, _ in configured)
-        states = {
-            state.ticker: state
-            for state in session.scalars(
-                select(ExposureCacheState).where(ExposureCacheState.ticker.in_(tickers))
-            ).all()
-        }
-        for ticker in tickers:
-            state = states.get(ticker)
-            current_revision = state.publication_revision if state is not None else 0
-            current_attempt = state.last_attempted_at if state is not None else None
-            if current_revision != baseline[ticker].publication_revision or (
-                current_attempt is not None and current_attempt > attempted_at
-            ):
-                raise _SupersededPublication
-        provider_by_ticker = {ticker: provider for ticker, _, provider in configured}
-        for ticker in tickers:
+        states = _guard_cache_states(session, tickers, baseline, attempted_at)
+        for ticker, _, provider in configured:
             state = states.get(ticker)
             if state is None:
                 state = ExposureCacheState(
@@ -828,7 +690,7 @@ def _record_failed_attempt(
                 )
                 session.add(state)
             state.last_attempted_at = attempted_at
-            state.last_attempt_provider = provider_by_ticker[ticker]
+            state.last_attempt_provider = provider
             state.last_attempt_status = "failure"
             state.last_error_code = codes[ticker]
             state.last_error_summary = (

@@ -10,11 +10,12 @@ import json
 from dataclasses import dataclass
 from datetime import date
 from decimal import MAX_EMAX, MIN_EMIN, Decimal, InvalidOperation, localcontext
-from typing import Literal, Protocol
+from typing import Literal
 
 import httpx
 
 from app.domain.decimal_math import exact_product, exact_sum
+from app.domain.exposure import DimensionCoverage
 from app.schemas import ExposureInput
 
 
@@ -62,16 +63,6 @@ class VanguardConstituentIdentifier:
 
 
 @dataclass(frozen=True, slots=True)
-class VanguardDimensionCoverage:
-    dimension: str
-    observed_constituents: int
-    total_constituents: int
-    covered_weight: Decimal
-    unavailable_weight_count: int
-    complete: bool
-
-
-@dataclass(frozen=True, slots=True)
 class VanguardExposureResult:
     exposures: tuple[ExposureInput, ...]
     identifiers: tuple[VanguardConstituentIdentifier, ...]
@@ -80,21 +71,7 @@ class VanguardExposureResult:
     source_url: str
     as_of_date: date
     reported_weight_total: Decimal
-    coverage: tuple[VanguardDimensionCoverage, ...]
-
-
-class _Response(Protocol):
-    content: bytes
-    status_code: int
-    headers: httpx.Headers
-    request: httpx.Request
-    history: list[httpx.Response]
-
-    def raise_for_status(self) -> None: ...
-
-
-class _HttpClient(Protocol):
-    def get(self, url: str, *, timeout: float, follow_redirects: bool) -> _Response: ...
+    coverage: tuple[DimensionCoverage, ...]
 
 
 def _parse_percentage(value: object, *, context: str) -> Decimal | None:
@@ -163,22 +140,28 @@ def _unique_json_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
 
 def fetch_vanguard_exposures(
     config: VanguardFundConfig,
-    client: _HttpClient | httpx.Client,
+    client: httpx.Client,
     *,
     timeout: float = 10.0,
 ) -> VanguardExposureResult:
     try:
-        response = client.get(config.url, timeout=timeout, follow_redirects=False)
-        if (
-            response.status_code != 200
-            or response.history
-            or str(response.request.url) != config.url
-            or response.headers.get("content-range") is not None
-        ):
-            raise VanguardMarketDataError("Vanguard response status or request identity is invalid")
-        response.raise_for_status()
+        content = bytearray()
+        with client.stream("GET", config.url, timeout=timeout, follow_redirects=False) as response:
+            if (
+                response.status_code != 200
+                or response.history
+                or str(response.request.url) != config.url
+                or response.headers.get("content-range") is not None
+            ):
+                raise VanguardMarketDataError(
+                    "Vanguard response status or request identity is invalid"
+                )
+            for chunk in response.iter_bytes():
+                if len(chunk) > 8 * 1024 * 1024 - len(content):
+                    raise VanguardMarketDataError("Vanguard response exceeds 8 MiB limit")
+                content.extend(chunk)
         payload = json.loads(
-            response.content,
+            bytes(content),
             parse_float=Decimal,
             parse_int=Decimal,
             object_pairs_hook=_unique_json_object,
@@ -312,19 +295,21 @@ def fetch_vanguard_exposures(
     )
     total_constituents = len(identifiers)
     unavailable_weight_count = sum(item.weight is None for item in identifiers)
+    covered_by_dimension = {
+        dimension: _exact_adapter_sum(covered_weights[dimension]) for dimension in dimension_rows
+    }
     coverage = tuple(
-        VanguardDimensionCoverage(
+        DimensionCoverage(
             dimension=dimension,
-            observed_constituents=observed[dimension],
-            total_constituents=total_constituents,
-            covered_weight=_exact_adapter_sum(covered_weights[dimension]),
-            unavailable_weight_count=unavailable_weight_count,
+            observed_item_count=observed[dimension],
+            scope_item_count=total_constituents,
+            covered_weight=covered_by_dimension[dimension],
             complete=(
                 total_constituents > 0
                 and reported_weight_total == Decimal(1)
                 and unavailable_weight_count == 0
                 and observed[dimension] == total_constituents
-                and _exact_adapter_sum(covered_weights[dimension]) == Decimal(1)
+                and covered_by_dimension[dimension] == Decimal(1)
             ),
         )
         for dimension in dimension_rows

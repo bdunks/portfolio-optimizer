@@ -22,6 +22,15 @@ class ExposureValue:
 
 
 @dataclass(frozen=True, slots=True)
+class DimensionCoverage:
+    dimension: str
+    covered_weight: Decimal
+    complete: bool
+    observed_item_count: int
+    scope_item_count: int
+
+
+@dataclass(frozen=True, slots=True)
 class ExposureSourceFreshness:
     provider: str
     as_of_date: date

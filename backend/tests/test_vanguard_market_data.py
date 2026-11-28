@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import gzip
 import json
 from datetime import UTC, date, datetime
 from decimal import Decimal
@@ -13,7 +14,7 @@ from app.domain.exposure import aggregate_lookthrough_exposure
 from app.domain.financial_inputs import LookThroughExposureInput, PositionInput
 from app.schemas import ExposureInput
 from app.services.market_data import (
-    VanguardDimensionCoverage,
+    DimensionCoverage,
     VanguardExposureResult,
     VanguardFundConfig,
     VanguardMarketDataError,
@@ -35,51 +36,31 @@ FUND_IDS = (
 )
 
 
-class FakeResponse:
-    def __init__(
-        self,
-        content: bytes,
-        *,
-        status_code: int = 200,
-        headers: dict[str, str] | None = None,
-        request_url: str | None = None,
-        history: list[httpx.Response] | None = None,
-        status_error: Exception | None = None,
-    ) -> None:
-        self.content = content
-        self.status_code = status_code
-        self.headers = httpx.Headers(headers)
-        self.request: httpx.Request
-        self.request_url = request_url
-        self.history = history or []
-        self.status_error = status_error
+def _client(
+    content: bytes,
+    *,
+    status_code: int = 200,
+    headers: dict[str, str] | None = None,
+) -> httpx.Client:
+    def handle(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(status_code, content=content, headers=headers, request=request)
 
-    def raise_for_status(self) -> None:
-        if self.status_error is not None:
-            raise self.status_error
+    return httpx.Client(transport=httpx.MockTransport(handle))
 
 
-class FakeClient:
-    def __init__(self, response: FakeResponse) -> None:
-        self.response = response
-        self.calls: list[tuple[str, float, bool]] = []
-
-    def get(self, url: str, *, timeout: float, follow_redirects: bool) -> FakeResponse:
-        self.calls.append((url, timeout, follow_redirects))
-        self.response.request = httpx.Request("GET", self.response.request_url or url)
-        return self.response
+def _fixture_client(name: str) -> httpx.Client:
+    return _client((FIXTURES / f"{name.lower()}.json").read_bytes())
 
 
 def _config(ticker: str, fund_id: str) -> VanguardFundConfig:
     return VanguardFundConfig(ticker, fund_id, f"{BASE_URL}/{fund_id}/holdings/latest")
 
 
-def _fixture_client(name: str) -> FakeClient:
-    return FakeClient(FakeResponse((FIXTURES / f"{name.lower()}.json").read_bytes()))
-
-
-def _fetch(client: FakeClient, config: VanguardFundConfig) -> VanguardExposureResult:
-    return fetch_vanguard_exposures(config, client, timeout=3.25)
+def _fetch(client: httpx.Client, config: VanguardFundConfig) -> VanguardExposureResult:
+    try:
+        return fetch_vanguard_exposures(config, client, timeout=3.25)
+    finally:
+        client.close()
 
 
 def _load_payload(name: str) -> dict[str, object]:
@@ -98,7 +79,7 @@ def _date_section(payload: dict[str, object]) -> dict[str, object]:
     return section
 
 
-def _coverage(result: VanguardExposureResult) -> dict[str, VanguardDimensionCoverage]:
+def _coverage(result: VanguardExposureResult) -> dict[str, DimensionCoverage]:
     return {item.dimension: item for item in result.coverage}
 
 
@@ -113,12 +94,27 @@ def test_captured_provider_excerpts_preserve_configured_request_and_provenance(
     ticker: str,
     fund_id: str,
 ) -> None:
-    client = _fixture_client(ticker)
+    requests: list[httpx.Request] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(200, content=(FIXTURES / f"{ticker.lower()}.json").read_bytes())
+
+    client = httpx.Client(transport=httpx.MockTransport(handle))
     config = _config(ticker, fund_id)
 
     result = _fetch(client, config)
 
-    assert client.calls == [(config.url, 3.25, False)]
+    assert len(requests) == 1
+    request = requests[0]
+    assert request.method == "GET"
+    assert str(request.url) == config.url
+    assert request.extensions["timeout"] == {
+        "connect": 3.25,
+        "read": 3.25,
+        "write": 3.25,
+        "pool": 3.25,
+    }
     assert result.fund_ticker == ticker
     assert result.fund_id == fund_id
     assert result.source_url == config.url
@@ -158,11 +154,11 @@ def test_vti_excerpt_converts_direct_weights_exactly_and_excludes_overlapping_se
     )
     assert piii.weight is None
     coverage = _coverage(result)
-    assert coverage["security"].observed_constituents == 2
-    assert coverage["security"].total_constituents == 3
+    assert all(isinstance(row, DimensionCoverage) for row in result.coverage)
+    assert coverage["security"].observed_item_count == 2
+    assert coverage["security"].scope_item_count == 3
     assert coverage["security"].covered_weight == Decimal("0.1333707")
-    assert coverage["security"].unavailable_weight_count == 1
-    assert coverage["sector"].observed_constituents == 0
+    assert coverage["sector"].observed_item_count == 0
     assert coverage["sector"].complete is False
     assert coverage["size"].complete is False
 
@@ -198,7 +194,7 @@ def test_vwo_foreign_and_duplicate_tickers_are_not_security_exposures() -> None:
 
     assert not _weights(result, "security")
     assert not _weights(result, "cusip")
-    assert _coverage(result)["security"].observed_constituents == 0
+    assert _coverage(result)["security"].observed_item_count == 0
     quanta_and_sunny = [item for item in result.identifiers if item.ticker == "2382"]
     assert [(item.holding_name, item.sedol) for item in quanta_and_sunny] == [
         ("Quanta Computer Inc", "6141011"),
@@ -280,7 +276,7 @@ def test_empty_direct_arrays_are_rejected() -> None:
 
     with pytest.raises(VanguardMarketDataError, match="no direct holdings"):
         _fetch(
-            FakeClient(FakeResponse(_encode_payload(payload))),
+            _client(_encode_payload(payload)),
             _config("VTEB", "4391"),
         )
 
@@ -310,7 +306,7 @@ def test_malformed_or_out_of_range_numeric_weights_fail_explicitly(
     )
 
     with pytest.raises(VanguardMarketDataError, match=message):
-        _fetch(FakeClient(FakeResponse(mutated)), _config("VTI", "0970"))
+        _fetch(_client(mutated), _config("VTI", "0970"))
 
 
 def test_exact_decimal_conversion_preserves_long_json_numbers() -> None:
@@ -325,7 +321,7 @@ def test_exact_decimal_conversion_preserves_long_json_numbers() -> None:
         )
     )
 
-    result = _fetch(FakeClient(FakeResponse(content)), _config("VTI", "0970"))
+    result = _fetch(_client(content), _config("VTI", "0970"))
 
     source_value = Decimal(percentage)
     exponent = source_value.as_tuple().exponent
@@ -340,7 +336,7 @@ def test_exact_total_above_one_is_rejected_without_renormalization() -> None:
     content = content.replace(b'"percentOfFunds": 6.43214', b'"percentOfFunds": 41', 1)
 
     with pytest.raises(VanguardMarketDataError, match="direct holding weights exceed 100 percent"):
-        _fetch(FakeClient(FakeResponse(content)), _config("VTI", "0970"))
+        _fetch(_client(content), _config("VTI", "0970"))
 
 
 def test_duplicate_true_listing_is_rejected_but_shared_cusip_listings_are_preserved() -> None:
@@ -353,7 +349,7 @@ def test_duplicate_true_listing_is_rejected_but_shared_cusip_listings_are_preser
     section = _date_section(payload)
     rows = cast(list[dict[str, object]], section["equity"])
     rows.append(dict(rows[2]))
-    client = FakeClient(FakeResponse(_encode_payload(payload)))
+    client = _client(_encode_payload(payload))
 
     with pytest.raises(VanguardMarketDataError, match="Duplicate Vanguard listing identity"):
         _fetch(client, _config("VEA", "0936"))
@@ -368,12 +364,12 @@ def test_repeated_bond_cusip_is_excluded_from_coverage_without_double_counting()
     rows.append(duplicate)
 
     result = _fetch(
-        FakeClient(FakeResponse(_encode_payload(payload))),
+        _client(_encode_payload(payload)),
         _config("VTEB", "4391"),
     )
 
     assert "74448XCX8" not in _weights(result, "cusip")
-    assert _coverage(result)["cusip"].observed_constituents == 3
+    assert _coverage(result)["cusip"].observed_item_count == 3
     assert _coverage(result)["cusip"].complete is False
     assert sum(_weights(result, "cusip").values(), Decimal(0)) == Decimal("0.0018496")
 
@@ -388,7 +384,7 @@ def test_equity_ticker_collision_with_a_bond_issuer_is_not_emitted_as_security()
     section["fixedIncome"] = [bond]
 
     result = _fetch(
-        FakeClient(FakeResponse(_encode_payload(payload))),
+        _client(_encode_payload(payload)),
         _config("VTI", "0970"),
     )
 
@@ -413,7 +409,7 @@ def test_malformed_direct_arrays_are_rejected(
 
     with pytest.raises(VanguardMarketDataError, match=message):
         _fetch(
-            FakeClient(FakeResponse(_encode_payload(payload))),
+            _client(_encode_payload(payload)),
             _config("VTI", "0970"),
         )
 
@@ -423,13 +419,13 @@ def test_missing_direct_array_and_old_synthetic_root_are_not_accepted() -> None:
     del _date_section(payload)["equity"]
     with pytest.raises(VanguardMarketDataError, match="equity direct holdings must be an array"):
         _fetch(
-            FakeClient(FakeResponse(_encode_payload(payload))),
+            _client(_encode_payload(payload)),
             _config("VTI", "0970"),
         )
 
     old_shape = b'{"as_of_date":"2026-10-31","holdings":[]}'
     with pytest.raises(VanguardMarketDataError, match="latestEffectiveDate"):
-        _fetch(FakeClient(FakeResponse(old_shape)), _config("VTI", "0970"))
+        _fetch(_client(old_shape), _config("VTI", "0970"))
 
 
 def test_missing_weight_or_effective_date_section_is_rejected() -> None:
@@ -439,7 +435,7 @@ def test_missing_weight_or_effective_date_section_is_rejected() -> None:
     del rows[0]["percentOfFunds"]
     with pytest.raises(VanguardMarketDataError, match="percentOfFunds is required"):
         _fetch(
-            FakeClient(FakeResponse(_encode_payload(payload))),
+            _client(_encode_payload(payload)),
             _config("VTI", "0970"),
         )
 
@@ -447,7 +443,7 @@ def test_missing_weight_or_effective_date_section_is_rejected() -> None:
     del payload["2026-10-31"]
     with pytest.raises(VanguardMarketDataError, match="effective-date section"):
         _fetch(
-            FakeClient(FakeResponse(_encode_payload(payload))),
+            _client(_encode_payload(payload)),
             _config("VTI", "0970"),
         )
 
@@ -459,7 +455,7 @@ def test_noncanonical_effective_date_is_rejected(date_value: str) -> None:
 
     with pytest.raises(VanguardMarketDataError, match="latestEffectiveDate must be an ISO date"):
         _fetch(
-            FakeClient(FakeResponse(_encode_payload(payload))),
+            _client(_encode_payload(payload)),
             _config("VTI", "0970"),
         )
 
@@ -473,15 +469,15 @@ def test_duplicate_json_member_names_are_rejected_before_field_interpretation() 
     )
     assert duplicate != content
     with pytest.raises(VanguardMarketDataError, match="request failed"):
-        _fetch(FakeClient(FakeResponse(duplicate)), _config("VB", "0969"))
+        _fetch(_client(duplicate), _config("VB", "0969"))
 
 
 def test_invalid_json_and_http_failure_are_explicit() -> None:
     config = _config("VTI", "0970")
     with pytest.raises(VanguardMarketDataError, match="request failed"):
-        _fetch(FakeClient(FakeResponse(b"{")), config)
-    with pytest.raises(VanguardMarketDataError, match="request failed"):
-        _fetch(FakeClient(FakeResponse(b"{}", status_error=RuntimeError("HTTP 503"))), config)
+        _fetch(_client(b"{"), config)
+    with pytest.raises(VanguardMarketDataError, match="status or request identity"):
+        _fetch(_client(b"{}", status_code=503), config)
 
 
 @pytest.mark.parametrize(
@@ -501,24 +497,56 @@ def test_mismatched_vanguard_identity_is_rejected_before_transport(
 
 
 @pytest.mark.parametrize(
-    ("status", "headers", "request_url", "redirected"),
-    [
-        (206, {}, None, False),
-        (200, {"content-range": "bytes 0-4/5"}, None, False),
-        (200, {}, "https://off-host.invalid/redirected", False),
-        (200, {}, None, True),
-    ],
+    ("status", "headers"), [(206, {}), (200, {"content-range": "bytes 0-4/5"})]
 )
-def test_partial_or_changed_vanguard_response_is_rejected(
-    status: int, headers: dict[str, str], request_url: str | None, redirected: bool
-) -> None:
-    prior = [httpx.Response(302)] if redirected else []
-    response = FakeResponse(
-        (FIXTURES / "vti.json").read_bytes(),
-        status_code=status,
-        headers=headers,
-        request_url=request_url,
-        history=prior,
-    )
+def test_partial_vanguard_response_is_rejected(status: int, headers: dict[str, str]) -> None:
+    config = _config("VTI", "0970")
     with pytest.raises(VanguardMarketDataError):
-        _fetch(FakeClient(response), _config("VTI", "0970"))
+        _fetch(
+            _client((FIXTURES / "vti.json").read_bytes(), status_code=status, headers=headers),
+            config,
+        )
+
+
+def test_redirect_is_not_followed_to_a_noncanonical_url() -> None:
+    requests: list[httpx.Request] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(
+            302, headers={"location": "https://example.com/redirect"}, request=request
+        )
+
+    client = httpx.Client(transport=httpx.MockTransport(handle), follow_redirects=True)
+    config = _config("VTI", "0970")
+    with pytest.raises(VanguardMarketDataError):
+        _fetch(client, config)
+    assert [str(request.url) for request in requests] == [config.url]
+
+
+def test_gzip_response_over_8_mib_is_rejected_after_decoding() -> None:
+    limit = 8 * 1024 * 1024
+    fixture = (FIXTURES / "vti.json").read_bytes()
+
+    def client_for(decoded_size: int) -> httpx.Client:
+        decoded = fixture + b" " * (decoded_size - len(fixture))
+        compressed = gzip.compress(decoded, compresslevel=1)
+
+        def handle(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                200,
+                headers={"Content-Encoding": "gzip"},
+                stream=httpx.ByteStream(compressed),
+                request=request,
+            )
+
+        return httpx.Client(transport=httpx.MockTransport(handle))
+
+    config = _config("VTI", "0970")
+    with client_for(limit) as exact_client:
+        assert _fetch(exact_client, config).fund_ticker == "VTI"
+    with (
+        client_for(limit + 1) as oversized_client,
+        pytest.raises(VanguardMarketDataError, match="8 MiB"),
+    ):
+        _fetch(oversized_client, config)

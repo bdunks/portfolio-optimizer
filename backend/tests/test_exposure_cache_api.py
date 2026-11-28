@@ -44,7 +44,11 @@ def test_exposure_cache_api_persists_reads_and_preserves_success(
 
     def handler(request: httpx.Request) -> httpx.Response:
         calls.append(str(request.url))
-        content = vanguard_body if str(request.url) == VANGUARD_URL else ishares_body
+        responses = {VANGUARD_URL: vanguard_body, ITOT_URL: ishares_body}
+        url = str(request.url)
+        if url not in responses:
+            raise AssertionError(f"Unexpected URL: {url}")
+        content = responses[url]
         return httpx.Response(200, content=content, request=request)
 
     transport_client = httpx.Client(transport=httpx.MockTransport(handler))
@@ -53,8 +57,7 @@ def test_exposure_cache_api_persists_reads_and_preserves_success(
         database_url=database_url,
         seed_demo_data=True,
         exposure_sources=sources,
-        exposure_vanguard_client=transport_client,
-        exposure_ishares_client=transport_client,
+        exposure_client=transport_client,
         exposure_clock=lambda: clock_value,
     )
     with TestClient(application, base_url="http://localhost:8000") as client:
@@ -162,11 +165,11 @@ def test_exposure_cache_api_persists_reads_and_preserves_success(
         assert denied.json()["code"] == "local_origin_required"
         assert len(calls) == 4  # one successful plus one failed staged provider pass
 
+    assert not transport_client.is_closed
     restarted = app_factory(
         database_url=database_url,
         exposure_sources=sources,
-        exposure_vanguard_client=transport_client,
-        exposure_ishares_client=transport_client,
+        exposure_client=transport_client,
         exposure_clock=lambda: FETCHED_AT,
     )
     with TestClient(restarted, base_url="http://localhost:8000") as client:
@@ -175,9 +178,11 @@ def test_exposure_cache_api_persists_reads_and_preserves_success(
         assert cached.json()[1]["as_of_date"] == "2026-11-17"
         assert cached.json()[1]["cached_at"] == FETCHED_AT.isoformat().replace("+00:00", "Z")
         assert len(calls) == 4
-    transport_client.close()
     application.state.engine.dispose()
     restarted.state.engine.dispose()
+
+    assert not transport_client.is_closed
+    transport_client.close()
 
 
 def test_standard_startup_opt_in_is_manual_and_itot_only(
@@ -204,14 +209,17 @@ def test_standard_startup_opt_in_is_manual_and_itot_only(
 
     original_client = httpx.Client
     client_options: list[tuple[float, bool]] = []
+    owned_clients: list[httpx.Client] = []
 
     def fake_client(*, timeout: float, follow_redirects: bool) -> httpx.Client:
         client_options.append((timeout, follow_redirects))
-        return original_client(
+        owned_client = original_client(
             transport=httpx.MockTransport(handler),
             timeout=timeout,
             follow_redirects=follow_redirects,
         )
+        owned_clients.append(owned_client)
+        return owned_client
 
     monkeypatch.setattr(main.httpx, "Client", fake_client)
     monkeypatch.setenv("PORTFOLIO_ENABLE_ITOT_REFRESH", "1")
@@ -229,6 +237,38 @@ def test_standard_startup_opt_in_is_manual_and_itot_only(
         assert refreshed.json()[0]["as_of_date"] == "2026-11-17"
         assert requests == [ITOT_URL]
     enabled.state.engine.dispose()
+    assert len(owned_clients) == 1
+    assert owned_clients[0].is_closed
+
+
+def test_mixed_remote_opt_in_without_injected_client_does_not_create_transport(
+    app_factory: AppFactory, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from app import main
+
+    sources = (
+        IsharesFundConfig("ITOT", ITOT_URL),
+        VanguardFundConfig("VTI", "0970", VANGUARD_URL),
+    )
+
+    def fail_fast_client(*, timeout: float, follow_redirects: bool) -> httpx.Client:
+        pytest.fail("mixed remote sources must not construct an HTTP client")
+
+    monkeypatch.setattr(main.httpx, "Client", fail_fast_client)
+    application = app_factory(
+        database_url=f"sqlite:///{tmp_path / 'mixed-opt-in.sqlite3'}",
+        exposure_sources=sources,
+        enable_itot_refresh=True,
+        exposure_clock=lambda: FETCHED_AT,
+    )
+    with TestClient(application, base_url="http://localhost:8000") as client:
+        response = client.post("/api/v1/market-data/exposures/refresh")
+        assert response.status_code == 422, response.text
+        cache_rows = client.get("/api/v1/market-data/exposures/cache").json()
+        assert [row["ticker"] for row in cache_rows] == ["ITOT", "VTI"]
+        assert [row["publication_revision"] for row in cache_rows] == [0, 0]
+        assert all(row["freshness"] == "configured_missing" for row in cache_rows)
+    application.state.engine.dispose()
 
 
 def test_exposure_cache_api_is_unavailable_without_sources(

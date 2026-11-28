@@ -6,15 +6,15 @@ import csv
 import io
 import re
 from collections import Counter
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
 from decimal import ROUND_FLOOR, Decimal, InvalidOperation, localcontext
-from typing import Protocol
 
 import httpx
 
 from app.domain.decimal_math import exact_sum
+from app.domain.exposure import DimensionCoverage
 from app.schemas import ExposureInput
 
 ITOT_URL = "https://www.ishares.com/us/products/239724/ishares-core-s-p-total-u-s-stock-market-etf/latest-holdings.csv"
@@ -58,17 +58,6 @@ class IsharesHolding:
 
 
 @dataclass(frozen=True, slots=True)
-class IsharesDimensionCoverage:
-    dimension: str
-    observed_holdings: int
-    eligible_holdings: int
-    covered_weight: Decimal
-    total_weight: Decimal
-    shortfall: Decimal
-    complete: bool
-
-
-@dataclass(frozen=True, slots=True)
 class IsharesExposureResult:
     exposures: tuple[ExposureInput, ...]
     holdings: tuple[IsharesHolding, ...]
@@ -77,35 +66,7 @@ class IsharesExposureResult:
     as_of_date: date
     fetched_at: datetime
     total_equity_market_value: Decimal
-    coverage: tuple[IsharesDimensionCoverage, ...]
-
-
-class _Response(Protocol):
-    status_code: int
-    headers: httpx.Headers
-    request: httpx.Request
-    history: list[httpx.Response]
-
-    def raise_for_status(self) -> None: ...
-
-    def iter_bytes(self) -> Iterator[bytes]: ...
-
-
-class _StreamContext(Protocol):
-    def __enter__(self) -> _Response: ...
-    def __exit__(self, *args: object) -> None: ...
-
-
-class _HttpClient(Protocol):
-    def stream(
-        self,
-        method: str,
-        url: str,
-        *,
-        timeout: float,
-        headers: dict[str, str],
-        follow_redirects: bool,
-    ) -> _StreamContext: ...
+    coverage: tuple[DimensionCoverage, ...]
 
 
 def _date_from_preamble(text: str) -> date:
@@ -235,7 +196,7 @@ def _normalized_weights(
 
 def fetch_ishares_exposures(
     config: IsharesFundConfig,
-    client: _HttpClient | httpx.Client,
+    client: httpx.Client,
     *,
     clock: Callable[[], datetime],
     timeout: float = 10.0,
@@ -257,7 +218,7 @@ def fetch_ishares_exposures(
                 or response.headers.get("content-range") is not None
             ):
                 raise IsharesMarketDataError("iShares response status or request identity changed")
-            response.raise_for_status()
+
             encoding = response.headers.get("content-encoding", "identity").strip().casefold()
             if encoding not in {"", "identity"}:
                 raise IsharesMarketDataError("iShares response used unsupported content encoding")
@@ -325,57 +286,25 @@ def fetch_ishares_exposures(
         )
         for (dimension, key), weights in sorted(dimensions.items())
     )
-    coverage = tuple(
-        IsharesDimensionCoverage(
-            dimension=dimension,
-            observed_holdings=sum(
-                (
-                    usable_ticker(row)
-                    if dimension == "security"
-                    else row.sector not in {"", "-", "—"}
-                    if dimension == "sector"
-                    else row.location not in {"", "-", "—"}
-                )
-                for row in eligible
-            ),
-            eligible_holdings=len(eligible),
-            covered_weight=exact_sum(
-                row.weight
-                for row in eligible
-                if (
-                    usable_ticker(row)
-                    if dimension == "security"
-                    else row.sector not in {"", "-", "—"}
-                    if dimension == "sector"
-                    else row.location not in {"", "-", "—"}
-                )
-            ),
-            total_weight=Decimal(1),
-            shortfall=Decimal(1)
-            - exact_sum(
-                row.weight
-                for row in eligible
-                if (
-                    usable_ticker(row)
-                    if dimension == "security"
-                    else row.sector not in {"", "-", "—"}
-                    if dimension == "sector"
-                    else row.location not in {"", "-", "—"}
-                )
-            ),
-            complete=all(
-                (
-                    usable_ticker(row)
-                    if dimension == "security"
-                    else row.sector not in {"", "-", "—"}
-                    if dimension == "sector"
-                    else row.location not in {"", "-", "—"}
-                )
-                for row in eligible
-            ),
+    coverage_rows: list[DimensionCoverage] = []
+    for dimension in ("security", "sector", "country"):
+        matching_groups = [
+            weights
+            for (weight_dimension, _), weights in dimensions.items()
+            if weight_dimension == dimension
+        ]
+        observed_count = sum(len(weights) for weights in matching_groups)
+        covered_weight = exact_sum(weight for weights in matching_groups for weight in weights)
+        coverage_rows.append(
+            DimensionCoverage(
+                dimension=dimension,
+                covered_weight=covered_weight,
+                complete=observed_count == len(eligible) and covered_weight == Decimal(1),
+                observed_item_count=observed_count,
+                scope_item_count=len(eligible),
+            )
         )
-        for dimension in ("security", "sector", "country")
-    )
+    coverage = tuple(coverage_rows)
     return IsharesExposureResult(
         exposures,
         holdings,

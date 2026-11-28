@@ -79,6 +79,7 @@ from app.services.exposure_cache import (
 )
 from app.services.financial_input_loader import load_allocation_policy, load_financial_inputs
 from app.services.ishares_market_data import ITOT_URL, IsharesFundConfig
+from app.services.market_data import VanguardFundConfig
 from app.services.optimizer_service import (
     BoundedValidationExecutor,
     apply_real_lot_review_intent,
@@ -233,8 +234,7 @@ def create_app(
     allowed_origins: list[str] | None = None,
     etrade_oauth: EtradeOAuthService | None = None,
     exposure_sources: tuple[ExposureSourceConfig, ...] = (),
-    exposure_vanguard_client: httpx.Client | None = None,
-    exposure_ishares_client: httpx.Client | None = None,
+    exposure_client: httpx.Client | None = None,
     exposure_clock: Callable[[], datetime] | None = None,
     enable_itot_refresh: bool = False,
 ) -> FastAPI:
@@ -248,15 +248,17 @@ def create_app(
     optimizer_supervisor = ProcessSupervisor(max_workers=2)
     validation_executor = BoundedValidationExecutor(max_workers=2)
 
-    owned_ishares_client = False
+    owned_exposure_client = False
     if enable_itot_refresh:
         if not exposure_sources:
             exposure_sources = (IsharesFundConfig("ITOT", ITOT_URL),)
-        if exposure_ishares_client is None and any(
-            isinstance(source, IsharesFundConfig) for source in exposure_sources
+        if (
+            exposure_client is None
+            and any(isinstance(source, IsharesFundConfig) for source in exposure_sources)
+            and not any(isinstance(source, VanguardFundConfig) for source in exposure_sources)
         ):
-            exposure_ishares_client = httpx.Client(timeout=10.0, follow_redirects=False)
-            owned_ishares_client = True
+            exposure_client = httpx.Client(timeout=10.0, follow_redirects=False)
+            owned_exposure_client = True
 
     @asynccontextmanager
     async def lifespan(application: FastAPI) -> AsyncGenerator[None]:
@@ -268,8 +270,8 @@ def create_app(
             await optimizer_supervisor.aclose()
             if etrade_oauth is not None:
                 etrade_oauth.close()
-            if owned_ishares_client and exposure_ishares_client is not None:
-                exposure_ishares_client.close()
+            if owned_exposure_client and exposure_client is not None:
+                exposure_client.close()
             if owned_engine:
                 db_engine.dispose()
 
@@ -563,9 +565,7 @@ def create_app(
             sessions,
             exposure_sources,
             clock=clock,
-            vanguard_client=exposure_vanguard_client,
-            ishares_client=exposure_ishares_client,
-            publication_hook=publication_hook,
+            client=exposure_client,
         )
         return [_exposure_cache_response(status) for status in statuses]
 

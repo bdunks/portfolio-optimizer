@@ -164,7 +164,8 @@ def _account_payload(account_id: object = ACCOUNT_ID) -> dict[str, object]:
                         "accountIdKey": ACCOUNT_KEY,
                         "accountId": account_id,
                         "accountName": "Synthetic brokerage",
-                        "accountType": "BROKERAGE",
+                        "institutionType": "BROKERAGE",
+                        "accountType": "INDIVIDUAL",
                     }
                 ]
             }
@@ -282,6 +283,7 @@ def test_balances_preserve_exact_distinct_values_identity_metadata_and_never_pub
         assert balances.settled_cash_for_investment_usd == Decimal("987.654321098765432")
         assert balances.cash_usd != balances.settled_cash_for_investment_usd
         assert balances.as_of_source == 1_797_912_345_678
+        assert balances.as_of == _EPOCH + timedelta(milliseconds=balances.as_of_source)
         assert balances.received_at == NOW
         computed_source = balances.source_fields["Computed"]
         assert isinstance(computed_source, Mapping)

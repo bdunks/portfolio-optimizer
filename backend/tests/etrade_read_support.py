@@ -189,12 +189,14 @@ def _accounts(*accounts: dict[str, object]) -> dict[str, object]:
 def _account(
     key: str,
     *,
-    account_type: str = "BROKERAGE",
+    account_type: str = "INDIVIDUAL",
+    institution_type: str | None = "BROKERAGE",
     name: str | None = None,
 ) -> dict[str, object]:
     return {
         "accountIdKey": key,
         "accountName": name or f"Synthetic {key}",
+        "institutionType": institution_type,
         "accountType": account_type,
     }
 

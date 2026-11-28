@@ -4,27 +4,21 @@ import json
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, date, datetime
 from decimal import Decimal
-from pathlib import Path
 from typing import override
 
 import requests
 from requests.adapters import BaseAdapter
 from sqlalchemy import select
-from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.broker.etrade_oauth import EtradeOAuthService
 from app.broker.etrade_read import EtradeReadAdapter
 from app.db.models import (
-    Account,
-    Base,
     Policy,
     PolicyAllowedSecurity,
     PolicySleeve,
     Security,
 )
-from app.db.session import create_database_engine, make_session_factory
-from app.services.broker_snapshot import EtradeReadOnlyBroker
 
 NOW = datetime(2026, 11, 13, 16, 0, tzinfo=UTC)
 EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
@@ -117,6 +111,9 @@ def _adapter(
     responses: Sequence[requests.Response | Exception],
     *,
     before_send: Callable[[requests.PreparedRequest], None] | None = None,
+    session_factory: sessionmaker[Session] | None = None,
+    history_start_date: date | None = None,
+    history_end_date: date | None = None,
 ) -> tuple[EtradeReadAdapter, StubTransport]:
     transport = StubTransport(
         [
@@ -140,6 +137,9 @@ def _adapter(
             environment="sandbox",
             clock=lambda: NOW,
             sleep=lambda _: None,
+            session_factory=session_factory,
+            history_start_date=history_start_date,
+            history_end_date=history_end_date,
         ),
         transport,
     )
@@ -150,7 +150,8 @@ def _account(key: str = ACCOUNT_KEY, account_id: int = ACCOUNT_ID) -> dict[str, 
         "accountIdKey": key,
         "accountId": account_id,
         "accountName": f"Synthetic {key}",
-        "accountType": "BROKERAGE",
+        "institutionType": "BROKERAGE",
+        "accountType": "INDIVIDUAL",
         "taxTreatment": "TAXABLE",
     }
 
@@ -294,46 +295,29 @@ def _quote_response(*rows: dict[str, object]) -> dict[str, object]:
 
 def _http_responses(
     *,
-    accounts_by_section: Sequence[Sequence[dict[str, object]]] | None = None,
     position_rows: Sequence[dict[str, object]] | None = None,
     lot_rows: Sequence[dict[str, object]] | None = None,
     transaction_rows: Sequence[dict[str, object]] = (),
     balance_source: object = BALANCE_AS_OF_MS,
     balance_cash_usd: Decimal = Decimal("1234.567890123456789"),
     balance_settled_cash_usd: Decimal = Decimal("987.654321098765432"),
+    balance_account_id: int = ACCOUNT_ID,
     quote_rows: Sequence[dict[str, object]] = (),
     include_quote_response: bool = True,
     portfolio_account_key: str = ACCOUNT_KEY,
+    account_rows: Sequence[dict[str, object]] | None = None,
 ) -> list[requests.Response]:
-    account = _account()
-    account_sets = accounts_by_section or ((account,), (account,), (account,))
-    if len(account_sets) != 3:
-        raise ValueError("three account lists are required")
     positions = list(position_rows if position_rows is not None else (_position(),))
     lots = list(lot_rows if lot_rows is not None else (_lot(),))
-
-    def account_id_for(rows: Sequence[dict[str, object]]) -> int:
-        for row in rows:
-            if row["accountIdKey"] == portfolio_account_key:
-                account_id = row.get("accountId")
-                if type(account_id) is not int:
-                    raise ValueError("synthetic account row needs an integer account ID")
-                return account_id
-        return ACCOUNT_ID
-
-    balance_account_id = account_id_for(account_sets[2])
-
     responses = [
-        _response(_accounts(*account_sets[0])),
+        _response(_accounts(*(account_rows if account_rows is not None else (_account(),)))),
         _response(_portfolio(positions, account_key=portfolio_account_key)),
     ]
     if positions:
         responses.append(_response(_detail(*lots)))
     responses.extend(
         (
-            _response(_accounts(*account_sets[1])),
             _response(_history(*transaction_rows)),
-            _response(_accounts(*account_sets[2])),
             _response(
                 _balance(
                     account_id=balance_account_id,
@@ -347,29 +331,6 @@ def _http_responses(
     if include_quote_response:
         responses.append(_response(_quote_response(*quote_rows)))
     return responses
-
-
-def _database(tmp_path: Path) -> tuple[Engine, sessionmaker[Session]]:
-    engine = create_database_engine(f"sqlite:///{tmp_path / 'snapshot-composition.sqlite3'}")
-    Base.metadata.create_all(engine)
-    return engine, make_session_factory(engine)
-
-
-def _seed_account(factory: sessionmaker[Session], account_key: str = ACCOUNT_KEY) -> None:
-    with factory.begin() as session:
-        session.add(
-            Account(
-                id=1,
-                broker_account_id_key=account_key,
-                display_name="Previously bound account",
-                account_type="BROKERAGE",
-                tax_treatment="TAXABLE",
-                cash_usd=Decimal(1),
-                settled_buying_power_usd=Decimal(1),
-                source="ETRADE",
-                as_of=NOW,
-            )
-        )
 
 
 def _seed_policy(
@@ -408,18 +369,6 @@ def _seed_policy(
             )
 
 
-def _composer(
-    adapter: EtradeReadAdapter,
-    factory: sessionmaker[Session],
-) -> EtradeReadOnlyBroker:
-    return EtradeReadOnlyBroker(
-        adapter,
-        factory,
-        history_start_date=HISTORY_START,
-        history_end_date=HISTORY_END,
-    )
-
-
 def _api_urls(transport: StubTransport) -> list[str]:
     return [request.url for request in transport.calls[2:] if request.url is not None]
 
@@ -429,8 +378,8 @@ accounts = _accounts
 adapter = _adapter
 api_urls = _api_urls
 balance = _balance
-composer = _composer
-database = _database
+
+
 detail = _detail
 epoch_seconds = _epoch_seconds
 http_responses = _http_responses
@@ -441,6 +390,6 @@ position = _position
 quote = _quote
 quote_response = _quote_response
 response = _response
-seed_account = _seed_account
+
 seed_policy = _seed_policy
 transaction = _transaction

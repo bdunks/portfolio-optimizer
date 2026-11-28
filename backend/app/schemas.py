@@ -59,6 +59,9 @@ class PositionInput(StrictModel):
     cusip: str | None = None
     isin: str | None = None
     is_completion_etf: bool = False
+    broker_position_id: str | None = Field(default=None, min_length=1, max_length=128)
+    broker_product_id: str | None = None
+    as_of: datetime | None = None
 
     @field_validator("ticker")
     @classmethod
@@ -77,6 +80,9 @@ class LotInput(StrictModel):
     source: str = Field(min_length=1, max_length=40)
     as_of: datetime
     quality_flags: list[str] = Field(default_factory=list)
+    broker_total_cost_usd: ExactDecimal | None = None
+    reserved_shares: ExactDecimal | None = None
+    broker_acquired_date_source: str | None = None
 
     @field_validator("ticker")
     @classmethod
@@ -132,27 +138,6 @@ class ExposureInput(StrictModel):
         return value.upper()
 
 
-class BrokerPositionMetadata(StrictModel):
-    """Broker-only position provenance retained for current-state persistence."""
-
-    ticker: str = Field(min_length=1, max_length=32)
-    broker_position_id: str = Field(min_length=1, max_length=128)
-    broker_product_id: StrictStr | StrictInt | Decimal | dict[str, object] | None = None
-    as_of: datetime
-
-
-class BrokerLotMetadata(StrictModel):
-    """Broker-only exact lot source values retained for current-state persistence."""
-
-    ticker: str = Field(min_length=1, max_length=32)
-    broker_position_id: str = Field(min_length=1, max_length=128)
-    broker_lot_id: str = Field(min_length=1, max_length=128)
-    total_cost_usd: ExactDecimal
-    total_cost_source: ExactDecimal
-    reserved_shares: ExactDecimal
-    acquired_date_source: StrictStr | StrictInt | Decimal
-
-
 class BrokerSnapshot(StrictModel):
     account_id_key: str = Field(min_length=1, max_length=128)
     display_name: str = Field(min_length=1, max_length=200)
@@ -170,8 +155,6 @@ class BrokerSnapshot(StrictModel):
     exposures: list[ExposureInput] = Field(default_factory=list)
     balance_as_of_source_ms: StrictInt | None = None
     balance_received_at: datetime | None = None
-    broker_position_metadata: list[BrokerPositionMetadata] = Field(default_factory=list)
-    broker_lot_metadata: list[BrokerLotMetadata] = Field(default_factory=list)
 
 
 def _normalize_replacement_ticker(value: str) -> str:

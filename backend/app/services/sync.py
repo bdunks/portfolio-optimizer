@@ -1,13 +1,10 @@
 from __future__ import annotations
 
-import json
 from collections import defaultdict
-from collections.abc import Callable, Mapping
-from dataclasses import dataclass
-from datetime import UTC, date, datetime, timedelta
+from collections.abc import Callable
+from datetime import UTC, datetime
 from decimal import Decimal
 from uuid import uuid4
-from zoneinfo import ZoneInfo
 
 from pydantic import ValidationError
 from sqlalchemy import delete, select
@@ -27,62 +24,9 @@ from app.db.models import (
     SecurityExposure,
     SyncState,
 )
-from app.domain.decimal_math import exact_product, exact_sum
+from app.domain.decimal_math import exact_sum
 from app.schemas import BrokerSnapshot, LotCacheStatusResponse
 from app.services.errors import AppError
-
-_UTC_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
-_EASTERN = ZoneInfo("America/New_York")
-
-
-def _encode_product_id(value: object) -> str | None:
-    if value is None:
-        return None
-
-    def normalize(item: object) -> object:
-        if item is None or isinstance(item, (str, bool, int)):
-            return item
-        if isinstance(item, Decimal):
-            if not item.is_finite():
-                raise ValueError("product decimal must be finite")
-            return {"$decimal": str(item)}
-        if isinstance(item, Mapping):
-            if any(not isinstance(key, str) for key in item):
-                raise ValueError("product keys must be strings")
-            return {key: normalize(item[key]) for key in sorted(item)}
-        if isinstance(item, (list, tuple)):
-            return [normalize(value) for value in item]
-        raise ValueError("unsupported product value")
-
-    if isinstance(value, (bool, float)):
-        raise TypeError("unsupported product value")
-    return json.dumps(normalize(value), sort_keys=True, separators=(",", ":"), ensure_ascii=True)
-
-
-def _encode_acquired_date_source(value: Decimal | int | str) -> str:
-    if isinstance(value, bool) or not isinstance(value, (Decimal, int, str)):
-        raise TypeError("unsupported acquired-date source")
-    if isinstance(value, Decimal):
-        if not value.is_finite():
-            raise ValueError("acquired-date source must be finite")
-        tagged = {"type": "decimal", "value": str(value)}
-    elif isinstance(value, int):
-        tagged = {"type": "integer", "value": str(value)}
-    else:
-        tagged = {"type": "string", "value": value}
-    return json.dumps(tagged, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
-
-
-def _acquired_date_from_source(value: Decimal | int | str) -> date:
-    if isinstance(value, bool) or not isinstance(value, (Decimal, int, str)):
-        raise TypeError("unsupported acquired-date source")
-    try:
-        milliseconds = value if isinstance(value, Decimal) else Decimal(value)
-        if not milliseconds.is_finite() or milliseconds != milliseconds.to_integral_value():
-            raise ValueError("acquired-date source must be integral milliseconds")
-        return (_UTC_EPOCH + timedelta(milliseconds=int(milliseconds))).astimezone(_EASTERN).date()
-    except (ArithmeticError, TypeError, ValueError) as exc:
-        raise ValueError("invalid acquired-date source") from exc
 
 
 def get_lot_cache_status(session: Session) -> LotCacheStatusResponse:
@@ -173,113 +117,7 @@ def get_lot_cache_status(session: Session) -> LotCacheStatusResponse:
 REQUIRED_COVERAGE = ("positions", "lots", "transactions", "balances", "quotes")
 
 
-@dataclass(frozen=True, slots=True)
-class _PositionProvenance:
-    broker_position_id: str
-    broker_product_id: str | None
-    as_of: datetime
-
-
-@dataclass(frozen=True, slots=True)
-class _LotProvenance:
-    broker_total_cost_usd: Decimal
-    broker_total_cost_source_usd: Decimal
-    reserved_shares: Decimal
-    broker_acquired_date_source: str
-
-
-@dataclass(frozen=True, slots=True)
-class _SnapshotProvenance:
-    positions: dict[str, _PositionProvenance]
-    lots: dict[str, _LotProvenance]
-
-
-def _invalid_snapshot_metadata() -> AppError:
-    return AppError(
-        "invalid_sync_metadata",
-        "Broker provenance does not match the reported positions and lots",
-        status_code=422,
-    )
-
-
-def _validate_snapshot_metadata(snapshot: BrokerSnapshot) -> _SnapshotProvenance:
-    """Validate and encode optional broker provenance before publication starts."""
-    if not snapshot.broker_position_metadata and not snapshot.broker_lot_metadata:
-        return _SnapshotProvenance(positions={}, lots={})
-    if len(snapshot.broker_position_metadata) != len(snapshot.positions) or len(
-        snapshot.broker_lot_metadata
-    ) != len(snapshot.lots):
-        raise _invalid_snapshot_metadata()
-
-    position_inputs = {position.ticker: position for position in snapshot.positions}
-    positions: dict[str, _PositionProvenance] = {}
-    seen_position_ids: set[str] = set()
-    for metadata in snapshot.broker_position_metadata:
-        if (
-            metadata.ticker not in position_inputs
-            or metadata.ticker in positions
-            or not metadata.broker_position_id.strip()
-            or metadata.broker_position_id in seen_position_ids
-            or metadata.as_of.tzinfo is None
-            or metadata.as_of.utcoffset() is None
-        ):
-            raise _invalid_snapshot_metadata()
-        try:
-            product_id = _encode_product_id(metadata.broker_product_id)
-        except (AppError, ArithmeticError, TypeError, ValueError) as exc:
-            raise _invalid_snapshot_metadata() from exc
-        positions[metadata.ticker] = _PositionProvenance(
-            broker_position_id=metadata.broker_position_id,
-            broker_product_id=product_id,
-            as_of=metadata.as_of.astimezone(UTC),
-        )
-        seen_position_ids.add(metadata.broker_position_id)
-    if set(positions) != set(position_inputs):
-        raise _invalid_snapshot_metadata()
-
-    lot_inputs = {lot.broker_lot_id: lot for lot in snapshot.lots}
-    lots: dict[str, _LotProvenance] = {}
-    for metadata in snapshot.broker_lot_metadata:
-        lot = lot_inputs.get(metadata.broker_lot_id)
-        position = positions.get(metadata.ticker)
-        if (
-            lot is None
-            or metadata.broker_lot_id in lots
-            or metadata.ticker != lot.ticker
-            or position is None
-            or metadata.broker_position_id != position.broker_position_id
-        ):
-            raise _invalid_snapshot_metadata()
-        try:
-            expected_cost = exact_product(lot.shares, lot.adjusted_unit_basis_usd)
-            expected_reserved = exact_sum((lot.shares, -lot.available_shares))
-            acquired_date_source = _encode_acquired_date_source(metadata.acquired_date_source)
-            acquired_date = _acquired_date_from_source(metadata.acquired_date_source)
-        except (AppError, ArithmeticError, TypeError, ValueError) as exc:
-            raise _invalid_snapshot_metadata() from exc
-        if (
-            not metadata.total_cost_usd.is_finite()
-            or not metadata.total_cost_source.is_finite()
-            or not metadata.reserved_shares.is_finite()
-            or metadata.total_cost_usd < 0
-            or metadata.total_cost_source != metadata.total_cost_usd
-            or metadata.total_cost_usd != expected_cost
-            or metadata.reserved_shares != expected_reserved
-            or acquired_date != lot.acquired_date
-        ):
-            raise _invalid_snapshot_metadata()
-        lots[metadata.broker_lot_id] = _LotProvenance(
-            broker_total_cost_usd=metadata.total_cost_usd,
-            broker_total_cost_source_usd=metadata.total_cost_source,
-            reserved_shares=metadata.reserved_shares,
-            broker_acquired_date_source=acquired_date_source,
-        )
-    if set(lots) != set(lot_inputs):
-        raise _invalid_snapshot_metadata()
-    return _SnapshotProvenance(positions=positions, lots=lots)
-
-
-def validate_snapshot(snapshot: BrokerSnapshot) -> _SnapshotProvenance:
+def validate_snapshot(snapshot: BrokerSnapshot) -> None:
     """Validate a complete single-account payload before opening a publication transaction."""
     if not all(getattr(snapshot.coverage, key) for key in REQUIRED_COVERAGE):
         missing = [key for key in REQUIRED_COVERAGE if not getattr(snapshot.coverage, key)]
@@ -400,7 +238,6 @@ def validate_snapshot(snapshot: BrokerSnapshot) -> _SnapshotProvenance:
         raise AppError(
             "invalid_exposure", "Look-through weights cannot be negative", status_code=422
         )
-    return _validate_snapshot_metadata(snapshot)
 
 
 def _security_for_ticker(
@@ -479,7 +316,7 @@ def sync_portfolio(
     try:
         raw_snapshot = broker.fetch_snapshot()
         snapshot = BrokerSnapshot.model_validate(raw_snapshot)
-        provenance = validate_snapshot(snapshot)
+        validate_snapshot(snapshot)
     except AppError as exc:
         _record_failure(
             factory,
@@ -586,7 +423,6 @@ def sync_portfolio(
                     isin=position.isin,
                 )
                 securities[position.ticker] = security
-                position_provenance = provenance.positions.get(position.ticker)
                 session.add(
                     CurrentPosition(
                         account_id=1,
@@ -594,24 +430,13 @@ def sync_portfolio(
                         shares=position.shares,
                         market_value_usd=position.market_value_usd,
                         sync_generation=generation,
-                        as_of=position_provenance.as_of
-                        if position_provenance is not None
-                        else snapshot.as_of,
-                        broker_position_id=(
-                            position_provenance.broker_position_id
-                            if position_provenance is not None
-                            else None
-                        ),
-                        broker_product_id=(
-                            position_provenance.broker_product_id
-                            if position_provenance is not None
-                            else None
-                        ),
+                        as_of=position.as_of if position.as_of is not None else snapshot.as_of,
+                        broker_position_id=position.broker_position_id,
+                        broker_product_id=position.broker_product_id,
                     )
                 )
             for lot in snapshot.lots:
                 security = securities[lot.ticker]
-                lot_provenance = provenance.lots.get(lot.broker_lot_id)
                 fractional = lot.available_shares != lot.available_shares.to_integral_value()
                 session.add(
                     CurrentTaxLot(
@@ -628,24 +453,10 @@ def sync_portfolio(
                         quality_flags=lot.quality_flags,
                         fractional_cleanup_unsupported=fractional,
                         sync_generation=generation,
-                        broker_total_cost_usd=(
-                            lot_provenance.broker_total_cost_usd
-                            if lot_provenance is not None
-                            else None
-                        ),
-                        broker_total_cost_source_usd=(
-                            lot_provenance.broker_total_cost_source_usd
-                            if lot_provenance is not None
-                            else None
-                        ),
-                        reserved_shares=(
-                            lot_provenance.reserved_shares if lot_provenance is not None else None
-                        ),
-                        broker_acquired_date_source=(
-                            lot_provenance.broker_acquired_date_source
-                            if lot_provenance is not None
-                            else None
-                        ),
+                        broker_total_cost_usd=lot.broker_total_cost_usd,
+                        broker_total_cost_source_usd=lot.broker_total_cost_usd,
+                        reserved_shares=lot.reserved_shares,
+                        broker_acquired_date_source=lot.broker_acquired_date_source,
                     )
                 )
             for quote in snapshot.quotes:

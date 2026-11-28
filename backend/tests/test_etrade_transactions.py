@@ -145,7 +145,8 @@ def _account_payload(account_id: object = ACCOUNT_ID) -> dict[str, object]:
     account: dict[str, object] = {
         "accountIdKey": ACCOUNT_KEY,
         "accountName": "Synthetic brokerage",
-        "accountType": "BROKERAGE",
+        "institutionType": "BROKERAGE",
+        "accountType": "INDIVIDUAL",
     }
     if account_id is not _MISSING:
         account["accountId"] = account_id

@@ -15,15 +15,23 @@ from zoneinfo import ZoneInfo
 
 import requests
 from pydantic import ValidationError
+from sqlalchemy import select
+from sqlalchemy.orm import Session, sessionmaker
 
 from app.broker.etrade_oauth import EtradeOAuthService
+from app.db.models import Account, Policy, PolicyAllowedSecurity
 from app.domain.decimal_math import exact_sum
 from app.domain.financial_inputs import QuoteInput
 from app.schemas import (
+    BrokerSnapshot,
     CoverageInput,
     LotInput,
     PositionInput,
     TransactionInput,
+    parse_exact_decimal,
+)
+from app.schemas import (
+    QuoteInput as SnapshotQuoteInput,
 )
 from app.services.errors import AppError
 
@@ -55,37 +63,13 @@ class EtradeAccountCandidate:
     account_id_key: str
     display_name: str
     account_type: str
+    institution_type: str
     tax_treatment: str | None
     account_id: str | None = None
 
     @property
     def is_brokerage(self) -> bool:
-        return self.account_type.strip().upper() == "BROKERAGE"
-
-
-@dataclass(frozen=True, slots=True)
-class EtradePositionRecord:
-    """Broker identity plus the existing typed position value for later assembly."""
-
-    broker_position_id: str
-    broker_product_id: BrokerProductId | None
-    position: PositionInput
-
-
-@dataclass(frozen=True, slots=True)
-class EtradeLotRecord:
-    """Exact broker lot data, including adapter-only source and reserved quantities."""
-
-    broker_position_id: str
-    broker_lot_id: str
-    ticker: str
-    remaining_shares: Decimal
-    available_shares: Decimal
-    reserved_shares: Decimal
-    total_cost_usd: Decimal
-    total_cost_source: Decimal
-    acquired_date_source: Decimal | int | str
-    lot: LotInput
+        return self.institution_type.strip().upper() == "BROKERAGE"
 
 
 @dataclass(frozen=True, slots=True)
@@ -94,8 +78,8 @@ class EtradePortfolioWithLots:
 
     account: EtradeAccountCandidate
     as_of: datetime
-    positions: tuple[EtradePositionRecord, ...]
-    lots: tuple[EtradeLotRecord, ...]
+    positions: tuple[PositionInput, ...]
+    lots: tuple[LotInput, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -149,6 +133,7 @@ class EtradeBalanceResult:
     cash_usd: Decimal
     settled_cash_for_investment_usd: Decimal
     as_of_source: int
+    as_of: datetime
     received_at: datetime
     source_fields: Mapping[str, object]
 
@@ -224,12 +209,17 @@ class _PageMarkers:
 
 
 class EtradeReadAdapter:
-    """Offline-injected E*TRADE account and exact-lot reader."""
+    """Read-only E*TRADE broker; can also compose bounded broker snapshots."""
+
+    mode = "etrade"
 
     def __init__(
         self,
         oauth: EtradeOAuthService,
         *,
+        session_factory: sessionmaker[Session] | None = None,
+        history_start_date: date | None = None,
+        history_end_date: date | None = None,
         environment: EtradeEnvironment,
         configured_account_id_key: str | None = None,
         clock: Callable[[], datetime] | None = None,
@@ -253,6 +243,113 @@ class EtradeReadAdapter:
             raise ValueError("quote_max_age must be a nonnegative timedelta")
         self._quote_max_age = quote_max_age
         self._last_position_detail_start: float | None = None
+        config_values = (session_factory, history_start_date, history_end_date)
+        if any(value is not None for value in config_values) and any(
+            value is None for value in config_values
+        ):
+            raise ValueError(
+                "snapshot configuration requires session factory and both history dates"
+            )
+        if history_start_date is not None and (
+            type(history_start_date) is not date
+            or type(history_end_date) is not date
+            or history_start_date > history_end_date
+        ):
+            raise ValueError("transaction history requires explicit ordered dates")
+        self._session_factory = session_factory
+        self._history_start_date = history_start_date
+        self._history_end_date = history_end_date
+
+    def fetch_snapshot(self) -> BrokerSnapshot:
+        """Read durable selection inputs briefly, then fetch one complete snapshot."""
+        if (
+            self._session_factory is None
+            or self._history_start_date is None
+            or self._history_end_date is None
+        ):
+            raise ValueError("fetch_snapshot requires complete snapshot configuration")
+        bound_key, candidates = self._read_binding_and_candidates()
+        account = self._resolve_account(self.list_accounts(), bound_key)
+        portfolio = self._fetch_portfolio_with_lots(account)
+        history = self._fetch_transactions(
+            account, self._history_start_date, self._history_end_date
+        )
+        balance = self._fetch_balances(account)
+        quotes = self.get_quotes(portfolio.positions, candidates)
+        if not history.coverage.transactions:
+            raise AppError(
+                "incomplete_transaction_history",
+                "E*TRADE transaction history is incomplete; current state was not changed",
+                status_code=422,
+            )
+        if not quotes.complete:
+            raise AppError(
+                "incomplete_quote_coverage",
+                "E*TRADE quote coverage is incomplete; current state was not changed",
+                status_code=422,
+                details={
+                    "missing_symbols": list(quotes.missing_symbols),
+                    "stale_symbols": list(quotes.stale_symbols),
+                    "unusable_symbols": list(quotes.unusable_symbols),
+                },
+            )
+        return BrokerSnapshot(
+            account_id_key=account.account_id_key,
+            display_name=account.display_name,
+            account_type=account.account_type,
+            tax_treatment=account.tax_treatment,
+            source="ETRADE",
+            as_of=balance.as_of,
+            cash_usd=balance.cash_usd,
+            settled_buying_power_usd=balance.settled_cash_for_investment_usd,
+            coverage=CoverageInput(
+                positions=True,
+                lots=True,
+                transactions=history.coverage.transactions,
+                balances=True,
+                quotes=quotes.complete,
+                lookthrough=False,
+                transaction_history_start_date=self._history_start_date,
+                transaction_history_end_date=self._history_end_date,
+            ),
+            positions=list(portfolio.positions),
+            lots=list(portfolio.lots),
+            quotes=[
+                SnapshotQuoteInput(
+                    ticker=item.ticker,
+                    bid_usd=item.bid_usd,
+                    ask_usd=item.ask_usd,
+                    last_usd=item.last_usd,
+                    source="ETRADE",
+                    as_of=item.as_of,
+                    quality=item.quality,
+                )
+                for item in quotes.records
+                if item.as_of is not None
+            ],
+            transactions=list(history.transactions),
+            balance_as_of_source_ms=balance.as_of_source,
+            balance_received_at=balance.received_at,
+        )
+
+    def _read_binding_and_candidates(self) -> tuple[str | None, tuple[str, ...]]:
+        assert self._session_factory is not None
+        with self._session_factory() as session:
+            account = session.get(Account, 1)
+            bound_key = account.broker_account_id_key if account is not None else None
+            policy = session.get(Policy, 1)
+            if policy is None:
+                return bound_key, ()
+            rows = session.scalars(
+                select(PolicyAllowedSecurity)
+                .where(PolicyAllowedSecurity.policy_id == 1)
+                .order_by(
+                    PolicyAllowedSecurity.ticker,
+                    PolicyAllowedSecurity.priority,
+                    PolicyAllowedSecurity.id,
+                )
+            ).all()
+            return bound_key, tuple(row.ticker for row in rows)
 
     def list_accounts(self) -> tuple[EtradeAccountCandidate, ...]:
         """Return validated accounts without selecting or persisting a managed account."""
@@ -278,6 +375,7 @@ class EtradeReadAdapter:
             seen_keys.add(account_key)
             display_name = _required_text(row, "accountName", "account")
             account_type = _required_text(row, "accountType", "account")
+            institution_type = _required_text(row, "institutionType", "institution type")
             tax_treatment = _optional_text(row.get("taxTreatment"), "account tax treatment")
             account_id = (
                 _identifier(row["accountId"], "user account ID", maximum=128)
@@ -289,6 +387,7 @@ class EtradeReadAdapter:
                     account_id_key=account_key,
                     display_name=display_name,
                     account_type=account_type,
+                    institution_type=institution_type,
                     tax_treatment=tax_treatment,
                     account_id=account_id,
                 )
@@ -296,17 +395,20 @@ class EtradeReadAdapter:
         return tuple(parsed)
 
     def fetch_portfolio_with_lots(
-        self,
-        *,
-        previously_bound_account_id_key: str | None = None,
+        self, *, previously_bound_account_id_key: str | None = None
     ) -> EtradePortfolioWithLots:
         """Resolve one brokerage account and fetch every position and exact open lot."""
-        accounts = self.list_accounts()
-        account = self._resolve_account(accounts, previously_bound_account_id_key)
+        account = self._resolve_account(self.list_accounts(), previously_bound_account_id_key)
+        return self._fetch_portfolio_with_lots(account)
+
+    def _fetch_portfolio_with_lots(
+        self, account: EtradeAccountCandidate
+    ) -> EtradePortfolioWithLots:
+        """Read holdings for an account already resolved by the caller."""
         as_of = self._now()
 
-        positions: list[EtradePositionRecord] = []
-        lots: list[EtradeLotRecord] = []
+        positions: list[PositionInput] = []
+        lots: list[LotInput] = []
         seen_position_ids: set[str] = set()
         current_page = 1
         visited_pages: set[int] = set()
@@ -332,13 +434,19 @@ class EtradeReadAdapter:
 
             page_rows, markers = self._portfolio_page(page_data, account, current_page)
             for row in page_rows:
-                position = self._decode_position(row)
-                if position.broker_position_id in seen_position_ids:
+                position = self._decode_position(row, as_of)
+                position_id = position.broker_position_id
+                if position_id is None:
+                    _fail(
+                        "etrade_read_position_id_invalid",
+                        "E*TRADE returned an invalid position ID.",
+                    )
+                if position_id in seen_position_ids:
                     _fail(
                         "etrade_read_duplicate_position", "E*TRADE returned duplicate position IDs."
                     )
-                seen_position_ids.add(position.broker_position_id)
-                if any(item.position.ticker == position.position.ticker for item in positions):
+                seen_position_ids.add(position_id)
+                if any(item.ticker == position.ticker for item in positions):
                     _fail(
                         "etrade_read_duplicate_position",
                         "E*TRADE returned duplicate security positions.",
@@ -347,10 +455,7 @@ class EtradeReadAdapter:
 
                 detail_payload = self._get_json(
                     "position-lots",
-                    self._position_detail_path(
-                        account.account_id_key,
-                        position.broker_position_id,
-                    ),
+                    self._position_detail_path(account.account_id_key, position_id),
                 )
                 detail_rows = self._position_lot_rows(detail_payload)
                 lots.extend(self._decode_lot(lot_row, position, as_of) for lot_row in detail_rows)
@@ -377,15 +482,24 @@ class EtradeReadAdapter:
         *,
         previously_bound_account_id_key: str | None = None,
     ) -> EtradeTransactionHistory:
+        """Read complete bounded transaction history for the resolved brokerage account."""
+        if type(start_date) is not date or type(end_date) is not date or start_date > end_date:
+            _fail(
+                "etrade_read_transactions_query_invalid",
+                "E*TRADE transaction history requires a valid bounded date interval.",
+            )
+        account = self._resolve_account(self.list_accounts(), previously_bound_account_id_key)
+        return self._fetch_transactions(account, start_date, end_date)
+
+    def _fetch_transactions(
+        self, account: EtradeAccountCandidate, start_date: date, end_date: date
+    ) -> EtradeTransactionHistory:
         """Read complete bounded transaction history for the one resolved account."""
         if type(start_date) is not date or type(end_date) is not date or start_date > end_date:
             _fail(
                 "etrade_read_transactions_query_invalid",
                 "E*TRADE transaction history requires a valid bounded date interval.",
             )
-
-        accounts = self.list_accounts()
-        account = self._resolve_account(accounts, previously_bound_account_id_key)
         if account.account_id is None:
             _fail(
                 "etrade_read_transaction_account_identity_missing",
@@ -505,13 +619,14 @@ class EtradeReadAdapter:
         )
 
     def fetch_balances(
-        self,
-        *,
-        previously_bound_account_id_key: str | None = None,
+        self, *, previously_bound_account_id_key: str | None = None
     ) -> EtradeBalanceResult:
         """Read exact account cash fields without reconciling or substituting other balances."""
-        accounts = self.list_accounts()
-        account = self._resolve_account(accounts, previously_bound_account_id_key)
+        account = self._resolve_account(self.list_accounts(), previously_bound_account_id_key)
+        return self._fetch_balances(account)
+
+    def _fetch_balances(self, account: EtradeAccountCandidate) -> EtradeBalanceResult:
+        """Read balances for an account already resolved by the caller."""
         if account.account_id is None:
             _fail(
                 "etrade_read_balance_account_identity_missing",
@@ -540,6 +655,7 @@ class EtradeReadAdapter:
         if "asOfDate" not in response:
             _fail("etrade_read_balance_as_of_missing", "E*TRADE balance as-of value is missing.")
         as_of_source = _balance_as_of_source(response["asOfDate"])
+        as_of = _balance_as_of_datetime(as_of_source)
         if "Computed" not in response:
             _fail("etrade_read_balances_malformed", "E*TRADE computed balance fields are missing.")
         computed = _as_mapping(response["Computed"], "computed balance")
@@ -557,6 +673,7 @@ class EtradeReadAdapter:
             cash_usd=cash_balance,
             settled_cash_for_investment_usd=settled_cash,
             as_of_source=as_of_source,
+            as_of=as_of,
             received_at=received_at,
             source_fields={
                 "accountId": account_id_source,
@@ -925,7 +1042,7 @@ class EtradeReadAdapter:
             _fail("etrade_read_lots_missing", "E*TRADE returned no exact position lots.")
         return rows
 
-    def _decode_position(self, row: Mapping[str, object]) -> EtradePositionRecord:
+    def _decode_position(self, row: Mapping[str, object], as_of: datetime) -> PositionInput:
         position_id = _identifier(row.get("positionId"), "position ID", maximum=19)
         if _POSITION_ID.fullmatch(position_id) is None:
             _fail("etrade_read_position_id_invalid", "E*TRADE returned an invalid position ID.")
@@ -946,7 +1063,7 @@ class EtradeReadAdapter:
         asset_type = _asset_type(product)
         cusip = _first_optional_text(row, product, ("cusip",), "CUSIP")
         isin = _first_optional_text(row, product, ("isin",), "ISIN")
-        product_id = _product_id(product)
+        product_id = _encode_product_id(_product_id(product))
         try:
             position_input = PositionInput(
                 ticker=ticker,
@@ -955,6 +1072,9 @@ class EtradeReadAdapter:
                 market_value_usd=_decimal(row.get("marketValue"), "position market value"),
                 cusip=cusip,
                 isin=isin,
+                broker_position_id=position_id,
+                broker_product_id=product_id,
+                as_of=as_of,
             )
         except ValidationError, ValueError:
             _fail("etrade_read_position_invalid", "E*TRADE returned an invalid position.")
@@ -963,14 +1083,14 @@ class EtradeReadAdapter:
                 "etrade_read_position_invalid",
                 "E*TRADE returned an invalid position quantity or value.",
             )
-        return EtradePositionRecord(position_id, product_id, position_input)
+        return position_input
 
     def _decode_lot(
         self,
         row: Mapping[str, object],
-        position: EtradePositionRecord,
+        position: PositionInput,
         as_of: datetime,
-    ) -> EtradeLotRecord:
+    ) -> LotInput:
         lot_id = _identifier(row.get("positionLotId"), "lot ID", maximum=128)
         remaining = _decimal(row.get("remainingQty"), "remaining quantity")
         available = _decimal(row.get("availableQty"), "available quantity")
@@ -979,10 +1099,10 @@ class EtradeReadAdapter:
         if remaining <= 0 or available < 0 or available > remaining or total_cost < 0:
             _fail("etrade_read_lot_invalid", "E*TRADE returned an invalid lot quantity or cost.")
         unit_basis = _exact_unit_basis(total_cost, remaining)
-        reserved = exact_sum((remaining, -available))
+        reserved = exact_sum((remaining, available.copy_negate()))
         try:
-            lot_input = LotInput(
-                ticker=position.position.ticker,
+            return LotInput(
+                ticker=position.ticker,
                 broker_lot_id=lot_id,
                 acquired_date=acquired_value,
                 shares=remaining,
@@ -991,37 +1111,28 @@ class EtradeReadAdapter:
                 broker_wash_adjustment_usd=None,
                 source="ETRADE",
                 as_of=as_of,
+                broker_total_cost_usd=total_cost,
+                reserved_shares=reserved,
+                broker_acquired_date_source=_encode_acquired_date_source(acquired_source),
             )
         except ValidationError, ValueError:
             _fail("etrade_read_lot_invalid", "E*TRADE returned an invalid exact lot.")
-        return EtradeLotRecord(
-            broker_position_id=position.broker_position_id,
-            broker_lot_id=lot_id,
-            ticker=position.position.ticker,
-            remaining_shares=remaining,
-            available_shares=available,
-            reserved_shares=reserved,
-            total_cost_usd=total_cost,
-            total_cost_source=total_cost,
-            acquired_date_source=acquired_source,
-            lot=lot_input,
-        )
 
     @staticmethod
     def _validate_lot_coverage(
-        positions: Sequence[EtradePositionRecord],
-        lots: Sequence[EtradeLotRecord],
+        positions: Sequence[PositionInput],
+        lots: Sequence[LotInput],
     ) -> None:
         seen_lot_ids: set[str] = set()
-        lots_by_position: dict[str, list[Decimal]] = {}
+        lots_by_ticker: dict[str, list[Decimal]] = {}
         for lot in lots:
             if lot.broker_lot_id in seen_lot_ids:
                 _fail("etrade_read_duplicate_lot", "E*TRADE returned duplicate lot IDs.")
             seen_lot_ids.add(lot.broker_lot_id)
-            lots_by_position.setdefault(lot.broker_position_id, []).append(lot.remaining_shares)
+            lots_by_ticker.setdefault(lot.ticker, []).append(lot.shares)
         for position in positions:
-            reported_lots = lots_by_position.get(position.broker_position_id, [])
-            if exact_sum(reported_lots) != position.position.shares:
+            reported_lots = lots_by_ticker.get(position.ticker, [])
+            if exact_sum(reported_lots) != position.shares:
                 _fail(
                     "etrade_read_incomplete_lots",
                     "E*TRADE position lots do not exactly cover the position.",
@@ -1493,12 +1604,9 @@ def _decimal(value: object, field: str) -> Decimal:
     if not isinstance(value, (Decimal, int, str)):
         _fail("etrade_read_field_missing", f"E*TRADE {field} is missing or invalid.")
     try:
-        result = Decimal(value)
-    except ValueError, TypeError, ArithmeticError:
+        return parse_exact_decimal(value)
+    except ValueError:
         _fail("etrade_read_quantity_invalid", f"E*TRADE {field} is invalid.")
-    if not result.is_finite():
-        _fail("etrade_read_quantity_invalid", f"E*TRADE {field} must be finite.")
-    return result
 
 
 def _normalize_symbol(value: object, field: str) -> str:
@@ -1517,6 +1625,17 @@ def _balance_as_of_source(value: object) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
         _fail("etrade_read_balance_as_of_invalid", "E*TRADE balance as-of value is invalid.")
     return value
+
+
+def _balance_as_of_datetime(source_milliseconds: int) -> datetime:
+    if type(source_milliseconds) is not int or source_milliseconds < 0:
+        _fail("etrade_read_balance_as_of_invalid", "E*TRADE balance as-of timestamp is invalid.")
+    try:
+        return _UTC_EPOCH + timedelta(milliseconds=source_milliseconds)
+    except OverflowError, ValueError:
+        _fail(
+            "etrade_read_balance_as_of_invalid", "E*TRADE balance as-of timestamp is out of range."
+        )
 
 
 def _quote_time(value: object) -> datetime | None:
@@ -1559,6 +1678,34 @@ def _product_id(product: Mapping[str, object]) -> BrokerProductId | None:
     if isinstance(value, str) and not value.strip():
         _fail("etrade_read_product_id_invalid", "E*TRADE product identity is invalid.")
     return value
+
+
+def _encode_product_id(value: object | None) -> str | None:
+    if value is None:
+        return None
+
+    def normalize(item: object) -> object:
+        if item is None or isinstance(item, (str, bool, int)):
+            return item
+        if isinstance(item, Decimal):
+            return {"$decimal": str(item)}
+        if isinstance(item, Mapping):
+            return {key: normalize(item[key]) for key in sorted(item)}
+        if isinstance(item, list):
+            return [normalize(value) for value in item]
+        raise ValueError("unsupported product value")
+
+    return json.dumps(normalize(value), sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+
+
+def _encode_acquired_date_source(value: Decimal | int | str) -> str:
+    if isinstance(value, Decimal):
+        tagged = {"type": "decimal", "value": str(value)}
+    elif isinstance(value, int):
+        tagged = {"type": "integer", "value": str(value)}
+    else:
+        tagged = {"type": "string", "value": value}
+    return json.dumps(tagged, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
 
 
 def _acquired_date(row: Mapping[str, object]) -> tuple[date, Decimal | int | str]:

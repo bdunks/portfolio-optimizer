@@ -5,6 +5,7 @@ from collections.abc import Callable, Sequence
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import pytest
 import requests
@@ -14,6 +15,7 @@ from sqlalchemy import event, select
 from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.orm import Session, sessionmaker
 
+from app.broker.etrade_read import EtradeReadAdapter
 from app.broker.fake import FakeBroker
 from app.db.models import (
     Account,
@@ -26,8 +28,6 @@ from app.db.models import (
     SyncState,
 )
 from app.db.session import create_database_engine, make_session_factory
-from app.schemas import BrokerSnapshot
-from app.services.broker_snapshot import EtradeReadOnlyBroker
 from app.services.financial_input_loader import load_financial_inputs
 from tests.etrade_snapshot_support import (
     ACCOUNT_ID,
@@ -39,12 +39,12 @@ from tests.etrade_snapshot_support import (
 )
 from tests.etrade_snapshot_support import account as _account
 from tests.etrade_snapshot_support import adapter as _adapter
-from tests.etrade_snapshot_support import composer as _composer
 from tests.etrade_snapshot_support import epoch_seconds as _epoch_seconds
 from tests.etrade_snapshot_support import http_responses as _http_responses
 from tests.etrade_snapshot_support import lot as _lot
 from tests.etrade_snapshot_support import position as _position
 from tests.etrade_snapshot_support import quote as _quote
+from tests.etrade_snapshot_support import seed_policy as _seed_policy
 from tests.etrade_snapshot_support import transaction as _transaction
 from tests.test_support import AppFactory
 
@@ -55,15 +55,48 @@ def _successful_cycle(
     settled_cash_usd: Decimal = Decimal("987.654321098765432"),
     position_rows: Sequence[dict[str, object]] | None = None,
     lot_rows: Sequence[dict[str, object]] | None = None,
+    account_rows: Sequence[dict[str, object]] | None = None,
+    quote_symbols: Sequence[str] = ("AAA",),
 ) -> list[requests.Response]:
+    if position_rows is None:
+        position_rows = (
+            _position(
+                product_id={
+                    "symbol": "AAA",
+                    "typeCode": "EQUITY",
+                    "nested": {
+                        "precise": Decimal("0.123456789012345678901234567890123456789"),
+                        "unicode": "é",
+                    },
+                }
+            ),
+        )
     return _http_responses(
         position_rows=position_rows,
         lot_rows=lot_rows,
         transaction_rows=(_transaction(account_id=ACCOUNT_ID),),
         balance_cash_usd=cash_usd,
         balance_settled_cash_usd=settled_cash_usd,
-        quote_rows=(_quote("AAA", timestamp=_epoch_seconds(NOW - timedelta(seconds=15))),),
+        quote_rows=tuple(
+            _quote(symbol, timestamp=_epoch_seconds(NOW - timedelta(seconds=15)))
+            for symbol in quote_symbols
+        ),
+        account_rows=account_rows,
     )
+
+
+def _assert_refresh_endpoint_counts(transport: StubTransport, expected: int) -> None:
+    urls = [request.url for request in transport.calls if request.url is not None]
+    endpoints = (
+        "/accounts/list",
+        f"/accounts/{ACCOUNT_KEY}/portfolio?",
+        f"/accounts/{ACCOUNT_KEY}/portfolio/101",
+        f"/accounts/{ACCOUNT_KEY}/transactions",
+        f"/accounts/{ACCOUNT_KEY}/balance",
+        "/market/quote/",
+    )
+    for endpoint in endpoints:
+        assert sum(endpoint in url for url in urls) == expected
 
 
 def _failure_cycle(kind: str) -> list[requests.Response | Exception]:
@@ -73,13 +106,10 @@ def _failure_cycle(kind: str) -> list[requests.Response | Exception]:
             balance_source=-1, quote_rows=quote
         )
     elif kind == "foreign_balance":
+        responses = _http_responses(balance_account_id=ACCOUNT_ID + 1, quote_rows=quote)
+    elif kind == "foreign_transaction":
         responses = _http_responses(
-            accounts_by_section=(
-                (_account(),),
-                (_account(),),
-                (_account(ACCOUNT_KEY, ACCOUNT_ID + 1),),
-            ),
-            quote_rows=quote,
+            transaction_rows=(_transaction(account_id=ACCOUNT_ID + 1),), quote_rows=quote
         )
     elif kind == "lot_mismatch":
         responses = _http_responses(
@@ -110,28 +140,11 @@ def _failure_cycle(kind: str) -> list[requests.Response | Exception]:
                 _quote("AAA", timestamp=_epoch_seconds(NOW - timedelta(minutes=15, seconds=1))),
             ),
         )
-    elif kind == "metadata_mismatch":
-        responses = _successful_cycle()
+    elif kind == "out_of_range_balance":
+        responses = _http_responses(balance_source=10**30, quote_rows=quote)
     else:
         raise AssertionError(f"unknown synthetic failure case: {kind}")
     return list(responses)
-
-
-class _MutableSnapshotBroker:
-    mode = "etrade"
-
-    def __init__(self, composer: EtradeReadOnlyBroker) -> None:
-        self.composer = composer
-        self.mutate_lot_metadata = False
-
-    def fetch_snapshot(self) -> BrokerSnapshot:
-        snapshot = self.composer.fetch_snapshot()
-        if not self.mutate_lot_metadata:
-            return snapshot
-        metadata = snapshot.broker_lot_metadata[0].model_copy(
-            update={"reserved_shares": Decimal(0)}
-        )
-        return snapshot.model_copy(update={"broker_lot_metadata": [metadata]})
 
 
 def _publication_app(
@@ -140,7 +153,7 @@ def _publication_app(
     responses: Sequence[requests.Response | Exception],
     *,
     before_send: Callable[[requests.PreparedRequest], None] | None = None,
-) -> tuple[FastAPI, Engine, sessionmaker[Session], StubTransport, _MutableSnapshotBroker]:
+) -> tuple[FastAPI, Engine, sessionmaker[Session], StubTransport, EtradeReadAdapter]:
     engine = create_database_engine(f"sqlite:///{tmp_path / 'etrade-sync.sqlite3'}")
 
     def assert_no_open_database_connection(request: requests.PreparedRequest) -> None:
@@ -153,10 +166,15 @@ def _publication_app(
             before_send(request)
 
     factory = make_session_factory(engine)
-    adapter, transport = _adapter(responses, before_send=assert_no_open_database_connection)
-    broker = _MutableSnapshotBroker(_composer(adapter, factory))
-    app = app_factory(engine=engine, broker=broker)
-    return app, engine, factory, transport, broker
+    adapter, transport = _adapter(
+        responses,
+        before_send=assert_no_open_database_connection,
+        session_factory=factory,
+        history_start_date=HISTORY_START,
+        history_end_date=HISTORY_END,
+    )
+    app = app_factory(engine=engine, broker=adapter)
+    return app, engine, factory, transport, adapter
 
 
 def _financial_signature(factory: sessionmaker[Session]) -> tuple[object, ...]:
@@ -312,14 +330,21 @@ def _arm_post_flush_failure(engine: Engine) -> tuple[Callable[..., None], set[st
 def test_composed_sync_publishes_exact_generation_readback_and_restart(
     app_factory: AppFactory, tmp_path: Path
 ) -> None:
-    cycle = _successful_cycle()
-    app, engine, factory, transport, _ = _publication_app(app_factory, tmp_path, [*cycle, *cycle])
+    first_cycle = _successful_cycle()
+    second_cycle = _successful_cycle(
+        account_rows=(_account("other-account", ACCOUNT_ID + 1), _account()),
+        quote_symbols=("AAA", "BBB", "CCC"),
+    )
+    app, engine, factory, transport, _ = _publication_app(
+        app_factory, tmp_path, [*first_cycle, *second_cycle]
+    )
     database_url = f"sqlite:///{tmp_path / 'etrade-sync.sqlite3'}"
     try:
         with TestClient(app, base_url="http://localhost:8000") as client:
             first_sync = client.post("/api/v1/portfolio/sync")
             assert first_sync.status_code == 200, first_sync.text
             assert first_sync.json()["generation"] == 1
+            _assert_refresh_endpoint_counts(transport, 1)
             portfolio = client.get("/api/v1/portfolio").json()
             assert portfolio["status"] == "ready"
             assert "demo" not in portfolio
@@ -336,6 +361,9 @@ def test_composed_sync_publishes_exact_generation_readback_and_restart(
             assert portfolio["coverage"]["transaction_history_end_date"] == HISTORY_END.isoformat()
             position = portfolio["positions"][0]
             assert position["ticker"] == "AAA"
+            assert "broker_position_id" not in position
+            assert "broker_product_id" not in position
+            assert "as_of" not in position
             assert datetime.fromisoformat(position["quote_as_of"]) == NOW - timedelta(seconds=15)
 
             lot_page = client.get("/api/v1/lots?ticker=AAA").json()
@@ -347,6 +375,9 @@ def test_composed_sync_publishes_exact_generation_readback_and_restart(
             assert lot_page["total"] == 1
             lot = lot_page["items"][0]
             assert lot["broker_lot_id"] == "lot-aaa-1"
+            assert "broker_total_cost_usd" not in lot
+            assert "broker_acquired_date_source" not in lot
+            assert "reserved_shares" not in lot
             assert lot["remaining_shares"] == "1"
             assert lot["available_shares"] == "0.75"
             assert lot["adjusted_unit_basis_usd"] == "255.87"
@@ -374,10 +405,18 @@ def test_composed_sync_publishes_exact_generation_readback_and_restart(
                 assert quote_row is not None
                 assert transaction_row is not None
                 assert account.broker_account_id_key == ACCOUNT_KEY
+                assert account.account_type == "INDIVIDUAL"
                 assert account.as_of == datetime(2026, 11, 12, 8, 0, tzinfo=NOW.tzinfo)
                 assert position_row.broker_position_id == "101"
-                assert position_row.broker_product_id is not None
+                assert (
+                    position_row.broker_product_id
+                    == '{"nested":{"precise":{"$decimal":"0.123456789012345678901234567890123456789"},"unicode":"\\u00e9"},"symbol":"AAA","typeCode":"EQUITY"}'
+                )
                 assert json.loads(position_row.broker_product_id) == {
+                    "nested": {
+                        "precise": {"$decimal": "0.123456789012345678901234567890123456789"},
+                        "unicode": "é",
+                    },
                     "symbol": "AAA",
                     "typeCode": "EQUITY",
                 }
@@ -385,7 +424,10 @@ def test_composed_sync_publishes_exact_generation_readback_and_restart(
                 assert lot_row.broker_total_cost_usd == Decimal("255.87")
                 assert lot_row.broker_total_cost_source_usd == Decimal("255.87")
                 assert lot_row.reserved_shares == Decimal("0.25")
-                assert lot_row.broker_acquired_date_source is not None
+                assert (
+                    lot_row.broker_acquired_date_source
+                    == '{"type":"integer","value":"1772168400000"}'
+                )
                 assert json.loads(lot_row.broker_acquired_date_source) == {
                     "type": "integer",
                     "value": "1772168400000",
@@ -408,16 +450,33 @@ def test_composed_sync_publishes_exact_generation_readback_and_restart(
                 assert inputs.transactions[0].broker_transaction_key == "transaction-1"
 
             _seed_independent_exposure(factory)
+            _seed_policy(factory, candidates=("BBB", "CCC"))
+            second_cycle_call_offset = len(transport.calls)
             second_sync = client.post("/api/v1/portfolio/sync")
             assert second_sync.status_code == 200, second_sync.text
             assert second_sync.json()["generation"] == 2
+            second_cycle_paths = {
+                urlsplit(call.url).path
+                for call in transport.calls[second_cycle_call_offset:]
+                if call.url is not None
+            }
+            assert second_cycle_paths == {
+                "/v1/accounts/list",
+                f"/v1/accounts/{ACCOUNT_KEY}/portfolio",
+                f"/v1/accounts/{ACCOUNT_KEY}/portfolio/101",
+                f"/v1/accounts/{ACCOUNT_KEY}/transactions",
+                f"/v1/accounts/{ACCOUNT_KEY}/balance",
+                "/v1/market/quote/AAA,BBB,CCC",
+            }
             assert client.get("/api/v1/portfolio").json()["coverage"]["lookthrough"] is True
             assert client.get("/api/v1/lots").json()["total"] == 1
             with factory() as session:
-                assert session.scalar(select(Account.id)) == 1
+                account = session.get(Account, 1)
+                assert account is not None
+                assert account.broker_account_id_key == ACCOUNT_KEY
                 assert len(session.scalars(select(CurrentPosition)).all()) == 1
                 assert len(session.scalars(select(CurrentTaxLot)).all()) == 1
-                assert len(session.scalars(select(CurrentQuote)).all()) == 1
+                assert len(session.scalars(select(CurrentQuote)).all()) == 3
                 assert len(session.scalars(select(BrokerTransaction)).all()) == 1
                 exposure = session.scalar(select(SecurityExposure))
                 state = session.get(SyncState, 1)
@@ -438,6 +497,7 @@ def test_composed_sync_publishes_exact_generation_readback_and_restart(
                 )
                 assert len(reloaded.exposures) == 1
                 assert reloaded.exposures[0].as_of_date == date(2025, 8, 1)
+
             assert transport.responses == []
 
         engine.dispose()
@@ -461,6 +521,23 @@ def test_composed_sync_publishes_exact_generation_readback_and_restart(
                 )
                 restarted_lots = restarted_client.get("/api/v1/lots").json()
                 assert restarted_lots["cache"]["quantity_coverage_complete"] is True
+            with make_session_factory(restarted_engine)() as session:
+                position_row = session.scalar(select(CurrentPosition))
+                lot_row = session.scalar(select(CurrentTaxLot))
+                assert position_row is not None
+                assert lot_row is not None
+                assert position_row.broker_position_id == "101"
+                assert position_row.broker_product_id == (
+                    '{"nested":{"precise":{"$decimal":"0.123456789012345678901234567890123456789"},'
+                    '"unicode":"\\u00e9"},"symbol":"AAA","typeCode":"EQUITY"}'
+                )
+                assert position_row.as_of == NOW
+                assert lot_row.broker_total_cost_usd == Decimal("255.87")
+                assert lot_row.broker_total_cost_source_usd == Decimal("255.87")
+                assert lot_row.reserved_shares == Decimal("0.25")
+                assert lot_row.broker_acquired_date_source == (
+                    '{"type":"integer","value":"1772168400000"}'
+                )
         finally:
             restarted_engine.dispose()
     finally:
@@ -511,20 +588,21 @@ def test_empty_composed_portfolio_publishes_complete_first_binding(
     ("kind", "expected_code"),
     [
         ("invalid_balance", "etrade_read_balance_as_of_invalid"),
-        ("foreign_balance", "etrade_read_cross_section_account_mismatch"),
+        ("foreign_balance", "etrade_read_balance_account_mismatch"),
+        ("foreign_transaction", "etrade_read_transaction_account_mismatch"),
         ("lot_mismatch", "etrade_read_incomplete_lots"),
         ("partial_page", "etrade_read_transport_error"),
         ("incomplete_history", "incomplete_transaction_history"),
         ("missing_quote", "incomplete_quote_coverage"),
         ("stale_quote", "incomplete_quote_coverage"),
-        ("metadata_mismatch", "invalid_sync_metadata"),
+        ("out_of_range_balance", "etrade_read_balance_as_of_invalid"),
     ],
 )
 def test_failed_composed_publication_retains_all_prior_financial_rows(
     app_factory: AppFactory, tmp_path: Path, kind: str, expected_code: str
 ) -> None:
     responses = [*_successful_cycle(), *_failure_cycle(kind)]
-    app, engine, factory, _, broker = _publication_app(app_factory, tmp_path, responses)
+    app, engine, factory, _, _ = _publication_app(app_factory, tmp_path, responses)
     try:
         with TestClient(app, base_url="http://localhost:8000") as client:
             successful = client.post("/api/v1/portfolio/sync")
@@ -541,8 +619,6 @@ def test_failed_composed_publication_retains_all_prior_financial_rows(
             before_cache = published.copy()
             _seed_independent_exposure(factory)
             before = _financial_signature(factory)
-            if kind == "metadata_mismatch":
-                broker.mutate_lot_metadata = True
             failed = client.post("/api/v1/portfolio/sync")
             assert failed.status_code in {409, 422, 502}, failed.text
             assert failed.json()["code"] == expected_code

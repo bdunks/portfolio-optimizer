@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 from datetime import UTC, datetime
-from decimal import Decimal
+from decimal import Decimal, localcontext
 from itertools import pairwise
 from urllib.parse import parse_qs, urlsplit
 
@@ -82,36 +82,37 @@ def test_configured_account_paginates_and_always_fetches_detail_lots() -> None:
 
     assert result.account.account_id_key == "chosen-account"
     assert result.account.display_name == "Synthetic chosen-account"
-    assert [position.position.ticker for position in result.positions] == ["AAA", "BBB"]
+    assert [position.ticker for position in result.positions] == ["AAA", "BBB"]
     assert result.positions[0].broker_position_id == "101"
-    assert result.positions[0].broker_product_id == {"symbol": "AAA", "typeCode": "EQUITY"}
-    assert result.positions[0].position.asset_type == "EQUITY"
-    assert result.positions[0].position.cusip == "123456789"
-    assert result.positions[0].position.isin == "US1234567890"
-    assert result.positions[1].position.asset_type == "ETF"
-    assert result.positions[1].broker_product_id == {"symbol": "BBB", "typeCode": "EQUITY"}
-    assert result.positions[1].position.shares == Decimal("0.5")
+    assert result.positions[0].broker_product_id == '{"symbol":"AAA","typeCode":"EQUITY"}'
+    assert result.positions[0].asset_type == "EQUITY"
+    assert result.positions[0].cusip == "123456789"
+    assert result.positions[0].isin == "US1234567890"
+    assert result.positions[1].asset_type == "ETF"
+    assert result.positions[1].broker_product_id == '{"symbol":"BBB","typeCode":"EQUITY"}'
+    assert result.positions[1].shares == Decimal("0.5")
     assert [lot.broker_lot_id for lot in result.lots] == ["lot-exact-40", "lot-fractional"]
     first, second = result.lots
-    assert first.remaining_shares == Decimal(40)
+    assert first.shares == Decimal(40)
     assert first.available_shares == Decimal(0)
     assert first.reserved_shares == Decimal(40)
-    assert first.total_cost_usd == first.total_cost_source == Decimal("255.87")
-    assert first.lot.adjusted_unit_basis_usd == Decimal("6.39675")
-    assert first.lot.adjusted_unit_basis_usd * first.lot.shares != Decimal("255.87") * Decimal(
-        "6.3967"
-    )
-    assert first.lot.acquired_date.isoformat() == "2026-02-27"
-    assert first.acquired_date_source == Decimal(1772168400000)
-    assert second.remaining_shares == Decimal("0.5")
+    assert first.broker_total_cost_usd == Decimal("255.87")
+    assert first.adjusted_unit_basis_usd == Decimal("6.39675")
+    assert first.adjusted_unit_basis_usd * first.shares != Decimal("255.87") * Decimal("6.3967")
+    assert first.acquired_date.isoformat() == "2026-02-27"
+    assert first.broker_acquired_date_source == '{"type":"integer","value":"1772168400000"}'
+    assert second.shares == Decimal("0.5")
+    assert first.ticker == "AAA"
+    assert second.ticker == "BBB"
     assert second.available_shares == Decimal("0.25")
     assert second.reserved_shares == Decimal("0.25")
-    assert second.lot.adjusted_unit_basis_usd == Decimal("2.469")
-    assert all(
-        isinstance(item.position, type(result.positions[0].position)) for item in result.positions
-    )
-    assert all(lot.lot.broker_lot_id == lot.broker_lot_id for lot in result.lots)
+    assert second.adjusted_unit_basis_usd == Decimal("2.469")
+    assert all(isinstance(item, type(result.positions[0])) for item in result.positions)
+    assert all(lot.source == "ETRADE" for lot in result.lots)
     assert result.as_of == datetime(2026, 11, 5, 16, 1, tzinfo=UTC)
+    assert result.positions[0].as_of == result.as_of
+    assert result.positions[1].broker_position_id == "102"
+    assert first.as_of == result.as_of
     assert oauth.status()["last_activity_at"] == datetime(2026, 11, 5, 16, 1, tzinfo=UTC)
 
     calls = _api_calls(transport)
@@ -180,7 +181,7 @@ def test_previous_binding_selects_one_account_and_accepts_documented_key_casing(
     result = reader.fetch_portfolio_with_lots(previously_bound_account_id_key="previous")
 
     assert result.account.account_id_key == "previous"
-    assert result.positions[0].broker_product_id == {"symbol": "AAA", "typeCode": "EQUITY"}
+    assert result.positions[0].broker_product_id == '{"symbol":"AAA","typeCode":"EQUITY"}'
     assert (
         _api_calls(transport)[2].url
         == "https://apisb.etrade.com/v1/accounts/previous/portfolio/123"
@@ -239,11 +240,21 @@ def test_product_identity_remains_optional_and_undocumented_casing_is_ignored() 
 @pytest.mark.parametrize(
     ("accounts", "configured", "previous", "expected_code"),
     [
+        (
+            (_account("ira", institution_type="OTHER"),),
+            None,
+            None,
+            "etrade_read_no_brokerage_account",
+        ),
         ((_account("one"), _account("two")), None, None, "etrade_read_account_ambiguous"),
-        ((_account("ira", account_type="IRA"),), None, None, "etrade_read_no_brokerage_account"),
         ((_account("one"),), "missing", None, "etrade_read_account_not_found"),
         ((_account("one"),), "one", "two", "etrade_read_account_binding_mismatch"),
-        ((_account("ira", account_type="IRA"),), "ira", None, "etrade_read_account_not_brokerage"),
+        (
+            (_account("ira", institution_type="OTHER"),),
+            "ira",
+            None,
+            "etrade_read_account_not_brokerage",
+        ),
     ],
 )
 def test_account_resolution_fails_closed(
@@ -261,6 +272,18 @@ def test_account_resolution_fails_closed(
 
     assert len(_api_calls(transport)) == 1
     assert str(_api_calls(transport)[0].url).endswith("/accounts/list")
+
+
+@pytest.mark.parametrize("institution_type", [None, ""])
+def test_missing_or_blank_institution_type_is_malformed(
+    institution_type: str | None,
+) -> None:
+    account = _account("one", institution_type=institution_type)
+    if institution_type is None:
+        del account["institutionType"]
+    reader, _, _, _ = _adapter([_response(_accounts(account))])
+
+    _raise_code(lambda: reader.list_accounts(), "etrade_read_field_missing")
 
 
 def test_missing_configured_account_does_not_select_another_eligible_account() -> None:
@@ -354,11 +377,34 @@ def test_detail_lot_values_preserve_zero_availability_and_fractional_shares() ->
 
     result = reader.fetch_portfolio_with_lots()
 
-    assert result.lots[0].remaining_shares == Decimal("0.125")
+    assert result.lots[0].shares == Decimal("0.125")
     assert result.lots[0].available_shares == Decimal(0)
     assert result.lots[0].reserved_shares == Decimal("0.125")
-    assert result.lots[0].lot.available_shares == Decimal(0)
-    assert result.lots[0].lot.adjusted_unit_basis_usd == Decimal("2.5")
+    assert result.lots[0].available_shares == Decimal(0)
+    assert result.lots[0].adjusted_unit_basis_usd == Decimal("2.5")
+
+
+def test_reserved_quantity_subtraction_preserves_high_precision() -> None:
+    remaining = Decimal("1.0000000000000000000000000000000000000001")
+    available = Decimal("1.0000000000000000000000000000000000000000")
+    position = _position("AAA", "101", remaining, inline_lots=[])
+    reader, _, _, _ = _adapter(
+        [
+            _response(_accounts(_account("one"))),
+            _response(_portfolio(position)),
+            _response(
+                _detail(
+                    _lot("high-precision", remaining, available=available, total_cost=remaining)
+                )
+            ),
+        ]
+    )
+
+    with localcontext() as context:
+        context.prec = 3
+        result = reader.fetch_portfolio_with_lots()
+
+    assert result.lots[0].reserved_shares == Decimal("1E-40")
 
 
 def test_unrepresentable_basis_conversion_fails_without_rounding() -> None:

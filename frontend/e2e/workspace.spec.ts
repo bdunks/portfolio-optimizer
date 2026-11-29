@@ -1590,6 +1590,30 @@ test('sync explicitly, run recommendations, and review seeded records', async ({
   await page.getByRole('link', { name: 'Tax Lots' }).click();
   await expect(page.getByRole('heading', { name: 'Tax Lots' })).toBeVisible();
   await expect(page.getByRole('heading', { name: lotTicker, exact: true })).toBeVisible();
+  await page.setViewportSize({ width: 390, height: 844 });
+  const lotsFrame = page.getByRole('region', { name: `Tax lots for ${lotTicker}` });
+  await expect(lotsFrame).toHaveAttribute('tabindex', '0');
+  expect(await lotsFrame.evaluate((frame) => frame.scrollWidth > frame.clientWidth)).toBe(true);
+  const lotIdWrapping = await lotsFrame
+    .getByRole('rowheader')
+    .locator('.broker-lot-id')
+    .first()
+    .evaluate((node) => {
+      const style = getComputedStyle(node);
+      return { whiteSpace: style.whiteSpace, overflowWrap: style.overflowWrap };
+    });
+  expect(lotIdWrapping).toEqual({ whiteSpace: 'normal', overflowWrap: 'anywhere' });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
+    true,
+  );
+  await page.getByRole('searchbox', { name: 'Search all account lots' }).fill(lotTicker);
+  const filteredLotsResponse = page.waitForResponse((response) => {
+    const url = new URL(response.url());
+    return url.pathname === '/api/v1/lots' && url.searchParams.get('search') === lotTicker;
+  });
+  await page.getByRole('button', { name: 'Apply API filters' }).click();
+  expect((await filteredLotsResponse).ok()).toBe(true);
+  await expect(page.getByRole('heading', { name: lotTicker, exact: true })).toBeVisible();
 
   const washResponse = await page.request.get(`${seededApp.apiBaseUrl}/api/v1/wash-sales`);
   expect(washResponse.ok()).toBeTruthy();
@@ -1599,6 +1623,28 @@ test('sync explicitly, run recommendations, and review seeded records', async ({
   expect(washAcquisition ?? washHistory).toBeDefined();
   await page.getByRole('link', { name: 'Wash Sales', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Wash Sales' })).toBeVisible();
+  const washTableLabel = washAcquisition
+    ? 'Wash-sale acquisition rows'
+    : 'Wash-sale transaction history';
+  const washFrame = page.getByRole('region', { name: washTableLabel });
+  await expect(washFrame).toBeVisible();
+  await expect(washFrame).toHaveAttribute('tabindex', '0');
+  expect(await washFrame.evaluate((frame) => frame.scrollWidth > frame.clientWidth)).toBe(true);
+  expect(
+    await washFrame.locator('td').evaluateAll((cells) =>
+      cells.some((cell) => {
+        const style = getComputedStyle(cell);
+        return (
+          style.maxWidth === '224px' &&
+          style.overflowWrap === 'anywhere' &&
+          style.whiteSpace === 'normal'
+        );
+      }),
+    ),
+  ).toBe(true);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
+    true,
+  );
   await expect(
     page.getByRole('heading', { name: 'Acquisition and transaction history' }),
   ).toBeVisible();

@@ -191,7 +191,7 @@ function requestSelectionFromClick(
 </script>
 
 <template>
-  <Table class="tax-lot-table">
+  <Table class="tax-lot-table tw:min-w-[1150px] tw:border-collapse">
     <TableCaption class="tw:m-0! tw:sr-only">Tax lots for {{ ticker }}</TableCaption>
     <TableHeader>
       <TableRow>
@@ -231,7 +231,11 @@ function requestSelectionFromClick(
               Backend-confirmed selected SELL lot in the loaded run
             </p>
           </TableCell>
-          <TableHead v-else-if="cell.column.id === 'broker_lot_id'" scope="row">
+          <TableHead
+            v-else-if="cell.column.id === 'broker_lot_id'"
+            scope="row"
+            class="tw:whitespace-normal"
+          >
             <BrokerLotIdentity :broker-lot-id="row.original.broker_lot_id" />
           </TableHead>
           <TableCell v-else-if="cell.column.id === 'shares'" class="tw:whitespace-normal">

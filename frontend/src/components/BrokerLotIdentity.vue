@@ -1,5 +1,7 @@
 <template>
-  <code class="broker-lot-id" :aria-label="`Broker lot ID ${brokerLotId}`">{{ brokerLotId }}</code>
+  <code class="broker-lot-id tw:wrap-anywhere" :aria-label="`Broker lot ID ${brokerLotId}`">{{
+    brokerLotId
+  }}</code>
 </template>
 
 <script setup lang="ts">

@@ -8,6 +8,7 @@
         <InputGroupText>{{ prefix }}</InputGroupText>
       </InputGroupAddon>
       <InputGroupInput
+        class="tw:text-sm"
         :id="inputId"
         :model-value="modelValue"
         :inputmode="inputmode"

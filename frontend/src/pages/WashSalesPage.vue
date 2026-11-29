@@ -84,6 +84,7 @@
                 <UiField :data-invalid="field.state.meta.errors.length ? 'true' : undefined">
                   <FieldLabel for="wash-search">Filter records</FieldLabel>
                   <Input
+                    class="tw:text-sm"
                     id="wash-search"
                     type="search"
                     :model-value="field.state.value"
@@ -120,7 +121,7 @@
                     >
                       <SelectValue placeholder="All transaction kinds" />
                     </SelectTrigger>
-                    <SelectContent class="wash-sales-select-content">
+                    <SelectContent>
                       <SelectGroup>
                         <SelectItem value="all">All transaction kinds</SelectItem>
                         <SelectItem
@@ -190,7 +191,7 @@
               v-if="filteredRestrictions.length"
               label="Wash-sale purchase restrictions"
             >
-              <Table class="tw:min-w-[940px]">
+              <Table class="tw:min-w-[940px] tw:border-collapse">
                 <TableCaption class="tw:sr-only">
                   Current and proposed purchase restrictions
                 </TableCaption>
@@ -216,7 +217,11 @@
                       </TableHead>
                       <TableCell
                         v-else
-                        :class="cell.column.id === 'runSource' ? 'wash-sales-wrap-cell' : undefined"
+                        :class="
+                          cell.column.id === 'runSource'
+                            ? 'tw:max-w-56 tw:wrap-anywhere tw:whitespace-normal'
+                            : undefined
+                        "
                       >
                         <FlexRender :cell="cell" />
                       </TableCell>
@@ -328,7 +333,7 @@
               v-if="filteredAcquisitions.length"
               label="Wash-sale acquisition rows"
             >
-              <Table class="tw:min-w-[940px]">
+              <Table class="tw:min-w-[940px] tw:border-collapse">
                 <TableCaption class="tw:sr-only">
                   Acquisition history with API-provided lookback dates
                 </TableCaption>
@@ -355,7 +360,9 @@
                       <TableCell
                         v-else
                         :class="
-                          cell.column.id === 'transactionKey' ? 'wash-sales-wrap-cell' : undefined
+                          cell.column.id === 'transactionKey'
+                            ? 'tw:max-w-56 tw:wrap-anywhere tw:whitespace-normal'
+                            : undefined
                         "
                       >
                         <FlexRender :cell="cell" />
@@ -384,7 +391,7 @@
               v-if="filteredHistory.length"
               label="Wash-sale transaction history"
             >
-              <Table class="tw:min-w-[940px]">
+              <Table class="tw:min-w-[940px] tw:border-collapse">
                 <TableCaption class="tw:sr-only">
                   Managed-account transaction history returned by the API
                 </TableCaption>
@@ -411,7 +418,9 @@
                       <TableCell
                         v-else
                         :class="
-                          cell.column.id === 'transactionKey' ? 'wash-sales-wrap-cell' : undefined
+                          cell.column.id === 'transactionKey'
+                            ? 'tw:max-w-56 tw:wrap-anywhere tw:whitespace-normal'
+                            : undefined
                         "
                       >
                         <FlexRender :cell="cell" />
@@ -639,56 +648,3 @@ onMounted(() => {
   void refresh();
 });
 </script>
-
-<style scoped>
-:global([data-wash-sales-root]) {
-  color: var(--foreground);
-}
-
-:global([data-wash-sales-root] input[data-slot='input']) {
-  appearance: none;
-  border: 1px solid var(--input);
-  border-radius: var(--radius-md);
-  background-color: transparent;
-  color: var(--foreground);
-  font-family: inherit;
-  font-size: var(--tw-text-sm);
-  line-height: var(--tw-text-sm--line-height);
-}
-
-:global([data-wash-sales-root] button[data-slot='button']),
-:global([data-wash-sales-root] button[data-slot='select-trigger']) {
-  appearance: none;
-  font-family: inherit;
-  font-size: var(--tw-text-sm);
-  line-height: var(--tw-text-sm--line-height);
-  text-transform: none;
-}
-
-:global([data-wash-sales-root] button[data-slot='select-trigger']) {
-  border: 1px solid var(--input);
-  background-color: transparent;
-  color: var(--foreground);
-}
-
-:global([data-wash-sales-root] [data-slot='table-container']) {
-  overflow: visible;
-}
-
-:global([data-wash-sales-root] table[data-slot='table']) {
-  border-collapse: collapse;
-}
-
-:global([data-wash-sales-root] .wash-sales-wrap-cell) {
-  max-width: 14rem;
-  overflow-wrap: anywhere;
-  white-space: normal;
-}
-
-:global(.wash-sales-select-content) {
-  color: var(--popover-foreground);
-  font-family: inherit;
-  font-size: var(--tw-text-sm);
-  line-height: var(--tw-text-sm--line-height);
-}
-</style>

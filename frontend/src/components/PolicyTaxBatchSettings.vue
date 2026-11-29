@@ -7,10 +7,15 @@
   >
     <Card class="tw:min-w-0">
       <CardHeader>
-        <CardTitle :id="`${sectionId}-title`" class="tax-title" role="heading" aria-level="2">
+        <CardTitle
+          :id="`${sectionId}-title`"
+          class="tw:text-lg tw:font-semibold tw:tracking-tight tw:leading-7"
+          role="heading"
+          aria-level="2"
+        >
           Tax &amp; Batch Settings
         </CardTitle>
-        <CardDescription class="tax-intro tw:m-0">
+        <CardDescription class="tw:m-0 tw:text-sm tw:text-muted-foreground">
           Blank nullable values are sent as null; blank required values are never guessed as zero.
           Amounts remain exact API decimal strings. Replacement ETF buys are the default
           reinvestment behavior, and gain sales are governed by the incremental realized-gain
@@ -48,10 +53,13 @@
               :key="group.key"
               class="tax-settings-group tw:flex tw:flex-col tw:gap-3"
             >
-              <h3 class="tax-group-title tw:m-0">
+              <h3 class="tw:m-0 tw:text-sm tw:font-semibold">
                 {{ group.title }}
               </h3>
-              <FieldDescription v-if="group.helpTop" class="tax-help tw:m-0">
+              <FieldDescription
+                v-if="group.helpTop"
+                class="tw:text-sm tw:text-muted-foreground tw:m-0"
+              >
                 {{ group.helpTop }}
               </FieldDescription>
               <FieldGroup
@@ -72,7 +80,10 @@
                   @blur="touchedFields.add(parameter.name)"
                 />
               </FieldGroup>
-              <FieldDescription v-if="group.helpBottom" class="tax-help tw:m-0">
+              <FieldDescription
+                v-if="group.helpBottom"
+                class="tw:text-sm tw:text-muted-foreground tw:m-0"
+              >
                 {{ group.helpBottom }}
               </FieldDescription>
             </div>
@@ -118,7 +129,7 @@
               </CollapsibleTrigger>
               <CollapsibleContent>
                 <div class="tw:flex tw:flex-col tw:gap-3 tw:pt-3">
-                  <FieldDescription class="tax-help tw:m-0">
+                  <FieldDescription class="tw:text-sm tw:text-muted-foreground tw:m-0">
                     {{ drawer.description }}
                   </FieldDescription>
                   <Alert v-if="drawer.sumErrors.length" variant="destructive" role="alert">
@@ -467,42 +478,3 @@ const advancedDrawers = computed(() => [
   },
 ]);
 </script>
-
-<style scoped>
-:global([data-policy-tax-settings-root]) {
-  color: var(--foreground);
-}
-
-:global([data-policy-tax-settings-root] .tax-title) {
-  color: var(--foreground);
-  font-size: var(--tw-text-lg);
-  font-weight: var(--tw-font-weight-semibold);
-  letter-spacing: var(--tw-tracking-tight);
-  line-height: var(--tw-text-lg--line-height);
-}
-
-:global([data-policy-tax-settings-root] .tax-group-title) {
-  color: var(--foreground);
-  font-size: var(--tw-text-sm);
-  font-weight: var(--tw-font-weight-semibold);
-  line-height: var(--tw-text-sm--line-height);
-}
-
-:global([data-policy-tax-settings-root] .tax-intro),
-:global([data-policy-tax-settings-root] .tax-help) {
-  color: var(--muted-foreground);
-  font-size: var(--tw-text-sm);
-  font-weight: var(--tw-font-weight-normal);
-  line-height: var(--tw-text-sm--line-height);
-}
-
-:global([data-policy-tax-settings-root] input[data-slot='input-group-control']) {
-  appearance: none;
-  border: 0;
-  background-color: transparent;
-  color: var(--foreground);
-  font-family: inherit;
-  font-size: var(--tw-text-sm);
-  line-height: var(--tw-text-sm--line-height);
-}
-</style>

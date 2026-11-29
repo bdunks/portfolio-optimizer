@@ -81,6 +81,7 @@
                 <Field :data-invalid="field.state.meta.errors.length ? 'true' : undefined">
                   <FieldLabel for="tax-lot-search">Search all account lots</FieldLabel>
                   <Input
+                    class="tw:text-sm"
                     id="tax-lot-search"
                     type="search"
                     :model-value="field.state.value"
@@ -116,7 +117,7 @@
                     >
                       <SelectValue placeholder="All terms" />
                     </SelectTrigger>
-                    <SelectContent class="tax-lots-select-content">
+                    <SelectContent>
                       <SelectItem value="all">All terms</SelectItem>
                       <SelectItem value="ST">Short term</SelectItem>
                       <SelectItem value="LT">Long term</SelectItem>
@@ -145,7 +146,7 @@
                     >
                       <SelectValue placeholder="All lots" />
                     </SelectTrigger>
-                    <SelectContent class="tax-lots-select-content">
+                    <SelectContent>
                       <SelectItem value="all">All lots</SelectItem>
                       <SelectItem value="true">Unsupported fractional cleanup</SelectItem>
                       <SelectItem value="false">No unsupported fractional cleanup</SelectItem>
@@ -174,7 +175,7 @@
                     >
                       <SelectValue />
                     </SelectTrigger>
-                    <SelectContent class="tax-lots-select-content">
+                    <SelectContent>
                       <SelectItem
                         v-for="limit in TAX_LOT_PAGE_LIMITS"
                         :key="limit"
@@ -208,7 +209,7 @@
                     >
                       <SelectValue />
                     </SelectTrigger>
-                    <SelectContent class="tax-lots-select-content">
+                    <SelectContent>
                       <SelectItem value="ticker">Security</SelectItem>
                       <SelectItem value="broker_lot_id">Broker lot ID</SelectItem>
                       <SelectItem value="acquired_date">Acquired date</SelectItem>
@@ -301,7 +302,12 @@
           <header
             class="security-heading tw:flex tw:min-w-0 tw:flex-wrap tw:items-center tw:justify-between tw:gap-3 tw:p-4"
           >
-            <h2 :id="`security-${group.ticker}`" class="tw:m-0!">{{ group.ticker }}</h2>
+            <h2
+              :id="`security-${group.ticker}`"
+              class="tw:m-0! tw:text-foreground tw:text-base tw:font-semibold tw:leading-snug"
+            >
+              {{ group.ticker }}
+            </h2>
             <span class="tw:text-sm tw:text-muted-foreground"
               >{{ group.lots.length }} {{ group.lots.length === 1 ? 'lot' : 'lots' }}</span
             >
@@ -342,7 +348,11 @@
     <section class="review-summary tw:mt-4! tw:min-w-0" aria-labelledby="review-title">
       <Card class="tw:min-w-0">
         <CardHeader>
-          <CardTitle id="review-title" role="heading" aria-level="2"
+          <CardTitle
+            id="review-title"
+            class="tw:text-foreground tw:font-semibold"
+            role="heading"
+            aria-level="2"
             >Requested lot intent · {{ store.lotReviewIntent.length }}</CardTitle
           >
           <CardDescription>
@@ -747,63 +757,3 @@ onMounted(() => {
   void loadLots(store.lotFilters.offset ?? 0);
 });
 </script>
-
-<style scoped>
-:global([data-tax-lots-root]) {
-  color: var(--foreground);
-}
-
-:global([data-tax-lots-root] .security-heading h2),
-:global([data-tax-lots-root] .review-summary h2) {
-  color: var(--foreground);
-  font-size: var(--tw-text-base);
-  font-weight: 600;
-  line-height: 1.375;
-}
-
-:global([data-tax-lots-root] input[data-slot='input']) {
-  appearance: none;
-  border: 1px solid var(--input);
-  border-radius: var(--radius-md);
-  background-color: transparent;
-  color: var(--foreground);
-  font-family: inherit;
-  font-size: var(--tw-text-sm);
-  line-height: var(--tw-text-sm--line-height);
-}
-
-:global([data-tax-lots-root] button[data-slot='button']),
-:global([data-tax-lots-root] button[data-slot='select-trigger']) {
-  appearance: none;
-  font-family: inherit;
-  font-size: var(--tw-text-sm);
-  line-height: var(--tw-text-sm--line-height);
-  text-transform: none;
-}
-
-:global([data-tax-lots-root] button[data-slot='select-trigger']) {
-  border: 1px solid var(--input);
-  background-color: transparent;
-  color: var(--foreground);
-}
-
-:global([data-tax-lots-root] [data-slot='table-container']) {
-  overflow: visible;
-}
-
-:global([data-tax-lots-root] table[data-slot='table']) {
-  min-width: 1150px;
-  border-collapse: collapse;
-}
-
-:global([data-tax-lots-root] .lot-id) {
-  overflow-wrap: anywhere;
-}
-
-:global(.tax-lots-select-content) {
-  color: var(--popover-foreground);
-  font-family: inherit;
-  font-size: var(--tw-text-sm);
-  line-height: var(--tw-text-sm--line-height);
-}
-</style>

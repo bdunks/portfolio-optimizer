@@ -77,6 +77,7 @@
                 <UiField :data-invalid="field.state.meta.errors.length ? 'true' : undefined">
                   <FieldLabel for="activity-event-type">Event type</FieldLabel>
                   <Input
+                    class="tw:text-sm"
                     id="activity-event-type"
                     type="search"
                     :model-value="field.state.value"
@@ -98,6 +99,7 @@
                 <UiField :data-invalid="field.state.meta.errors.length ? 'true' : undefined">
                   <FieldLabel for="activity-status">Status</FieldLabel>
                   <Input
+                    class="tw:text-sm"
                     id="activity-status"
                     type="search"
                     :model-value="field.state.value"
@@ -119,6 +121,7 @@
                 <UiField :data-invalid="field.state.meta.errors.length ? 'true' : undefined">
                   <FieldLabel for="activity-correlation-id">Correlation ID</FieldLabel>
                   <Input
+                    class="tw:text-sm"
                     id="activity-correlation-id"
                     type="search"
                     :model-value="field.state.value"
@@ -143,6 +146,7 @@
                 <UiField :data-invalid="field.state.meta.errors.length ? 'true' : undefined">
                   <FieldLabel for="activity-since">Since (UTC)</FieldLabel>
                   <Input
+                    class="tw:text-sm"
                     id="activity-since"
                     type="datetime-local"
                     step="any"
@@ -164,6 +168,7 @@
                 <UiField :data-invalid="field.state.meta.errors.length ? 'true' : undefined">
                   <FieldLabel for="activity-until">Until (UTC)</FieldLabel>
                   <Input
+                    class="tw:text-sm"
                     id="activity-until"
                     type="datetime-local"
                     step="any"
@@ -200,7 +205,7 @@
                     >
                       <SelectValue />
                     </SelectTrigger>
-                    <SelectContent class="activity-select-content">
+                    <SelectContent>
                       <SelectGroup>
                         <SelectItem
                           v-for="limit in ACTIVITY_PAGE_LIMITS"
@@ -305,7 +310,9 @@
               class="tw:flex tw:min-w-0 tw:flex-row tw:items-start tw:justify-between tw:gap-4"
             >
               <div class="tw:grid tw:min-w-0 tw:gap-1">
-                <h2 class="tw:m-0! tw:break-words tw:text-base tw:font-semibold tw:leading-snug">
+                <h2
+                  class="tw:m-0! tw:break-words tw:text-foreground tw:text-base tw:font-semibold tw:leading-snug"
+                >
                   {{ eventCategoryLabel(event.event_type) }}
                 </h2>
                 <p class="tw:m-0 tw:break-all tw:text-xs tw:text-muted-foreground">
@@ -631,52 +638,3 @@ onMounted(() => {
   void loadActivity(store.activityFilters.offset ?? 0, filters.value);
 });
 </script>
-
-<style scoped>
-:global([data-activity-root]) {
-  color: var(--foreground);
-}
-
-:global([data-activity-root] .event-card h2) {
-  color: var(--foreground);
-  font-size: var(--tw-text-base);
-  font-weight: 600;
-  line-height: 1.375;
-}
-
-:global([data-activity-root] input[data-slot='input']) {
-  appearance: none;
-  border: 1px solid var(--input);
-  border-radius: var(--radius-md);
-  background-color: transparent;
-  color: var(--foreground);
-  font-family: inherit;
-  font-size: var(--tw-text-sm);
-  line-height: var(--tw-text-sm--line-height);
-}
-
-:global([data-activity-root] button[data-slot='button']),
-:global([data-activity-root] button[data-slot='select-trigger']) {
-  appearance: none;
-  font-family: inherit;
-  font-size: var(--tw-text-sm);
-  line-height: var(--tw-text-sm--line-height);
-  text-transform: none;
-}
-
-:global([data-activity-root] button[data-slot='select-trigger']) {
-  border: 1px solid var(--input);
-  background-color: transparent;
-  color: var(--foreground);
-}
-
-:global([data-activity-root] pre) {
-  overflow-wrap: anywhere;
-}
-:global(.activity-select-content) {
-  color: var(--popover-foreground);
-  font-family: inherit;
-  font-size: var(--tw-text-sm);
-  line-height: var(--tw-text-sm--line-height);
-}
-</style>

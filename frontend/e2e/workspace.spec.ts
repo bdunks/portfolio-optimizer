@@ -121,6 +121,7 @@ test('saved policy reads without ETags cannot confirm a portfolio transition', a
 }) => {
   const initialResponse = await page.request.get(`${seededApp.apiBaseUrl}/api/v1/policy`);
   expect(initialResponse.ok()).toBeTruthy();
+  expect(initialResponse.headers().etag).toBeTruthy();
   const initialPolicy = (await initialResponse.json()) as PolicyResponse;
   const savedDocument = initialPolicy.policy;
   expect(savedDocument).not.toBeNull();
@@ -128,19 +129,10 @@ test('saved policy reads without ETags cannot confirm a portfolio transition', a
 
   let policyReads = 0;
   let portfolioReads = 0;
-  let signalPolicyReadsComplete!: () => void;
-  const policyReadsComplete = new Promise<void>((resolve) => {
-    signalPolicyReadsComplete = resolve;
-  });
   await page.route('**/api/v1/policy', async (route) => {
-    const response = await route.fetch();
-    const headers = { ...response.headers() };
-    delete headers.etag;
-    const body = (await response.json()) as PolicyResponse;
-    expect(body.policy).not.toBeNull();
     policyReads += 1;
-    if (policyReads === 4) signalPolicyReadsComplete();
-    await route.fulfill({ status: response.status(), headers, json: body });
+    // Replay the saved policy without its ETag, independent of the intercepted response lifetime.
+    await route.fulfill({ json: initialPolicy });
   });
   await page.route('**/api/v1/portfolio', async (route) => {
     portfolioReads += 1;
@@ -149,7 +141,6 @@ test('saved policy reads without ETags cannot confirm a portfolio transition', a
 
   await page.goto(new URL('/', seededApp.baseUrl).toString());
   await expect(page.getByRole('heading', { name: 'Overview', exact: true })).toBeVisible();
-  await policyReadsComplete;
   await expect(page.getByText('policy changed while loading portfolio; refresh')).toBeVisible();
   await expect(
     page.getByRole('status').filter({ hasText: 'US transition data unavailable.' }),

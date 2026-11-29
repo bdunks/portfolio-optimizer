@@ -804,6 +804,57 @@ test('wash-sale data failure is visible but does not block policy initialization
   ).toBeVisible();
 });
 
+test('a tax-lot checkbox requests and clears only its exact lot without writing', async ({
+  seededApp,
+  page,
+}) => {
+  const writes: string[] = [];
+  await page.route('**/api/v1/**', async (route) => {
+    const request = route.request();
+    if (request.method() === 'GET') {
+      await route.continue();
+    } else {
+      writes.push(`${request.method()} ${new URL(request.url()).pathname}`);
+      await route.abort();
+    }
+  });
+
+  const lotsResponse = page.waitForResponse(
+    (response) => new URL(response.url()).pathname === '/api/v1/lots',
+  );
+  await page.goto(new URL('/#/lots', seededApp.baseUrl).toString());
+  const response = await lotsResponse;
+  expect(response.ok()).toBe(true);
+  const lots = (await response.json()) as LotPageResponse;
+  expect(lots.items.length).toBeGreaterThan(1);
+  const lot = lots.items[1]!;
+  const checkbox = page.getByRole('checkbox', {
+    name: `Request ${lot.ticker} lot ${lot.broker_lot_id}`,
+    exact: true,
+  });
+  const checkedLots = page.getByRole('checkbox', { name: /^Request /, checked: true });
+  const summary = page.getByRole('region', { name: /^Requested lot intent/ });
+  await expect(checkbox).toBeEnabled();
+  await expect(checkedLots).toHaveCount(0);
+
+  await checkbox.press('Space');
+  await expect(checkbox).toBeChecked();
+  await expect(checkedLots).toHaveCount(1);
+  await expect(summary.getByRole('heading')).toHaveText('Requested lot intent · 1');
+  await expect(summary.getByRole('listitem')).toContainText(
+    `${lot.ticker} · ${lot.broker_lot_id} · generation ${lots.source_generation}`,
+  );
+
+  await checkbox.click();
+  await expect(checkbox).not.toBeChecked();
+  await expect(checkedLots).toHaveCount(0);
+  await expect(summary.getByRole('heading')).toHaveText('Requested lot intent · 0');
+  await expect(
+    summary.getByText('Requested set is empty; clearing is explicit and must be applied.'),
+  ).toBeVisible();
+  expect(writes).toEqual([]);
+});
+
 test('sync explicitly, run recommendations, and review seeded records', async ({
   seededApp,
   page,

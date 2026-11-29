@@ -320,14 +320,6 @@
               :confirmed-sell-lot-ids="confirmedLotIds"
               :can-change-intent="canChangeLotIntent"
               :source-generation="store.lots.source_generation"
-              :sort-by="appliedSortBy"
-              :sort-direction="appliedSortDirection"
-              :search="store.lotFilters.search ?? ''"
-              :term="store.lotFilters.term"
-              :fractional="store.lotFilters.fractional"
-              :offset="store.lots.offset"
-              :limit="store.lots.limit"
-              :total="store.lots.total"
               @intent-change="changeLotIntent"
             />
           </WorkspaceTableFrame>
@@ -551,12 +543,6 @@ const pagination = computed(() => {
   return getPaginationMetadata(page?.offset ?? 0, page?.limit ?? 1, page?.total ?? 0);
 });
 const pageNumber = computed(() => pagination.value.pageNumber);
-const appliedSortBy = computed<NonNullable<LotQuery['sort_by']>>(
-  () => store.lotFilters.sort_by ?? 'ticker',
-);
-const appliedSortDirection = computed<NonNullable<LotQuery['sort_direction']>>(
-  () => store.lotFilters.sort_direction ?? 'asc',
-);
 const requestedLotIds = computed(
   () => new Set(store.lotReviewIntent.map((entry) => entry.broker_lot_id)),
 );

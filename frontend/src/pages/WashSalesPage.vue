@@ -196,36 +196,29 @@
                   Current and proposed purchase restrictions
                 </TableCaption>
                 <TableHeader>
-                  <TableRow
-                    v-for="headerGroup in restrictionTable.getHeaderGroups()"
-                    :key="headerGroup.id"
-                  >
-                    <TableHead v-for="header in headerGroup.headers" :key="header.id" scope="col">
-                      <FlexRender v-if="!header.isPlaceholder" :header="header" />
-                    </TableHead>
+                  <TableRow>
+                    <TableHead scope="col">Status</TableHead>
+                    <TableHead scope="col">Ticker</TableHead>
+                    <TableHead scope="col">Trigger</TableHead>
+                    <TableHead scope="col">Loss-sale date</TableHead>
+                    <TableHead scope="col">Next eligible purchase</TableHead>
+                    <TableHead scope="col">Validation</TableHead>
+                    <TableHead scope="col">Run / source</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  <TableRow v-for="row in restrictionTable.getRowModel().rows" :key="row.id">
-                    <template v-for="cell in row.getAllCells()" :key="cell.id">
-                      <TableHead
-                        v-if="cell.column.id === 'statusLabel'"
-                        scope="row"
-                        class="tw:text-left tw:font-medium"
-                      >
-                        <FlexRender :cell="cell" />
-                      </TableHead>
-                      <TableCell
-                        v-else
-                        :class="
-                          cell.column.id === 'runSource'
-                            ? 'tw:max-w-56 tw:wrap-anywhere tw:whitespace-normal'
-                            : undefined
-                        "
-                      >
-                        <FlexRender :cell="cell" />
-                      </TableCell>
-                    </template>
+                  <TableRow v-for="(row, index) in filteredRestrictions" :key="index">
+                    <TableHead scope="row" class="tw:text-left tw:font-medium">
+                      {{ row.statusLabel }}
+                    </TableHead>
+                    <TableCell>{{ row.ticker }}</TableCell>
+                    <TableCell>{{ row.trigger }}</TableCell>
+                    <TableCell>{{ row.loss_sale_date }}</TableCell>
+                    <TableCell>{{ row.next_eligible_purchase_date }}</TableCell>
+                    <TableCell>{{ row.validation }}</TableCell>
+                    <TableCell class="tw:max-w-56 tw:wrap-anywhere tw:whitespace-normal">
+                      {{ row.run_id ?? 'No run ID returned' }} · {{ row.source }}
+                    </TableCell>
                   </TableRow>
                 </TableBody>
               </Table>
@@ -338,36 +331,29 @@
                   Acquisition history with API-provided lookback dates
                 </TableCaption>
                 <TableHeader>
-                  <TableRow
-                    v-for="headerGroup in acquisitionTable.getHeaderGroups()"
-                    :key="headerGroup.id"
-                  >
-                    <TableHead v-for="header in headerGroup.headers" :key="header.id" scope="col">
-                      <FlexRender v-if="!header.isPlaceholder" :header="header" />
-                    </TableHead>
+                  <TableRow>
+                    <TableHead scope="col">Ticker</TableHead>
+                    <TableHead scope="col">Kind</TableHead>
+                    <TableHead scope="col">Trade date / time</TableHead>
+                    <TableHead scope="col">Shares</TableHead>
+                    <TableHead scope="col">Lookback window ends</TableHead>
+                    <TableHead scope="col">Transaction key</TableHead>
+                    <TableHead scope="col">Source</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  <TableRow v-for="row in acquisitionTable.getRowModel().rows" :key="row.id">
-                    <template v-for="cell in row.getAllCells()" :key="cell.id">
-                      <TableHead
-                        v-if="cell.column.id === 'ticker'"
-                        scope="row"
-                        class="tw:text-left tw:font-medium"
-                      >
-                        <FlexRender :cell="cell" />
-                      </TableHead>
-                      <TableCell
-                        v-else
-                        :class="
-                          cell.column.id === 'transactionKey'
-                            ? 'tw:max-w-56 tw:wrap-anywhere tw:whitespace-normal'
-                            : undefined
-                        "
-                      >
-                        <FlexRender :cell="cell" />
-                      </TableCell>
-                    </template>
+                  <TableRow v-for="row in filteredAcquisitions" :key="row.broker_transaction_key">
+                    <TableHead scope="row" class="tw:text-left tw:font-medium">
+                      {{ row.ticker ?? 'Ticker unavailable' }}
+                    </TableHead>
+                    <TableCell>{{ row.transaction_kind }}</TableCell>
+                    <TableCell>{{ row.trade_date }} · {{ row.transaction_time }}</TableCell>
+                    <TableCell>{{ row.shares }}</TableCell>
+                    <TableCell>{{ row.lookback_window_end_date }}</TableCell>
+                    <TableCell class="tw:max-w-56 tw:wrap-anywhere tw:whitespace-normal">
+                      {{ row.broker_transaction_key }}
+                    </TableCell>
+                    <TableCell>{{ row.source }}</TableCell>
                   </TableRow>
                 </TableBody>
               </Table>
@@ -396,36 +382,29 @@
                   Managed-account transaction history returned by the API
                 </TableCaption>
                 <TableHeader>
-                  <TableRow
-                    v-for="headerGroup in historyTable.getHeaderGroups()"
-                    :key="headerGroup.id"
-                  >
-                    <TableHead v-for="header in headerGroup.headers" :key="header.id" scope="col">
-                      <FlexRender v-if="!header.isPlaceholder" :header="header" />
-                    </TableHead>
+                  <TableRow>
+                    <TableHead scope="col">Ticker</TableHead>
+                    <TableHead scope="col">Kind</TableHead>
+                    <TableHead scope="col">Acquisition?</TableHead>
+                    <TableHead scope="col">Trade date / time</TableHead>
+                    <TableHead scope="col">Shares</TableHead>
+                    <TableHead scope="col">Transaction key</TableHead>
+                    <TableHead scope="col">Source</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  <TableRow v-for="row in historyTable.getRowModel().rows" :key="row.id">
-                    <template v-for="cell in row.getAllCells()" :key="cell.id">
-                      <TableHead
-                        v-if="cell.column.id === 'ticker'"
-                        scope="row"
-                        class="tw:text-left tw:font-medium"
-                      >
-                        <FlexRender :cell="cell" />
-                      </TableHead>
-                      <TableCell
-                        v-else
-                        :class="
-                          cell.column.id === 'transactionKey'
-                            ? 'tw:max-w-56 tw:wrap-anywhere tw:whitespace-normal'
-                            : undefined
-                        "
-                      >
-                        <FlexRender :cell="cell" />
-                      </TableCell>
-                    </template>
+                  <TableRow v-for="row in filteredHistory" :key="row.broker_transaction_key">
+                    <TableHead scope="row" class="tw:text-left tw:font-medium">
+                      {{ row.ticker ?? 'Ticker unavailable' }}
+                    </TableHead>
+                    <TableCell>{{ row.transaction_kind }}</TableCell>
+                    <TableCell>{{ row.is_acquisition ? 'Yes' : 'No' }}</TableCell>
+                    <TableCell>{{ row.trade_date }} · {{ row.transaction_time }}</TableCell>
+                    <TableCell>{{ row.shares }}</TableCell>
+                    <TableCell class="tw:max-w-56 tw:wrap-anywhere tw:whitespace-normal">
+                      {{ row.broker_transaction_key }}
+                    </TableCell>
+                    <TableCell>{{ row.source }}</TableCell>
                   </TableRow>
                 </TableBody>
               </Table>
@@ -451,8 +430,6 @@
 <script setup lang="ts">
 import { computed, onMounted } from 'vue';
 import { RouterLink } from 'vue-router';
-import { FlexRender, tableFeatures, useTable } from '@tanstack/vue-table';
-import type { ColumnDef } from '@tanstack/vue-table';
 import { useForm } from '@tanstack/vue-form';
 import type {
   WashAcquisitionResponse,
@@ -563,78 +540,6 @@ function updateTransactionKind(value: unknown): void {
     filterForm.setFieldValue('transactionKind', value);
   }
 }
-
-const washSalesTableFeatures = tableFeatures({});
-const acquisitionColumns: Array<ColumnDef<typeof washSalesTableFeatures, WashAcquisitionResponse>> =
-  [
-    {
-      id: 'ticker',
-      accessorKey: 'ticker',
-      header: 'Ticker',
-      cell: ({ row }) => row.original.ticker ?? 'Ticker unavailable',
-    },
-    { accessorKey: 'transaction_kind', header: 'Kind' },
-    {
-      id: 'tradeDateTime',
-      header: 'Trade date / time',
-      cell: ({ row }) => `${row.original.trade_date} · ${row.original.transaction_time}`,
-    },
-    { accessorKey: 'shares', header: 'Shares' },
-    { accessorKey: 'lookback_window_end_date', header: 'Lookback window ends' },
-    { id: 'transactionKey', accessorKey: 'broker_transaction_key', header: 'Transaction key' },
-    { accessorKey: 'source', header: 'Source' },
-  ];
-const historyColumns: Array<ColumnDef<typeof washSalesTableFeatures, WashTransactionResponse>> = [
-  {
-    id: 'ticker',
-    accessorKey: 'ticker',
-    header: 'Ticker',
-    cell: ({ row }) => row.original.ticker ?? 'Ticker unavailable',
-  },
-  { accessorKey: 'transaction_kind', header: 'Kind' },
-  {
-    id: 'isAcquisition',
-    header: 'Acquisition?',
-    cell: ({ row }) => (row.original.is_acquisition ? 'Yes' : 'No'),
-  },
-  {
-    id: 'tradeDateTime',
-    header: 'Trade date / time',
-    cell: ({ row }) => `${row.original.trade_date} · ${row.original.transaction_time}`,
-  },
-  { accessorKey: 'shares', header: 'Shares' },
-  { id: 'transactionKey', accessorKey: 'broker_transaction_key', header: 'Transaction key' },
-  { accessorKey: 'source', header: 'Source' },
-];
-const restrictionColumns: Array<ColumnDef<typeof washSalesTableFeatures, WashRestrictionTableRow>> =
-  [
-    { accessorKey: 'statusLabel', header: 'Status' },
-    { accessorKey: 'ticker', header: 'Ticker' },
-    { accessorKey: 'trigger', header: 'Trigger' },
-    { accessorKey: 'loss_sale_date', header: 'Loss-sale date' },
-    { accessorKey: 'next_eligible_purchase_date', header: 'Next eligible purchase' },
-    { accessorKey: 'validation', header: 'Validation' },
-    {
-      id: 'runSource',
-      header: 'Run / source',
-      cell: ({ row }) => `${row.original.run_id ?? 'No run ID returned'} · ${row.original.source}`,
-    },
-  ];
-const acquisitionTable = useTable({
-  features: washSalesTableFeatures,
-  columns: acquisitionColumns,
-  data: filteredAcquisitions,
-});
-const historyTable = useTable({
-  features: washSalesTableFeatures,
-  columns: historyColumns,
-  data: filteredHistory,
-});
-const restrictionTable = useTable({
-  features: washSalesTableFeatures,
-  columns: restrictionColumns,
-  data: filteredRestrictions,
-});
 
 async function refresh(): Promise<void> {
   try {

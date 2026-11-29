@@ -1,0 +1,48 @@
+{
+  "packages": [
+    {
+      "source": "npm:pi-subagents",
+      "autoload": false,
+      "extensions": ["!**"],
+      "skills": ["!**"],
+      "prompts": ["!**"]
+    },
+    {
+      "source": "npm:@juicesharp/rpiv-ask-user-question",
+      "autoload": false,
+      "extensions": ["!**"]
+    },
+    {
+      "source": "npm:@juicesharp/rpiv-todo",
+      "autoload": false,
+      "extensions": ["!**"]
+    },
+    {
+      "source": "npm:@jmfederico/pi-web",
+      "autoload": false,
+      "extensions": ["!**"]
+    },
+    {
+      "source": "~/.pi/agent/npm/node_modules/@jmfederico/pi-web/dist/pi-packages/relays",
+      "autoload": false,
+      "extensions": ["!**"],
+      "skills": ["!**"],
+      "prompts": ["!**"]
+    },
+    {
+      "source": "~/.pi/agent/npm/node_modules/@jmfederico/pi-web/dist/pi-packages/workflows",
+      "autoload": false,
+      "prompts": ["!**"]
+    },
+    {
+      "source": "~/.pi/agent/npm/node_modules/@jmfederico/pi-web/dist/pi-packages/session-naming",
+      "autoload": false,
+      "extensions": ["!**"]
+    },
+    {
+      "source": "~/.pi/agent/npm/node_modules/@jmfederico/pi-web/dist/pi-packages/mcp-manager",
+      "autoload": false,
+      "extensions": ["!**"]
+    }
+  ]
+}

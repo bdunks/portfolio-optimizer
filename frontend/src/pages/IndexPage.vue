@@ -282,12 +282,15 @@ import {
   canonicalLegs,
   selectedSellGrossLossUsd,
   selectionFromRun,
-  unlinkedLegs,
+  hasValidRunLinkage,
 } from './recommendations-state';
 import { api } from '@/services/api';
 import { completeFrozenRunSleeveLabels } from './run-context';
 import { useQuery } from '@tanstack/vue-query';
-import { selectRunPresentation, selectWorkspaceReadiness } from '@/stores/workspace-selectors';
+import {
+  selectWorkspaceRunPresentation,
+  selectWorkspaceReadiness,
+} from '@/stores/workspace-selectors';
 import OverviewStatusAlert from './OverviewStatusAlert.vue';
 import OverviewSyncStatus from './OverviewSyncStatus.vue';
 
@@ -330,21 +333,7 @@ async function refreshExposure(): Promise<void> {
 }
 const portfolio = computed(() => store.portfolio);
 const activePolicy = computed(() => store.activePolicy);
-const runPresentation = computed(() =>
-  selectRunPresentation({
-    run: store.currentRun,
-
-    view: store.currentRunView,
-    proposedRunIsStale: store.proposedRunIsStale,
-    health: store.health,
-    portfolio: portfolio.value,
-    activePolicy: activePolicy.value,
-    resourceFreshness: store.resourceFreshness,
-
-    resourceReadsPending: store.workspaceResourceLoadPending,
-    reviewMutationPending: store.reviewMutationPending,
-  }),
-);
+const runPresentation = computed(() => selectWorkspaceRunPresentation(store, store.currentRun));
 const runDisplayContext = computed(() => runPresentation.value.displayContext);
 const currentRunMatches = computed(() => runPresentation.value.currentRunMatches);
 
@@ -358,14 +347,7 @@ const overviewPending = computed(
 const overviewRun = computed(() => {
   const run = store.currentRun;
   if (!run || !currentRunMatches.value || overviewPending.value) return null;
-  try {
-    const canonicalIds = new Set(canonicalLegs(run).map((leg) => leg.leg_id));
-    if (unlinkedLegs(run).length > 0) return null;
-    if (run.groups.some((group) => group.leg_ids.some((id) => !canonicalIds.has(id)))) return null;
-    return run;
-  } catch {
-    return null;
-  }
+  return hasValidRunLinkage(run) ? run : null;
 });
 const overviewSelection = computed(() => {
   const run = overviewRun.value;

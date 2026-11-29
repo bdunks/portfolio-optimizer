@@ -158,7 +158,7 @@ import {
   selectedSellLotIds,
 } from './recommendations-state';
 import { frozenRunSleeveLabel } from './run-context';
-import { selectRunPresentation } from '@/stores/workspace-selectors';
+import { selectWorkspaceRunPresentation } from '@/stores/workspace-selectors';
 import { ToggleGroupItem, ToggleGroupRoot } from 'reka-ui';
 
 const props = defineProps<{
@@ -363,17 +363,7 @@ const presentationState = computed(() => {
   return props.run ? ('current' as const) : ('none' as const);
 });
 const modalPresentationState = computed(() => {
-  const presentation = selectRunPresentation({
-    run: props.run,
-    view: store.currentRunView,
-    proposedRunIsStale: store.proposedRunIsStale,
-    health: store.health,
-    portfolio: store.portfolio,
-    activePolicy: store.activePolicy,
-    resourceFreshness: store.resourceFreshness,
-    resourceReadsPending: store.workspaceResourceLoadPending,
-    reviewMutationPending: store.reviewMutationPending,
-  });
+  const presentation = selectWorkspaceRunPresentation(store, props.run);
   if (presentationState.value === 'pending' || presentation.state === 'pending') return 'pending';
   return presentationState.value === 'current' && presentation.state === 'current'
     ? 'current'

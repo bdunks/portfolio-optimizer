@@ -13,6 +13,8 @@ import {
   postTradeNetLossUsd,
   selectedSellGainUsd,
   selectedSellGrossLossUsd,
+  extractNoTradeReason,
+  hasValidRunLinkage,
   optimizerOutcomeMessage,
 } from './recommendations-state';
 
@@ -367,9 +369,12 @@ describe('recommendations selection state', () => {
       optimizerOutcomeMessage({
         status: 'complete',
         optimizer_metrics: { optimizer_status: 'no_trade' },
-        no_trade_reason: { message: 'No candidates.' },
+        no_trade_reason: { message: '  No candidates.  ' },
       }),
     ).toBe('No trade was recommended. No candidates.');
+    expect(optimizerOutcomeMessage({ status: 'no_trade', no_trade_reason: '  ' })).toBe(
+      'No trade was recommended.',
+    );
     expect(
       optimizerOutcomeMessage({
         status: 'failed',
@@ -400,6 +405,43 @@ describe('recommendations selection state', () => {
   });
   it('keeps a canonical shared BUY leg unique and links it from both groups', () => {
     expect(canonicalLegs(run).filter((leg) => leg.leg_id === 'buy-shared')).toHaveLength(1);
+  });
+
+  it('rejects missing canonical leg IDs and mismatched bidirectional links', () => {
+    expect(hasValidRunLinkage(run)).toBe(true);
+    const [firstGroup, ...otherGroups] = run.groups;
+    for (const legIds of [
+      [...firstGroup!.leg_ids, 'missing'],
+      firstGroup!.leg_ids.filter((id) => id !== 'sell-a'),
+      [...firstGroup!.leg_ids, 'sell-b'],
+    ]) {
+      expect(
+        hasValidRunLinkage({
+          ...run,
+          groups: [{ ...firstGroup!, leg_ids: legIds }, ...otherGroups],
+        }),
+      ).toBe(false);
+    }
+    expect(hasValidRunLinkage({ ...run, groups: otherGroups })).toBe(false);
+    expect(
+      hasValidRunLinkage({ ...run, groups: null } as unknown as OptimizerRecommendationsResponse),
+    ).toBe(false);
+  });
+
+  it('extracts meaningful API reasons without trimming the displayed copy', () => {
+    expect(extractNoTradeReason('  reason  ')).toBe('  reason  ');
+    expect(extractNoTradeReason({ message: '  reason  ' })).toBe('  reason  ');
+    for (const reason of [
+      '  ',
+      { message: '  ' },
+      { message: 42 },
+      {},
+      ['reason'],
+      null,
+      undefined,
+    ]) {
+      expect(extractNoTradeReason(reason)).toBeNull();
+    }
   });
 
   it('serializes only selected groups and exact known broker lot IDs', () => {

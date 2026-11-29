@@ -366,29 +366,22 @@ import {
   requestGroupSelection,
   requestLotSelection,
   requestAllGroupSelection,
+  extractNoTradeReason,
+  hasValidRunLinkage,
   unlinkedLegs,
   canonicalLegs,
 } from './recommendations-state';
 import { frozenRunSleeveLabel } from './run-context';
-import { selectRunPresentation, selectWorkspaceReadiness } from '@/stores/workspace-selectors';
+import {
+  selectWorkspaceRunPresentation,
+  selectWorkspaceReadiness,
+} from '@/stores/workspace-selectors';
 
 const store = useWorkspace();
 
 const activeSleeve = ref<string | null>(null);
 const currentRun = computed(() => store.currentRun);
-const runPresentation = computed(() =>
-  selectRunPresentation({
-    run: currentRun.value,
-    view: store.currentRunView,
-    proposedRunIsStale: store.proposedRunIsStale,
-    health: store.health,
-    portfolio: store.portfolio,
-    activePolicy: store.activePolicy,
-    resourceFreshness: store.resourceFreshness,
-    resourceReadsPending: store.workspaceResourceLoadPending,
-    reviewMutationPending: store.reviewMutationPending,
-  }),
-);
+const runPresentation = computed(() => selectWorkspaceRunPresentation(store, currentRun.value));
 const workspaceReadiness = computed(() =>
   selectWorkspaceReadiness({
     health: store.health,
@@ -420,15 +413,9 @@ function sleeveLabel(key: string): string {
 const visibleUnlinkedLegs = computed(() =>
   currentRun.value ? unlinkedLegs(currentRun.value) : [],
 );
-const linkageValid = computed(() => {
-  const run = currentRun.value;
-  if (!run) return false;
-  const canonicalIds = new Set(canonicalLegs(run).map((leg) => leg.leg_id));
-  const hasMissingReference = run.groups.some((group) =>
-    group.leg_ids.some((id) => !canonicalIds.has(id)),
-  );
-  return visibleUnlinkedLegs.value.length === 0 && !hasMissingReference;
-});
+const linkageValid = computed(() =>
+  Boolean(currentRun.value && hasValidRunLinkage(currentRun.value)),
+);
 const invalidLegIds = computed(() => new Set(visibleUnlinkedLegs.value.map((leg) => leg.leg_id)));
 const canChangeSelection = computed(
   () =>
@@ -447,15 +434,7 @@ const showConfirmedMetrics = computed(
 const modalPresentationState = computed(() =>
   !currentRun.value || linkageValid.value ? runPresentation.value.state : 'unverified',
 );
-const noTradeReason = computed(() => {
-  const reason: unknown = currentRun.value?.no_trade_reason;
-  if (typeof reason === 'string' && reason.trim()) return reason;
-  if (typeof reason === 'object' && reason !== null && !Array.isArray(reason)) {
-    const message = (reason as { message?: unknown }).message;
-    if (typeof message === 'string' && message.trim()) return message;
-  }
-  return null;
-});
+const noTradeReason = computed(() => extractNoTradeReason(currentRun.value?.no_trade_reason));
 const returnedSleeves = computed(() =>
   [
     ...new Set(

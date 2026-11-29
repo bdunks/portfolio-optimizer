@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type {
+  FrozenRunDisplayContextResponse,
   HealthResponse,
   OptimizerRecommendationsResponse,
   PolicyDocument,
@@ -11,6 +12,7 @@ import {
   selectResourceFreshnessNotices,
   selectRunPresentation,
   selectWorkspaceReadiness,
+  selectWorkspaceRunPresentation,
 } from './workspace-selectors';
 
 const health = {
@@ -97,6 +99,78 @@ describe('shared workspace lifecycle selectors', () => {
         resourceReadsPending: true,
       }),
     ).toMatchObject({ dataReady: true, pending: true, canRunOptimizer: false });
+  });
+
+  it('uses the explicitly presented run, including its frozen context or explicit absence', () => {
+    const frozenContext = {
+      available: true,
+      source: 'policy_revision',
+      policy_revision_id: activePolicy.id,
+      revision_number: 1,
+      created_at: null,
+      activated_at: null,
+      sleeves: [],
+      settings: {},
+      allowed_securities: [],
+      unavailable_reason: null,
+    } satisfies FrozenRunDisplayContextResponse;
+    const explicitRun = { ...currentRun, frozen_display_context: frozenContext };
+    const workspace = {
+      currentRun: {
+        ...currentRun,
+        run_id: 'different-store-run',
+        source_generation: 1,
+        frozen_display_context: { ...frozenContext, revision_number: 2 },
+      },
+      currentRunView: 'current' as const,
+      proposedRunIsStale: false,
+      health,
+      portfolio,
+      activePolicy,
+      resourceFreshness: freshResources,
+      workspaceResourceLoadPending: false,
+      reviewMutationPending: false,
+    };
+
+    expect(selectWorkspaceRunPresentation(workspace, explicitRun)).toMatchObject({
+      state: 'current',
+      displayContext: frozenContext,
+    });
+    expect(selectWorkspaceRunPresentation(workspace, null)).toMatchObject({
+      state: 'none',
+      displayContext: null,
+    });
+    const otherGeneration = { ...portfolio, sync: { ...portfolio.sync, generation: 4 } };
+    for (const overrides of [
+      { portfolio: otherGeneration },
+      { activePolicy: { ...activePolicy, id: 'different-policy' } },
+    ]) {
+      expect(
+        selectWorkspaceRunPresentation({ ...workspace, ...overrides }, explicitRun),
+      ).toMatchObject({
+        state: 'stale',
+        displayContext: frozenContext,
+      });
+    }
+    expect(
+      selectWorkspaceRunPresentation(
+        {
+          ...workspace,
+          resourceFreshness: { ...freshResources, policy: { status: 'stale', confirmedAt: null } },
+        },
+        explicitRun,
+      ).state,
+    ).toBe('unverified');
+    expect(
+      selectWorkspaceRunPresentation(
+        { ...workspace, workspaceResourceLoadPending: true },
+        explicitRun,
+      ).state,
+    ).toBe('unverified');
+    expect(
+      selectWorkspaceRunPresentation({ ...workspace, reviewMutationPending: true }, explicitRun)
+        .state,
+    ).toBe('pending');
   });
 
   it('centralizes current, saved, stale and unverified run provenance/effects gates', () => {

@@ -37,6 +37,34 @@ type RunPresentationInput = {
   reviewMutationPending?: boolean;
 };
 
+type WorkspaceRunPresentationInput = {
+  currentRunView: RunView;
+  proposedRunIsStale: boolean;
+  health: HealthResponse | null;
+  portfolio: PortfolioResponse | null;
+  activePolicy: ActivePolicy | null;
+  resourceFreshness: Partial<WorkspaceResourceFreshness>;
+  workspaceResourceLoadPending: boolean;
+  reviewMutationPending: boolean;
+};
+
+export function selectWorkspaceRunPresentation(
+  workspace: WorkspaceRunPresentationInput,
+  run: OptimizerRecommendationsResponse | null,
+) {
+  return selectRunPresentation({
+    run,
+    view: workspace.currentRunView,
+    proposedRunIsStale: workspace.proposedRunIsStale,
+    health: workspace.health,
+    portfolio: workspace.portfolio,
+    activePolicy: workspace.activePolicy,
+    resourceFreshness: workspace.resourceFreshness,
+    resourceReadsPending: workspace.workspaceResourceLoadPending,
+    reviewMutationPending: workspace.reviewMutationPending,
+  });
+}
+
 function isConfirmed(
   freshness: Partial<WorkspaceResourceFreshness> | undefined,
   key: keyof WorkspaceResourceFreshness,

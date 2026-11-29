@@ -6,6 +6,7 @@ import {
   exactHundredComplement,
   policyFormToPayload,
   policySettingsToInput,
+  sumExactDecimals,
   policyDocumentToForm,
   type EditablePolicySettings,
 } from './policy-form';
@@ -77,6 +78,9 @@ describe('policy form conversion', () => {
     expect(decimalWithinBand(' +0.5 ', ' 0 ', ' 0.5 ')).toBe(true);
     expect(decimalWithinBand(' 0.5001 ', ' 0 ', ' 0.5 ')).toBe(false);
     expect(decimalWithinBand('0.5', '0', 'bad')).toBeNull();
+    const padded = `${' '.repeat(4097)}1.2300${' '.repeat(4097)}`;
+    expect(sumExactDecimals([padded])).toBe('1.2300');
+    expect(exactHundredComplement(padded)).toBe('98.7700');
   });
 
   it('normalizes API decimals and round-trips the exact ETF split setting', () => {

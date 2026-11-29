@@ -6,6 +6,20 @@ import type {
   PolicySleeveResponse,
   SleeveInput,
 } from '@/types/api';
+import {
+  exactHundredComplement,
+  fractionToPercentString,
+  normalizeServerDecimalNotation,
+  percentToFractionString,
+} from '@/utils/exact-usd';
+export {
+  decimalWithinBand,
+  exactHundredComplement,
+  fractionToPercentString,
+  normalizeServerDecimalNotation,
+  percentToFractionString,
+  sumExactDecimals,
+} from '@/utils/exact-usd';
 
 export type EditableSleeve = Omit<SleeveInput, 'target_pct' | 'drift_band_pp'> & {
   target_pct: string;
@@ -91,48 +105,7 @@ const decimalSettingKeys = new Set<keyof EditablePolicySettings>([
   ...nullableDecimalFields.map(([, key]) => key),
 ]);
 const maxNormalizedDecimalLength = 4096;
-const scientificDecimalPattern = /^([+-]?)(?:(\d+)(?:\.(\d*))?|\.(\d+))[eE]([+-]?\d+)$/;
 const ratePattern = /^([+-]?)(?:(\d+)(?:\.(\d*))?|\.(\d+))(?:[eE]([+-]?\d+))?$/;
-function shiftRate(value: string, places: number): string {
-  const raw = value.trim();
-  const match = ratePattern.exec(raw);
-  if (!match) return raw;
-
-  const integerPart = match[2] ?? '';
-  const fractionalPart = match[3] ?? match[4] ?? '';
-  const exponentText = match[5] ?? '0';
-  const digits = `${integerPart}${fractionalPart}`;
-  if (/^0+$/.test(digits)) return '0';
-
-  const exponent = BigInt(exponentText);
-  const exactPoint = BigInt(integerPart.length) + exponent + BigInt(places);
-  const bound = BigInt(maxNormalizedDecimalLength);
-  if (match[5] !== undefined && (exactPoint > bound || BigInt(digits.length) - exactPoint > bound))
-    return `${match[1]}${integerPart || '0'}${fractionalPart ? `.${fractionalPart}` : ''}E${exponent + BigInt(places)}`;
-  const decimalPoint = Number(exactPoint);
-
-  const whole =
-    decimalPoint <= 0
-      ? '0'
-      : decimalPoint >= digits.length
-        ? `${digits}${'0'.repeat(decimalPoint - digits.length)}`
-        : digits.slice(0, decimalPoint);
-  const fraction =
-    decimalPoint <= 0
-      ? `${'0'.repeat(-decimalPoint)}${digits}`
-      : decimalPoint >= digits.length
-        ? ''
-        : digits.slice(decimalPoint);
-  const normalizedWhole = whole.replace(/^0+(?=\d)/, '') || '0';
-  const normalizedFraction = fraction.replace(/0+$/, '');
-  return `${match[1] === '-' ? '-' : ''}${normalizedWhole}${normalizedFraction ? `.${normalizedFraction}` : ''}`;
-}
-export function fractionToPercentString(value: string | null | undefined): string {
-  return value == null || !value.trim() ? '' : shiftRate(value, 2);
-}
-export function percentToFractionString(value: string | null | undefined): string | null {
-  return value == null || !value.trim() ? null : shiftRate(value, -2);
-}
 export function isValidDecimalSyntax(value: string): boolean {
   return decimalPattern.test(value.trim());
 }
@@ -145,37 +118,6 @@ export function parseSafeWholeInteger(value: string): number | null {
     return null;
   }
   return Number(exact);
-}
-
-export function normalizeServerDecimalNotation(value: string): string {
-  if (value.length > maxNormalizedDecimalLength) return value;
-  const match = scientificDecimalPattern.exec(value);
-  if (!match) return value;
-
-  const sign = match[1] ?? '';
-  const integer = match[2] ?? '';
-  const fraction = match[3] ?? match[4] ?? '';
-  const digits = `${integer}${fraction}`;
-  if (/^0+$/.test(digits)) return '0';
-
-  const exponentText = match[5]!;
-  if (exponentText.length > 6) return value;
-  const exponent = BigInt(exponentText);
-  if (
-    exponent > BigInt(maxNormalizedDecimalLength) ||
-    exponent < -BigInt(maxNormalizedDecimalLength)
-  )
-    return value;
-
-  const point = integer.length + Number(exponent);
-  const normalized =
-    point <= 0
-      ? `0.${'0'.repeat(-point)}${digits}`
-      : point >= digits.length
-        ? `${digits}${'0'.repeat(point - digits.length)}`
-        : `${digits.slice(0, point)}.${digits.slice(point)}`;
-  const result = `${sign}${normalized}`;
-  return result.length <= maxNormalizedDecimalLength ? result : value;
 }
 
 export function createEmptyPolicySettings(
@@ -252,63 +194,6 @@ export function editableSleevesFromDocument(
     target_pct: normalizeServerDecimalNotation(sleeve.target_pct),
     drift_band_pp: normalizeServerDecimalNotation(sleeve.drift_band_pp),
   }));
-}
-
-function decimalParts(value: string): { coefficient: bigint; scale: number } | null {
-  const match = /^([+-]?)(\d*)(?:\.(\d*))?$/.exec(value.trim());
-  if (!match || (!match[2] && !match[3])) return null;
-  const fraction = match[3] ?? '';
-  const integer = match[2] || '0';
-  const coefficient = BigInt(`${match[1] === '-' ? '-' : ''}${integer}${fraction}`);
-  return { coefficient, scale: fraction.length };
-}
-
-export function decimalWithinBand(current: string, target: string, band: string): boolean | null {
-  const values = [current, target, band].map(decimalParts);
-  if (values.some((value) => value === null)) return null;
-  const [c, t, b] = values as [
-    { coefficient: bigint; scale: number },
-    { coefficient: bigint; scale: number },
-    { coefficient: bigint; scale: number },
-  ];
-  if (t.coefficient < 0n || b.coefficient < 0n) return null;
-  const scale = Math.max(c.scale, t.scale, b.scale);
-  const scaled = (value: { coefficient: bigint; scale: number }) =>
-    value.coefficient * 10n ** BigInt(scale - value.scale);
-  const difference = scaled(c) - scaled(t);
-  return (difference < 0n ? -difference : difference) <= scaled(b);
-}
-
-/** Return an exact 100-minus-target decimal string, preserving the input scale. */
-export function sumExactDecimals(values: readonly string[]): string | null {
-  if (!values.length) return null;
-  const parts = values.map(decimalParts);
-  if (parts.some((part) => part === null)) return null;
-  const exact = parts as Array<{ coefficient: bigint; scale: number }>;
-  const scale = Math.max(...exact.map((part) => part.scale));
-  const total = exact.reduce(
-    (sum, part) => sum + part.coefficient * 10n ** BigInt(scale - part.scale),
-    0n,
-  );
-  const factor = 10n ** BigInt(scale);
-  const negative = total < 0n;
-  const absolute = negative ? -total : total;
-  const whole = absolute / factor;
-  if (scale === 0) return `${negative ? '-' : ''}${whole}`;
-  const fraction = (absolute % factor).toString().padStart(scale, '0');
-  return `${negative ? '-' : ''}${whole}.${fraction}`;
-}
-export function exactHundredComplement(value: string): string | null {
-  const parts = decimalParts(value);
-  if (!parts || parts.coefficient < 0n) return null;
-  const scaleFactor = 10n ** BigInt(parts.scale);
-  const hundred = 100n * scaleFactor;
-  if (parts.coefficient > hundred) return null;
-  const complement = hundred - parts.coefficient;
-  const whole = complement / scaleFactor;
-  if (parts.scale === 0) return whole.toString();
-  const fraction = (complement % scaleFactor).toString().padStart(parts.scale, '0');
-  return `${whole}.${fraction}`;
 }
 
 function batchInteger(value: string, label: string): { value: number | null; issue?: string } {

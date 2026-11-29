@@ -41,6 +41,7 @@ Local, single-user, **single-account** tax-aware decision-support app for a sing
 ## Backlog
 
 - Use `backlog` for substantial or multi-step work, or when asked; skip it for small fixes.
+- From a linked worktree, pass `--project p_OXOGALRXP5TTZQI5ZCFTAE4FOZ` to project-scoped Backlog commands unless you specify a task or milestone ID.
 - Inspect relevant projects, milestones, and tasks before structural changes (`backlog task next --json` suffices to start eligible work).
 - Never initialize/reset the backlog database, delete work, promote `Draft` items, or mark tasks `Done` without a request or agreed plan.
 - When creating, editing, or completing backlog tasks, use the `backlog-authoring` skill (`.agents/skills/backlog-authoring/SKILL.md`).

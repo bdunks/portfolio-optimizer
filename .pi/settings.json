@@ -16,6 +16,6 @@
       "source": "npm:@juicesharp/rpiv-todo",
       "autoload": false,
       "extensions": ["!**"]
-    },
+    }
   ]
 }

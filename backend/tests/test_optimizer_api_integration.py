@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 import csv
 import io
 import json
@@ -9,13 +8,12 @@ import time
 from collections.abc import Callable
 from datetime import date
 from decimal import Decimal, localcontext
-from multiprocessing.process import BaseProcess
 from pathlib import Path
-from typing import TypeVar
+from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from app.broker.fake import FakeBroker
 from app.db.models import (
@@ -28,12 +26,19 @@ from app.db.models import (
     RecommendationSelectedLot,
 )
 from app.main import create_app
-from app.optimizer.core import OptimizerRequest
-from app.optimizer.runtime import ProcessSupervisor, WorkerResult
-from app.optimizer.validation import validate_candidate
+from app.optimizer.core import OptimizerMetadata, OptimizerRequest, OptimizerResult
+from app.optimizer.runtime import (
+    DEFAULT_TIMEOUT_SECONDS,
+    DEFAULT_VALIDATION_RESERVE_SECONDS,
+    BoundedValidationExecutor,
+    ProcessSupervisor,
+    WorkerCapacityError,
+    WorkerResult,
+    WorkerTimeoutError,
+)
+from app.optimizer.validation import CandidateValidation
 from app.schemas import OptimizerRunInput
 from app.services import optimizer_service
-from app.services.optimizer_service import BoundedValidationExecutor
 from tests.optimizer_fixture import (
     OLD_LOT_ID,
     RECENT_LOT_ID,
@@ -44,17 +49,86 @@ from tests.optimizer_fixture import (
 )
 from tests.test_support import AppFactory
 
-InputT = TypeVar("InputT")
-ResultT = TypeVar("ResultT")
-
 
 def hanging_optimizer_worker(request: OptimizerRequest, deadline: float) -> object:
     del request, deadline
     marker = os.environ.get("OPTIMIZER_TEST_HANG_MARKER")
     if marker is not None:
-        Path(marker).write_text("started", encoding="utf-8")
+        Path(marker).write_text(str(os.getpid()), encoding="utf-8")
     while True:
         time.sleep(0.01)
+
+
+class _InjectedOptimizerSupervisor:
+    def __init__(
+        self,
+        outcome: Callable[[OptimizerRequest], OptimizerResult] | Exception,
+        *,
+        before_return: Callable[[OptimizerRequest], None] | None = None,
+    ) -> None:
+        self.outcome = outcome
+        self.before_return = before_return
+
+    async def run(
+        self,
+        worker_input: OptimizerRequest,
+        worker: Callable[[OptimizerRequest, float], object],
+        *,
+        timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
+        validation_reserve_seconds: float = DEFAULT_VALIDATION_RESERVE_SECONDS,
+    ) -> WorkerResult[OptimizerResult]:
+        del worker, timeout_seconds, validation_reserve_seconds
+        if self.before_return is not None:
+            self.before_return(worker_input)
+        if isinstance(self.outcome, Exception):
+            raise self.outcome
+        deadline = time.monotonic() + DEFAULT_TIMEOUT_SECONDS
+        return WorkerResult(self.outcome(worker_input), deadline - 2, deadline)
+
+
+class _InjectedValidationExecutor:
+    def __init__(self, outcome: CandidateValidation | Exception) -> None:
+        self.outcome = outcome
+
+    async def run(self, validator: Callable[..., object], *args: object, deadline: float) -> object:
+        del validator, args, deadline
+        if isinstance(self.outcome, Exception):
+            raise self.outcome
+        return self.outcome
+
+
+def _candidate_result(request: OptimizerRequest, status: str) -> OptimizerResult:
+    incomplete = status == "search_incomplete"
+    metadata = OptimizerMetadata(
+        input_generation=request.inputs.source_generation,
+        source_checksum=request.inputs.source_checksum,
+        status=status,
+        solver=None,
+        solver_statuses=("OSQP:solver_error",) if incomplete else (),
+        elapsed_seconds=0.1,
+        screening_seconds=0.02,
+        solve_seconds=0.08,
+        tax_regions_considered=2 if incomplete else 0,
+        tax_regions_solved=1 if incomplete else 0,
+        tax_region_search_complete=not incomplete,
+        integer_search_complete=not incomplete,
+        screened_lot_count=1 if incomplete else 0,
+        selected_lot_ids=(),
+        candidate_types=(),
+        objective_value=None,
+        baseline_objective_value=None,
+        estimated_tax_benefit_usd=None,
+        estimated_trading_cost_usd=None,
+        exposure_coverage_complete=None,
+        rounding_attempts=0,
+        warnings=("tax_region_search_incomplete_deadline_or_solver",) if incomplete else (),
+    )
+    return OptimizerResult(status, (), metadata)
+
+
+def _assert_process_reaped(pid: int) -> None:
+    with pytest.raises(ProcessLookupError):
+        os.kill(pid, 0)
 
 
 def _decimal(value: object) -> Decimal:
@@ -473,6 +547,169 @@ def test_real_optimizer_http_pipeline_persists_fee_adjusted_reviewed_lots_and_re
         assert reopened_app.state.broker.fetch_count == 0
 
 
+def test_optimizer_api_capacity_and_owner_validation_timeout_are_truthful(
+    app_factory: AppFactory, tmp_path: Path
+) -> None:
+    app = app_factory(
+        database_url=f"sqlite:///{tmp_path / 'optimizer-worker-outcomes.sqlite3'}",
+        broker=FakeBroker(FakeBroker.demo_snapshot()),
+        seed_demo_data=True,
+    )
+    with TestClient(app, base_url="http://localhost") as client:
+        activate_test_policy(client)
+        app.state.optimizer_supervisor = _InjectedOptimizerSupervisor(
+            WorkerCapacityError("optimizer worker capacity full")
+        )
+        capacity = client.post("/api/v1/optimizer/runs", json={})
+        assert capacity.status_code == 503, capacity.text
+        assert capacity.json()["code"] == "optimizer_capacity_exceeded"
+        with app.state.session_factory() as session:
+            assert session.scalar(select(func.count()).select_from(OptimizerRun)) == 0
+
+        app.state.optimizer_supervisor = _InjectedOptimizerSupervisor(
+            lambda request: _candidate_result(request, "no_trade")
+        )
+        app.state.optimizer_validation_executor = _InjectedValidationExecutor(
+            CandidateValidation(
+                accepted=False,
+                reasons=("source_sync_incomplete_or_unknown",),
+                warnings=(),
+                evaluation=None,
+                tax=None,
+                wash_assessments=(),
+                exposure_coverage=None,
+                objective_value=None,
+                estimated_tax_benefit_usd=None,
+                estimated_trading_cost_usd=None,
+            )
+        )
+        rejected = client.post("/api/v1/optimizer/runs", json={})
+        assert rejected.status_code == 422, rejected.text
+        assert rejected.json()["code"] == "optimizer_candidate_rejected"
+        assert "source_sync_incomplete_or_unknown" in rejected.json()["details"]["reasons"]
+        with app.state.session_factory() as session:
+            assert session.scalar(select(func.count()).select_from(OptimizerRun)) == 0
+
+        app.state.optimizer_validation_executor = _InjectedValidationExecutor(
+            WorkerTimeoutError("owner validation deadline")
+        )
+        timeout = client.post("/api/v1/optimizer/runs", json={})
+        assert timeout.status_code == 504, timeout.text
+        assert timeout.json()["code"] == "optimizer_timeout"
+        run_id = timeout.json()["details"]["run_id"]
+        recommendations = client.get(f"/api/v1/optimizer/runs/{run_id}/recommendations").json()
+        assert recommendations["status"] == "timeout"
+        assert recommendations["groups"] == []
+        assert recommendations["consolidated_legs"] == []
+        assert recommendations["optimizer_metrics"]["orders_count"] == 0
+        with app.state.session_factory() as session:
+            saved_run = session.get(OptimizerRun, run_id)
+            assert saved_run is not None
+            assert saved_run.status == "TIMEOUT"
+            assert (
+                session.scalar(
+                    select(func.count())
+                    .select_from(RecommendationGroup)
+                    .where(RecommendationGroup.run_id == run_id)
+                )
+                == 0
+            )
+
+
+def test_optimizer_api_incomplete_result_and_stale_initial_run_do_not_publish(
+    app_factory: AppFactory, tmp_path: Path
+) -> None:
+    app = app_factory(
+        database_url=f"sqlite:///{tmp_path / 'optimizer-incomplete-outcome.sqlite3'}",
+        broker=FakeBroker(FakeBroker.demo_snapshot()),
+        seed_demo_data=True,
+    )
+    with TestClient(app, base_url="http://localhost") as client:
+        activate_test_policy(client)
+        app.state.optimizer_supervisor = _InjectedOptimizerSupervisor(
+            lambda request: _candidate_result(request, "search_incomplete")
+        )
+        incomplete = client.post("/api/v1/optimizer/runs", json={})
+        assert incomplete.status_code == 201, incomplete.text
+        incomplete_run_id = incomplete.json()["run_id"]
+        incomplete_readback = client.get(
+            f"/api/v1/optimizer/runs/{incomplete_run_id}/recommendations"
+        ).json()
+        assert incomplete_readback["status"] == "failed"
+        metrics = incomplete_readback["optimizer_metrics"]
+        assert metrics["optimizer_status"] == "search_incomplete"
+        assert metrics["search_evidence"]["search_state"] == "incomplete"
+        assert metrics["search_evidence"]["feasibility_proven"] is False
+        assert "search_incomplete_no_feasibility_claim" in incomplete_readback["warnings"]
+        assert incomplete_readback["groups"] == []
+        assert incomplete_readback["consolidated_legs"] == []
+
+        def change_saved_policy_revision(_request: OptimizerRequest) -> None:
+            with app.state.session_factory.begin() as session:
+                policy = session.get(Policy, 1)
+                assert policy is not None
+                policy.save_token = str(uuid4())
+
+        app.state.optimizer_supervisor = _InjectedOptimizerSupervisor(
+            lambda request: _candidate_result(request, "search_incomplete"),
+            before_return=change_saved_policy_revision,
+        )
+        stale = client.post("/api/v1/optimizer/runs", json={})
+        assert stale.status_code == 409, stale.text
+        assert stale.json()["code"] == "stale_optimizer_input"
+        with app.state.session_factory() as session:
+            assert session.scalar(select(func.count()).select_from(OptimizerRun)) == 1
+        assert (
+            client.get(f"/api/v1/optimizer/runs/{incomplete_run_id}/recommendations").json()
+            == incomplete_readback
+        )
+
+
+def test_optimizer_api_subset_incomplete_and_timeout_preserve_saved_readback(
+    app_factory: AppFactory, tmp_path: Path
+) -> None:
+    app = app_factory(
+        database_url=f"sqlite:///{tmp_path / 'optimizer-subset-outcomes.sqlite3'}",
+        broker=FakeBroker(fee_adjusted_snapshot()),
+        seed_demo_data=True,
+    )
+    with TestClient(app, base_url="http://localhost") as client:
+        activate_test_policy(client)
+        created = client.post(
+            "/api/v1/optimizer/runs", json={"proposed_trade_date": TRADE_DATE.isoformat()}
+        )
+        assert created.status_code == 201, created.text
+        run_id = created.json()["run_id"]
+        before = client.get(f"/api/v1/optimizer/runs/{run_id}/recommendations").json()
+        assert before["status"] == "complete"
+        assert before["groups"]
+        assert before["consolidated_legs"]
+        group_id = before["groups"][0]["group_id"]
+        selection_url = f"/api/v1/optimizer/runs/{run_id}/selection"
+        selection_request: dict[str, object] = {
+            "selected_group_ids": [group_id],
+            "selected_sell_lots": {},
+        }
+
+        app.state.optimizer_supervisor = _InjectedOptimizerSupervisor(
+            lambda request: _candidate_result(request, "search_incomplete")
+        )
+        incomplete = client.post(selection_url, json=selection_request)
+        assert incomplete.status_code == 422, incomplete.text
+        assert incomplete.json()["code"] == "optimizer_subset_rejected"
+        assert incomplete.json()["details"]["basket_unchanged"] is True
+        assert client.get(f"/api/v1/optimizer/runs/{run_id}/recommendations").json() == before
+
+        app.state.optimizer_supervisor = _InjectedOptimizerSupervisor(
+            WorkerTimeoutError("subset worker deadline")
+        )
+        timeout = client.post(selection_url, json=selection_request)
+        assert timeout.status_code == 504, timeout.text
+        assert timeout.json()["code"] == "optimizer_timeout"
+        assert timeout.json()["details"]["basket_unchanged"] is True
+        assert client.get(f"/api/v1/optimizer/runs/{run_id}/recommendations").json() == before
+
+
 def test_empty_production_database_does_not_seed_fake_portfolio_or_policy(tmp_path: Path) -> None:
     app = create_app(database_url=f"sqlite:///{tmp_path / 'empty-production.sqlite3'}")
     try:
@@ -500,57 +737,34 @@ def test_real_optimizer_http_hang_persists_timeout_and_reaps_spawned_worker(
     app_factory: AppFactory, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     database_path = tmp_path / "forced-hang.sqlite3"
-    marker_path = tmp_path / "worker-started"
+    marker_path = tmp_path / "worker-child.pid"
     monkeypatch.setenv("OPTIMIZER_TEST_HANG_MARKER", str(marker_path))
     broker = FakeBroker(FakeBroker.demo_snapshot())
     app = app_factory(database_url=f"sqlite:///{database_path}", broker=broker, seed_demo_data=True)
     supervisor = app.state.optimizer_supervisor
     assert isinstance(supervisor, ProcessSupervisor)
 
-    monkeypatch.setattr(
-        optimizer_service,
-        "_core_contract",
-        lambda: (OptimizerRequest, hanging_optimizer_worker, validate_candidate),
-    )
+    class HangingWorkerAdapter:
+        def __init__(self, process_supervisor: ProcessSupervisor) -> None:
+            self.process_supervisor = process_supervisor
 
-    original_run = supervisor.run
-    observed_processes: list[object] = []
-
-    async def bounded_real_run(
-        worker_input: InputT,
-        worker: Callable[[InputT, float], ResultT],
-        *,
-        timeout_seconds: float = 3.0,
-        validation_reserve_seconds: float = 0.2,
-    ) -> WorkerResult[ResultT]:
-        task = asyncio.create_task(
-            original_run(
+        async def run(
+            self,
+            worker_input: OptimizerRequest,
+            worker: Callable[[OptimizerRequest, float], object],
+            *,
+            timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
+            validation_reserve_seconds: float = DEFAULT_VALIDATION_RESERVE_SECONDS,
+        ) -> WorkerResult[object]:
+            del worker, timeout_seconds, validation_reserve_seconds
+            return await self.process_supervisor.run(
                 worker_input,
-                worker,
+                hanging_optimizer_worker,
                 timeout_seconds=3.0,
                 validation_reserve_seconds=0.2,
             )
-        )
-        for _ in range(200):
-            if supervisor._active:
-                observed_processes.extend(supervisor._active)
-                break
-            await asyncio.sleep(0.005)
-        try:
-            return await task
-        finally:
-            if not observed_processes:
-                observed_processes.extend(supervisor._active)
 
-    monkeypatch.setattr(supervisor, "run", bounded_real_run)
-    reaped: list[tuple[bool, int | None]] = []
-    original_stop_and_reap = ProcessSupervisor._stop_and_reap
-
-    def record_reap(process: BaseProcess) -> None:
-        original_stop_and_reap(process)
-        reaped.append((process.is_alive(), process.exitcode))
-
-    monkeypatch.setattr(ProcessSupervisor, "_stop_and_reap", staticmethod(record_reap))
+    app.state.optimizer_supervisor = HangingWorkerAdapter(supervisor)
 
     with TestClient(app, base_url="http://localhost") as client:
         response = client.post("/api/v1/optimizer/runs", json={})
@@ -560,11 +774,8 @@ def test_real_optimizer_http_hang_persists_timeout_and_reaps_spawned_worker(
         run_id = body["details"]["run_id"]
         assert run_id
 
-        assert marker_path.read_text(encoding="utf-8") == "started"
-        assert len(observed_processes) == 1
-        assert len(reaped) == 1
-        assert reaped[0][0] is False
-        assert reaped[0][1] is not None
+        child_pid = int(marker_path.read_text(encoding="utf-8"))
+        _assert_process_reaped(child_pid)
         assert supervisor.active_workers == 0
 
         recommendations = client.get(f"/api/v1/optimizer/runs/{run_id}/recommendations")

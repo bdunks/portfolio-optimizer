@@ -46,7 +46,7 @@ from app.domain.decimal_math import (
 )
 from app.domain.portfolio_accounting import evaluate_portfolio
 from app.domain.trade_dates import classify_holding_period, resolve_proposed_trade_date
-from app.optimizer.runtime import ProcessSupervisor
+from app.optimizer.runtime import BoundedValidationExecutor, ProcessSupervisor
 from app.schemas import (
     SQLITE_INT_MAX,
     SQLITE_INT_MIN,
@@ -81,14 +81,11 @@ from app.services.financial_input_loader import load_allocation_policy, load_fin
 from app.services.ishares_market_data import ITOT_URL, IsharesFundConfig
 from app.services.market_data import VanguardFundConfig
 from app.services.optimizer_service import (
-    BoundedValidationExecutor,
     apply_real_lot_review_intent,
     apply_real_selection,
     create_production_run,
-    export_run,
     get_run,
     real_run_recommendations,
-    wash_sales,
 )
 from app.services.policy import (
     canonical_policy_defaults,
@@ -96,7 +93,9 @@ from app.services.policy import (
     validate_and_save_policy,
 )
 from app.services.portfolio_presentation import present_portfolio_evaluation
+from app.services.run_export import export_run
 from app.services.sync import get_lot_cache_status, sync_portfolio
+from app.services.wash_sales import wash_sales
 
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
 DEFAULT_ORIGINS = [

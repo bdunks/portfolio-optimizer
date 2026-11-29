@@ -7,22 +7,15 @@ both pass within the ProcessSupervisor's shared deadline.
 
 from __future__ import annotations
 
-import csv
 import hashlib
-import importlib
-import io
 import json
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
 from decimal import Decimal
-from typing import TYPE_CHECKING, Any, Literal, TypeGuard, cast
+from typing import Any, Literal, TypeGuard, cast
 from uuid import UUID, uuid4, uuid5
-
-if TYPE_CHECKING:
-    from app.optimizer.core import OptimizerMetadata, OptimizerResult, TradeGroupPriority
-    from app.optimizer.validation import CandidateValidation
 
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.engine import CursorResult
@@ -31,7 +24,6 @@ from sqlalchemy.orm import Session
 from app.db.models import (
     Account,
     ActivityEvent,
-    BrokerTransaction,
     OptimizerRun,
     Policy,
     RecommendationGroup,
@@ -51,16 +43,24 @@ from app.domain.portfolio_accounting import (
     PortfolioEvaluation,
 )
 from app.domain.trade_dates import resolve_proposed_trade_date
+from app.domain.wash import BuyWashSaleAssessment
+from app.optimizer.core import (
+    OptimizerMetadata,
+    OptimizerRequest,
+    OptimizerResult,
+    TradeGroupPriority,
+    optimize_worker,
+)
 from app.optimizer.runtime import (
-    DEFAULT_TIMEOUT_SECONDS,
+    BoundedValidationExecutor,
     ProcessSupervisor,
     WorkerCapacityError,
     WorkerResult,
     WorkerTimeoutError,
 )
+from app.optimizer.validation import CandidateValidation, validate_candidate
 from app.schemas import (
     OptimizerLotReviewIntentInput,
-    OptimizerRecommendationsResponse,
     OptimizerRunInput,
     OptimizerSelectionInput,
 )
@@ -234,44 +234,6 @@ class _RunState:
     selection_universe: dict[str, list[str]]
 
 
-@dataclass(frozen=True, slots=True)
-class _OwnerValidationInput:
-    validator: Callable[..., object]
-    args: tuple[object, ...]
-    original_deadline: float
-
-
-def _owner_validation_worker(worker_input: _OwnerValidationInput, deadline: float) -> object:
-    """Run pure owner validation in a child that the supervisor can terminate."""
-    validation_deadline = min(worker_input.original_deadline, deadline)
-    return worker_input.validator(*worker_input.args, deadline=validation_deadline)
-
-
-class BoundedValidationExecutor:
-    """Run pure owner validation with bounded, killable, non-queued capacity."""
-
-    def __init__(self, max_workers: int = 2) -> None:
-        self._supervisor = ProcessSupervisor(max_workers=max_workers)
-
-    async def run(self, validator: Callable[..., object], *args: object, deadline: float) -> object:
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            raise WorkerTimeoutError("optimizer owner validation missed the shared deadline")
-        worker_input = _OwnerValidationInput(validator, args, deadline)
-        result: WorkerResult[object] = await self._supervisor.run(
-            worker_input,
-            _owner_validation_worker,
-            timeout_seconds=min(remaining, DEFAULT_TIMEOUT_SECONDS),
-            validation_reserve_seconds=0,
-        )
-        if time.monotonic() >= deadline:
-            raise WorkerTimeoutError("optimizer owner validation missed the shared deadline")
-        return result.value
-
-    async def aclose(self) -> None:
-        await self._supervisor.aclose()
-
-
 def _fingerprint_bundle(value: object) -> str:
     encoded = json.dumps(
         value, sort_keys=True, separators=(",", ":"), ensure_ascii=True, default=str
@@ -417,13 +379,6 @@ def assert_optimizer_run_current(
         raise WorkerTimeoutError("optimizer publication missed the shared deadline")
 
 
-def _core_contract() -> tuple[type[Any], Callable[..., object], Callable[..., object]]:
-    """Load the production worker and validator only when creating a run."""
-    core = importlib.import_module("app.optimizer.core")
-    validation_module = importlib.import_module("app.optimizer.validation")
-    return core.OptimizerRequest, core.optimize_worker, validation_module.validate_candidate
-
-
 class CandidateRejectedError(AppError):
     """A candidate rejected by the solver-free owner validation."""
 
@@ -433,26 +388,27 @@ async def run_validated_candidate(
     supervisor: ProcessSupervisor,
     *,
     sell_lot_ids: tuple[str, ...] | None = None,
-    validation_executor: BoundedValidationExecutor | None = None,
+    validation_executor: BoundedValidationExecutor,
 ) -> ValidatedOptimizerCandidate:
     """Run one bounded pass and independently validate ready/no-trade candidates."""
-    try:
-        request_type, worker, validator = _core_contract()
-    except (ImportError, AttributeError) as exc:
-        raise AppError(
-            "optimizer_core_unavailable",
-            "The production optimizer core is not available; no recommendation run was created",
-            status_code=503,
-            details={"basket_unchanged": True},
-        ) from exc
-
-    request = request_type(inputs=inputs, sell_lot_ids=sell_lot_ids)
-    worker_result: WorkerResult[object] = await supervisor.run(request, worker)
+    request = OptimizerRequest(inputs=inputs, sell_lot_ids=sell_lot_ids)
+    worker_result: WorkerResult[OptimizerResult] = await supervisor.run(request, optimize_worker)
     candidate = worker_result.value
-    candidate_legs = getattr(candidate, "legs", None)
-    metadata = getattr(candidate, "metadata", None)
-    status = getattr(candidate, "status", None) or getattr(metadata, "status", None)
-    if not isinstance(candidate_legs, tuple) or status not in {
+    if (
+        not isinstance(candidate, OptimizerResult)
+        or not isinstance(candidate.metadata, OptimizerMetadata)
+        or not isinstance(candidate.legs, tuple)
+        or any(not isinstance(leg, ConsolidatedLeg) for leg in candidate.legs)
+    ):
+        raise AppError(
+            "optimizer_core_contract_error",
+            "The optimizer worker returned a malformed candidate; no recommendation run was created",
+            status_code=502,
+            details={"basket_unchanged": True},
+        )
+    metadata = candidate.metadata
+    status = candidate.status
+    if status not in {
         "ready",
         "no_trade",
         "infeasible",
@@ -466,7 +422,7 @@ async def run_validated_candidate(
             status_code=502,
             details={"basket_unchanged": True},
         )
-    if (status == "ready" and not candidate_legs) or (status != "ready" and candidate_legs):
+    if (status == "ready" and not candidate.legs) or (status != "ready" and candidate.legs):
         raise AppError(
             "optimizer_core_contract_error",
             "The optimizer worker returned legs inconsistent with its terminal status",
@@ -474,8 +430,8 @@ async def run_validated_candidate(
             details={"basket_unchanged": True},
         )
     if (
-        getattr(metadata, "input_generation", None) != inputs.source_generation
-        or getattr(metadata, "source_checksum", None) != inputs.source_checksum
+        metadata.input_generation != inputs.source_generation
+        or metadata.source_checksum != inputs.source_checksum
     ):
         raise AppError(
             "optimizer_core_provenance_mismatch",
@@ -486,30 +442,36 @@ async def run_validated_candidate(
 
     validation: CandidateValidation | None = None
     if status in {"ready", "no_trade"}:
-        if validation_executor is None:
-            raw_validation = validator(
-                inputs, candidate_legs, deadline=worker_result.overall_deadline
+        raw_validation = await validation_executor.run(
+            validate_candidate, inputs, candidate.legs, deadline=worker_result.overall_deadline
+        )
+        if (
+            not isinstance(raw_validation, CandidateValidation)
+            or not isinstance(raw_validation.accepted, bool)
+            or not isinstance(raw_validation.reasons, tuple)
+            or any(not isinstance(reason, str) for reason in raw_validation.reasons)
+        ):
+            raise AppError(
+                "optimizer_core_contract_error",
+                "Owner validation returned a malformed result; no recommendation run was created",
+                status_code=502,
+                details={"basket_unchanged": True},
             )
-        else:
-            raw_validation = await validation_executor.run(
-                validator, inputs, candidate_legs, deadline=worker_result.overall_deadline
-            )
-        if getattr(raw_validation, "accepted", False) is not True:
-            reasons = getattr(raw_validation, "reasons", ())
+        if raw_validation.accepted is not True:
             raise CandidateRejectedError(
                 "optimizer_candidate_rejected",
                 "The optimizer candidate failed independent owner validation; no recommendation run was created",
                 status_code=422,
                 details={
-                    "reasons": list(reasons) if isinstance(reasons, (tuple, list)) else [],
+                    "reasons": list(raw_validation.reasons),
                     "basket_unchanged": True,
                 },
             )
-        validation = cast("CandidateValidation", raw_validation)
+        validation = raw_validation
     if time.monotonic() >= worker_result.overall_deadline:
         raise WorkerTimeoutError("optimizer validation missed the shared deadline")
     return ValidatedOptimizerCandidate(
-        cast("OptimizerResult", candidate), validation, worker_result.overall_deadline, status
+        candidate, validation, worker_result.overall_deadline, status
     )
 
 
@@ -536,18 +498,8 @@ def _app_error_for_worker_error(
     raise exc
 
 
-def _jsonable(value: object) -> object:
-    if isinstance(value, Decimal):
-        return str(value)
-    if isinstance(value, datetime | date):
-        return value.isoformat()
-    if isinstance(value, Mapping):
-        return {str(key): _jsonable(item) for key, item in value.items()}
-    if isinstance(value, (tuple, list)):
-        return [_jsonable(item) for item in value]
-    if isinstance(value, bool | int | float | str) or value is None:
-        return value
-    return str(value)
+def _decimal_string(value: Decimal | None) -> str | None:
+    return str(value) if value is not None else None
 
 
 def _portfolio_effects_payload(
@@ -558,31 +510,32 @@ def _portfolio_effects_payload(
     return present_portfolio_evaluation(evaluation, policy=inputs.policy.allocation)
 
 
-def _tax_assessment_payload(validation: object | None) -> dict[str, object] | None:
-    tax = getattr(validation, "tax", None) if validation is not None else None
+def _tax_assessment_payload(
+    validation: CandidateValidation | None,
+) -> dict[str, object] | None:
+    tax = validation.tax if validation is not None else None
     if tax is None:
         return None
-    names = (
-        "realized_st_usd",
-        "realized_lt_usd",
-        "baseline_st_net_usd",
-        "baseline_lt_net_usd",
-        "post_trade_st_net_usd",
-        "post_trade_lt_net_usd",
-        "baseline_tax_usd",
-        "post_trade_tax_usd",
-        "estimated_tax_benefit_usd",
-    )
-    return {name: _jsonable(object.__getattribute__(tax, name)) for name in names}
+    return {
+        "realized_st_usd": str(tax.realized_st_usd),
+        "realized_lt_usd": str(tax.realized_lt_usd),
+        "baseline_st_net_usd": str(tax.baseline_st_net_usd),
+        "baseline_lt_net_usd": str(tax.baseline_lt_net_usd),
+        "post_trade_st_net_usd": str(tax.post_trade_st_net_usd),
+        "post_trade_lt_net_usd": str(tax.post_trade_lt_net_usd),
+        "baseline_tax_usd": _decimal_string(tax.baseline_tax_usd),
+        "post_trade_tax_usd": _decimal_string(tax.post_trade_tax_usd),
+        "estimated_tax_benefit_usd": _decimal_string(tax.estimated_tax_benefit_usd),
+    }
 
 
 def _wash_assessment_payload(
-    validation: object | None,
+    validation: CandidateValidation | None,
 ) -> tuple[list[dict[str, object]], list[dict[str, object]]]:
     if validation is None:
         return [], []
     sale_rows: list[dict[str, object]] = []
-    for assessment in getattr(validation, "wash_assessments", ()):
+    for assessment in validation.wash_assessments:
         sale_rows.append(
             {
                 "ticker": assessment.ticker,
@@ -602,23 +555,30 @@ def _wash_assessment_payload(
             }
         )
     buy_rows: list[dict[str, object]] = []
-    for assessment in getattr(validation, "buy_wash_assessments", ()):
+    for assessment in validation.buy_wash_assessments:
+        if not isinstance(assessment, BuyWashSaleAssessment):
+            raise AppError(
+                "optimizer_core_contract_error",
+                "Owner validation returned a malformed BUY wash assessment",
+                status_code=502,
+                details={"basket_unchanged": True},
+            )
         buy_rows.append(
             {
-                "ticker": getattr(assessment, "ticker", None),
-                "trade_group_id": getattr(assessment, "trade_group_id", None),
-                "eligible": getattr(assessment, "eligible", None),
-                "reasons": list(getattr(assessment, "reasons", ())),
-                "conflicting_transaction_keys": list(
-                    getattr(assessment, "conflicting_transaction_keys", ())
-                ),
+                "ticker": assessment.ticker,
+                "trade_group_id": assessment.trade_group_id,
+                "eligible": assessment.eligible,
+                "reasons": list(assessment.reasons),
+                "conflicting_transaction_keys": list(assessment.conflicting_transaction_keys),
             }
         )
     return sale_rows, buy_rows
 
 
-def _exposure_coverage_payload(validation: object | None) -> dict[str, object] | None:
-    coverage = getattr(validation, "exposure_coverage", None) if validation is not None else None
+def _exposure_coverage_payload(
+    validation: CandidateValidation | None,
+) -> dict[str, object] | None:
+    coverage = validation.exposure_coverage if validation is not None else None
     if coverage is None:
         return None
     return {
@@ -668,7 +628,7 @@ def _optimizer_metrics(
             {
                 "core_group_id": priority.group_id,
                 "rank": priority.rank,
-                "priority_score": _jsonable(priority.priority_score),
+                "priority_score": _decimal_string(priority.priority_score),
                 "rationale": list(priority.rationale),
             }
         )
@@ -689,17 +649,19 @@ def _optimizer_metrics(
         "screened_lot_count": metadata.screened_lot_count,
         "selected_lot_ids": list(metadata.selected_lot_ids),
         "candidate_types": list(metadata.candidate_types),
-        "objective_value": _jsonable(getattr(validation, "objective_value", None)),
+        "objective_value": _decimal_string(validation.objective_value if validation else None),
         "baseline_objective_value": None,
-        "estimated_tax_benefit_usd": _jsonable(
-            getattr(validation, "estimated_tax_benefit_usd", None)
+        "estimated_tax_benefit_usd": _decimal_string(
+            validation.estimated_tax_benefit_usd if validation else None
         ),
-        "estimated_trading_cost_usd": _jsonable(
-            getattr(validation, "estimated_trading_cost_usd", None)
+        "estimated_trading_cost_usd": _decimal_string(
+            validation.estimated_trading_cost_usd if validation else None
         ),
-        "objective_components": {
-            key: str(value) for key, value in getattr(validation, "objective_components", ())
-        },
+        "objective_components": (
+            {key: str(value) for key, value in validation.objective_components}
+            if validation is not None
+            else {}
+        ),
         "exposure_coverage_complete": metadata.exposure_coverage_complete,
         "rounding_attempts": metadata.rounding_attempts,
         "warnings": warnings,
@@ -724,7 +686,7 @@ def _optimizer_metrics(
             else 0
         ),
         "orders_count": len(candidate.legs),
-        "constraints_satisfied": getattr(validation, "accepted", None),
+        "constraints_satisfied": validation.accepted if validation is not None else None,
         "tax_profile_configured": bool(tax and tax.get("baseline_tax_usd") is not None),
         "no_trade_reason": (
             {
@@ -887,9 +849,13 @@ def _validated_lot_effects(
         return {}
 
     validation = outcome.validation
-    evaluation = getattr(validation, "evaluation", None)
-    raw_effects = getattr(evaluation, "lot_effects", None)
-    if getattr(validation, "accepted", None) is not True or not isinstance(raw_effects, tuple):
+    evaluation = validation.evaluation if validation is not None else None
+    if (
+        validation is None
+        or validation.accepted is not True
+        or not isinstance(evaluation, PortfolioEvaluation)
+        or not isinstance(evaluation.lot_effects, tuple)
+    ):
         raise AppError(
             "optimizer_core_contract_error",
             "Optimizer SELL output is missing accepted owner-validated lot effects",
@@ -897,7 +863,7 @@ def _validated_lot_effects(
         )
 
     effects: dict[str, LotEffect] = {}
-    for effect in raw_effects:
+    for effect in evaluation.lot_effects:
         if (
             not isinstance(effect, LotEffect)
             or not effect.broker_lot_id
@@ -931,7 +897,163 @@ def _validated_lot_effects(
     return effects
 
 
-def _persist_candidate(
+@dataclass(frozen=True, slots=True)
+class _CandidatePublicationPlan:
+    legs: tuple[ConsolidatedLeg, ...]
+    group_ids: list[str]
+    group_priorities: Mapping[str, TradeGroupPriority]
+    rank_for_group: Mapping[str, int]
+    active_group_ids: list[str]
+    universe: Mapping[str, list[str]]
+    selected_by_core: Mapping[str, bool]
+    lots_by_id: Mapping[str, LotInput]
+    validated_lot_effects: Mapping[str, LotEffect]
+    metrics: dict[str, object]
+    persisted_group_ids: Mapping[str, str]
+
+
+def _update_persisted_run(
+    run: OptimizerRun,
+    prepared: PreparedOptimizerRun,
+    outcome: ValidatedOptimizerCandidate,
+    metadata: OptimizerMetadata,
+    metrics: dict[str, object],
+) -> None:
+    run.policy_revision_id = prepared.policy_revision_id
+    run.source_generation = prepared.source_generation
+    run.as_of = prepared.as_of
+    run.proposed_trade_date = prepared.proposed_trade_date
+    run.solver_version = metadata.implementation_version[:64]
+    run.input_fingerprint = prepared.input_fingerprint
+    run.frozen_input_bundle = prepared.frozen_input_bundle
+    run.batch_settings = prepared.batch_settings
+    run.metrics = metrics
+    run_warnings = list(metadata.warnings)
+    if outcome.status == "search_incomplete":
+        run_warnings.append("search_incomplete_no_feasibility_claim")
+    run.warnings = list(dict.fromkeys(run_warnings))
+    status_map = {
+        "ready": "COMPLETE",
+        "no_trade": "COMPLETE",
+        "infeasible": "INFEASIBLE",
+        "deadline_exceeded": "TIMEOUT",
+        "configuration_required": "FAILED",
+        "search_incomplete": "FAILED",
+    }
+    run.status = status_map[outcome.status]
+
+
+def _emitted_sell_lots_by_core(
+    legs: Sequence[ConsolidatedLeg], active_group_ids: Sequence[str]
+) -> dict[str, list[str]]:
+    sell_lots_by_core = {core_id: [] for core_id in active_group_ids}
+    for leg in legs:
+        core_ids = list(leg.group_ids) or [f"{leg.side.lower()}:{leg.ticker.upper()}"]
+        if leg.side == "SELL":
+            for core_id in core_ids:
+                sell_lots_by_core.setdefault(core_id, []).extend(
+                    allocation.broker_lot_id for allocation in leg.selected_lots
+                )
+    return sell_lots_by_core
+
+
+def _reconcile_lot_universe(
+    group_ids: Sequence[str],
+    ordered_group_ids: Sequence[str],
+    sources_by_group: Mapping[str, Iterable[str]],
+    sell_lots_by_core: Mapping[str, Sequence[str]],
+    universe: Mapping[str, Sequence[str]],
+) -> dict[str, list[str]]:
+    current_lot_owner: dict[str, str] = {}
+    for core_id, lot_ids in sell_lots_by_core.items():
+        for lot_id in lot_ids:
+            previous_owner = current_lot_owner.setdefault(lot_id, core_id)
+            if previous_owner != core_id:
+                raise AppError(
+                    "optimizer_core_contract_error",
+                    "Optimizer output assigns a SELL lot to multiple trade groups",
+                    status_code=502,
+                )
+
+    candidate_universe: dict[str, list[str]] = {}
+    for core_id in group_ids:
+        source_keys = sorted(sources_by_group[core_id], key=lambda key: (key != core_id, key))
+        candidate_universe[core_id] = list(
+            dict.fromkeys(lot_id for source in source_keys for lot_id in universe.get(source, ()))
+        )
+        candidate_universe[core_id] = list(
+            dict.fromkeys((*candidate_universe[core_id], *sell_lots_by_core.get(core_id, ())))
+        )
+
+    # Review universes are ownership boundaries too: current SELL lots belong to
+    # their emitted component, and omitted historical lots may be restored only
+    # through one selectable opportunity.
+    reconciled_universe = {core_id: [] for core_id in group_ids}
+    claimed_lots: set[str] = set()
+    for core_id in ordered_group_ids:
+        for lot_id in sell_lots_by_core.get(core_id, ()):
+            if lot_id not in claimed_lots:
+                reconciled_universe[core_id].append(lot_id)
+                claimed_lots.add(lot_id)
+    for core_id in ordered_group_ids:
+        for lot_id in candidate_universe[core_id]:
+            if current_lot_owner.get(lot_id, core_id) != core_id or lot_id in claimed_lots:
+                continue
+            reconciled_universe[core_id].append(lot_id)
+            claimed_lots.add(lot_id)
+    return reconciled_universe
+
+
+def _allocate_public_group_ids(
+    run: OptimizerRun,
+    old_groups: Sequence[RecommendationGroup],
+    old_groups_by_core: Mapping[str, Sequence[RecommendationGroup]],
+    group_ids: Sequence[str],
+    sources_by_group: Mapping[str, Iterable[str]],
+) -> dict[str, str]:
+    persisted_group_ids: dict[str, str] = {}
+    inherited_group_ids: dict[str, str] = {}
+    claimed_group_ids: set[str] = set()
+    reserved_group_ids = {old_group.id for old_group in old_groups}
+    for core_group_id in sorted(group_ids):
+        previous_groups = [
+            old_group
+            for source in sources_by_group[core_group_id]
+            for old_group in old_groups_by_core.get(source, ())
+        ]
+        previous_groups.sort(
+            key=lambda old_group: (
+                str((old_group.impact or {}).get("core_group_id") or old_group.id) != core_group_id,
+                old_group.rank,
+                old_group.id,
+            )
+        )
+        prior_group = next(
+            (old_group for old_group in previous_groups if old_group.id not in claimed_group_ids),
+            None,
+        )
+        if prior_group is not None:
+            inherited_group_ids[core_group_id] = prior_group.id
+            claimed_group_ids.add(prior_group.id)
+
+    for core_group_id in group_ids:
+        group_id = inherited_group_ids.get(core_group_id)
+        if group_id is None:
+            group_id = _stable_id(run.id, "group", core_group_id)
+            collision_index = 0
+            while group_id in reserved_group_ids or group_id in claimed_group_ids:
+                collision_index += 1
+                group_id = _stable_id(
+                    run.id,
+                    "group",
+                    f"{core_group_id}:replacement:{collision_index}",
+                )
+            claimed_group_ids.add(group_id)
+        persisted_group_ids[core_group_id] = group_id
+    return persisted_group_ids
+
+
+def _prepare_candidate_publication(
     session: Session,
     run: OptimizerRun,
     prepared: PreparedOptimizerRun,
@@ -939,7 +1061,7 @@ def _persist_candidate(
     *,
     selected_groups: Mapping[str, bool] | None = None,
     expected_universe: Mapping[str, list[str]] | None = None,
-) -> None:
+) -> _CandidatePublicationPlan:
     candidate = outcome.candidate
     metadata = candidate.metadata
     legs: tuple[ConsolidatedLeg, ...] = candidate.legs
@@ -962,14 +1084,7 @@ def _persist_candidate(
     active_group_ids = _core_group_ids(legs)
     lots_by_id = {lot.broker_lot_id: lot for lot in prepared.inputs.lots}
     validated_lot_effects = _validated_lot_effects(outcome, legs)
-    sell_lots_by_core: dict[str, list[str]] = {core_id: [] for core_id in active_group_ids}
-    for leg in legs:
-        core_ids = list(leg.group_ids) or [f"{leg.side.lower()}:{leg.ticker.upper()}"]
-        if leg.side == "SELL":
-            for core_id in core_ids:
-                sell_lots_by_core.setdefault(core_id, []).extend(
-                    allocation.broker_lot_id for allocation in leg.selected_lots
-                )
+    sell_lots_by_core = _emitted_sell_lots_by_core(legs, active_group_ids)
 
     raw_active_group_ids = set(active_group_ids)
     ownership_remap: dict[str, str] = {}
@@ -1006,15 +1121,7 @@ def _persist_candidate(
             )
         legs = tuple(remapped_legs)
         active_group_ids = _core_group_ids(legs)
-        sell_lots_by_core = {core_id: [] for core_id in active_group_ids}
-        for leg in legs:
-            core_ids = list(leg.group_ids) or [f"{leg.side.lower()}:{leg.ticker.upper()}"]
-            if leg.side == "SELL":
-                for core_id in core_ids:
-                    sell_lots_by_core.setdefault(core_id, []).extend(
-                        allocation.broker_lot_id for allocation in leg.selected_lots
-                    )
-
+        sell_lots_by_core = _emitted_sell_lots_by_core(legs, active_group_ids)
     if selected_groups is not None and ownership_remap:
         remapped_selection = dict(selected_groups)
         for old_core_id, owner_key in ownership_remap.items():
@@ -1069,48 +1176,11 @@ def _persist_candidate(
         )
     )
     sources_by_group = {core_id: sources_by_core.get(core_id, {core_id}) for core_id in group_ids}
+    ordered_group_ids = group_ids
 
-    current_lot_owner: dict[str, str] = {}
-    for core_id, lot_ids in sell_lots_by_core.items():
-        for lot_id in lot_ids:
-            previous_owner = current_lot_owner.setdefault(lot_id, core_id)
-            if previous_owner != core_id:
-                raise AppError(
-                    "optimizer_core_contract_error",
-                    "Optimizer output assigns a SELL lot to multiple trade groups",
-                    status_code=502,
-                )
-
-    ordered_group_ids = sorted(
-        group_ids,
-        key=lambda key: (group_priorities[key].rank if key in group_priorities else 10**6, key),
+    universe = _reconcile_lot_universe(
+        group_ids, ordered_group_ids, sources_by_group, sell_lots_by_core, universe
     )
-    candidate_universe: dict[str, list[str]] = {}
-    for core_id in group_ids:
-        source_keys = sorted(sources_by_group[core_id], key=lambda key: (key != core_id, key))
-        candidate_universe[core_id] = list(
-            dict.fromkeys(lot_id for source in source_keys for lot_id in universe.get(source, ()))
-        )
-        candidate_universe[core_id] = list(
-            dict.fromkeys((*candidate_universe[core_id], *sell_lots_by_core.get(core_id, ())))
-        )
-
-    # Review universes are ownership boundaries too: current SELL lots belong to
-    # their emitted component, and omitted historical lots may be restored only
-    # through one selectable opportunity.
-    universe = {core_id: [] for core_id in group_ids}
-    claimed_lots: set[str] = set()
-    for core_id in ordered_group_ids:
-        for lot_id in sell_lots_by_core.get(core_id, ()):
-            if lot_id not in claimed_lots:
-                universe[core_id].append(lot_id)
-                claimed_lots.add(lot_id)
-    for core_id in ordered_group_ids:
-        for lot_id in candidate_universe[core_id]:
-            if current_lot_owner.get(lot_id, core_id) != core_id or lot_id in claimed_lots:
-                continue
-            universe[core_id].append(lot_id)
-            claimed_lots.add(lot_id)
 
     next_rank = 1
     rank_for_group: dict[str, int] = {}
@@ -1205,172 +1275,58 @@ def _persist_candidate(
                 "basket_unchanged": True,
             },
         )
-    persisted_group_ids: dict[str, str] = {}
-    inherited_group_ids: dict[str, str] = {}
-    claimed_group_ids: set[str] = set()
-    reserved_group_ids = {old_group.id for old_group in old_groups}
-    for core_group_id in sorted(group_ids):
-        previous_groups = [
-            old_group
-            for source in sources_by_group[core_group_id]
-            for old_group in old_groups_by_core.get(source, ())
-        ]
-        previous_groups.sort(
-            key=lambda old_group: (
-                str((old_group.impact or {}).get("core_group_id") or old_group.id) != core_group_id,
-                old_group.rank,
-                old_group.id,
-            )
-        )
-        prior_group = next(
-            (old_group for old_group in previous_groups if old_group.id not in claimed_group_ids),
-            None,
-        )
-        if prior_group is not None:
-            inherited_group_ids[core_group_id] = prior_group.id
-            claimed_group_ids.add(prior_group.id)
+    persisted_group_ids = _allocate_public_group_ids(
+        run, old_groups, old_groups_by_core, group_ids, sources_by_group
+    )
+    return _CandidatePublicationPlan(
+        legs=legs,
+        group_ids=group_ids,
+        group_priorities=group_priorities,
+        rank_for_group=rank_for_group,
+        active_group_ids=active_group_ids,
+        universe=universe,
+        selected_by_core=selected_by_core,
+        lots_by_id=lots_by_id,
+        validated_lot_effects=validated_lot_effects,
+        metrics=metrics,
+        persisted_group_ids=persisted_group_ids,
+    )
 
-    for core_group_id in group_ids:
-        group_id = inherited_group_ids.get(core_group_id)
-        if group_id is None:
-            group_id = _stable_id(run.id, "group", core_group_id)
-            collision_index = 0
-            while group_id in reserved_group_ids or group_id in claimed_group_ids:
-                collision_index += 1
-                group_id = _stable_id(
-                    run.id,
-                    "group",
-                    f"{core_group_id}:replacement:{collision_index}",
-                )
-            claimed_group_ids.add(group_id)
-        persisted_group_ids[core_group_id] = group_id
 
-    run.policy_revision_id = prepared.policy_revision_id
-    run.source_generation = prepared.source_generation
-    run.as_of = prepared.as_of
-    run.proposed_trade_date = prepared.proposed_trade_date
-    run.solver_version = str(getattr(metadata, "implementation_version", "unknown"))[:64]
-    run.input_fingerprint = prepared.input_fingerprint
-    run.frozen_input_bundle = prepared.frozen_input_bundle
-    run.batch_settings = prepared.batch_settings
-    run.metrics = metrics
-    run_warnings = [str(w) for w in getattr(metadata, "warnings", ())]
-    if outcome.status == "search_incomplete":
-        run_warnings.append("search_incomplete_no_feasibility_claim")
-    run.warnings = list(dict.fromkeys(run_warnings))
-    status_map = {
-        "ready": "COMPLETE",
-        "no_trade": "COMPLETE",
-        "infeasible": "INFEASIBLE",
-        "deadline_exceeded": "TIMEOUT",
-        "configuration_required": "FAILED",
-        "search_incomplete": "FAILED",
-    }
-    run.status = status_map[outcome.status]
-
+def _persist_candidate(
+    session: Session,
+    run: OptimizerRun,
+    prepared: PreparedOptimizerRun,
+    outcome: ValidatedOptimizerCandidate,
+    *,
+    selected_groups: Mapping[str, bool] | None = None,
+    expected_universe: Mapping[str, list[str]] | None = None,
+) -> None:
+    plan = _prepare_candidate_publication(
+        session,
+        run,
+        prepared,
+        outcome,
+        selected_groups=selected_groups,
+        expected_universe=expected_universe,
+    )
+    _update_persisted_run(run, prepared, outcome, outcome.candidate.metadata, plan.metrics)
     _clear_run_recommendations(session, run)
-    groups_by_core: dict[str, RecommendationGroup] = {}
-    for core_group_id in group_ids:
-        priority = group_priorities.get(core_group_id)
-        group_legs = [leg for leg in legs if core_group_id in leg.group_ids]
-        group_sells = [leg for leg in group_legs if leg.side == "SELL"]
-        group_buys = [leg for leg in group_legs if leg.side == "BUY"]
-        selected_lots = [
-            (
-                allocation,
-                lots_by_id.get(allocation.broker_lot_id),
-                validated_lot_effects.get(allocation.broker_lot_id),
-            )
-            for leg in group_sells
-            for allocation in leg.selected_lots
-        ]
-        proceeds = exact_sum(
-            exact_product(leg.estimated_unit_price_usd, leg.shares) for leg in group_sells
-        )
-        realized_st_values: list[Decimal] = []
-        realized_lt_values: list[Decimal] = []
-        for _allocation, lot, effect in selected_lots:
-            if lot is None or effect is None:
-                raise AppError(
-                    "optimizer_core_contract_error",
-                    "Optimizer owner-validated lot effects do not match frozen SELL lots",
-                    status_code=502,
-                )
-            (realized_st_values if effect.term == "ST" else realized_lt_values).append(
-                effect.realized_pl_usd
-            )
-        realized_st = exact_sum(realized_st_values)
-        realized_lt = exact_sum(realized_lt_values)
-        exclusive_buys = [leg for leg in group_buys if len(leg.group_ids) == 1]
-        buy_is_fully_attributed = len(exclusive_buys) == len(group_buys)
-        rationale = priority.rationale if priority is not None else ()
-        wash_status = (
-            "validated" if group_sells and outcome.validation is not None else "not_applicable"
-        )
-        impact: dict[str, object] = {
-            "wash_status": wash_status,
-            "selected_sell_lots_count": len(selected_lots),
-            "sell_proceeds_usd": str(proceeds),
-            "realized_st_usd": str(realized_st),
-            "realized_lt_usd": str(realized_lt),
-            "replacement_buy_shares": str(exact_sum(leg.shares for leg in exclusive_buys))
-            if buy_is_fully_attributed
-            else None,
-            "replacement_buy_cost_usd": (
-                str(
-                    exact_sum(
-                        exact_product(leg.shares, leg.estimated_unit_price_usd)
-                        for leg in exclusive_buys
-                    )
-                )
-                if buy_is_fully_attributed
-                else None
-            ),
-            "cash_after_usd": str(metrics["cash_after_usd"])
-            if len(active_group_ids) == 1
-            else None,
-            "portfolio_effects": metrics["portfolio_effects"]
-            if len(active_group_ids) == 1
-            else None,
-            "core_group_id": core_group_id,
-            "candidate_sell_lot_ids": universe.get(core_group_id, []),
-            "warnings": ["Shared replacement-buy effects are not attributed to one trade group."]
-            if any(len(leg.group_ids) > 1 for leg in group_buys)
-            else [],
-            "impact_attribution": "Shared replacement buys are not attributed to any one trade group."
-            if any(len(leg.group_ids) > 1 for leg in group_buys)
-            else "",
-        }
-        sleeve_key: str | None = None
-        for leg in group_sells:
-            security = prepared.inputs.security_for(leg.ticker)
-            if security is not None:
-                resolution = resolve_holding(prepared.inputs.policy.allocation, security.identity)
-                if resolution.assignment is not None:
-                    sleeve_key = resolution.assignment.sleeve_key
-                    break
-        group_id = persisted_group_ids[core_group_id]
-        rationale_text = (
-            " ".join(rationale).strip()
-            or "Production optimizer recommendation; see the saved solver diagnostics."
-        )
-        group = RecommendationGroup(
-            id=group_id,
-            run_id=run.id,
-            rank=rank_for_group[core_group_id],
-            group_type="optimizer_trade",
-            sleeve_key=sleeve_key,
-            rationale=rationale_text,
-            estimated_benefit_usd=None,
-            impact=impact,
-            dependencies=list[str](),
-            selected=selected_by_core.get(core_group_id, core_group_id in active_group_ids),
-        )
-        session.add(group)
-        groups_by_core[core_group_id] = group
+    groups_by_core = _persist_groups(session, run, prepared, outcome, plan)
+    _persist_legs(session, run, prepared, plan, groups_by_core)
 
-    # Membership rows are inserted without ORM relationships, so persist their groups first.
-    session.flush()
+
+def _persist_legs(
+    session: Session,
+    run: OptimizerRun,
+    prepared: PreparedOptimizerRun,
+    plan: _CandidatePublicationPlan,
+    groups_by_core: Mapping[str, RecommendationGroup],
+) -> None:
+    legs = plan.legs
+    rank_for_group = plan.rank_for_group
+    lots_by_id = plan.lots_by_id
+    validated_lot_effects = plan.validated_lot_effects
     leg_ids = {leg.leg_id: _stable_id(run.id, "leg", leg.leg_id) for leg in legs}
     seen_leg_keys: set[tuple[str, str]] = set()
     for leg in legs:
@@ -1483,6 +1439,128 @@ def _persist_candidate(
                 )
             }
         )
+
+
+def _persist_groups(
+    session: Session,
+    run: OptimizerRun,
+    prepared: PreparedOptimizerRun,
+    outcome: ValidatedOptimizerCandidate,
+    plan: _CandidatePublicationPlan,
+) -> dict[str, RecommendationGroup]:
+    legs = plan.legs
+    group_ids = plan.group_ids
+    group_priorities = plan.group_priorities
+    rank_for_group = plan.rank_for_group
+    active_group_ids = plan.active_group_ids
+    universe = plan.universe
+    selected_by_core = plan.selected_by_core
+    lots_by_id = plan.lots_by_id
+    validated_lot_effects = plan.validated_lot_effects
+    metrics = plan.metrics
+    persisted_group_ids = plan.persisted_group_ids
+    groups_by_core: dict[str, RecommendationGroup] = {}
+    for core_group_id in group_ids:
+        priority = group_priorities.get(core_group_id)
+        group_legs = [leg for leg in legs if core_group_id in leg.group_ids]
+        group_sells = [leg for leg in group_legs if leg.side == "SELL"]
+        group_buys = [leg for leg in group_legs if leg.side == "BUY"]
+        selected_lots = [
+            (
+                allocation,
+                lots_by_id.get(allocation.broker_lot_id),
+                validated_lot_effects.get(allocation.broker_lot_id),
+            )
+            for leg in group_sells
+            for allocation in leg.selected_lots
+        ]
+        proceeds = exact_sum(
+            exact_product(leg.estimated_unit_price_usd, leg.shares) for leg in group_sells
+        )
+        realized_st_values: list[Decimal] = []
+        realized_lt_values: list[Decimal] = []
+        for _allocation, lot, effect in selected_lots:
+            if lot is None or effect is None:
+                raise AppError(
+                    "optimizer_core_contract_error",
+                    "Optimizer owner-validated lot effects do not match frozen SELL lots",
+                    status_code=502,
+                )
+            (realized_st_values if effect.term == "ST" else realized_lt_values).append(
+                effect.realized_pl_usd
+            )
+        realized_st = exact_sum(realized_st_values)
+        realized_lt = exact_sum(realized_lt_values)
+        exclusive_buys = [leg for leg in group_buys if len(leg.group_ids) == 1]
+        buy_is_fully_attributed = len(exclusive_buys) == len(group_buys)
+        rationale = priority.rationale if priority is not None else ()
+        wash_status = (
+            "validated" if group_sells and outcome.validation is not None else "not_applicable"
+        )
+        impact: dict[str, object] = {
+            "wash_status": wash_status,
+            "selected_sell_lots_count": len(selected_lots),
+            "sell_proceeds_usd": str(proceeds),
+            "realized_st_usd": str(realized_st),
+            "realized_lt_usd": str(realized_lt),
+            "replacement_buy_shares": str(exact_sum(leg.shares for leg in exclusive_buys))
+            if buy_is_fully_attributed
+            else None,
+            "replacement_buy_cost_usd": (
+                str(
+                    exact_sum(
+                        exact_product(leg.shares, leg.estimated_unit_price_usd)
+                        for leg in exclusive_buys
+                    )
+                )
+                if buy_is_fully_attributed
+                else None
+            ),
+            "cash_after_usd": str(metrics["cash_after_usd"])
+            if len(active_group_ids) == 1
+            else None,
+            "portfolio_effects": metrics["portfolio_effects"]
+            if len(active_group_ids) == 1
+            else None,
+            "core_group_id": core_group_id,
+            "candidate_sell_lot_ids": universe.get(core_group_id, []),
+            "warnings": ["Shared replacement-buy effects are not attributed to one trade group."]
+            if any(len(leg.group_ids) > 1 for leg in group_buys)
+            else [],
+            "impact_attribution": "Shared replacement buys are not attributed to any one trade group."
+            if any(len(leg.group_ids) > 1 for leg in group_buys)
+            else "",
+        }
+        sleeve_key: str | None = None
+        for leg in group_sells:
+            security = prepared.inputs.security_for(leg.ticker)
+            if security is not None:
+                resolution = resolve_holding(prepared.inputs.policy.allocation, security.identity)
+                if resolution.assignment is not None:
+                    sleeve_key = resolution.assignment.sleeve_key
+                    break
+        group_id = persisted_group_ids[core_group_id]
+        rationale_text = (
+            " ".join(rationale).strip()
+            or "Production optimizer recommendation; see the saved solver diagnostics."
+        )
+        group = RecommendationGroup(
+            id=group_id,
+            run_id=run.id,
+            rank=rank_for_group[core_group_id],
+            group_type="optimizer_trade",
+            sleeve_key=sleeve_key,
+            rationale=rationale_text,
+            estimated_benefit_usd=None,
+            impact=impact,
+            dependencies=list[str](),
+            selected=selected_by_core.get(core_group_id, core_group_id in active_group_ids),
+        )
+        session.add(group)
+        groups_by_core[core_group_id] = group
+    # Membership rows are inserted without ORM relationships, so persist their groups first.
+    session.flush()
+    return groups_by_core
 
 
 def _new_run(prepared: PreparedOptimizerRun) -> OptimizerRun:
@@ -1807,9 +1885,9 @@ def _sell_lot_intent_errors(
 ) -> dict[str, object] | None:
     expected_ids = list(selected_lot_ids)
     expected = set(expected_ids)
-    frozen_lots: dict[str, object] = {}
-    for lot in getattr(prepared.inputs, "lots", ()):
-        lot_id = getattr(lot, "broker_lot_id", None)
+    frozen_lots: dict[str, LotInput] = {}
+    for lot in prepared.inputs.lots:
+        lot_id = lot.broker_lot_id
         if isinstance(lot_id, str):
             frozen_lots[lot_id] = lot
     frozen_lot_ids = set(frozen_lots)
@@ -1819,13 +1897,16 @@ def _sell_lot_intent_errors(
         errors.add("duplicate_requested_lot_ids")
     if expected and outcome.status != "ready":
         errors.add("nonempty_intent_requires_ready_result")
-    legs = getattr(outcome.candidate, "legs", ())
+    legs = outcome.candidate.legs
     if not isinstance(legs, tuple):
         errors.add("malformed_candidate_legs")
         legs = ()
     for leg in legs:
-        side = getattr(leg, "side", None)
-        allocations = getattr(leg, "selected_lots", ())
+        if not isinstance(leg, ConsolidatedLeg):
+            errors.add("malformed_candidate_legs")
+            continue
+        side = leg.side
+        allocations = leg.selected_lots
         if side == "BUY":
             if allocations:
                 errors.add("buy_leg_has_sell_lot_attribution")
@@ -1833,7 +1914,7 @@ def _sell_lot_intent_errors(
         if side != "SELL":
             errors.add("invalid_trade_leg_side")
             continue
-        leg_shares = getattr(leg, "shares", None)
+        leg_shares = leg.shares
         if not _positive_whole_shares(leg_shares):
             errors.add("sell_quantity_not_positive_whole_shares")
         if not isinstance(allocations, tuple) or not allocations:
@@ -1841,8 +1922,11 @@ def _sell_lot_intent_errors(
             continue
         allocated_shares = Decimal(0)
         for allocation in allocations:
-            broker_lot_id = getattr(allocation, "broker_lot_id", None)
-            quantity = getattr(allocation, "shares", None)
+            if not isinstance(allocation, LotAllocation):
+                errors.add("malformed_sell_lot_attribution")
+                continue
+            broker_lot_id = allocation.broker_lot_id
+            quantity = allocation.shares
             if not isinstance(broker_lot_id, str) or not broker_lot_id:
                 errors.add("sell_lot_id_missing")
             else:
@@ -1850,8 +1934,8 @@ def _sell_lot_intent_errors(
                 if broker_lot_id not in frozen_lot_ids:
                     errors.add("sell_lot_id_outside_frozen_inputs")
                 else:
-                    frozen_ticker = getattr(frozen_lots[broker_lot_id], "ticker", None)
-                    leg_ticker = getattr(leg, "ticker", None)
+                    frozen_ticker = frozen_lots[broker_lot_id].ticker
+                    leg_ticker = leg.ticker
                     if (
                         not isinstance(frozen_ticker, str)
                         or not isinstance(leg_ticker, str)
@@ -1863,7 +1947,7 @@ def _sell_lot_intent_errors(
             else:
                 allocated_shares += quantity
                 if isinstance(broker_lot_id, str) and broker_lot_id in frozen_lots:
-                    available_shares = getattr(frozen_lots[broker_lot_id], "available_shares", None)
+                    available_shares = frozen_lots[broker_lot_id].available_shares
                     if (
                         not isinstance(available_shares, Decimal)
                         or not available_shares.is_finite()
@@ -2173,268 +2257,3 @@ def real_run_recommendations(session: Session, run: OptimizerRun) -> dict[str, o
     response["groups"] = group_responses
     response["consolidated_legs"] = leg_responses
     return response
-
-
-def real_run_export_response(session: Session, run: OptimizerRun) -> dict[str, object]:
-    return real_run_recommendations(session, run)
-
-
-def export_run(session: Session, run: OptimizerRun, file_format: str) -> tuple[str, str]:
-    response = OptimizerRecommendationsResponse.model_validate(
-        real_run_export_response(session, run)
-    ).model_dump(mode="json")
-    metadata = {
-        key: response[key]
-        for key in (
-            "run_id",
-            "policy_revision_id",
-            "source_generation",
-            "as_of",
-            "proposed_trade_date",
-            "solver_version",
-            "actionable",
-            "input_fingerprint",
-            "source_checksum",
-            "warnings",
-            "frozen_display_context",
-            "optimizer_metrics",
-        )
-    }
-    if file_format == "json":
-        return "application/json", json.dumps(
-            {"metadata": metadata, "run": response}, default=str, sort_keys=True
-        )
-    if file_format != "csv":
-        raise AppError(
-            "invalid_export_format", "Export format must be json or csv", status_code=422
-        )
-    output = io.StringIO(newline="")
-    fields = [
-        "run_id",
-        "record_type",
-        "policy_revision_id",
-        "source_generation",
-        "as_of",
-        "proposed_trade_date",
-        "solver_version",
-        "input_fingerprint",
-        "source_checksum",
-        "orders_count",
-        "lots_sold_count",
-        "positions_exited_count",
-        "estimated_realized_st_usd",
-        "estimated_realized_lt_usd",
-        "cash_before_usd",
-        "cash_after_usd",
-        "portfolio_effects_json",
-        "frozen_display_context_json",
-        "actionable",
-        "group_id",
-        "group_ids",
-        "rank",
-        "selected",
-        "leg_id",
-        "side",
-        "ticker",
-        "shares",
-        "estimated_notional_usd",
-        "dependencies",
-        "estimated_unit_price_usd",
-        "broker_lot_id",
-        "lot_shares",
-        "lot_selected",
-        "acquired_date",
-        "adjusted_basis_usd",
-        "st_lt",
-        "realized_pl_usd",
-        "net_st_realized_usd",
-        "net_lt_realized_usd",
-        "estimated_tax_benefit_usd",
-        "estimated_tax_benefit_status",
-        "warnings",
-        "optimizer_metrics_json",
-    ]
-    writer = csv.DictWriter(output, fieldnames=fields)
-    writer.writeheader()
-    writer.writerow(
-        {
-            **{key: metadata.get(key) for key in fields if key in metadata},
-            "record_type": "metadata",
-            "warnings": ";".join(cast(list[str], metadata["warnings"])),
-            "estimated_tax_benefit_status": response["estimated_tax_benefit_status"],
-            "optimizer_metrics_json": json.dumps(
-                response["optimizer_metrics"], sort_keys=True, separators=(",", ":"), default=str
-            ),
-            "orders_count": response["orders_count"],
-            "lots_sold_count": response["lots_sold_count"],
-            "positions_exited_count": response["positions_exited_count"],
-            "estimated_realized_st_usd": response["estimated_realized_st_usd"],
-            "estimated_realized_lt_usd": response["estimated_realized_lt_usd"],
-            "estimated_tax_benefit_usd": response["estimated_tax_benefit_usd"],
-            "cash_before_usd": response["cash_before_usd"],
-            "cash_after_usd": response["cash_after_usd"],
-            "frozen_display_context_json": json.dumps(
-                response["frozen_display_context"],
-                sort_keys=True,
-                separators=(",", ":"),
-                default=str,
-            ),
-            "portfolio_effects_json": json.dumps(
-                response["portfolio_effects"], sort_keys=True, separators=(",", ":"), default=str
-            ),
-        }
-    )
-    export_groups = cast(list[dict[str, object]], response["groups"])
-    export_legs = cast(list[dict[str, object]], response["consolidated_legs"])
-    groups_by_id = {group["group_id"]: group for group in export_groups}
-    for leg in export_legs:
-        group_ids = cast(list[str], leg["group_ids"])
-        linked_groups = [groups_by_id[group_id] for group_id in group_ids]
-        lot_rows = (
-            cast(list[dict[str, object]], leg["selected_lots"]) if leg["side"] == "SELL" else [None]
-        )
-        for lot in lot_rows:
-            writer.writerow(
-                {
-                    **{key: metadata.get(key) for key in fields if key in metadata},
-                    "estimated_tax_benefit_usd": "",
-                    "estimated_tax_benefit_status": response["estimated_tax_benefit_status"],
-                    "group_id": ";".join(group_ids),
-                    "group_ids": json.dumps(leg["group_ids"], separators=(",", ":")),
-                    "rank": ";".join(str(group["rank"]) for group in linked_groups),
-                    "selected": leg["selected"],
-                    "leg_id": leg["leg_id"],
-                    "side": leg["side"],
-                    "ticker": leg["ticker"],
-                    "shares": leg["shares"],
-                    "estimated_notional_usd": leg["estimated_notional_usd"],
-                    "dependencies": json.dumps(leg["dependencies"], separators=(",", ":")),
-                    "estimated_unit_price_usd": leg["estimated_unit_price_usd"],
-                    "broker_lot_id": lot["broker_lot_id"] if lot else "",
-                    "lot_shares": lot["shares"] if lot else "",
-                    "lot_selected": lot["selected"] if lot else "",
-                    "acquired_date": lot["acquired_date"] if lot else "",
-                    "adjusted_basis_usd": lot["adjusted_basis_usd"] if lot else "",
-                    "st_lt": lot["st_lt"] if lot else "",
-                    "realized_pl_usd": lot["realized_pl_usd"] if lot else "",
-                    "net_st_realized_usd": leg["net_st_realized_usd"],
-                    "net_lt_realized_usd": leg["net_lt_realized_usd"],
-                    "warnings": ";".join(
-                        dict.fromkeys(
-                            warning
-                            for group in linked_groups
-                            for warning in cast(list[str], group["warnings"])
-                        )
-                    ),
-                }
-            )
-    return "text/csv; charset=utf-8", output.getvalue()
-
-
-def wash_sales(session: Session) -> dict[str, object]:
-    account = session.get(Account, 1)
-    if account is None:
-        raise AppError(
-            "account_required", "A synced brokerage account is required", status_code=409
-        )
-    transactions = session.scalars(
-        select(BrokerTransaction)
-        .where(BrokerTransaction.account_id == account.id)
-        .order_by(BrokerTransaction.trade_date.desc(), BrokerTransaction.transaction_time.desc())
-    ).all()
-    history: list[dict[str, object]] = []
-    securities = {row.id: row for row in session.scalars(select(Security)).all()}
-    acquisitions: list[dict[str, object]] = []
-    for transaction in transactions:
-        security = securities.get(transaction.security_id)
-        row: dict[str, object] = {
-            "broker_transaction_key": transaction.broker_transaction_key,
-            "ticker": security.ticker if security else None,
-            "transaction_kind": transaction.transaction_kind,
-            "trade_date": transaction.trade_date.isoformat(),
-            "transaction_time": transaction.transaction_time.isoformat(),
-            "shares": str(transaction.shares),
-            "source": transaction.source,
-            "is_acquisition": transaction.is_acquisition,
-        }
-        history.append(row)
-        if transaction.is_acquisition and transaction.transaction_kind == "BUY":
-            acquisitions.append(
-                {
-                    **row,
-                    "lookback_window_end_date": (
-                        transaction.trade_date + timedelta(days=30)
-                    ).isoformat(),
-                }
-            )
-
-    proposed: list[dict[str, object]] = []
-    state = session.get(SyncState, 1)
-    active = session.scalar(select(Policy).where(Policy.id == 1))
-    if state is not None and state.complete and active is not None:
-        run_events = session.scalars(
-            select(ActivityEvent)
-            .where(ActivityEvent.event_type == "production_optimizer_run")
-            .order_by(ActivityEvent.created_at.desc(), ActivityEvent.id.desc())
-        ).all()
-        latest_run = None
-        for event in run_events:
-            candidate = session.get(OptimizerRun, event.details.get("run_id"))
-            if (
-                candidate is not None
-                and candidate.status == "COMPLETE"
-                and candidate.source_generation == state.current_generation
-                and candidate.policy_revision_id == active.save_token
-            ):
-                latest_run = candidate
-                break
-        if latest_run is not None:
-            loss_date = latest_run.proposed_trade_date
-            if loss_date is not None:
-                selected_losses = session.execute(
-                    select(Security.ticker, RecommendationSelectedLot.realized_pl_usd)
-                    .select_from(RecommendationGroup)
-                    .join(
-                        RecommendationGroupLeg,
-                        RecommendationGroup.id == RecommendationGroupLeg.group_id,
-                    )
-                    .join(RecommendationLeg, RecommendationGroupLeg.leg_id == RecommendationLeg.id)
-                    .join(
-                        RecommendationSelectedLot,
-                        RecommendationSelectedLot.leg_id == RecommendationLeg.id,
-                    )
-                    .join(Security, Security.id == RecommendationLeg.security_id)
-                    .where(
-                        RecommendationGroup.run_id == latest_run.id,
-                        RecommendationGroup.selected.is_(True),
-                        RecommendationLeg.side == "SELL",
-                        RecommendationSelectedLot.selected.is_(True),
-                    )
-                ).all()
-                selected_loss_tickers = {
-                    ticker for ticker, realized_pl in selected_losses if realized_pl < 0
-                }
-                proposed = [
-                    {
-                        "run_id": latest_run.id,
-                        "ticker": ticker,
-                        "trigger": "proposed_loss_sale",
-                        "loss_sale_date": loss_date.isoformat(),
-                        "source": "Optimizer recommendation; not an executed trade",
-                        "next_eligible_purchase_date": (loss_date + timedelta(days=31)).isoformat(),
-                        "validation": "not_live_validated",
-                    }
-                    for ticker in sorted(selected_loss_tickers)
-                ]
-    return {
-        "source": account.source,
-        "history": history,
-        "acquisitions": acquisitions,
-        "current_restrictions": [],
-        "proposed_restrictions": proposed,
-        "warnings": [
-            "Transaction history is derived from the last completed account sync",
-            "historical realized-loss lot attribution is unavailable, so current restrictions are not inferred",
-            "Proposed wash-sale restrictions are advisory and not validated against live execution",
-        ],
-    }

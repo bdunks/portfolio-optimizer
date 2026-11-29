@@ -32,6 +32,7 @@ from app.optimizer.core import (
     _group_priorities,
     _Screen,
 )
+from app.optimizer.runtime import BoundedValidationExecutor, ProcessSupervisor
 from app.optimizer.validation import CandidateValidation, validate_candidate
 from app.schemas import (
     OptimizerLotReviewIntentInput,
@@ -97,16 +98,14 @@ class _IntentErrorDetails(TypedDict):
     actual_sell_lot_ids: list[str]
 
 
-type _ReviewRuntime = tuple[
-    optimizer_service.ProcessSupervisor, optimizer_service.BoundedValidationExecutor
-]
+type _ReviewRuntime = tuple[ProcessSupervisor, BoundedValidationExecutor]
 type _PrioritySnapshot = tuple[_OptimizerMetrics, _Recommendations, dict[str, tuple[str, int]]]
 
 
 @pytest_asyncio.fixture
 async def review_runtime() -> AsyncIterator[_ReviewRuntime]:
-    supervisor = optimizer_service.ProcessSupervisor()
-    validation_executor = optimizer_service.BoundedValidationExecutor()
+    supervisor = ProcessSupervisor()
+    validation_executor = BoundedValidationExecutor()
     try:
         yield supervisor, validation_executor
     finally:
@@ -313,10 +312,10 @@ def _patch_real_review_solver(
 
     async def solve_subset(
         _inputs: FinancialInputs,
-        _supervisor: optimizer_service.ProcessSupervisor,
+        _supervisor: ProcessSupervisor,
         *,
         sell_lot_ids: tuple[str, ...] | None = None,
-        validation_executor: optimizer_service.BoundedValidationExecutor | None = None,
+        validation_executor: BoundedValidationExecutor | None = None,
     ) -> optimizer_service.ValidatedOptimizerCandidate:
         del validation_executor
         return outcomes[frozenset(sell_lot_ids or ())]
@@ -486,10 +485,10 @@ async def test_real_writer_reconciles_coherent_component_identity_through_review
 
     async def solve_subset(
         _inputs: FinancialInputs,
-        _supervisor: optimizer_service.ProcessSupervisor,
+        _supervisor: ProcessSupervisor,
         *,
         sell_lot_ids: tuple[str, ...] | None = None,
-        validation_executor: optimizer_service.BoundedValidationExecutor | None = None,
+        validation_executor: BoundedValidationExecutor | None = None,
     ) -> optimizer_service.ValidatedOptimizerCandidate:
         del validation_executor
         selected_lots = set(sell_lot_ids or ())
@@ -1185,10 +1184,10 @@ async def test_real_writer_cas_rejects_intervening_basket_revision(
 
     async def solve_with_intervening_publication(
         inputs: FinancialInputs,
-        supervisor: optimizer_service.ProcessSupervisor,
+        supervisor: ProcessSupervisor,
         *,
         sell_lot_ids: tuple[str, ...] | None = None,
-        validation_executor: optimizer_service.BoundedValidationExecutor | None = None,
+        validation_executor: BoundedValidationExecutor,
     ) -> optimizer_service.ValidatedOptimizerCandidate:
         outcome = await solve_before_race(
             inputs,

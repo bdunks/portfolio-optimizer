@@ -241,3 +241,41 @@ class ProcessSupervisor:
             process.join()
         else:
             process.join()
+
+
+@dataclass(frozen=True, slots=True)
+class _OwnerValidationInput:
+    validator: Callable[..., object]
+    args: tuple[object, ...]
+    original_deadline: float
+
+
+def _owner_validation_worker(worker_input: _OwnerValidationInput, deadline: float) -> object:
+    """Run pure owner validation in a child that the supervisor can terminate."""
+    validation_deadline = min(worker_input.original_deadline, deadline)
+    return worker_input.validator(*worker_input.args, deadline=validation_deadline)
+
+
+class BoundedValidationExecutor:
+    """Keep pure validation killable between cooperative checkpoints and bound non-queued capacity."""
+
+    def __init__(self, max_workers: int = 2) -> None:
+        self._supervisor = ProcessSupervisor(max_workers=max_workers)
+
+    async def run(self, validator: Callable[..., object], *args: object, deadline: float) -> object:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise WorkerTimeoutError("optimizer owner validation missed the shared deadline")
+        worker_input = _OwnerValidationInput(validator, args, deadline)
+        result: WorkerResult[object] = await self._supervisor.run(
+            worker_input,
+            _owner_validation_worker,
+            timeout_seconds=min(remaining, DEFAULT_TIMEOUT_SECONDS),
+            validation_reserve_seconds=0,
+        )
+        if time.monotonic() >= deadline:
+            raise WorkerTimeoutError("optimizer owner validation missed the shared deadline")
+        return result.value
+
+    async def aclose(self) -> None:
+        await self._supervisor.aclose()

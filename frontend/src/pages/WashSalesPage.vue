@@ -1,6 +1,6 @@
 <template>
   <section
-    class="workspace-page tw:mx-auto tw:my-0 tw:min-w-0 tw:px-4 tw:py-4"
+    class="workspace-page mx-auto my-0 min-w-0 px-4 py-4"
     data-workspace-foundation
     data-wash-sales-root
     aria-labelledby="wash-title"
@@ -34,7 +34,7 @@
           affected recommendations, not be treated as a pass.
         </AlertDescription>
       </Alert>
-      <Card class="tw:min-w-0">
+      <Card class="min-w-0">
         <CardHeader>
           <CardTitle>Policy assumptions and safeguards</CardTitle>
           <CardDescription
@@ -42,26 +42,26 @@
             clearance.</CardDescription
           >
         </CardHeader>
-        <CardContent class="tw:flex tw:flex-col tw:gap-3">
-          <p class="tw:m-0 tw:text-sm tw:leading-relaxed">
+        <CardContent class="flex flex-col gap-3">
+          <p class="m-0 text-sm leading-relaxed">
             Scope is the single managed brokerage account; outside or spouse-account transactions
             are assumed absent, and DRIP is assumed disabled. Existing lots require
             broker-authoritative adjusted basis and tacked acquisition dates.
           </p>
-          <p class="tw:m-0 tw:text-sm tw:leading-relaxed">
+          <p class="m-0 text-sm leading-relaxed">
             Before a loss sale, inspect same-ticker acquisitions during the prior 30 calendar days
             and in the proposed basket. A recent acquisition blocks all loss sales of that ticker
             unless every share acquired in that window is sold in full in the same trade group, with
             no retained replacement lot.
           </p>
-          <p class="tw:m-0 tw:text-sm tw:leading-relaxed">
+          <p class="m-0 text-sm leading-relaxed">
             An executed or proposed loss sale restricts purchases of that ticker through day +30;
             day +31 is eligible. Revalidate the full basket before any order and check each order
             individually when authorization becomes available. Different configured replacement
             tickers are assumed non-substantially-identical, not legally cleared; same-ticker
             repurchases remain restricted.
           </p>
-          <p class="tw:m-0 tw:text-sm tw:leading-relaxed">
+          <p class="m-0 text-sm leading-relaxed">
             <RouterLink :to="{ path: '/policy', hash: '#replacement-sets' }"
               >Review configured replacement-set assumptions in Policy</RouterLink
             >. This is not broker approval: individual order authorization is not available here.
@@ -69,20 +69,20 @@
         </CardContent>
       </Card>
     </template>
-    <form aria-label="Wash-sale filters" class="tw:min-w-0" @submit.prevent>
-      <Card class="tw:min-w-0">
-        <CardHeader class="tw:sr-only">
+    <form aria-label="Wash-sale filters" class="min-w-0" @submit.prevent>
+      <Card class="min-w-0">
+        <CardHeader class="sr-only">
           <CardTitle id="wash-filter-title" role="heading" aria-level="2">
             Wash-sale filters
           </CardTitle>
           <CardDescription>Filter returned wash-sale records.</CardDescription>
         </CardHeader>
         <CardContent>
-          <FieldGroup class="tw:grid tw:grid-cols-1 tw:gap-4 tw:md:grid-cols-2">
+          <FieldGroup class="grid grid-cols-1 gap-4 md:grid-cols-2">
             <UiField>
               <FieldLabel for="wash-search">Filter records</FieldLabel>
               <Input
-                class="tw:text-sm"
+                class="text-sm"
                 id="wash-search"
                 type="search"
                 :model-value="filters.search"
@@ -99,7 +99,7 @@
               >
                 <SelectTrigger
                   id="wash-transaction-kind"
-                  class="tw:w-full"
+                  class="w-full"
                   aria-label="Transaction kind"
                 >
                   <SelectValue placeholder="All transaction kinds" />
@@ -135,7 +135,7 @@
 
     <Empty
       v-else-if="!washSales"
-      class="tw:my-2 tw:border tw:border-border"
+      class="my-2 border border-border"
       role="status"
       aria-live="polite"
     >
@@ -143,7 +143,7 @@
         <EmptyTitle id="wash-data-empty-title" role="heading" aria-level="2">
           No wash-sale data loaded
         </EmptyTitle>
-        <EmptyDescription class="tw:m-0">
+        <EmptyDescription class="m-0">
           Retry to request the current API response. No history or restrictions have been inferred.
         </EmptyDescription>
       </EmptyHeader>
@@ -155,8 +155,8 @@
     </Empty>
 
     <template v-else>
-      <section aria-labelledby="restrictions-title" class="tw:min-w-0">
-        <Card class="tw:min-w-0">
+      <section aria-labelledby="restrictions-title" class="min-w-0">
+        <Card class="min-w-0">
           <CardHeader>
             <CardTitle id="restrictions-title" role="heading" aria-level="2">
               Purchase restrictions
@@ -171,8 +171,8 @@
               v-if="filteredRestrictions.length"
               label="Wash-sale purchase restrictions"
             >
-              <Table class="tw:min-w-[940px] tw:border-collapse">
-                <TableCaption class="tw:sr-only">
+              <Table class="min-w-[940px] border-collapse">
+                <TableCaption class="sr-only">
                   Current and proposed purchase restrictions
                 </TableCaption>
                 <TableHeader>
@@ -188,7 +188,7 @@
                 </TableHeader>
                 <TableBody>
                   <TableRow v-for="(row, index) in filteredRestrictions" :key="index">
-                    <TableHead scope="row" class="tw:text-left tw:font-medium">
+                    <TableHead scope="row" class="text-left font-medium">
                       {{ row.statusLabel }}
                     </TableHead>
                     <TableCell>{{ row.ticker }}</TableCell>
@@ -196,14 +196,14 @@
                     <TableCell>{{ row.loss_sale_date }}</TableCell>
                     <TableCell>{{ row.next_eligible_purchase_date }}</TableCell>
                     <TableCell>{{ row.validation }}</TableCell>
-                    <TableCell class="tw:max-w-56 tw:wrap-anywhere tw:whitespace-normal">
+                    <TableCell class="max-w-56 wrap-anywhere whitespace-normal">
                       {{ row.run_id ?? 'No run ID returned' }} · {{ row.source }}
                     </TableCell>
                   </TableRow>
                 </TableBody>
               </Table>
             </WorkspaceTableFrame>
-            <Empty v-else class="tw:border tw:border-border" role="status" aria-live="polite">
+            <Empty v-else class="border border-border" role="status" aria-live="polite">
               <EmptyHeader>
                 <EmptyTitle>
                   {{
@@ -217,53 +217,53 @@
           </CardContent>
         </Card>
       </section>
-      <section aria-labelledby="coverage-title" class="tw:min-w-0">
-        <Card class="tw:min-w-0">
-          <CardHeader class="tw:flex tw:flex-row tw:items-start tw:justify-between tw:gap-4">
-            <div class="tw:min-w-0">
+      <section aria-labelledby="coverage-title" class="min-w-0">
+        <Card class="min-w-0">
+          <CardHeader class="flex flex-row items-start justify-between gap-4">
+            <div class="min-w-0">
               <CardTitle id="coverage-title" role="heading" aria-level="2">
                 API coverage
               </CardTitle>
               <CardDescription>Source: {{ washSales.source }}</CardDescription>
             </div>
           </CardHeader>
-          <CardContent class="tw:flex tw:min-w-0 tw:flex-col tw:gap-4">
-            <dl class="tw:m-0 tw:grid tw:grid-cols-1 tw:gap-2 tw:sm:grid-cols-2 tw:lg:grid-cols-4">
+          <CardContent class="flex min-w-0 flex-col gap-4">
+            <dl class="m-0 grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
               <div
-                class="tw:flex tw:min-w-0 tw:flex-col tw:gap-1 tw:rounded-lg tw:border tw:border-border tw:bg-muted/30 tw:p-3"
+                class="flex min-w-0 flex-col gap-1 rounded-lg border border-border bg-muted/30 p-3"
               >
-                <dt class="tw:text-sm tw:text-muted-foreground">Transaction history rows</dt>
-                <dd class="tw:m-0 tw:text-lg tw:font-semibold tw:tabular-nums">
+                <dt class="text-sm text-muted-foreground">Transaction history rows</dt>
+                <dd class="m-0 text-lg font-semibold tabular-nums">
                   {{ washSales.history.length }}
                 </dd>
               </div>
               <div
-                class="tw:flex tw:min-w-0 tw:flex-col tw:gap-1 tw:rounded-lg tw:border tw:border-border tw:bg-muted/30 tw:p-3"
+                class="flex min-w-0 flex-col gap-1 rounded-lg border border-border bg-muted/30 p-3"
               >
-                <dt class="tw:text-sm tw:text-muted-foreground">Acquisition rows</dt>
-                <dd class="tw:m-0 tw:text-lg tw:font-semibold tw:tabular-nums">
+                <dt class="text-sm text-muted-foreground">Acquisition rows</dt>
+                <dd class="m-0 text-lg font-semibold tabular-nums">
                   {{ washSales.acquisitions.length }}
                 </dd>
               </div>
               <div
-                class="tw:flex tw:min-w-0 tw:flex-col tw:gap-1 tw:rounded-lg tw:border tw:border-border tw:bg-muted/30 tw:p-3"
+                class="flex min-w-0 flex-col gap-1 rounded-lg border border-border bg-muted/30 p-3"
               >
-                <dt class="tw:text-sm tw:text-muted-foreground">Current restrictions</dt>
-                <dd class="tw:m-0 tw:text-lg tw:font-semibold tw:tabular-nums">
+                <dt class="text-sm text-muted-foreground">Current restrictions</dt>
+                <dd class="m-0 text-lg font-semibold tabular-nums">
                   {{ washSales.current_restrictions.length }}
                 </dd>
               </div>
               <div
-                class="tw:flex tw:min-w-0 tw:flex-col tw:gap-1 tw:rounded-lg tw:border tw:border-border tw:bg-muted/30 tw:p-3"
+                class="flex min-w-0 flex-col gap-1 rounded-lg border border-border bg-muted/30 p-3"
               >
-                <dt class="tw:text-sm tw:text-muted-foreground">Proposed restrictions</dt>
-                <dd class="tw:m-0 tw:text-lg tw:font-semibold tw:tabular-nums">
+                <dt class="text-sm text-muted-foreground">Proposed restrictions</dt>
+                <dd class="m-0 text-lg font-semibold tabular-nums">
                   {{ washSales.proposed_restrictions.length }}
                 </dd>
               </div>
             </dl>
 
-            <p class="tw:m-0 tw:text-sm tw:leading-relaxed tw:text-muted-foreground">
+            <p class="m-0 text-sm leading-relaxed text-muted-foreground">
               Overall API coverage is unknown beyond returned rows. Conflicting-transaction links
               and affected tax-lot IDs are not included in this API response; they are not inferred
               here. Counts are returned-record counts; the endpoint provides no pagination or
@@ -278,20 +278,20 @@
             >
               <AlertTitle>API coverage warnings</AlertTitle>
               <AlertDescription>
-                <ul aria-label="API coverage warnings" class="tw:m-0 tw:list-disc tw:pl-4">
+                <ul aria-label="API coverage warnings" class="m-0 list-disc pl-4">
                   <li v-for="warning in washSales.warnings" :key="warning">{{ warning }}</li>
                 </ul>
               </AlertDescription>
             </Alert>
-            <p v-else class="tw:m-0 tw:text-sm tw:text-muted-foreground">
+            <p v-else class="m-0 text-sm text-muted-foreground">
               The API returned no coverage warnings.
             </p>
           </CardContent>
         </Card>
       </section>
 
-      <section aria-labelledby="history-title" class="tw:min-w-0">
-        <Card class="tw:min-w-0">
+      <section aria-labelledby="history-title" class="min-w-0">
+        <Card class="min-w-0">
           <CardHeader>
             <CardTitle id="history-title" role="heading" aria-level="2">
               Acquisition and transaction history
@@ -301,13 +301,13 @@
               and quantities are shown as returned.
             </CardDescription>
           </CardHeader>
-          <CardContent class="tw:flex tw:min-w-0 tw:flex-col tw:gap-4">
+          <CardContent class="flex min-w-0 flex-col gap-4">
             <WorkspaceTableFrame
               v-if="filteredAcquisitions.length"
               label="Wash-sale acquisition rows"
             >
-              <Table class="tw:min-w-[940px] tw:border-collapse">
-                <TableCaption class="tw:sr-only">
+              <Table class="min-w-[940px] border-collapse">
+                <TableCaption class="sr-only">
                   Acquisition history with API-provided lookback dates
                 </TableCaption>
                 <TableHeader>
@@ -323,14 +323,14 @@
                 </TableHeader>
                 <TableBody>
                   <TableRow v-for="row in filteredAcquisitions" :key="row.broker_transaction_key">
-                    <TableHead scope="row" class="tw:text-left tw:font-medium">
+                    <TableHead scope="row" class="text-left font-medium">
                       {{ row.ticker ?? 'Ticker unavailable' }}
                     </TableHead>
                     <TableCell>{{ row.transaction_kind }}</TableCell>
                     <TableCell>{{ row.trade_date }} · {{ row.transaction_time }}</TableCell>
                     <TableCell>{{ row.shares }}</TableCell>
                     <TableCell>{{ row.lookback_window_end_date }}</TableCell>
-                    <TableCell class="tw:max-w-56 tw:wrap-anywhere tw:whitespace-normal">
+                    <TableCell class="max-w-56 wrap-anywhere whitespace-normal">
                       {{ row.broker_transaction_key }}
                     </TableCell>
                     <TableCell>{{ row.source }}</TableCell>
@@ -338,7 +338,7 @@
                 </TableBody>
               </Table>
             </WorkspaceTableFrame>
-            <Empty v-else class="tw:border tw:border-border" role="status" aria-live="polite">
+            <Empty v-else class="border border-border" role="status" aria-live="polite">
               <EmptyHeader>
                 <EmptyTitle>
                   {{
@@ -350,15 +350,15 @@
               </EmptyHeader>
             </Empty>
 
-            <CardTitle class="tw:pt-2" role="heading" aria-level="3">
+            <CardTitle class="pt-2" role="heading" aria-level="3">
               All transaction history
             </CardTitle>
             <WorkspaceTableFrame
               v-if="filteredHistory.length"
               label="Wash-sale transaction history"
             >
-              <Table class="tw:min-w-[940px] tw:border-collapse">
-                <TableCaption class="tw:sr-only">
+              <Table class="min-w-[940px] border-collapse">
+                <TableCaption class="sr-only">
                   Managed-account transaction history returned by the API
                 </TableCaption>
                 <TableHeader>
@@ -374,14 +374,14 @@
                 </TableHeader>
                 <TableBody>
                   <TableRow v-for="row in filteredHistory" :key="row.broker_transaction_key">
-                    <TableHead scope="row" class="tw:text-left tw:font-medium">
+                    <TableHead scope="row" class="text-left font-medium">
                       {{ row.ticker ?? 'Ticker unavailable' }}
                     </TableHead>
                     <TableCell>{{ row.transaction_kind }}</TableCell>
                     <TableCell>{{ row.is_acquisition ? 'Yes' : 'No' }}</TableCell>
                     <TableCell>{{ row.trade_date }} · {{ row.transaction_time }}</TableCell>
                     <TableCell>{{ row.shares }}</TableCell>
-                    <TableCell class="tw:max-w-56 tw:wrap-anywhere tw:whitespace-normal">
+                    <TableCell class="max-w-56 wrap-anywhere whitespace-normal">
                       {{ row.broker_transaction_key }}
                     </TableCell>
                     <TableCell>{{ row.source }}</TableCell>
@@ -389,7 +389,7 @@
                 </TableBody>
               </Table>
             </WorkspaceTableFrame>
-            <Empty v-else class="tw:border tw:border-border" role="status" aria-live="polite">
+            <Empty v-else class="border border-border" role="status" aria-live="polite">
               <EmptyHeader>
                 <EmptyTitle>
                   {{

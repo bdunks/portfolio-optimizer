@@ -12,7 +12,7 @@ const props = defineProps<{
     data-slot="empty-description"
     :class="
       cn(
-        'tw:text-sm/relaxed tw:text-muted-foreground tw:[&>a]:underline tw:[&>a]:underline-offset-4 tw:[&>a:hover]:text-primary',
+        'text-sm/relaxed text-muted-foreground [&>a]:underline [&>a]:underline-offset-4 [&>a:hover]:text-primary',
         props.class,
       )
     "

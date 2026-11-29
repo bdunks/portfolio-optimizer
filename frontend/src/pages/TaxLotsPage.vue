@@ -1,6 +1,6 @@
 <template>
   <section
-    class="workspace-page tax-lots-page tw:mx-auto tw:my-0! tw:min-w-0 tw:max-w-[1600px] tw:px-4 tw:py-4"
+    class="workspace-page tax-lots-page mx-auto my-0! min-w-0 max-w-[1600px] px-4 py-4"
     data-tax-lots-root
     aria-labelledby="lots-title"
   >
@@ -29,7 +29,7 @@
     />
     <ResourceFreshnessNotice :resources="['lots']" />
 
-    <Card class="tw:mt-4! tw:min-w-0" aria-labelledby="lot-interpretation-title">
+    <Card class="mt-4! min-w-0" aria-labelledby="lot-interpretation-title">
       <CardHeader>
         <CardTitle id="lot-interpretation-title" role="heading" aria-level="2"
           >How to interpret these lots</CardTitle
@@ -40,30 +40,30 @@
           quantity reported for review.
         </CardDescription>
       </CardHeader>
-      <CardContent class="tw:grid tw:gap-2 tw:text-sm">
-        <p class="tw:m-0!">
+      <CardContent class="grid gap-2 text-sm">
+        <p class="m-0!">
           Unrealized P/L is a financial review signal, not an eligibility or authorization decision:
           a loss may be an opportunity to review, but is not automatically harvestable; an
           appreciated lot may merit gain review, but is not authorized for sale. Eligibility is
           unknown here. Quality and cleanup flags describe data or position conditions separately.
         </p>
-        <p class="tw:m-0!">
+        <p class="m-0!">
           ST/LT describes the holding period, not the actual tax benefit or tax due. Wash-sale
           restrictions can apply across the account; see <a href="#/wash-sales">Wash Sales</a>
           for the available account view. Small legacy or DRIP lots may still be considered for
           cleanup; there is no minimum SELL notional, and multiple lots of one ticker can be
           consolidated into one SELL order.
         </p>
-        <p class="tw:m-0!">
+        <p class="m-0!">
           Requested lot intent is a complete-set request. A successful response updates the
           backend-confirmed recommendation selection; neither request nor selection approves an
           order. This page does not execute the optimizer or create a run implicitly.
         </p>
       </CardContent>
     </Card>
-    <form aria-label="Tax lot filters" class="tw:min-w-0" @submit.prevent="applyFilters">
-      <Card class="tw:min-w-0">
-        <CardHeader class="tw:sr-only">
+    <form aria-label="Tax lot filters" class="min-w-0" @submit.prevent="applyFilters">
+      <Card class="min-w-0">
+        <CardHeader class="sr-only">
           <CardTitle id="tax-lot-filter-title" role="heading" aria-level="2"
             >Tax lot filters</CardTitle
           >
@@ -73,13 +73,11 @@
           >
         </CardHeader>
         <CardContent>
-          <FieldGroup
-            class="tw:grid tw:min-w-0 tw:grid-cols-1 tw:gap-4 tw:md:grid-cols-2 tw:xl:grid-cols-4"
-          >
+          <FieldGroup class="grid min-w-0 grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4">
             <Field>
               <FieldLabel for="tax-lot-search">Search all account lots</FieldLabel>
               <Input
-                class="tw:text-sm"
+                class="text-sm"
                 id="tax-lot-search"
                 type="search"
                 :model-value="filters.search"
@@ -169,19 +167,19 @@
               </Select>
             </Field>
 
-            <Field orientation="horizontal" class="tw:items-end tw:gap-2">
+            <Field orientation="horizontal" class="items-end gap-2">
               <Button
                 type="button"
                 variant="outline"
                 size="sm"
-                class="tw:mb-0!"
+                class="mb-0!"
                 :disabled="isLoading"
                 :aria-label="filters.sortDirection === 'asc' ? 'Sort ascending' : 'Sort descending'"
                 @click="toggleSortDirection"
               >
                 {{ filters.sortDirection === 'asc' ? 'Ascending' : 'Descending' }}
               </Button>
-              <Button type="submit" size="sm" class="tw:mb-0!" :disabled="isLoading">
+              <Button type="submit" size="sm" class="mb-0!" :disabled="isLoading">
                 Apply API filters
               </Button>
             </Field>
@@ -194,11 +192,11 @@
       v-if="store.actionState.loadLots.pending && !store.lots"
       variant="default"
       role="status"
-      class="tw:mt-4!"
+      class="mt-4!"
     >
       <AlertDescription>Loading tax lots from the local API…</AlertDescription>
     </Alert>
-    <Empty v-else-if="!store.lots" class="tw:mt-4! tw:min-h-40">
+    <Empty v-else-if="!store.lots" class="mt-4! min-h-40">
       <EmptyHeader>
         <EmptyTitle>No lot page loaded</EmptyTitle>
         <EmptyDescription>Load the current API page to see broker-reported lots.</EmptyDescription>
@@ -215,7 +213,7 @@
         </Button>
       </EmptyContent>
     </Empty>
-    <Empty v-else-if="store.lots.items.length === 0" class="tw:mt-4! tw:min-h-40">
+    <Empty v-else-if="store.lots.items.length === 0" class="mt-4! min-h-40">
       <EmptyHeader>
         <EmptyTitle role="heading" aria-level="2">No lots returned</EmptyTitle>
         <EmptyDescription>The API returned an empty page for these filters.</EmptyDescription>
@@ -223,31 +221,31 @@
     </Empty>
     <template v-else>
       <div
-        class="results-heading tw:mt-4! tw:flex tw:min-w-0 tw:flex-wrap tw:items-center tw:justify-between tw:gap-3 tw:text-sm tw:text-muted-foreground"
+        class="results-heading mt-4! flex min-w-0 flex-wrap items-center justify-between gap-3 text-sm text-muted-foreground"
       >
-        <p class="tw:m-0!">
+        <p class="m-0!">
           API page {{ pageNumber }} · {{ store.lots.items.length }} rows returned ·
           {{ store.lots.total }} rows match the account-wide filters before pagination.
         </p>
       </div>
 
-      <div class="security-groups tw:mt-4! tw:grid tw:min-w-0 tw:gap-4">
+      <div class="security-groups mt-4! grid min-w-0 gap-4">
         <section
           v-for="group in groupedLots"
           :key="group.ticker"
-          class="security-card tw:min-w-0 tw:overflow-hidden tw:rounded-xl tw:border tw:bg-card tw:text-card-foreground"
+          class="security-card min-w-0 overflow-hidden rounded-xl border bg-card text-card-foreground"
           :aria-labelledby="`security-${group.ticker}`"
         >
           <header
-            class="security-heading tw:flex tw:min-w-0 tw:flex-wrap tw:items-center tw:justify-between tw:gap-3 tw:p-4"
+            class="security-heading flex min-w-0 flex-wrap items-center justify-between gap-3 p-4"
           >
             <h2
               :id="`security-${group.ticker}`"
-              class="tw:m-0! tw:text-foreground tw:text-base tw:font-semibold tw:leading-snug"
+              class="m-0! text-foreground text-base font-semibold leading-snug"
             >
               {{ group.ticker }}
             </h2>
-            <span class="tw:text-sm tw:text-muted-foreground"
+            <span class="text-sm text-muted-foreground"
               >{{ group.lots.length }} {{ group.lots.length === 1 ? 'lot' : 'lots' }}</span
             >
           </header>
@@ -276,12 +274,12 @@
       @page="loadLots"
     />
 
-    <section class="review-summary tw:mt-4! tw:min-w-0" aria-labelledby="review-title">
-      <Card class="tw:min-w-0">
+    <section class="review-summary mt-4! min-w-0" aria-labelledby="review-title">
+      <Card class="min-w-0">
         <CardHeader>
           <CardTitle
             id="review-title"
-            class="tw:text-foreground tw:font-semibold"
+            class="text-foreground font-semibold"
             role="heading"
             aria-level="2"
             >Requested lot intent · {{ store.lotReviewIntent.length }}</CardTitle
@@ -294,7 +292,7 @@
             candidates from the saved run only and does not create candidates or a run.
           </CardDescription>
         </CardHeader>
-        <CardContent class="tw:grid tw:min-w-0 tw:gap-3">
+        <CardContent class="grid min-w-0 gap-3">
           <ApiActionError
             :error="store.actionState.applyLotReviewIntent.error"
             title="Requested lot set was not applied"
@@ -345,7 +343,7 @@
           <ul
             v-if="rejectedLotReasons.length"
             aria-label="Requested lot rejection reasons"
-            class="tw:m-0! tw:grid tw:gap-2 tw:pl-5"
+            class="m-0! grid gap-2 pl-5"
           >
             <li v-for="entry in rejectedLotReasons" :key="entry.broker_lot_id">
               {{ entry.broker_lot_id }}: {{ rejectionReasonLabel(entry.reason) }} ({{
@@ -365,12 +363,12 @@
               here. Saved runs remain read-only.
             </AlertDescription>
           </Alert>
-          <p v-else class="tw:m-0! tw:text-sm tw:text-muted-foreground">
+          <p v-else class="m-0! text-sm text-muted-foreground">
             Target run {{ store.currentRun?.run_id }} · source generation
             {{ store.currentRun?.source_generation }}
           </p>
 
-          <ul v-if="store.lotReviewIntent.length > 0" class="tw:m-0! tw:grid tw:gap-2 tw:pl-5">
+          <ul v-if="store.lotReviewIntent.length > 0" class="m-0! grid gap-2 pl-5">
             <li v-for="entry in store.lotReviewIntent" :key="entry.broker_lot_id">
               {{ entry.ticker }} · {{ entry.broker_lot_id }} · generation
               {{ entry.source_generation }}
@@ -378,7 +376,7 @@
                 type="button"
                 variant="outline"
                 size="sm"
-                class="tw:ml-2!"
+                class="ml-2!"
                 :disabled="store.reviewMutationPending"
                 @click="removeRequestedLot(entry)"
               >
@@ -386,14 +384,14 @@
               </Button>
             </li>
           </ul>
-          <p v-else class="tw:m-0! tw:text-sm tw:text-muted-foreground">
+          <p v-else class="m-0! text-sm text-muted-foreground">
             Requested set is empty; clearing is explicit and must be applied.
           </p>
-          <p class="tw:m-0! tw:text-sm tw:text-muted-foreground">
+          <p class="m-0! text-sm text-muted-foreground">
             Backend-confirmed selected SELL lot IDs in the loaded run:
             {{ confirmedBrokerLotIds.join(', ') || 'none' }}
           </p>
-          <Field orientation="horizontal" class="tw:flex-wrap tw:items-center tw:gap-2">
+          <Field orientation="horizontal" class="flex-wrap items-center gap-2">
             <Button
               type="button"
               variant="outline"

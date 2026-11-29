@@ -87,7 +87,7 @@ provideSidebarContext({
       }"
       :class="
         cn(
-          'tw:group/sidebar-wrapper tw:has-data-[variant=inset]:bg-sidebar tw:flex tw:min-h-svh tw:w-full',
+          'group/sidebar-wrapper has-data-[variant=inset]:bg-sidebar flex min-h-svh w-full',
           props.class,
         )
       "

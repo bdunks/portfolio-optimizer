@@ -19,6 +19,6 @@ const delegatedProps = reactiveOmit(props, 'class');
   <DropdownMenuSeparator
     data-slot="dropdown-menu-separator"
     v-bind="omitUndefinedProps(delegatedProps)"
-    :class="cn('tw:bg-border tw:-mx-1 tw:my-1 tw:h-px', props.class)"
+    :class="cn('bg-border -mx-1 my-1 h-px', props.class)"
   />
 </template>

@@ -27,6 +27,6 @@ const isExpanded = computed(() => (isMobile.value ? openMobile.value : open.valu
     @click="toggleSidebar"
   >
     <PanelLeftIcon aria-hidden="true" />
-    <span class="tw:sr-only">Toggle Sidebar</span>
+    <span class="sr-only">Toggle Sidebar</span>
   </Button>
 </template>

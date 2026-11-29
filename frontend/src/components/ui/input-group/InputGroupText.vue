@@ -12,7 +12,7 @@ const props = defineProps<{
     data-slot="input-group-text"
     :class="
       cn(
-        'tw:text-muted-foreground tw:gap-2 tw:text-sm tw:[&_svg:not([class*=size-])]:size-4 tw:flex tw:items-center tw:[&_svg]:pointer-events-none',
+        'text-muted-foreground gap-2 text-sm [&_svg:not([class*=size-])]:size-4 flex items-center [&_svg]:pointer-events-none',
         props.class,
       )
     "

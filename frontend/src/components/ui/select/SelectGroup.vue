@@ -15,7 +15,7 @@ const delegatedProps = reactiveOmit(props, 'class');
   <SelectGroup
     data-slot="select-group"
     v-bind="omitUndefinedProps(delegatedProps)"
-    :class="cn('tw:scroll-my-1 tw:p-1', props.class)"
+    :class="cn('scroll-my-1 p-1', props.class)"
   >
     <slot />
   </SelectGroup>

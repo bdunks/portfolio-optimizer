@@ -14,7 +14,7 @@
       <div v-else class="allocation-content">
         <WorkspaceTableFrame label="Portfolio allocation weights">
           <Table>
-            <TableCaption class="tw:sr-only">
+            <TableCaption class="sr-only">
               Current, proposed basket, and policy target allocation weights
             </TableCaption>
             <TableHeader>
@@ -263,8 +263,8 @@ const exposureStatus = computed(() => {
   flex-basis: 100%;
 }
 #allocation-title {
-  font-size: var(--tw-text-lg);
-  font-weight: var(--tw-font-weight-semibold);
+  font-size: var(--text-lg);
+  font-weight: var(--font-weight-semibold);
 }
 
 @media (min-width: 48rem) {

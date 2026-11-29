@@ -2,7 +2,7 @@
   <Alert
     v-for="notice in notices"
     :key="notice"
-    class="resource-freshness-notice workspace-foundation tw:my-2"
+    class="resource-freshness-notice workspace-foundation my-2"
     data-workspace-foundation
     role="status"
     aria-live="polite"

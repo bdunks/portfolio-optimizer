@@ -11,7 +11,7 @@ const props = defineProps<{
   <div
     data-slot="sidebar-group"
     data-sidebar="group"
-    :class="cn('tw:p-2 tw:relative tw:flex tw:w-full tw:min-w-0 tw:flex-col', props.class)"
+    :class="cn('p-2 relative flex w-full min-w-0 flex-col', props.class)"
   >
     <slot />
   </div>

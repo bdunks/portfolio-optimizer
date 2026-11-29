@@ -12,7 +12,7 @@ const props = defineProps<{
   <Input
     data-slot="sidebar-input"
     data-sidebar="input"
-    :class="cn('tw:bg-background tw:h-8 tw:w-full tw:shadow-none', props.class)"
+    :class="cn('bg-background h-8 w-full shadow-none', props.class)"
   >
     <slot />
   </Input>

@@ -27,29 +27,27 @@
       <template v-if="canShowRunDetails && run">
         <section
           v-if="selectedLegs.length > 0"
-          class="tw:grid tw:gap-2"
+          class="grid gap-2"
           aria-labelledby="selected-order-summary-title"
         >
-          <h3 id="selected-order-summary-title" class="tw:m-0! tw:text-sm tw:font-semibold">
+          <h3 id="selected-order-summary-title" class="m-0! text-sm font-semibold">
             Selected order summary
           </h3>
-          <dl
-            class="tw:m-0! tw:grid tw:grid-cols-1 tw:gap-x-4 tw:gap-y-2 tw:text-sm tw:sm:grid-cols-2"
-          >
-            <div class="tw:sm:col-span-2">
-              <dt class="tw:text-muted-foreground">API run provenance</dt>
-              <dd class="tw:m-0! tw:break-words tw:font-medium">
+          <dl class="m-0! grid grid-cols-1 gap-x-4 gap-y-2 text-sm sm:grid-cols-2">
+            <div class="sm:col-span-2">
+              <dt class="text-muted-foreground">API run provenance</dt>
+              <dd class="m-0! break-words font-medium">
                 Run {{ run.run_id }} · policy revision {{ run.policy_revision_id }} · source
                 generation {{ run.source_generation }} · as of {{ run.as_of }}
               </dd>
             </div>
             <div>
-              <dt class="tw:text-muted-foreground">Selected canonical orders</dt>
-              <dd class="tw:m-0! tw:font-medium">{{ selectedLegs.length }}</dd>
+              <dt class="text-muted-foreground">Selected canonical orders</dt>
+              <dd class="m-0! font-medium">{{ selectedLegs.length }}</dd>
             </div>
             <div>
-              <dt class="tw:text-muted-foreground">Gross harvested losses · selected SELL lots</dt>
-              <dd class="tw:m-0! tw:font-medium">
+              <dt class="text-muted-foreground">Gross harvested losses · selected SELL lots</dt>
+              <dd class="m-0! font-medium">
                 {{
                   formatUsd(
                     grossLossUsd,
@@ -59,20 +57,20 @@
               </dd>
             </div>
             <div>
-              <dt class="tw:text-muted-foreground">Signed ST / LT realized P/L</dt>
-              <dd class="tw:m-0! tw:font-medium">
+              <dt class="text-muted-foreground">Signed ST / LT realized P/L</dt>
+              <dd class="m-0! font-medium">
                 {{ formatUsd(realizedStUsd) }} / {{ formatUsd(realizedLtUsd) }}
               </dd>
             </div>
             <div>
-              <dt class="tw:text-muted-foreground">Signed net realized P/L</dt>
-              <dd class="tw:m-0! tw:font-medium">
+              <dt class="text-muted-foreground">Signed net realized P/L</dt>
+              <dd class="m-0! font-medium">
                 {{ formatUsd(netRealizedUsd, 'Unavailable (ST/LT estimate not valid)') }}
               </dd>
             </div>
             <div>
-              <dt class="tw:text-muted-foreground">Estimated tax benefit</dt>
-              <dd class="tw:m-0! tw:font-medium">
+              <dt class="text-muted-foreground">Estimated tax benefit</dt>
+              <dd class="m-0! font-medium">
                 {{
                   formatUsd(
                     run.estimated_tax_benefit_usd,
@@ -82,15 +80,15 @@
               </dd>
             </div>
             <div>
-              <dt class="tw:text-muted-foreground">Cash before / after</dt>
-              <dd class="tw:m-0! tw:font-medium">
+              <dt class="text-muted-foreground">Cash before / after</dt>
+              <dd class="m-0! font-medium">
                 {{ formatUsd(run.cash_before_usd, 'Unavailable (not returned by API)') }} /
                 {{ formatUsd(run.cash_after_usd, 'Unavailable (not returned by API)') }}
               </dd>
             </div>
             <div>
-              <dt class="tw:text-muted-foreground">Gain budget used / frozen cap</dt>
-              <dd class="tw:m-0! tw:font-medium">
+              <dt class="text-muted-foreground">Gain budget used / frozen cap</dt>
+              <dd class="m-0! font-medium">
                 {{
                   formatUsd(
                     gainUsedUsd,
@@ -101,10 +99,10 @@
               </dd>
             </div>
             <div>
-              <dt class="tw:text-muted-foreground">
+              <dt class="text-muted-foreground">
                 Post-trade net loss / frozen retained TLH target
               </dt>
-              <dd class="tw:m-0! tw:font-medium">
+              <dd class="m-0! font-medium">
                 {{
                   formatUsd(
                     postTradeNetLoss,
@@ -115,8 +113,8 @@
               </dd>
             </div>
             <div>
-              <dt class="tw:text-muted-foreground">API exposure coverage</dt>
-              <dd class="tw:m-0! tw:font-medium">{{ exposureCoverageLabel }}</dd>
+              <dt class="text-muted-foreground">API exposure coverage</dt>
+              <dd class="m-0! font-medium">{{ exposureCoverageLabel }}</dd>
             </div>
           </dl>
         </section>
@@ -125,22 +123,20 @@
           The API confirms this {{ presentationState === 'saved' ? 'historical ' : '' }}run has an
           empty selected basket. No order details or basket totals are shown.
         </WorkspaceEmptyState>
-        <section v-else class="tw:grid tw:gap-2" aria-labelledby="selected-orders-title">
-          <h3 id="selected-orders-title" class="tw:m-0! tw:text-sm tw:font-semibold">
-            Selected orders
-          </h3>
-          <ol class="tw:m-0! tw:grid tw:gap-2 tw:p-0!">
+        <section v-else class="grid gap-2" aria-labelledby="selected-orders-title">
+          <h3 id="selected-orders-title" class="m-0! text-sm font-semibold">Selected orders</h3>
+          <ol class="m-0! grid gap-2 p-0!">
             <li
               v-for="leg in selectedLegs"
               :key="leg.leg_id"
-              class="tw:list-none tw:rounded-md tw:border tw:border-border tw:p-3 tw:text-sm"
+              class="list-none rounded-md border border-border p-3 text-sm"
             >
-              <p class="tw:m-0! tw:font-medium">
+              <p class="m-0! font-medium">
                 #{{ leg.sequence }} · {{ leg.side }} {{ leg.ticker ?? 'Ticker unavailable' }} ·
                 {{ leg.shares }} shares
               </p>
               <template v-if="leg.side === 'BUY'">
-                <p class="tw:mb-0! tw:mt-1 tw:text-muted-foreground">
+                <p class="mb-0! mt-1 text-muted-foreground">
                   Depends on:
                   {{
                     dependencyIds(leg).length
@@ -150,19 +146,19 @@
                 </p>
               </template>
               <template v-else>
-                <ul class="tw:m-0! tw:mt-2 tw:grid tw:gap-1 tw:p-0!">
+                <ul class="m-0! mt-2 grid gap-1 p-0!">
                   <li
                     v-for="lot in selectedLots(leg)"
                     :key="lot.broker_lot_id"
-                    class="tw:list-none tw:rounded-md tw:border tw:border-border tw:p-3 tw:text-sm"
+                    class="list-none rounded-md border border-border p-3 text-sm"
                   >
-                    <p class="tw:m-0!">
+                    <p class="m-0!">
                       SELL lot {{ lot.broker_lot_id }} · {{ lot.shares }} shares · {{ lot.st_lt }} ·
                       P/L {{ formatUsd(lot.realized_pl_usd) }}
                     </p>
                     <p
                       v-if="isNegativeExactUsd(lot.realized_pl_usd) === true"
-                      class="tw:mb-0! tw:mt-1 tw:text-muted-foreground"
+                      class="mb-0! mt-1 text-muted-foreground"
                     >
                       Proposed-sale conditional wash restriction (not executed/live):
                       {{ saleWashRestriction(leg, lot) }}
@@ -176,19 +172,15 @@
 
         <section
           v-if="selectedGroups.length"
-          class="tw:grid tw:gap-2"
+          class="grid gap-2"
           aria-labelledby="selected-group-notes-title"
         >
-          <h3 id="selected-group-notes-title" class="tw:m-0! tw:text-sm tw:font-semibold">
+          <h3 id="selected-group-notes-title" class="m-0! text-sm font-semibold">
             Selected group wash status and warnings
           </h3>
-          <ul class="tw:m-0! tw:grid tw:gap-2 tw:p-0!">
-            <li
-              v-for="group in selectedGroups"
-              :key="group.group_id"
-              class="tw:list-none tw:text-sm"
-            >
-              <span class="tw:font-medium">Group {{ group.group_id }}</span> · wash status
+          <ul class="m-0! grid gap-2 p-0!">
+            <li v-for="group in selectedGroups" :key="group.group_id" class="list-none text-sm">
+              <span class="font-medium">Group {{ group.group_id }}</span> · wash status
               {{ group.impact?.wash_status ?? 'Unavailable (not returned by API)' }}
               <span v-if="group.warnings.length"> · {{ group.warnings.join('; ') }}</span>
               <span v-else> · No group warnings returned</span>

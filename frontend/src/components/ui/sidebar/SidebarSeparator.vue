@@ -12,7 +12,7 @@ const props = defineProps<{
   <Separator
     data-slot="sidebar-separator"
     data-sidebar="separator"
-    :class="cn('tw:bg-sidebar-border tw:mx-2 tw:w-auto', props.class)"
+    :class="cn('bg-sidebar-border mx-2 w-auto', props.class)"
   >
     <slot />
   </Separator>

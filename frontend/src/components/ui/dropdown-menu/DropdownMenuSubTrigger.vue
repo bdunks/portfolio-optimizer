@@ -23,12 +23,12 @@ const forwardedProps = useForwardProps(delegatedProps);
     v-bind="omitUndefinedProps(forwardedProps)"
     :class="
       cn(
-        'tw:focus:bg-accent tw:focus:text-accent-foreground tw:data-open:bg-accent tw:data-open:text-accent-foreground tw:not-data-[variant=destructive]:focus:**:text-accent-foreground tw:gap-1.5 tw:rounded-md tw:px-1.5 tw:py-1 tw:text-sm tw:data-inset:pl-7 tw:[&_svg:not([class*=size-])]:size-4 tw:flex tw:cursor-default tw:items-center tw:outline-hidden tw:select-none tw:[&_svg]:pointer-events-none tw:[&_svg]:shrink-0',
+        'focus:bg-accent focus:text-accent-foreground data-open:bg-accent data-open:text-accent-foreground not-data-[variant=destructive]:focus:**:text-accent-foreground gap-1.5 rounded-md px-1.5 py-1 text-sm data-inset:pl-7 [&_svg:not([class*=size-])]:size-4 flex cursor-default items-center outline-hidden select-none [&_svg]:pointer-events-none [&_svg]:shrink-0',
         props.class,
       )
     "
   >
     <slot />
-    <ChevronRightIcon class="tw:cn-rtl-flip tw:ml-auto" />
+    <ChevronRightIcon class="cn-rtl-flip ml-auto" />
   </DropdownMenuSubTrigger>
 </template>

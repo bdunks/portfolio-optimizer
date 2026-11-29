@@ -16,7 +16,7 @@ const delegatedProps = reactiveOmit(props, 'class');
     data-slot="sheet-overlay"
     :class="
       cn(
-        'tw:bg-black/10 tw:supports-backdrop-filter:backdrop-blur-xs tw:fixed tw:inset-0 tw:z-50 tw:duration-100 tw:data-open:animate-in tw:data-open:fade-in-0 tw:data-closed:animate-out tw:data-closed:fade-out-0',
+        'bg-black/10 supports-backdrop-filter:backdrop-blur-xs fixed inset-0 z-50 duration-100 data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0',
         props.class,
       )
     "

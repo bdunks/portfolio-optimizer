@@ -19,7 +19,7 @@ const props = withDefaults(
     :data-variant="variant"
     :class="
       cn(
-        'tw:mb-1.5 tw:font-medium tw:data-[variant=label]:text-sm tw:data-[variant=legend]:text-base',
+        'mb-1.5 font-medium data-[variant=label]:text-sm data-[variant=legend]:text-base',
         props.class,
       )
     "

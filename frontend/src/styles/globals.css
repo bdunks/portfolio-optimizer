@@ -1,5 +1,5 @@
-@import 'tailwindcss' prefix(tw);
-@import 'tw-animate-css' prefix(tw);
+@import 'tailwindcss';
+@import 'tw-animate-css';
 
 @custom-variant dark (&:is(.dark *));
 

@@ -1,6 +1,6 @@
 <template>
   <section
-    class="workspace-page activity-page tw:mx-auto tw:my-0 tw:min-w-0 tw:max-w-[1600px] tw:px-4 tw:py-4"
+    class="workspace-page activity-page mx-auto my-0 min-w-0 max-w-[1600px] px-4 py-4"
     data-activity-root
     aria-labelledby="activity-title"
   >
@@ -19,7 +19,7 @@
 
     <div
       v-if="store.actionState.loadActivity.error || store.actionState.openSavedRun.error"
-      class="tw:grid tw:min-w-0 tw:gap-2"
+      class="grid min-w-0 gap-2"
       aria-label="Activity request errors"
     >
       <ApiActionError
@@ -42,9 +42,9 @@
       :pending="store.actionState.openSavedRun.pending"
     />
 
-    <form aria-label="Activity filters" class="tw:min-w-0" @submit.prevent="applyFilters">
-      <Card class="tw:min-w-0">
-        <CardHeader class="tw:sr-only">
+    <form aria-label="Activity filters" class="min-w-0" @submit.prevent="applyFilters">
+      <Card class="min-w-0">
+        <CardHeader class="sr-only">
           <CardTitle id="activity-filter-title" role="heading" aria-level="2">
             Activity filters
           </CardTitle>
@@ -52,11 +52,11 @@
         </CardHeader>
         <CardContent>
           <FieldGroup
-            class="tw:grid tw:min-w-0 tw:grid-cols-1 tw:gap-4 tw:md:grid-cols-2 tw:lg:grid-cols-3"
+            class="grid min-w-0 grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3"
             data-activity-filter-grid
           >
-            <div class="tw:grid tw:gap-1">
-              <span class="tw:text-sm tw:font-medium">Common event filters</span>
+            <div class="grid gap-1">
+              <span class="text-sm font-medium">Common event filters</span>
               <select
                 id="activity-common-event-type"
                 aria-label="Quick category selection"
@@ -75,7 +75,7 @@
             <UiField>
               <FieldLabel for="activity-event-type">Event type</FieldLabel>
               <Input
-                class="tw:text-sm"
+                class="text-sm"
                 id="activity-event-type"
                 type="search"
                 :model-value="filters.eventType"
@@ -87,7 +87,7 @@
             <UiField>
               <FieldLabel for="activity-status">Status</FieldLabel>
               <Input
-                class="tw:text-sm"
+                class="text-sm"
                 id="activity-status"
                 type="search"
                 :model-value="filters.status"
@@ -99,7 +99,7 @@
             <UiField>
               <FieldLabel for="activity-correlation-id">Correlation ID</FieldLabel>
               <Input
-                class="tw:text-sm"
+                class="text-sm"
                 id="activity-correlation-id"
                 type="search"
                 :model-value="filters.correlationId"
@@ -111,7 +111,7 @@
             <UiField>
               <FieldLabel for="activity-since">Since (UTC)</FieldLabel>
               <Input
-                class="tw:text-sm"
+                class="text-sm"
                 id="activity-since"
                 type="datetime-local"
                 step="any"
@@ -123,7 +123,7 @@
             <UiField>
               <FieldLabel for="activity-until">Until (UTC)</FieldLabel>
               <Input
-                class="tw:text-sm"
+                class="text-sm"
                 id="activity-until"
                 type="datetime-local"
                 step="any"
@@ -135,11 +135,7 @@
             <UiField>
               <FieldLabel for="activity-page-limit">Rows per page</FieldLabel>
               <Select :model-value="String(filters.limit)" @update:model-value="updatePageLimit">
-                <SelectTrigger
-                  id="activity-page-limit"
-                  class="tw:w-full"
-                  aria-label="Rows per page"
-                >
+                <SelectTrigger id="activity-page-limit" class="w-full" aria-label="Rows per page">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -157,7 +153,7 @@
             </UiField>
           </FieldGroup>
 
-          <div class="tw:mt-4 tw:flex tw:flex-wrap tw:items-center tw:gap-2">
+          <div class="mt-4 flex flex-wrap items-center gap-2">
             <Button type="submit" size="sm" :disabled="isLoading">Apply filters</Button>
             <Button
               type="button"
@@ -181,15 +177,10 @@
       <AlertDescription>Loading activity from the local API…</AlertDescription>
     </Alert>
 
-    <Empty
-      v-else-if="!activity"
-      class="tw:my-2 tw:border tw:border-border"
-      role="status"
-      aria-live="polite"
-    >
+    <Empty v-else-if="!activity" class="my-2 border border-border" role="status" aria-live="polite">
       <EmptyHeader>
         <EmptyTitle role="heading" aria-level="2">No activity page loaded</EmptyTitle>
-        <EmptyDescription class="tw:m-0">
+        <EmptyDescription class="m-0">
           Retry to request current activity. No events are generated by this page.
         </EmptyDescription>
       </EmptyHeader>
@@ -202,97 +193,85 @@
 
     <Empty
       v-else-if="activity.total === 0"
-      class="tw:my-2 tw:border tw:border-border"
+      class="my-2 border border-border"
       role="status"
       aria-live="polite"
     >
       <EmptyHeader>
         <EmptyTitle role="heading" aria-level="2">No activity events returned</EmptyTitle>
-        <EmptyDescription class="tw:m-0">
+        <EmptyDescription class="m-0">
           The API returned no events for the selected filters.
         </EmptyDescription>
       </EmptyHeader>
     </Empty>
 
     <template v-else>
-      <p class="tw:m-0 tw:text-sm tw:leading-relaxed tw:text-muted-foreground">
+      <p class="m-0 text-sm leading-relaxed text-muted-foreground">
         {{ activity.items.length }} events on this page · {{ activity.total }} matching events ·
         page {{ pageNumber }} of {{ pageCount }}
       </p>
       <Empty
         v-if="activity.items.length === 0"
-        class="tw:my-2 tw:border tw:border-border"
+        class="my-2 border border-border"
         role="status"
         aria-live="polite"
       >
         <EmptyHeader>
           <EmptyTitle role="heading" aria-level="2">No events on this page</EmptyTitle>
-          <EmptyDescription class="tw:m-0">
+          <EmptyDescription class="m-0">
             The API returned no events for this offset. Use the filters or return to a previous
             page.
           </EmptyDescription>
         </EmptyHeader>
       </Empty>
-      <ol
-        v-else
-        class="tw:m-0 tw:grid tw:min-w-0 tw:list-none tw:gap-3 tw:p-0"
-        aria-label="Activity events"
-      >
-        <li v-for="event in activity.items" :key="event.id" class="tw:min-w-0">
-          <Card class="event-card tw:min-w-0">
-            <CardHeader
-              class="tw:flex tw:min-w-0 tw:flex-row tw:items-start tw:justify-between tw:gap-4"
-            >
-              <div class="tw:grid tw:min-w-0 tw:gap-1">
-                <h2
-                  class="tw:m-0! tw:break-words tw:text-foreground tw:text-base tw:font-semibold tw:leading-snug"
-                >
+      <ol v-else class="m-0 grid min-w-0 list-none gap-3 p-0" aria-label="Activity events">
+        <li v-for="event in activity.items" :key="event.id" class="min-w-0">
+          <Card class="event-card min-w-0">
+            <CardHeader class="flex min-w-0 flex-row items-start justify-between gap-4">
+              <div class="grid min-w-0 gap-1">
+                <h2 class="m-0! break-words text-foreground text-base font-semibold leading-snug">
                   {{ eventCategoryLabel(event.event_type) }}
                 </h2>
-                <p class="tw:m-0 tw:break-all tw:text-xs tw:text-muted-foreground">
+                <p class="m-0 break-all text-xs text-muted-foreground">
                   API event: {{ event.event_type }}
                 </p>
-                <p class="tw:m-0 tw:text-sm tw:leading-relaxed">{{ eventSummary(event) }}</p>
-                <p class="tw:m-0 tw:break-all tw:text-sm tw:text-muted-foreground">
+                <p class="m-0 text-sm leading-relaxed">{{ eventSummary(event) }}</p>
+                <p class="m-0 break-all text-sm text-muted-foreground">
                   <time :datetime="event.created_at">{{ event.created_at }}</time>
                 </p>
               </div>
               <Badge
                 as="span"
                 role="status"
-                class="tw:shrink-0"
+                class="shrink-0"
                 :variant="statusBadgeVariant(event.status)"
               >
                 {{ eventStatusLabel(event.status) }}
               </Badge>
             </CardHeader>
-            <CardContent class="tw:grid tw:min-w-0 tw:gap-4">
-              <dl class="tw:m-0 tw:grid tw:min-w-0 tw:grid-cols-1 tw:gap-2 tw:sm:grid-cols-2">
-                <div
-                  class="tw:grid tw:min-w-0 tw:gap-1 tw:rounded-lg tw:border tw:border-border tw:bg-muted/30 tw:p-3"
-                >
-                  <dt class="tw:text-xs tw:text-muted-foreground">Correlation ID</dt>
-                  <dd class="tw:m-0 tw:break-all tw:text-sm tw:font-medium">
+            <CardContent class="grid min-w-0 gap-4">
+              <dl class="m-0 grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-2">
+                <div class="grid min-w-0 gap-1 rounded-lg border border-border bg-muted/30 p-3">
+                  <dt class="text-xs text-muted-foreground">Correlation ID</dt>
+                  <dd class="m-0 break-all text-sm font-medium">
                     {{ event.correlation_id }}
                   </dd>
                 </div>
-                <div
-                  class="tw:grid tw:min-w-0 tw:gap-1 tw:rounded-lg tw:border tw:border-border tw:bg-muted/30 tw:p-3"
-                >
-                  <dt class="tw:text-xs tw:text-muted-foreground">Event ID</dt>
-                  <dd class="tw:m-0 tw:break-all tw:text-sm tw:font-medium">{{ event.id }}</dd>
+                <div class="grid min-w-0 gap-1 rounded-lg border border-border bg-muted/30 p-3">
+                  <dt class="text-xs text-muted-foreground">Event ID</dt>
+                  <dd class="m-0 break-all text-sm font-medium">{{ event.id }}</dd>
                 </div>
               </dl>
-              <details class="tw:min-w-0">
-                <summary class="tw:cursor-pointer tw:font-medium">
+              <details class="min-w-0">
+                <summary class="cursor-pointer font-medium">
                   Event details, including any returned error information
                 </summary>
                 <pre
-                  class="tw:mt-2 tw:max-h-80 tw:min-w-0 tw:overflow-auto tw:rounded-md tw:bg-muted/50 tw:p-3 tw:text-xs tw:text-foreground tw:whitespace-pre-wrap tw:break-all"
+                  class="mt-2 max-h-80 min-w-0 overflow-auto rounded-md bg-muted/50 p-3 text-xs text-foreground whitespace-pre-wrap break-all"
                   >{{ formatJson(event.details) }}</pre>
               </details>
             </CardContent>
-            <CardFooter v-if="savedRunId(event)" class="tw:flex tw:flex-wrap tw:gap-2">
+            <CardFooter v-if="savedRunId(event)" class="flex flex-wrap gap-2">
               <Button
                 type="button"
                 variant="outline"

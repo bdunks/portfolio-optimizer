@@ -1,6 +1,6 @@
 <template>
   <section
-    class="workspace-page policy-page tw:mx-auto tw:w-full tw:max-w-[1800px] tw:px-4 tw:py-4"
+    class="workspace-page policy-page mx-auto w-full max-w-[1800px] px-4 py-4"
     aria-labelledby="policy-title"
     :inert="saving"
     :aria-busy="saving"
@@ -22,7 +22,7 @@
         ></template
       >
     </WorkspacePageHeader>
-    <div class="tw:grid tw:gap-2" aria-label="Policy request errors">
+    <div class="grid gap-2" aria-label="Policy request errors">
       <ApiActionError
         :error="store.actionState.loadPortfolio.error"
         title="Portfolio or allocation policy could not be loaded"
@@ -39,7 +39,7 @@
       <Alert role="alert" variant="destructive"
         ><AlertTitle>Policy needs attention</AlertTitle
         ><AlertDescription
-          ><ul class="tw:mt-2 tw:list-disc tw:pl-5">
+          ><ul class="mt-2 list-disc pl-5">
             <li v-for="issue in formIssues" :key="`format:${issue}`">{{ issue }}</li>
             <li
               v-for="(issue, index) in validationErrors"
@@ -55,18 +55,18 @@
 
     <section
       v-if="initialized"
-      class="tw:grid tw:min-w-0 tw:grid-cols-1 tw:gap-4 tw:sm:grid-cols-2 tw:xl:grid-cols-4"
+      class="grid min-w-0 grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4"
       aria-label="Policy summary"
     >
-      <Card v-for="kpi in policyKpis" :key="kpi.label" class="tw:min-w-0">
+      <Card v-for="kpi in policyKpis" :key="kpi.label" class="min-w-0">
         <CardHeader
           ><CardTitle>{{ kpi.label }}</CardTitle></CardHeader
         >
-        <CardContent class="tw:min-w-0 tw:wrap-anywhere">{{ kpi.value }}</CardContent>
+        <CardContent class="min-w-0 wrap-anywhere">{{ kpi.value }}</CardContent>
       </Card>
     </section>
-    <div class="tw:grid tw:gap-4 tw:grid-cols-1 tw:xl:grid-cols-[1.2fr_1fr] tw:xl:items-start">
-      <div class="tw:grid tw:min-w-0 tw:gap-4">
+    <div class="grid gap-4 grid-cols-1 xl:grid-cols-[1.2fr_1fr] xl:items-start">
+      <div class="grid min-w-0 gap-4">
         <PolicySleevesEditor
           v-if="initialized"
           :draft="editorState.form"
@@ -83,17 +83,17 @@
               instructions.</CardDescription
             ></CardHeader
           >
-          <CardContent class="tw:grid tw:gap-4">
-            <div class="tw:grid tw:gap-3 tw:md:grid-cols-2">
-              <div class="tw:rounded-md tw:border tw:p-3">
-                <h3 class="tw:m-0! tw:text-sm tw:font-semibold">Current mix</h3>
-                <p class="tw:m-0! tw:mt-2 tw:text-sm">
+          <CardContent class="grid gap-4">
+            <div class="grid gap-3 md:grid-cols-2">
+              <div class="rounded-md border p-3">
+                <h3 class="m-0! text-sm font-semibold">Current mix</h3>
+                <p class="m-0! mt-2 text-sm">
                   ETF: {{ currentUsMix.etf }} · Direct index: {{ currentUsMix.directIndex }}
                 </p>
               </div>
-              <div class="tw:rounded-md tw:border tw:p-3">
-                <h3 class="tw:m-0! tw:text-sm tw:font-semibold">Proposed target mix</h3>
-                <p class="tw:m-0! tw:mt-2 tw:text-sm">
+              <div class="rounded-md border p-3">
+                <h3 class="m-0! text-sm font-semibold">Proposed target mix</h3>
+                <p class="m-0! mt-2 text-sm">
                   ETF:
                   {{
                     directIndexTarget === null
@@ -105,7 +105,7 @@
                 </p>
               </div>
             </div>
-            <p class="tw:m-0! tw:text-sm">
+            <p class="m-0! text-sm">
               US strategic target:
               {{
                 usSleeve?.target_pct.trim()
@@ -113,7 +113,7 @@
                   : 'unavailable'
               }}. Read-only mirror of the US sleeve target above.
             </p>
-            <FieldGroup class="tw:max-w-xl"
+            <FieldGroup class="max-w-xl"
               ><Field :data-invalid="etfTargetErrors.length ? 'true' : undefined"
                 ><FieldLabel for="us-etf-target">ETF target within US sleeve (%)</FieldLabel
                 ><Input
@@ -131,12 +131,12 @@
                   id="us-etf-target-error"
                   :errors="etfTargetErrors" /></Field
             ></FieldGroup>
-            <p class="tw:m-0! tw:text-sm">
+            <p class="m-0! text-sm">
               Direct index target: <strong>{{ directIndexTargetDisplay }}</strong>
             </p>
             <div>
-              <h3 class="tw:m-0! tw:text-sm tw:font-semibold">Preferred replacement ETFs</h3>
-              <div v-if="usCandidates.length" class="tw:mt-2 tw:flex tw:flex-wrap tw:gap-2">
+              <h3 class="m-0! text-sm font-semibold">Preferred replacement ETFs</h3>
+              <div v-if="usCandidates.length" class="mt-2 flex flex-wrap gap-2">
                 <Badge
                   v-for="(candidate, index) in usCandidates"
                   :key="`${index}:${candidate}`"
@@ -144,7 +144,7 @@
                   >{{ candidate.trim() }}</Badge
                 >
               </div>
-              <p v-else class="tw:m-0! tw:mt-2 tw:text-sm tw:text-muted-foreground">
+              <p v-else class="m-0! mt-2 text-sm text-muted-foreground">
                 No replacement ETF candidates are configured for this US sleeve.
               </p>
             </div>
@@ -159,13 +159,13 @@
           </CardContent>
         </Card>
       </div>
-      <div class="tw:grid tw:min-w-0 tw:gap-4">
+      <div class="grid min-w-0 gap-4">
         <Card
           v-if="initialized"
           id="replacement-sets"
           tabindex="-1"
           aria-labelledby="replacement-sets-title"
-          class="tw:min-w-0"
+          class="min-w-0"
         >
           <CardHeader>
             <CardTitle id="replacement-sets-title">Allowed ETF Replacement Sets</CardTitle>
@@ -176,7 +176,7 @@
             >
           </CardHeader>
           <CardContent>
-            <div class="tw:overflow-x-auto" role="region" aria-label="Allowed ETF Replacement Sets">
+            <div class="overflow-x-auto" role="region" aria-label="Allowed ETF Replacement Sets">
               <Table>
                 <TableHeader>
                   <TableRow>
@@ -193,18 +193,18 @@
                     }}</TableHead>
                     <TableCell>{{ strategy(sleeve.etfs.length) }}</TableCell>
                     <TableCell>
-                      <div class="tw:flex tw:flex-wrap tw:items-center tw:gap-2">
+                      <div class="flex flex-wrap items-center gap-2">
                         <template v-for="ticker in sleeve.etfs" :key="ticker">
                           <Badge variant="secondary">{{ ticker }}</Badge>
                           <span
                             v-if="restrictedTickers.has(ticker.trim().toUpperCase())"
                             role="status"
-                            class="tw:text-xs tw:text-destructive"
+                            class="text-xs text-destructive"
                           >
                             Currently wash-sale restricted
                           </span>
                         </template>
-                        <span v-if="!sleeve.etfs.length" class="tw:text-sm tw:text-muted-foreground"
+                        <span v-if="!sleeve.etfs.length" class="text-sm text-muted-foreground"
                           >No approved candidates</span
                         >
                       </div>
@@ -237,13 +237,13 @@
               >Validation &amp; Implementation Notes</CardTitle
             ></CardHeader
           >
-          <CardContent class="tw:grid tw:gap-3">
-            <p class="tw:m-0! tw:text-sm tw:text-muted-foreground">
+          <CardContent class="grid gap-3">
+            <p class="m-0! text-sm text-muted-foreground">
               Targets are gradual destinations, not immediate liquidation instructions.
               Recommendations remain constrained by tax, wash-sale, gain-budget, batch, and risk
               considerations; a 0% target does not mean sell immediately.
             </p>
-            <p class="tw:m-0! tw:text-sm">Require individual manual order approval: Always on</p>
+            <p class="m-0! text-sm">Require individual manual order approval: Always on</p>
           </CardContent>
         </Card>
       </div>

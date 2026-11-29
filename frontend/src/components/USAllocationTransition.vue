@@ -1,16 +1,14 @@
 <template>
-  <section class="transition-hero tw:min-w-0 tw:space-y-4" aria-labelledby="transition-title">
-    <header class="tw:flex tw:flex-wrap tw:items-start tw:justify-between tw:gap-3">
-      <div class="tw:min-w-0">
-        <h2 id="transition-title" class="tw:m-0! tw:text-lg tw:font-semibold">
-          US Equities Transition
-        </h2>
-        <p class="tw:mt-1 tw:text-sm tw:text-muted-foreground">Direct Indexing → ETFs</p>
+  <section class="transition-hero min-w-0 space-y-4" aria-labelledby="transition-title">
+    <header class="flex flex-wrap items-start justify-between gap-3">
+      <div class="min-w-0">
+        <h2 id="transition-title" class="m-0! text-lg font-semibold">US Equities Transition</h2>
+        <p class="mt-1 text-sm text-muted-foreground">Direct Indexing → ETFs</p>
       </div>
-      <Badge v-if="transition" variant="secondary" class="tw:shrink-0">
+      <Badge v-if="transition" variant="secondary" class="shrink-0">
         Target · {{ formatPercent(transition.target.us_sleeve_whole_portfolio_pct) }} of portfolio
       </Badge>
-      <div v-if="transition" class="tw:ml-auto tw:grid tw:min-w-36 tw:gap-1 tw:text-right">
+      <div v-if="transition" class="ml-auto grid min-w-36 gap-1 text-right">
         <template v-if="transition.current.etf_pct !== null">
           <p class="progress-label">
             <strong>{{ formatPercent(transition.current.etf_pct) }}</strong> in ETFs today
@@ -31,7 +29,7 @@
       </div>
     </header>
 
-    <p v-if="!transition" role="status" class="tw:m-0! tw:text-sm tw:text-muted-foreground">
+    <p v-if="!transition" role="status" class="m-0! text-sm text-muted-foreground">
       US transition data unavailable.
     </p>
     <template v-else>
@@ -62,9 +60,7 @@
                 <dd>{{ formatPercent(transition.proposed_basket.direct_index_pct) }}</dd>
               </div>
             </dl>
-            <p v-else class="tw:m-0! tw:text-sm tw:text-muted-foreground">
-              No proposed basket returned.
-            </p>
+            <p v-else class="m-0! text-sm text-muted-foreground">No proposed basket returned.</p>
           </div>
           <div class="value-group" role="region" aria-label="Policy target">
             <h3>Policy target</h3>
@@ -85,10 +81,8 @@
           class="transition-flow"
           aria-label="Current and proposed allocation flow to target"
         >
-          <div class="tw:flex tw:flex-wrap tw:justify-between tw:gap-2 tw:text-sm tw:font-medium">
-            <p class="tw:m-0! tw:text-xs tw:text-muted-foreground">
-              Percentages within the US sleeve
-            </p>
+          <div class="flex flex-wrap justify-between gap-2 text-sm font-medium">
+            <p class="m-0! text-xs text-muted-foreground">Percentages within the US sleeve</p>
             <span>Current (within US sleeve)</span>
             <span>Proposed basket → Policy target</span>
           </div>
@@ -130,24 +124,18 @@
                 <Badge variant="outline">{{ ticker }}</Badge>
               </li>
             </ul>
-            <p v-else class="tw:m-0! tw:text-sm tw:text-muted-foreground">
-              No allowed ETF tickers.
-            </p>
+            <p v-else class="m-0! text-sm text-muted-foreground">No allowed ETF tickers.</p>
           </div>
           <div class="detail-group">
             <h3>Current direct-index sleeve</h3>
-            <p class="tw:m-0! tw:text-sm">
-              {{ transition.direct_equity_count }} individual equities
-            </p>
-            <p class="tw:mt-1! tw:text-xs tw:text-muted-foreground">Completion tickers</p>
+            <p class="m-0! text-sm">{{ transition.direct_equity_count }} individual equities</p>
+            <p class="mt-1! text-xs text-muted-foreground">Completion tickers</p>
             <ul v-if="transition.completion_etf_tickers.length" class="ticker-list">
               <li v-for="ticker in transition.completion_etf_tickers" :key="ticker">
                 <Badge variant="secondary">{{ ticker }}</Badge>
               </li>
             </ul>
-            <p v-else class="tw:m-0! tw:text-sm tw:text-muted-foreground">
-              No completion tickers returned.
-            </p>
+            <p v-else class="m-0! text-sm text-muted-foreground">No completion tickers returned.</p>
           </div>
         </section>
       </div>
@@ -197,7 +185,7 @@ const clampedCurrentEtfPct = computed(() => {
 .value-group h3,
 .detail-group h3 {
   margin: 0 0 8px;
-  font-size: var(--tw-text-sm);
+  font-size: var(--text-sm);
   font-weight: 600;
 }
 .value-group dl {
@@ -209,7 +197,7 @@ const clampedCurrentEtfPct = computed(() => {
   display: flex;
   justify-content: space-between;
   gap: 8px;
-  font-size: var(--tw-text-sm);
+  font-size: var(--text-sm);
 }
 .value-group dt {
   color: var(--muted-foreground);
@@ -244,7 +232,7 @@ const clampedCurrentEtfPct = computed(() => {
   border: 1px solid var(--border);
   border-radius: var(--radius);
   padding: 8px 4px;
-  font-size: var(--tw-text-xs);
+  font-size: var(--text-xs);
   text-align: center;
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
@@ -262,7 +250,7 @@ const clampedCurrentEtfPct = computed(() => {
 }
 .progress-label {
   margin: 0;
-  font-size: var(--tw-text-xs);
+  font-size: var(--text-xs);
 }
 .progress-label strong {
   font-variant-numeric: tabular-nums;

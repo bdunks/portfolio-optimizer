@@ -65,8 +65,8 @@ function changeLotIntent(lot: LotResponse, requested: boolean | 'indeterminate')
 </script>
 
 <template>
-  <Table class="tax-lot-table tw:min-w-[1150px] tw:border-collapse">
-    <TableCaption class="tw:m-0! tw:sr-only">Tax lots for {{ ticker }}</TableCaption>
+  <Table class="tax-lot-table min-w-[1150px] border-collapse">
+    <TableCaption class="m-0! sr-only">Tax lots for {{ ticker }}</TableCaption>
     <TableHeader>
       <TableRow>
         <TableHead scope="col">Intent</TableHead>
@@ -83,8 +83,8 @@ function changeLotIntent(lot: LotResponse, requested: boolean | 'indeterminate')
     </TableHeader>
     <TableBody>
       <TableRow v-for="lot in lots" :key="lot.broker_lot_id">
-        <TableCell class="tw:whitespace-normal">
-          <Field orientation="horizontal" class="tw:items-center tw:gap-2">
+        <TableCell class="whitespace-normal">
+          <Field orientation="horizontal" class="items-center gap-2">
             <Checkbox
               :id="`request-${lot.broker_lot_id}`"
               :model-value="requestedLotIds.has(lot.broker_lot_id)"
@@ -92,53 +92,53 @@ function changeLotIntent(lot: LotResponse, requested: boolean | 'indeterminate')
               :aria-label="`Request ${lot.ticker} lot ${lot.broker_lot_id}`"
               @update:model-value="changeLotIntent(lot, $event)"
             />
-            <FieldLabel :for="`request-${lot.broker_lot_id}`" class="tw:m-0! tw:text-sm">
+            <FieldLabel :for="`request-${lot.broker_lot_id}`" class="m-0! text-sm">
               {{ requestedLotIds.has(lot.broker_lot_id) ? 'Requested' : 'Request' }}
             </FieldLabel>
           </Field>
           <p
             v-if="confirmedSellLotIds.has(lot.broker_lot_id)"
-            class="tw:mb-0! tw:mt-2! tw:text-xs tw:text-muted-foreground"
+            class="mb-0! mt-2! text-xs text-muted-foreground"
           >
             Backend-confirmed selected SELL lot in the loaded run
           </p>
         </TableCell>
-        <TableHead scope="row" class="tw:whitespace-normal">
+        <TableHead scope="row" class="whitespace-normal">
           <BrokerLotIdentity :broker-lot-id="lot.broker_lot_id" />
         </TableHead>
         <TableCell>{{ lot.acquired_date }}</TableCell>
-        <TableCell class="tw:whitespace-normal">
-          <span class="tw:block">{{ lot.remaining_shares }} / {{ lot.available_shares }}</span>
-          <span class="tw:mt-1! tw:block tw:text-xs tw:text-muted-foreground">
+        <TableCell class="whitespace-normal">
+          <span class="block">{{ lot.remaining_shares }} / {{ lot.available_shares }}</span>
+          <span class="mt-1! block text-xs text-muted-foreground">
             Whole available {{ lot.whole_shares_available }} · fractional
             {{ lot.fractional_shares }}
           </span>
         </TableCell>
-        <TableCell class="tw:whitespace-normal">
-          <span class="tw:block"
+        <TableCell class="whitespace-normal">
+          <span class="block"
             >{{ formatUsd(lot.adjusted_unit_basis_usd) }} /
             {{ formatUsd(lot.adjusted_total_basis_usd) }}</span
           >
         </TableCell>
         <TableCell>{{ formatUsd(lot.current_price_usd) }}</TableCell>
-        <TableCell class="tw:whitespace-normal">
-          <span class="tw:block"
+        <TableCell class="whitespace-normal">
+          <span class="block"
             >{{ formatUsd(lot.unrealized_pl_usd) }} /
             {{ formatPercent(lot.unrealized_pl_pct) }}</span
           >
-          <span class="tw:mt-1! tw:block tw:text-xs tw:text-muted-foreground">
+          <span class="mt-1! block text-xs text-muted-foreground">
             {{ financialReviewLabel(lot.unrealized_pl_usd) }}
           </span>
         </TableCell>
         <TableCell>{{ lot.term }}</TableCell>
-        <TableCell class="tw:whitespace-normal">
-          <span class="tw:block">{{ lot.sleeve_key ?? 'Unassigned' }}</span>
-          <span class="tw:mt-1! tw:block tw:text-xs tw:text-muted-foreground">
+        <TableCell class="whitespace-normal">
+          <span class="block">{{ lot.sleeve_key ?? 'Unassigned' }}</span>
+          <span class="mt-1! block text-xs text-muted-foreground">
             Sub-sleeve {{ lot.sub_sleeve_key ?? 'Unassigned' }}
           </span>
         </TableCell>
-        <TableCell class="tw:whitespace-normal">
-          <div v-if="lot.quality_flags.length" class="tw:flex tw:flex-wrap tw:gap-1">
+        <TableCell class="whitespace-normal">
+          <div v-if="lot.quality_flags.length" class="flex flex-wrap gap-1">
             <Badge
               v-for="(flag, index) in lot.quality_flags"
               :key="`${flag}-${index}`"
@@ -152,7 +152,7 @@ function changeLotIntent(lot: LotResponse, requested: boolean | 'indeterminate')
               lot.position_cleanup_candidate ||
               lot.fractional_cleanup_unsupported
             "
-            class="tw:mb-0! tw:mt-2! tw:list-disc tw:pl-4 tw:text-sm"
+            class="mb-0! mt-2! list-disc pl-4 text-sm"
           >
             <li v-if="lot.small_lot_cleanup_candidate">Small-lot cleanup candidate</li>
             <li v-if="lot.position_cleanup_candidate">Only lot in position</li>
@@ -167,11 +167,11 @@ function changeLotIntent(lot: LotResponse, requested: boolean | 'indeterminate')
               !lot.position_cleanup_candidate &&
               !lot.fractional_cleanup_unsupported
             "
-            class="tw:mb-0! tw:text-sm"
+            class="mb-0! text-sm"
           >
             No quality or cleanup flags reported
           </p>
-          <p class="tw:mb-0! tw:mt-2! tw:text-xs tw:text-muted-foreground">
+          <p class="mb-0! mt-2! text-xs text-muted-foreground">
             {{ lot.source }} · as of {{ lot.as_of }}
           </p>
         </TableCell>

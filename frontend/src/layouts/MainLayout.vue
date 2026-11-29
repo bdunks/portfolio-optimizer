@@ -1,24 +1,18 @@
 <template>
-  <div class="tw:min-h-svh tw:bg-background tw:text-foreground">
-    <a class="skip-link tw:px-3 tw:py-2" href="#main-content" @click.prevent="focusMainContent">
+  <div class="min-h-svh bg-background text-foreground">
+    <a class="skip-link px-3 py-2" href="#main-content" @click.prevent="focusMainContent">
       Skip to main content
     </a>
 
     <SidebarProvider v-model:open="ui.sidebarOpen">
       <WorkspaceSidebar />
-      <SidebarInset class="tw:min-w-0 tw:bg-background">
-        <header
-          class="tw:flex tw:h-14 tw:shrink-0 tw:items-center tw:gap-3 tw:border-b tw:bg-background tw:px-4"
-        >
+      <SidebarInset class="min-w-0 bg-background">
+        <header class="flex h-14 shrink-0 items-center gap-3 border-b bg-background px-4">
           <SidebarTrigger />
-          <Separator orientation="vertical" class="tw:h-5" />
-          <div
-            class="tw:flex tw:min-w-0 tw:flex-col tw:gap-0.5 tw:md:flex-row tw:md:items-baseline tw:md:gap-2"
-          >
-            <span class="tw:truncate tw:text-sm tw:font-semibold">Portfolio Optimizer</span>
-            <span class="tw:truncate tw:text-sm tw:text-muted-foreground">
-              Single-account workspace
-            </span>
+          <Separator orientation="vertical" class="h-5" />
+          <div class="flex min-w-0 flex-col gap-0.5 md:flex-row md:items-baseline md:gap-2">
+            <span class="truncate text-sm font-semibold">Portfolio Optimizer</span>
+            <span class="truncate text-sm text-muted-foreground"> Single-account workspace </span>
           </div>
         </header>
 

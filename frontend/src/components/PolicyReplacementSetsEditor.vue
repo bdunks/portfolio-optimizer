@@ -53,19 +53,19 @@ function move(index: number, amount: -1 | 1): void {
   <Dialog v-model:open="open">
     <DialogTrigger as-child><slot /></DialogTrigger>
     <DialogPortal>
-      <DialogOverlay class="tw:fixed tw:inset-0 tw:z-50 tw:bg-black/50" />
+      <DialogOverlay class="fixed inset-0 z-50 bg-black/50" />
       <DialogContent
-        class="tw:fixed tw:left-1/2 tw:top-1/2 tw:z-50 tw:flex tw:max-h-[85vh] tw:w-[min(92vw,34rem)] tw:-translate-x-1/2 tw:-translate-y-1/2 tw:flex-col tw:gap-4 tw:overflow-y-auto tw:rounded-lg tw:border tw:bg-background tw:p-6 tw:shadow-lg"
+        class="fixed left-1/2 top-1/2 z-50 flex max-h-[85vh] w-[min(92vw,34rem)] -translate-x-1/2 -translate-y-1/2 flex-col gap-4 overflow-y-auto rounded-lg border bg-background p-6 shadow-lg"
       >
-        <header class="tw:grid tw:gap-1">
-          <DialogTitle class="tw:text-lg tw:font-semibold">{{ title }}</DialogTitle>
-          <DialogDescription class="tw:text-sm tw:text-muted-foreground">
+        <header class="grid gap-1">
+          <DialogTitle class="text-lg font-semibold">{{ title }}</DialogTitle>
+          <DialogDescription class="text-sm text-muted-foreground">
             Distinct approved ETFs are user-configured candidate substitutes, not automatic
             wash-sale safe harbors; same-ticker acquisitions remain restricted under wash-sale
             rules.
           </DialogDescription>
         </header>
-        <form ref="form" class="tw:flex tw:gap-2" @submit.prevent="add">
+        <form ref="form" class="flex gap-2" @submit.prevent="add">
           <Input
             v-model="tickerInput"
             :aria-label="`ETF ticker for ${sleeveName}`"
@@ -73,17 +73,17 @@ function move(index: number, amount: -1 | 1): void {
           />
           <Button type="submit">Add ETF ticker</Button>
         </form>
-        <ul class="tw:grid tw:gap-2" :aria-label="`Candidates for ${sleeveName}`">
+        <ul class="grid gap-2" :aria-label="`Candidates for ${sleeveName}`">
           <li
             v-for="(ticker, index) in props.tickers"
             :key="ticker"
-            class="tw:flex tw:items-center tw:gap-2"
+            class="flex items-center gap-2"
           >
-            <span class="tw:flex-1">{{ ticker }}</span>
+            <span class="flex-1">{{ ticker }}</span>
             <span
               v-if="restrictedTickers.has(ticker.trim().toUpperCase())"
               role="status"
-              class="tw:text-sm tw:text-destructive"
+              class="text-sm text-destructive"
             >
               Currently wash-sale restricted
             </span>
@@ -112,7 +112,7 @@ function move(index: number, amount: -1 | 1): void {
             >
           </li>
         </ul>
-        <footer class="tw:flex tw:justify-end">
+        <footer class="flex justify-end">
           <DialogClose as-child><Button type="button" variant="outline">Close</Button></DialogClose>
         </footer>
       </DialogContent>

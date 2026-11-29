@@ -21,14 +21,14 @@ const forwarded = useForwardPropsEmits(delegatedProps, emits);
     v-bind="omitUndefinedProps(forwarded)"
     :class="
       cn(
-        'tw:border-input tw:dark:bg-input/30 tw:data-checked:bg-primary tw:data-checked:text-primary-foreground tw:dark:data-checked:bg-primary tw:data-checked:border-primary tw:aria-invalid:aria-checked:border-primary tw:aria-invalid:border-destructive tw:dark:aria-invalid:border-destructive/50 tw:focus-visible:border-ring tw:focus-visible:ring-ring/50 tw:aria-invalid:ring-destructive/20 tw:dark:aria-invalid:ring-destructive/40 tw:flex tw:size-4 tw:items-center tw:justify-center tw:rounded-[4px] tw:border tw:transition-colors tw:group-has-disabled/field:opacity-50 tw:focus-visible:ring-3 tw:aria-invalid:ring-3 tw:peer tw:relative tw:shrink-0 tw:outline-none tw:after:absolute tw:after:-inset-x-3 tw:after:-inset-y-2 tw:disabled:cursor-not-allowed tw:disabled:opacity-50',
+        'border-input dark:bg-input/30 data-checked:bg-primary data-checked:text-primary-foreground dark:data-checked:bg-primary data-checked:border-primary aria-invalid:aria-checked:border-primary aria-invalid:border-destructive dark:aria-invalid:border-destructive/50 focus-visible:border-ring focus-visible:ring-ring/50 aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40 flex size-4 items-center justify-center rounded-[4px] border transition-colors group-has-disabled/field:opacity-50 focus-visible:ring-3 aria-invalid:ring-3 peer relative shrink-0 outline-none after:absolute after:-inset-x-3 after:-inset-y-2 disabled:cursor-not-allowed disabled:opacity-50',
         props.class,
       )
     "
   >
     <CheckboxIndicator
       data-slot="checkbox-indicator"
-      class="tw:[&>svg]:size-3.5 tw:grid tw:place-content-center tw:text-current tw:transition-none"
+      class="[&>svg]:size-3.5 grid place-content-center text-current transition-none"
     >
       <slot v-bind="slotProps">
         <CheckIcon />

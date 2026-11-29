@@ -76,159 +76,98 @@
           <FieldGroup
             class="tw:grid tw:min-w-0 tw:grid-cols-1 tw:gap-4 tw:md:grid-cols-2 tw:xl:grid-cols-4"
           >
-            <filterForm.Field name="search">
-              <template #default="{ field }">
-                <Field :data-invalid="field.state.meta.errors.length ? 'true' : undefined">
-                  <FieldLabel for="tax-lot-search">Search all account lots</FieldLabel>
-                  <Input
-                    class="tw:text-sm"
-                    id="tax-lot-search"
-                    type="search"
-                    :model-value="field.state.value"
-                    placeholder="Ticker or broker lot ID"
-                    :aria-invalid="field.state.meta.errors.length ? 'true' : undefined"
-                    aria-describedby="tax-lot-search-hint"
-                    @update:model-value="(value) => setSearch(value)"
-                    @blur="field.handleBlur"
-                  />
-                  <FieldDescription id="tax-lot-search-hint"
-                    >Search is trimmed only when the API request is applied.</FieldDescription
-                  >
-                  <FieldError id="tax-lot-search-error" :errors="field.state.meta.errors" />
-                </Field>
-              </template>
-            </filterForm.Field>
+            <Field>
+              <FieldLabel for="tax-lot-search">Search all account lots</FieldLabel>
+              <Input
+                class="tw:text-sm"
+                id="tax-lot-search"
+                type="search"
+                :model-value="filters.search"
+                placeholder="Ticker or broker lot ID"
+                aria-describedby="tax-lot-search-hint"
+                @update:model-value="filters.search = String($event)"
+              />
+              <FieldDescription id="tax-lot-search-hint"
+                >Search is trimmed only when the API request is applied.</FieldDescription
+              >
+            </Field>
 
-            <filterForm.Field name="term">
-              <template #default="{ field }">
-                <Field :data-invalid="field.state.meta.errors.length ? 'true' : undefined">
-                  <FieldLabel for="tax-lot-term">Holding term</FieldLabel>
-                  <Select
-                    :model-value="field.state.value || 'all'"
-                    @update:model-value="setTermFilter"
-                  >
-                    <SelectTrigger
-                      id="tax-lot-term"
-                      aria-label="Holding term"
-                      :aria-invalid="field.state.meta.errors.length ? 'true' : undefined"
-                      :aria-describedby="
-                        field.state.meta.errors.length ? 'tax-lot-term-error' : undefined
-                      "
-                    >
-                      <SelectValue placeholder="All terms" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="all">All terms</SelectItem>
-                      <SelectItem value="ST">Short term</SelectItem>
-                      <SelectItem value="LT">Long term</SelectItem>
-                    </SelectContent>
-                  </Select>
-                  <FieldError id="tax-lot-term-error" :errors="field.state.meta.errors" />
-                </Field>
-              </template>
-            </filterForm.Field>
+            <Field>
+              <FieldLabel for="tax-lot-term">Holding term</FieldLabel>
+              <Select :model-value="filters.term || 'all'" @update:model-value="setTermFilter">
+                <SelectTrigger id="tax-lot-term" aria-label="Holding term">
+                  <SelectValue placeholder="All terms" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All terms</SelectItem>
+                  <SelectItem value="ST">Short term</SelectItem>
+                  <SelectItem value="LT">Long term</SelectItem>
+                </SelectContent>
+              </Select>
+            </Field>
 
-            <filterForm.Field name="fractional">
-              <template #default="{ field }">
-                <Field :data-invalid="field.state.meta.errors.length ? 'true' : undefined">
-                  <FieldLabel for="tax-lot-fractional">Fractional cleanup</FieldLabel>
-                  <Select
-                    :model-value="field.state.value || 'all'"
-                    @update:model-value="setFractionalFilter"
-                  >
-                    <SelectTrigger
-                      id="tax-lot-fractional"
-                      aria-label="Fractional cleanup"
-                      :aria-invalid="field.state.meta.errors.length ? 'true' : undefined"
-                      :aria-describedby="
-                        field.state.meta.errors.length ? 'tax-lot-fractional-error' : undefined
-                      "
-                    >
-                      <SelectValue placeholder="All lots" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="all">All lots</SelectItem>
-                      <SelectItem value="true">Unsupported fractional cleanup</SelectItem>
-                      <SelectItem value="false">No unsupported fractional cleanup</SelectItem>
-                    </SelectContent>
-                  </Select>
-                  <FieldError id="tax-lot-fractional-error" :errors="field.state.meta.errors" />
-                </Field>
-              </template>
-            </filterForm.Field>
+            <Field>
+              <FieldLabel for="tax-lot-fractional">Fractional cleanup</FieldLabel>
+              <Select
+                :model-value="filters.fractional || 'all'"
+                @update:model-value="setFractionalFilter"
+              >
+                <SelectTrigger id="tax-lot-fractional" aria-label="Fractional cleanup">
+                  <SelectValue placeholder="All lots" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All lots</SelectItem>
+                  <SelectItem value="true">Unsupported fractional cleanup</SelectItem>
+                  <SelectItem value="false">No unsupported fractional cleanup</SelectItem>
+                </SelectContent>
+              </Select>
+            </Field>
 
-            <filterForm.Field name="limit">
-              <template #default="{ field }">
-                <Field :data-invalid="field.state.meta.errors.length ? 'true' : undefined">
-                  <FieldLabel for="tax-lot-limit">Rows per API page</FieldLabel>
-                  <Select
-                    :model-value="String(field.state.value)"
-                    @update:model-value="setPageLimit"
+            <Field>
+              <FieldLabel for="tax-lot-limit">Rows per API page</FieldLabel>
+              <Select :model-value="String(filters.limit)" @update:model-value="setPageLimit">
+                <SelectTrigger id="tax-lot-limit" aria-label="Rows per API page">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem
+                    v-for="limit in TAX_LOT_PAGE_LIMITS"
+                    :key="limit"
+                    :value="String(limit)"
                   >
-                    <SelectTrigger
-                      id="tax-lot-limit"
-                      aria-label="Rows per API page"
-                      :aria-invalid="field.state.meta.errors.length ? 'true' : undefined"
-                      :aria-describedby="
-                        field.state.meta.errors.length ? 'tax-lot-limit-error' : undefined
-                      "
-                    >
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem
-                        v-for="limit in TAX_LOT_PAGE_LIMITS"
-                        :key="limit"
-                        :value="String(limit)"
-                      >
-                        {{ limit }}
-                      </SelectItem>
-                    </SelectContent>
-                  </Select>
-                  <FieldError id="tax-lot-limit-error" :errors="field.state.meta.errors" />
-                </Field>
-              </template>
-            </filterForm.Field>
+                    {{ limit }}
+                  </SelectItem>
+                </SelectContent>
+              </Select>
+            </Field>
 
-            <filterForm.Field name="sortBy">
-              <template #default="{ field }">
-                <Field :data-invalid="field.state.meta.errors.length ? 'true' : undefined">
-                  <FieldLabel for="tax-lot-sort">Sort API results by</FieldLabel>
-                  <Select
-                    :model-value="field.state.value"
-                    :disabled="isLoading"
-                    @update:model-value="setSortField"
-                  >
-                    <SelectTrigger
-                      id="tax-lot-sort"
-                      aria-label="Sort API results by"
-                      :aria-invalid="field.state.meta.errors.length ? 'true' : undefined"
-                      :aria-describedby="
-                        field.state.meta.errors.length ? 'tax-lot-sort-error' : undefined
-                      "
-                    >
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="ticker">Security</SelectItem>
-                      <SelectItem value="broker_lot_id">Broker lot ID</SelectItem>
-                      <SelectItem value="acquired_date">Acquired date</SelectItem>
-                      <SelectItem value="remaining_shares">Remaining shares</SelectItem>
-                      <SelectItem value="available_shares">Available shares</SelectItem>
-                      <SelectItem value="adjusted_unit_basis_usd">Unit basis</SelectItem>
-                      <SelectItem value="adjusted_total_basis_usd">Total basis</SelectItem>
-                      <SelectItem value="current_price_usd">Current price</SelectItem>
-                      <SelectItem value="unrealized_pl_usd">Unrealized P/L (USD)</SelectItem>
-                      <SelectItem value="unrealized_pl_pct">Unrealized P/L (%)</SelectItem>
-                      <SelectItem value="term">Holding term</SelectItem>
-                      <SelectItem value="sleeve_key">Sleeve</SelectItem>
-                      <SelectItem value="sub_sleeve_key">Sub-sleeve</SelectItem>
-                    </SelectContent>
-                  </Select>
-                  <FieldError id="tax-lot-sort-error" :errors="field.state.meta.errors" />
-                </Field>
-              </template>
-            </filterForm.Field>
+            <Field>
+              <FieldLabel for="tax-lot-sort">Sort API results by</FieldLabel>
+              <Select
+                :model-value="filters.sortBy"
+                :disabled="isLoading"
+                @update:model-value="setSortField"
+              >
+                <SelectTrigger id="tax-lot-sort" aria-label="Sort API results by">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="ticker">Security</SelectItem>
+                  <SelectItem value="broker_lot_id">Broker lot ID</SelectItem>
+                  <SelectItem value="acquired_date">Acquired date</SelectItem>
+                  <SelectItem value="remaining_shares">Remaining shares</SelectItem>
+                  <SelectItem value="available_shares">Available shares</SelectItem>
+                  <SelectItem value="adjusted_unit_basis_usd">Unit basis</SelectItem>
+                  <SelectItem value="adjusted_total_basis_usd">Total basis</SelectItem>
+                  <SelectItem value="current_price_usd">Current price</SelectItem>
+                  <SelectItem value="unrealized_pl_usd">Unrealized P/L (USD)</SelectItem>
+                  <SelectItem value="unrealized_pl_pct">Unrealized P/L (%)</SelectItem>
+                  <SelectItem value="term">Holding term</SelectItem>
+                  <SelectItem value="sleeve_key">Sleeve</SelectItem>
+                  <SelectItem value="sub_sleeve_key">Sub-sleeve</SelectItem>
+                </SelectContent>
+              </Select>
+            </Field>
 
             <Field orientation="horizontal" class="tw:items-end tw:gap-2">
               <Button
@@ -486,8 +425,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted } from 'vue';
-import { useForm } from '@tanstack/vue-form';
+import { computed, onMounted, reactive } from 'vue';
 import ApiActionError from '@/components/ApiActionError.vue';
 import ResourceFreshnessNotice from '@/components/ResourceFreshnessNotice.vue';
 import WorkspacePageHeader from '@/components/WorkspacePageHeader.vue';
@@ -505,7 +443,7 @@ import {
   EmptyHeader,
   EmptyTitle,
 } from '@/components/ui/empty';
-import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field';
+import { Field, FieldDescription, FieldGroup, FieldLabel } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
 import {
   Select,
@@ -521,7 +459,6 @@ import {
   isTaxLotPageLimit,
   isTaxLotSortField,
   taxLotFilterDefaults,
-  taxLotFilterSchema,
   type TaxLotFilterValues,
 } from '@/forms/tax-lot-filters';
 import type { LotQuery } from '@/services/api';
@@ -529,14 +466,7 @@ import type { LotResponse } from '@/types/api';
 import TaxLotGroupTable from './TaxLotGroupTable.vue';
 
 const store = useWorkspace();
-const filterForm = useForm({
-  defaultValues: taxLotFilterDefaults(store.lotFilters),
-  validators: { onChange: taxLotFilterSchema },
-  onSubmit: async ({ value }) => {
-    await loadWithFilters(0, value);
-  },
-});
-const filters = filterForm.useSelector((state) => state.values);
+const filters = reactive(taxLotFilterDefaults(store.lotFilters));
 const isLoading = computed(() => store.actionState.loadLots.pending);
 const pagination = computed(() => {
   const page = store.lots;
@@ -625,7 +555,7 @@ const basketUnchanged = computed(() => {
   );
 });
 
-function currentFilters(offset: number, values: TaxLotFilterValues = filters.value): LotQuery {
+function currentFilters(offset: number, values: TaxLotFilterValues = filters): LotQuery {
   const search = values.search.trim();
   return {
     ...(search ? { search } : {}),
@@ -646,50 +576,40 @@ async function loadLots(offset: number): Promise<void> {
   }
 }
 
-async function loadWithFilters(
-  offset: number,
-  values: TaxLotFilterValues = filters.value,
-): Promise<void> {
+async function loadWithFilters(offset: number): Promise<void> {
   try {
-    await store.loadLots(currentFilters(offset, values));
+    await store.loadLots(currentFilters(offset));
   } catch {
     // The shared store retains the structured API error for the page.
   }
 }
 
 function applyFilters(): void {
-  void filterForm.handleSubmit();
-}
-
-function setSearch(value: string | number): void {
-  filterForm.setFieldValue('search', String(value));
+  void loadWithFilters(0);
 }
 
 function setTermFilter(value: AcceptableValue): void {
-  const term = value === 'ST' || value === 'LT' ? value : '';
-  filterForm.setFieldValue('term', term);
+  filters.term = value === 'ST' || value === 'LT' ? value : '';
 }
 
 function setFractionalFilter(value: AcceptableValue): void {
-  const fractional = value === 'true' || value === 'false' ? value : '';
-  filterForm.setFieldValue('fractional', fractional);
+  filters.fractional = value === 'true' || value === 'false' ? value : '';
 }
 
 function setPageLimit(value: AcceptableValue): void {
   const limit = Number(value);
-  if (isTaxLotPageLimit(limit)) filterForm.setFieldValue('limit', limit);
+  if (isTaxLotPageLimit(limit)) filters.limit = limit;
 }
 
 function setSortField(value: AcceptableValue): void {
   if (typeof value !== 'string' || !isTaxLotSortField(value)) return;
-  filterForm.setFieldValue('sortBy', value);
-  void loadWithFilters(0, { ...filters.value, sortBy: value });
+  filters.sortBy = value;
+  void loadWithFilters(0);
 }
 
 function toggleSortDirection(): void {
-  const sortDirection = filters.value.sortDirection === 'asc' ? 'desc' : 'asc';
-  filterForm.setFieldValue('sortDirection', sortDirection);
-  void loadWithFilters(0, { ...filters.value, sortDirection });
+  filters.sortDirection = filters.sortDirection === 'asc' ? 'desc' : 'asc';
+  void loadWithFilters(0);
 }
 
 function refreshLots(): void {

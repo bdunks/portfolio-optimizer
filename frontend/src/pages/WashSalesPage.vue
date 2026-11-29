@@ -79,65 +79,45 @@
         </CardHeader>
         <CardContent>
           <FieldGroup class="tw:grid tw:grid-cols-1 tw:gap-4 tw:md:grid-cols-2">
-            <filterForm.Field name="search">
-              <template #default="{ field }">
-                <UiField :data-invalid="field.state.meta.errors.length ? 'true' : undefined">
-                  <FieldLabel for="wash-search">Filter records</FieldLabel>
-                  <Input
-                    class="tw:text-sm"
-                    id="wash-search"
-                    type="search"
-                    :model-value="field.state.value"
-                    placeholder="Ticker, source, trigger, or ID"
-                    :aria-invalid="field.state.meta.errors.length ? 'true' : undefined"
-                    :aria-describedby="
-                      field.state.meta.errors.length ? 'wash-search-error' : undefined
-                    "
-                    @update:model-value="setSearch"
-                    @blur="field.handleBlur"
-                  />
-                  <FieldError id="wash-search-error" :errors="field.state.meta.errors" />
-                </UiField>
-              </template>
-            </filterForm.Field>
+            <UiField>
+              <FieldLabel for="wash-search">Filter records</FieldLabel>
+              <Input
+                class="tw:text-sm"
+                id="wash-search"
+                type="search"
+                :model-value="filters.search"
+                placeholder="Ticker, source, trigger, or ID"
+                @update:model-value="filters.search = String($event)"
+              />
+            </UiField>
 
-            <filterForm.Field name="transactionKind">
-              <template #default="{ field }">
-                <UiField :data-invalid="field.state.meta.errors.length ? 'true' : undefined">
-                  <FieldLabel for="wash-transaction-kind">Transaction kind</FieldLabel>
-                  <Select
-                    :model-value="selectedTransactionKind"
-                    @update:model-value="updateTransactionKind"
-                  >
-                    <SelectTrigger
-                      id="wash-transaction-kind"
-                      class="tw:w-full"
-                      aria-label="Transaction kind"
-                      :aria-invalid="field.state.meta.errors.length ? 'true' : undefined"
-                      :aria-describedby="
-                        field.state.meta.errors.length ? 'wash-kind-error' : undefined
-                      "
-                      @blur="field.handleBlur"
+            <UiField>
+              <FieldLabel for="wash-transaction-kind">Transaction kind</FieldLabel>
+              <Select
+                :model-value="selectedTransactionKind"
+                @update:model-value="updateTransactionKind"
+              >
+                <SelectTrigger
+                  id="wash-transaction-kind"
+                  class="tw:w-full"
+                  aria-label="Transaction kind"
+                >
+                  <SelectValue placeholder="All transaction kinds" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectGroup>
+                    <SelectItem value="all">All transaction kinds</SelectItem>
+                    <SelectItem
+                      v-for="kind in WASH_SALES_TRANSACTION_KINDS"
+                      :key="kind"
+                      :value="kind"
                     >
-                      <SelectValue placeholder="All transaction kinds" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectGroup>
-                        <SelectItem value="all">All transaction kinds</SelectItem>
-                        <SelectItem
-                          v-for="kind in WASH_SALES_TRANSACTION_KINDS"
-                          :key="kind"
-                          :value="kind"
-                        >
-                          {{ kind }}
-                        </SelectItem>
-                      </SelectGroup>
-                    </SelectContent>
-                  </Select>
-                  <FieldError id="wash-kind-error" :errors="field.state.meta.errors" />
-                </UiField>
-              </template>
-            </filterForm.Field>
+                      {{ kind }}
+                    </SelectItem>
+                  </SelectGroup>
+                </SelectContent>
+              </Select>
+            </UiField>
           </FieldGroup>
         </CardContent>
       </Card>
@@ -428,9 +408,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted } from 'vue';
+import { computed, onMounted, reactive } from 'vue';
 import { RouterLink } from 'vue-router';
-import { useForm } from '@tanstack/vue-form';
 import type {
   WashAcquisitionResponse,
   WashRestrictionResponse,
@@ -450,7 +429,7 @@ import {
   EmptyHeader,
   EmptyTitle,
 } from '@/components/ui/empty';
-import { FieldError, FieldGroup, FieldLabel, Field as UiField } from '@/components/ui/field';
+import { FieldGroup, FieldLabel, Field as UiField } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
 import {
   Select,
@@ -472,23 +451,17 @@ import {
 import {
   isWashSalesTransactionKind,
   WASH_SALES_TRANSACTION_KINDS,
-  washSalesFilterSchema,
+  type WashSalesFilterValues,
 } from '@/forms/wash-sales-filters';
-import type { WashSalesFilterValues } from '@/forms/wash-sales-filters';
 import { useWorkspace } from '@/composables/use-workspace';
 
 const store = useWorkspace();
-const defaultFilterValues: WashSalesFilterValues = { search: '', transactionKind: '' };
-const filterForm = useForm({
-  defaultValues: defaultFilterValues,
-  validators: { onChange: washSalesFilterSchema },
-});
-const filters = filterForm.useSelector((state) => state.values);
+const filters = reactive<WashSalesFilterValues>({ search: '', transactionKind: '' });
 const washSales = computed(() => store.washSales);
 const isLoading = computed(() => store.actionState.loadWashSales.pending);
-const searchNeedle = computed(() => filters.value.search.trim().toLocaleLowerCase());
+const searchNeedle = computed(() => filters.search.trim().toLocaleLowerCase());
 const allKindValue = 'all';
-const selectedTransactionKind = computed(() => filters.value.transactionKind || allKindValue);
+const selectedTransactionKind = computed(() => filters.transactionKind || allKindValue);
 
 const filteredHistory = computed(() =>
   (washSales.value?.history ?? []).filter(
@@ -518,9 +491,7 @@ const filteredRestrictions = computed(() =>
 );
 
 function kindMatches(row: WashTransactionResponse | WashAcquisitionResponse): boolean {
-  return (
-    filters.value.transactionKind === '' || row.transaction_kind === filters.value.transactionKind
-  );
+  return filters.transactionKind === '' || row.transaction_kind === filters.transactionKind;
 }
 
 function matchesText(values: Array<string | null | undefined>): boolean {
@@ -528,16 +499,12 @@ function matchesText(values: Array<string | null | undefined>): boolean {
   return values.some((value) => value?.toLocaleLowerCase().includes(searchNeedle.value));
 }
 
-function setSearch(value: string | number): void {
-  filterForm.setFieldValue('search', String(value));
-}
-
 function updateTransactionKind(value: unknown): void {
   if (typeof value !== 'string') return;
   if (value === allKindValue) {
-    filterForm.setFieldValue('transactionKind', '');
+    filters.transactionKind = '';
   } else if (isWashSalesTransactionKind(value)) {
-    filterForm.setFieldValue('transactionKind', value);
+    filters.transactionKind = value;
   }
 }
 

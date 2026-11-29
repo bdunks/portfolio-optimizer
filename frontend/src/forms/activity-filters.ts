@@ -1,18 +1,15 @@
-import { z } from 'zod';
 import type { ActivityQuery } from '@/services/api';
 
 export const ACTIVITY_PAGE_LIMITS = [25, 50, 100, 250] as const;
 
-export const activityFilterSchema = z.object({
-  eventType: z.string(),
-  status: z.string(),
-  correlationId: z.string(),
-  since: z.string(),
-  until: z.string(),
-  limit: z.union([z.literal(25), z.literal(50), z.literal(100), z.literal(250)]),
-});
-
-export type ActivityFilterValues = z.infer<typeof activityFilterSchema>;
+export type ActivityFilterValues = {
+  eventType: string;
+  status: string;
+  correlationId: string;
+  since: string;
+  until: string;
+  limit: (typeof ACTIVITY_PAGE_LIMITS)[number];
+};
 
 export function activityFilterDefaults(filters: ActivityQuery): ActivityFilterValues {
   return {

@@ -72,155 +72,89 @@
                 </option>
               </select>
             </div>
-            <filterForm.Field name="eventType">
-              <template #default="{ field }">
-                <UiField :data-invalid="field.state.meta.errors.length ? 'true' : undefined">
-                  <FieldLabel for="activity-event-type">Event type</FieldLabel>
-                  <Input
-                    class="tw:text-sm"
-                    id="activity-event-type"
-                    type="search"
-                    :model-value="field.state.value"
-                    placeholder="Exact API event type"
-                    :aria-invalid="field.state.meta.errors.length ? 'true' : undefined"
-                    :aria-describedby="
-                      field.state.meta.errors.length ? 'activity-event-type-error' : undefined
-                    "
-                    @update:model-value="(value) => setTextFilter('eventType', value)"
-                    @blur="field.handleBlur"
-                  />
-                  <FieldError id="activity-event-type-error" :errors="field.state.meta.errors" />
-                </UiField>
-              </template>
-            </filterForm.Field>
+            <UiField>
+              <FieldLabel for="activity-event-type">Event type</FieldLabel>
+              <Input
+                class="tw:text-sm"
+                id="activity-event-type"
+                type="search"
+                :model-value="filters.eventType"
+                placeholder="Exact API event type"
+                @update:model-value="filters.eventType = String($event)"
+              />
+            </UiField>
 
-            <filterForm.Field name="status">
-              <template #default="{ field }">
-                <UiField :data-invalid="field.state.meta.errors.length ? 'true' : undefined">
-                  <FieldLabel for="activity-status">Status</FieldLabel>
-                  <Input
-                    class="tw:text-sm"
-                    id="activity-status"
-                    type="search"
-                    :model-value="field.state.value"
-                    placeholder="Exact API status"
-                    :aria-invalid="field.state.meta.errors.length ? 'true' : undefined"
-                    :aria-describedby="
-                      field.state.meta.errors.length ? 'activity-status-error' : undefined
-                    "
-                    @update:model-value="(value) => setTextFilter('status', value)"
-                    @blur="field.handleBlur"
-                  />
-                  <FieldError id="activity-status-error" :errors="field.state.meta.errors" />
-                </UiField>
-              </template>
-            </filterForm.Field>
+            <UiField>
+              <FieldLabel for="activity-status">Status</FieldLabel>
+              <Input
+                class="tw:text-sm"
+                id="activity-status"
+                type="search"
+                :model-value="filters.status"
+                placeholder="Exact API status"
+                @update:model-value="filters.status = String($event)"
+              />
+            </UiField>
 
-            <filterForm.Field name="correlationId">
-              <template #default="{ field }">
-                <UiField :data-invalid="field.state.meta.errors.length ? 'true' : undefined">
-                  <FieldLabel for="activity-correlation-id">Correlation ID</FieldLabel>
-                  <Input
-                    class="tw:text-sm"
-                    id="activity-correlation-id"
-                    type="search"
-                    :model-value="field.state.value"
-                    placeholder="Correlation ID"
-                    :aria-invalid="field.state.meta.errors.length ? 'true' : undefined"
-                    :aria-describedby="
-                      field.state.meta.errors.length ? 'activity-correlation-id-error' : undefined
-                    "
-                    @update:model-value="(value) => setTextFilter('correlationId', value)"
-                    @blur="field.handleBlur"
-                  />
-                  <FieldError
-                    id="activity-correlation-id-error"
-                    :errors="field.state.meta.errors"
-                  />
-                </UiField>
-              </template>
-            </filterForm.Field>
+            <UiField>
+              <FieldLabel for="activity-correlation-id">Correlation ID</FieldLabel>
+              <Input
+                class="tw:text-sm"
+                id="activity-correlation-id"
+                type="search"
+                :model-value="filters.correlationId"
+                placeholder="Correlation ID"
+                @update:model-value="filters.correlationId = String($event)"
+              />
+            </UiField>
 
-            <filterForm.Field name="since">
-              <template #default="{ field }">
-                <UiField :data-invalid="field.state.meta.errors.length ? 'true' : undefined">
-                  <FieldLabel for="activity-since">Since (UTC)</FieldLabel>
-                  <Input
-                    class="tw:text-sm"
-                    id="activity-since"
-                    type="datetime-local"
-                    step="any"
-                    :model-value="field.state.value"
-                    :aria-invalid="field.state.meta.errors.length ? 'true' : undefined"
-                    :aria-describedby="
-                      field.state.meta.errors.length ? 'activity-since-error' : undefined
-                    "
-                    @update:model-value="(value) => setDateFilter('since', value)"
-                    @blur="field.handleBlur"
-                  />
-                  <FieldError id="activity-since-error" :errors="field.state.meta.errors" />
-                </UiField>
-              </template>
-            </filterForm.Field>
+            <UiField>
+              <FieldLabel for="activity-since">Since (UTC)</FieldLabel>
+              <Input
+                class="tw:text-sm"
+                id="activity-since"
+                type="datetime-local"
+                step="any"
+                :model-value="filters.since"
+                @update:model-value="(value) => setDateFilter('since', value)"
+              />
+            </UiField>
 
-            <filterForm.Field name="until">
-              <template #default="{ field }">
-                <UiField :data-invalid="field.state.meta.errors.length ? 'true' : undefined">
-                  <FieldLabel for="activity-until">Until (UTC)</FieldLabel>
-                  <Input
-                    class="tw:text-sm"
-                    id="activity-until"
-                    type="datetime-local"
-                    step="any"
-                    :model-value="field.state.value"
-                    :aria-invalid="field.state.meta.errors.length ? 'true' : undefined"
-                    :aria-describedby="
-                      field.state.meta.errors.length ? 'activity-until-error' : undefined
-                    "
-                    @update:model-value="(value) => setDateFilter('until', value)"
-                    @blur="field.handleBlur"
-                  />
-                  <FieldError id="activity-until-error" :errors="field.state.meta.errors" />
-                </UiField>
-              </template>
-            </filterForm.Field>
+            <UiField>
+              <FieldLabel for="activity-until">Until (UTC)</FieldLabel>
+              <Input
+                class="tw:text-sm"
+                id="activity-until"
+                type="datetime-local"
+                step="any"
+                :model-value="filters.until"
+                @update:model-value="(value) => setDateFilter('until', value)"
+              />
+            </UiField>
 
-            <filterForm.Field name="limit">
-              <template #default="{ field }">
-                <UiField :data-invalid="field.state.meta.errors.length ? 'true' : undefined">
-                  <FieldLabel for="activity-page-limit">Rows per page</FieldLabel>
-                  <Select
-                    :model-value="String(field.state.value)"
-                    @update:model-value="updatePageLimit"
-                  >
-                    <SelectTrigger
-                      id="activity-page-limit"
-                      class="tw:w-full"
-                      aria-label="Rows per page"
-                      :aria-invalid="field.state.meta.errors.length ? 'true' : undefined"
-                      :aria-describedby="
-                        field.state.meta.errors.length ? 'activity-page-limit-error' : undefined
-                      "
-                      @blur="field.handleBlur"
+            <UiField>
+              <FieldLabel for="activity-page-limit">Rows per page</FieldLabel>
+              <Select :model-value="String(filters.limit)" @update:model-value="updatePageLimit">
+                <SelectTrigger
+                  id="activity-page-limit"
+                  class="tw:w-full"
+                  aria-label="Rows per page"
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectGroup>
+                    <SelectItem
+                      v-for="limit in ACTIVITY_PAGE_LIMITS"
+                      :key="limit"
+                      :value="String(limit)"
                     >
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectGroup>
-                        <SelectItem
-                          v-for="limit in ACTIVITY_PAGE_LIMITS"
-                          :key="limit"
-                          :value="String(limit)"
-                        >
-                          {{ limit }}
-                        </SelectItem>
-                      </SelectGroup>
-                    </SelectContent>
-                  </Select>
-                  <FieldError id="activity-page-limit-error" :errors="field.state.meta.errors" />
-                </UiField>
-              </template>
-            </filterForm.Field>
+                      {{ limit }}
+                    </SelectItem>
+                  </SelectGroup>
+                </SelectContent>
+              </Select>
+            </UiField>
           </FieldGroup>
 
           <div class="tw:mt-4 tw:flex tw:flex-wrap tw:items-center tw:gap-2">
@@ -392,9 +326,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue';
+import { computed, onMounted, reactive, ref } from 'vue';
 import { useRouter } from 'vue-router';
-import { useForm } from '@tanstack/vue-form';
 import ApiActionError from '@/components/ApiActionError.vue';
 import RunSummary from '@/components/RunSummary.vue';
 import WorkspacePageHeader from '@/components/WorkspacePageHeader.vue';
@@ -419,7 +352,7 @@ import {
   EmptyHeader,
   EmptyTitle,
 } from '@/components/ui/empty';
-import { FieldError, FieldGroup, FieldLabel, Field as UiField } from '@/components/ui/field';
+import { FieldGroup, FieldLabel, Field as UiField } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
 import {
   Select,
@@ -433,7 +366,6 @@ import { useWorkspace } from '@/composables/use-workspace';
 import {
   ACTIVITY_PAGE_LIMITS,
   activityFilterDefaults,
-  activityFilterSchema,
   isActivityPageLimit,
   selectedDateTimeFilter,
   type ActivityFilterValues,
@@ -449,14 +381,7 @@ const savedSinceBound = store.activityFilters.since ?? null;
 const savedUntilBound = store.activityFilters.until ?? null;
 const sinceEdited = ref(false);
 const untilEdited = ref(false);
-const filterForm = useForm({
-  defaultValues: activityFilterDefaults(store.activityFilters),
-  validators: { onChange: activityFilterSchema },
-  onSubmit: async ({ value }) => {
-    await loadActivity(0, value);
-  },
-});
-const filters = filterForm.useSelector((state) => state.values);
+const filters = reactive(activityFilterDefaults(store.activityFilters));
 const isLoading = computed(() => store.actionState.loadActivity.pending);
 const pagination = computed(() => {
   const page = activity.value;
@@ -464,8 +389,6 @@ const pagination = computed(() => {
 });
 const pageNumber = computed(() => pagination.value.pageNumber);
 const pageCount = computed(() => pagination.value.pageCount);
-
-type ActivityTextFilterField = 'eventType' | 'status' | 'correlationId';
 
 const COMMON_ACTIVITY_EVENT_TYPES = [
   { code: 'policy_saved', label: 'Policy saved' },
@@ -545,14 +468,10 @@ function statusBadgeVariant(value: string): 'destructive' | 'secondary' {
     : 'secondary';
 }
 
-function setTextFilter(field: ActivityTextFilterField, value: string | number): void {
-  filterForm.setFieldValue(field, String(value));
-}
-
 function selectCommonEventType(event: Event): void {
   const target = event.target;
   if (!(target instanceof HTMLSelectElement)) return;
-  if (target.value) filterForm.setFieldValue('eventType', target.value);
+  if (target.value) filters.eventType = target.value;
 }
 
 function eventStatusLabel(status: string): string {
@@ -566,7 +485,7 @@ function eventStatusLabel(status: string): string {
 
 function setDateFilter(field: 'since' | 'until', value: string | number): void {
   if (typeof value !== 'string') return;
-  filterForm.setFieldValue(field, value);
+  filters[field] = value;
   if (field === 'since') sinceEdited.value = true;
   else untilEdited.value = true;
 }
@@ -574,7 +493,7 @@ function setDateFilter(field: 'since' | 'until', value: string | number): void {
 function updatePageLimit(value: unknown): void {
   if (typeof value !== 'string') return;
   const limit = Number(value);
-  if (isActivityPageLimit(limit)) filterForm.setFieldValue('limit', limit);
+  if (isActivityPageLimit(limit)) filters.limit = limit;
 }
 
 function currentFilters(values: ActivityFilterValues, offset: number): ActivityQuery {
@@ -591,34 +510,23 @@ function currentFilters(values: ActivityFilterValues, offset: number): ActivityQ
   };
 }
 
-async function loadActivity(
-  offset: number,
-  values: ActivityFilterValues = filters.value,
-): Promise<void> {
+async function loadActivity(offset: number): Promise<void> {
   try {
-    await store.loadActivity(currentFilters(values, offset));
+    await store.loadActivity(currentFilters(filters, offset));
   } catch {
     // The shared store retains the structured API error for the page.
   }
 }
 
 function applyFilters(): void {
-  void filterForm.handleSubmit();
+  void loadActivity(0);
 }
 
 function clearFilters(): void {
-  const clearedFilters: ActivityFilterValues = {
-    eventType: '',
-    status: '',
-    correlationId: '',
-    since: '',
-    until: '',
-    limit: 25,
-  };
-  filterForm.reset(clearedFilters);
+  Object.assign(filters, activityFilterDefaults({}));
   sinceEdited.value = true;
   untilEdited.value = true;
-  void loadActivity(0, clearedFilters);
+  void loadActivity(0);
 }
 
 function refresh(): void {
@@ -635,6 +543,6 @@ async function reopenRun(runId: string): Promise<void> {
 }
 
 onMounted(() => {
-  void loadActivity(store.activityFilters.offset ?? 0, filters.value);
+  void loadActivity(store.activityFilters.offset ?? 0);
 });
 </script>

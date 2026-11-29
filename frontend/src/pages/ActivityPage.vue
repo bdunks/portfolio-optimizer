@@ -362,7 +362,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
-import { useWorkspace } from '@/composables/use-workspace';
+import { useWorkspaceStore } from '@/stores/workspace-store';
 import {
   ACTIVITY_PAGE_LIMITS,
   activityFilterDefaults,
@@ -373,7 +373,7 @@ import {
 import type { ActivityQuery } from '@/services/api';
 import type { ActivityEventResponse } from '@/types/api';
 
-const store = useWorkspace();
+const store = useWorkspaceStore();
 const router = useRouter();
 const activity = computed(() => store.activity);
 const savedRun = computed(() => (store.currentRunView === 'saved' ? store.currentRun : null));

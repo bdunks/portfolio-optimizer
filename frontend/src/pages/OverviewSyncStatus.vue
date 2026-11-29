@@ -1,12 +1,12 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import { PopoverContent, PopoverPortal, PopoverRoot, PopoverTrigger } from 'reka-ui';
-import { useWorkspace } from '@/composables/use-workspace';
+import { useWorkspaceStore } from '@/stores/workspace-store';
 import { formatUsd } from '@/utils/display-values';
 
 import { Button } from '@/components/ui/button';
 
-const store = useWorkspace();
+const store = useWorkspaceStore();
 const portfolio = computed(() => store.portfolio);
 const coverageEntries = computed(() =>
   Object.entries<boolean | string | null>(portfolio.value?.coverage ?? {}),

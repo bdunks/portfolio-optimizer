@@ -453,7 +453,7 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { getPaginationMetadata } from '@/components/workspace-pagination-state';
-import { useWorkspace } from '@/composables/use-workspace';
+import { useWorkspaceStore } from '@/stores/workspace-store';
 import {
   TAX_LOT_PAGE_LIMITS,
   isTaxLotPageLimit,
@@ -465,7 +465,7 @@ import type { LotQuery } from '@/services/api';
 import type { LotResponse } from '@/types/api';
 import TaxLotGroupTable from './TaxLotGroupTable.vue';
 
-const store = useWorkspace();
+const store = useWorkspaceStore();
 const filters = reactive(taxLotFilterDefaults(store.lotFilters));
 const isLoading = computed(() => store.actionState.loadLots.pending);
 const pagination = computed(() => {

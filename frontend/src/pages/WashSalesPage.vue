@@ -453,9 +453,9 @@ import {
   WASH_SALES_TRANSACTION_KINDS,
   type WashSalesFilterValues,
 } from '@/forms/wash-sales-filters';
-import { useWorkspace } from '@/composables/use-workspace';
+import { useWorkspaceStore } from '@/stores/workspace-store';
 
-const store = useWorkspace();
+const store = useWorkspaceStore();
 const filters = reactive<WashSalesFilterValues>({ search: '', transactionKind: '' });
 const washSales = computed(() => store.washSales);
 const isLoading = computed(() => store.actionState.loadWashSales.pending);

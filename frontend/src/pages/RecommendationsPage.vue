@@ -353,7 +353,7 @@ import WorkspacePageHeader from '@/components/WorkspacePageHeader.vue';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 
-import { useWorkspace } from '@/composables/use-workspace';
+import { useWorkspaceStore } from '@/stores/workspace-store';
 import type {
   JSONValue,
   RecommendationGroupResponse,
@@ -377,7 +377,7 @@ import {
   selectWorkspaceReadiness,
 } from '@/stores/workspace-selectors';
 
-const store = useWorkspace();
+const store = useWorkspaceStore();
 
 const activeSleeve = ref<string | null>(null);
 const currentRun = computed(() => store.currentRun);

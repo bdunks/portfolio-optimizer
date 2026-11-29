@@ -240,7 +240,7 @@ import {
 } from '@/components/ui/dialog';
 import ApiActionError from '@/components/ApiActionError.vue';
 import WorkspaceEmptyState from '@/components/WorkspaceEmptyState.vue';
-import { useWorkspace } from '@/composables/use-workspace';
+import { useWorkspaceStore } from '@/stores/workspace-store';
 import type { OptimizerRecommendationsResponse, RecommendationLegResponse } from '@/types/api';
 import type { ExportFormat } from '@/services/api';
 import {
@@ -256,7 +256,7 @@ const props = defineProps<{
   run: OptimizerRecommendationsResponse | null;
   presentationState: 'none' | 'current' | 'saved' | 'stale' | 'unverified' | 'pending';
 }>();
-const store = useWorkspace();
+const store = useWorkspaceStore();
 const open = ref(false);
 const canReview = computed(
   () =>

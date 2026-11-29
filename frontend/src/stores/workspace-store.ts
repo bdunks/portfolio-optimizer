@@ -1,37 +1,47 @@
-import { computed, reactive, ref } from 'vue';
+import {
+  computed,
+  reactive,
+  readonly,
+  ref,
+  shallowReactive,
+  shallowRef,
+  toRefs,
+  type ShallowRef,
+} from 'vue';
 import { defineStore } from 'pinia';
-import type { PolicyUpdateInput, PolicySaveResponse } from '../types/api';
-import { ApiError, type ActivityQuery, type LotQuery } from '../services/api';
+import type {
+  ActivityPageResponse,
+  HealthResponse,
+  LotPageResponse,
+  OptimizerRecommendationsResponse,
+  PolicyUpdateInput,
+  SyncResponseDTO,
+  WashSalesResponse,
+} from '../types/api';
+import {
+  api,
+  ApiError,
+  type ApiClient,
+  type ActivityQuery,
+  type ExportFormat,
+  type LotQuery,
+  type PortfolioResponse,
+} from '../services/api';
+import type { ResourceFreshness, WorkspaceResourceFreshness } from '../types/workspace-resources';
+import {
+  createWorkspaceReviewController,
+  type WorkspaceReviewState,
+} from '../composables/mutations/workspace-review-controller';
 import { createWorkspacePolicyEditor } from './workspace-policy-editor';
+import { selectWorkspaceReadiness } from './workspace-selectors';
 
-export type WorkspaceAction =
-  | 'loadHealth'
-  | 'loadPortfolio'
-  | 'loadLots'
-  | 'loadWashSales'
-  | 'loadActivity'
-  | 'refreshWorkspace'
-  | 'syncPortfolio'
-  | 'runOptimizer'
-  | 'openSavedRun'
-  | 'recalculateSelection'
-  | 'applyLotReviewIntent'
-  | 'savePolicy'
-  | 'exportRun';
-
-type ActionStatus = { pending: boolean; error: ApiError | null; pendingCount: number };
-type PolicyMutations = {
-  savePolicy: (
-    payload: PolicyUpdateInput,
-  ) => Promise<PolicySaveResponse & { policyToken: string | null }>;
-};
-
-const actionNames: WorkspaceAction[] = [
+const actionNames = [
   'loadHealth',
   'loadPortfolio',
   'loadLots',
   'loadWashSales',
   'loadActivity',
+  'loadOverviewLotCount',
   'refreshWorkspace',
   'syncPortfolio',
   'runOptimizer',
@@ -40,10 +50,41 @@ const actionNames: WorkspaceAction[] = [
   'applyLotReviewIntent',
   'savePolicy',
   'exportRun',
-];
+] as const;
 
-function newActionStatus(): ActionStatus {
-  return { pending: false, error: null, pendingCount: 0 };
+export type WorkspaceAction = (typeof actionNames)[number];
+type ActionStatus = { pending: boolean; error: ApiError | null };
+type PolicyData = Awaited<ReturnType<ApiClient['getPolicy']>>;
+type Resource<T> = ShallowRef<{ data: T | null; freshness: ResourceFreshness }>;
+
+const notLoaded = Object.freeze<ResourceFreshness>({ status: 'not-loaded', confirmedAt: null });
+
+function resource<T>(): Resource<T> {
+  return shallowRef({ data: null, freshness: notLoaded });
+}
+
+function confirm<T>(entry: Resource<T>, data: T): void {
+  entry.value = { data, freshness: { status: 'fresh', confirmedAt: new Date().toISOString() } };
+}
+
+function fail<T>(entry: Resource<T>): void {
+  const { data, freshness } = entry.value;
+  entry.value = {
+    data,
+    freshness: { status: data === null ? 'error' : 'stale', confirmedAt: freshness.confirmedAt },
+  };
+}
+
+function filterKey(filters: LotQuery | ActivityQuery): string {
+  return JSON.stringify(filters, Object.keys(filters).sort());
+}
+
+function filteredEntry<T>(entries: Map<string, Resource<T>>, key: string): Resource<T> {
+  const existing = entries.get(key);
+  if (existing) return existing;
+  const entry = resource<T>();
+  entries.set(key, entry);
+  return entry;
 }
 
 function asApiError(error: unknown): ApiError {
@@ -52,100 +93,373 @@ function asApiError(error: unknown): ApiError {
   return new ApiError('unexpected_error', message);
 }
 
-export function createWorkspaceStore() {
+export function createWorkspaceStore(client: ApiClient = api) {
   return defineStore('workspace', () => {
     const actionState = reactive(
-      Object.fromEntries(actionNames.map((name) => [name, newActionStatus()])) as Record<
-        WorkspaceAction,
-        ActionStatus
-      >,
+      Object.fromEntries(
+        actionNames.map((name) => [name, { pending: false, error: null }]),
+      ) as Record<WorkspaceAction, ActionStatus>,
     );
-    const actionSequence = Object.fromEntries(actionNames.map((name) => [name, 0])) as Record<
-      WorkspaceAction,
-      number
-    >;
+    const actionSequence = new Map<WorkspaceAction, number>();
+    const pendingCounts = new Map<WorkspaceAction, number>();
     const lotFilters = ref<LotQuery>({});
     const activityFilters = ref<ActivityQuery>({});
-    const currentRunId = ref<string | null>(null);
-    const currentRunView = ref<'current' | 'saved' | 'stale' | null>(null);
-    const reviewMutationCount = ref(0);
-    const reviewMutationPending = computed(() => reviewMutationCount.value > 0);
-    const proposedRunIsStale = computed(() => currentRunView.value === 'stale');
-    const observedSourceGeneration = ref<number | null>(null);
-    const lotReviewIntent = ref<
-      { broker_lot_id: string; ticker: string; source_generation: number }[]
-    >([]);
-    const lotReviewIntentGeneration = ref<number | null>(null);
-    const lotReviewIntentDirty = ref(false);
-    const lotReviewIntentNotice = ref<string | null>(null);
-    const lotReviewIntentConfirmedRunId = ref<string | null>(null);
-    let policyMutations: PolicyMutations | null = null;
-    let portfolioSyncSequence = 0;
+    const currentRun = shallowRef<OptimizerRecommendationsResponse | null>(null);
+    const lastSync = shallowRef<SyncResponseDTO | null>(null);
+    const reviewState = reactive<WorkspaceReviewState>({
+      currentRunView: null,
+      reviewMutationCount: 0,
+      observedSourceGeneration: null,
+      lotReviewIntent: [],
+      lotReviewIntentGeneration: null,
+      lotReviewIntentDirty: false,
+      lotReviewIntentNotice: null,
+      lotReviewIntentConfirmedRunId: null,
+    });
+    const reviewMutationPending = computed(() => reviewState.reviewMutationCount > 0);
+    const proposedRunIsStale = computed(() => reviewState.currentRunView === 'stale');
 
+    const healthResource = resource<HealthResponse>();
+    const portfolioResource = resource<PortfolioResponse>();
+    const policyResource = resource<PolicyData>();
+    const washSalesResource = resource<WashSalesResponse>();
+    const lotEntries = shallowReactive(new Map<string, Resource<LotPageResponse>>());
+    const activityEntries = shallowReactive(new Map<string, Resource<ActivityPageResponse>>());
+    const lotsResource = computed(() => lotEntries.get(filterKey(lotFilters.value)));
+    const activityResource = computed(() => activityEntries.get(filterKey(activityFilters.value)));
+
+    const health = computed(() => healthResource.value.data);
+    const portfolio = computed(() => portfolioResource.value.data);
+    const policy = computed(() => policyResource.value.data);
+    const activePolicy = computed(() => {
+      const document = policy.value?.policy;
+      const token = policy.value?.policyToken;
+      return document && token ? { ...document, id: token } : null;
+    });
+    const lots = computed(() => lotsResource.value?.value.data ?? null);
+    const washSales = computed(() => washSalesResource.value.data);
+    const activity = computed(() => activityResource.value?.value.data ?? null);
+    const resourceFreshness = computed<WorkspaceResourceFreshness>(() => ({
+      health: healthResource.value.freshness,
+      portfolio: portfolioResource.value.freshness,
+      policy: policyResource.value.freshness,
+      lots: lotsResource.value?.value.freshness ?? notLoaded,
+      washSales: washSalesResource.value.freshness,
+      activity: activityResource.value?.value.freshness ?? notLoaded,
+    }));
     const workspaceResourceLoadPending = computed(
       () => actionState.loadHealth.pending || actionState.loadPortfolio.pending,
     );
+    const initialWorkspacePending = ref(false);
+    let initialLoad: Promise<void> | null = null;
+    let portfolioSequence = 0;
 
-    async function perform<T>(action: WorkspaceAction, operation: () => Promise<T>): Promise<T> {
-      const sequence = ++actionSequence[action];
+    async function perform<T>(
+      action: WorkspaceAction,
+      operation: (isCurrent: () => boolean) => Promise<T>,
+    ): Promise<T> {
+      const sequence = (actionSequence.get(action) ?? 0) + 1;
+      actionSequence.set(action, sequence);
+      const isCurrent = () => actionSequence.get(action) === sequence;
       const status = actionState[action];
-      status.pendingCount += 1;
+      pendingCounts.set(action, (pendingCounts.get(action) ?? 0) + 1);
       status.pending = true;
       status.error = null;
       try {
-        return await operation();
+        return await operation(isCurrent);
       } catch (error) {
-        if (sequence === actionSequence[action]) status.error = asApiError(error);
+        if (isCurrent()) status.error = asApiError(error);
         throw error;
       } finally {
-        status.pendingCount -= 1;
-        status.pending = status.pendingCount > 0;
+        const pending = (pendingCounts.get(action) ?? 1) - 1;
+        pendingCounts.set(action, pending);
+        status.pending = pending > 0;
       }
     }
 
-    const policyEditor = createWorkspacePolicyEditor(async (payload) => {
-      if (!policyMutations)
-        throw new ApiError('workspace_not_ready', 'Workspace mutations are not initialized');
-      const mutations = policyMutations;
-      if (!mutations)
-        throw new ApiError('workspace_not_ready', 'Workspace mutations are not initialized');
-      const result = await perform('savePolicy', () => mutations.savePolicy(payload));
-      return { policy: result.policy, policyToken: result.policyToken };
+    const review = createWorkspaceReviewController({
+      client,
+      currentRun,
+      state: reviewState,
+      perform,
     });
-    function bindPolicyMutations(mutations: PolicyMutations): void {
-      policyMutations = mutations;
+
+    function load<T>(
+      action: WorkspaceAction,
+      entry: Resource<T>,
+      request: () => Promise<T>,
+      onAcceptedSuccess?: (data: T) => void,
+    ): Promise<T> {
+      return perform(action, async (isCurrent) => {
+        let result: T;
+        try {
+          result = await request();
+        } catch (error) {
+          if (isCurrent()) fail(entry);
+          throw error;
+        }
+        if (isCurrent()) {
+          confirm(entry, result);
+          onAcceptedSuccess?.(result);
+        }
+        return result;
+      });
     }
 
-    function beginPortfolioSync(): number {
-      portfolioSyncSequence += 1;
-      return portfolioSyncSequence;
+    function loadPortfolioAndPolicy(): Promise<void> {
+      const sequence = ++portfolioSequence;
+      const isCurrent = () => sequence === portfolioSequence;
+      return perform('loadPortfolio', async () => {
+        const publishPolicy = (value: PolicyData) => {
+          confirm(policyResource, value);
+          review.observeActivePolicyRevision(value.policyToken);
+        };
+        const failPortfolio = () => {
+          if (isCurrent()) fail(portfolioResource);
+        };
+        const failOpeningPolicyRead = () => {
+          failPortfolio();
+          if (!isCurrent()) return;
+          const latestReadable = latestPolicy ?? policy.value;
+          if (latestReadable) publishPolicy(latestReadable);
+          fail(policyResource);
+        };
+        let latestPolicy: PolicyData | null = null;
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+          if (!isCurrent()) return;
+          let before: PolicyData;
+          try {
+            before = await client.getPolicy();
+          } catch (error) {
+            failOpeningPolicyRead();
+            if (!isCurrent()) return;
+            throw error;
+          }
+          let portfolioValue: PortfolioResponse;
+          try {
+            portfolioValue = await client.getPortfolio();
+          } catch (error) {
+            if (!isCurrent()) return;
+            failPortfolio();
+            publishPolicy(before);
+            throw error;
+          }
+          let after: PolicyData;
+          try {
+            after = await client.getPolicy();
+          } catch (error) {
+            failPortfolio();
+            if (!isCurrent()) return;
+            publishPolicy(before);
+            fail(policyResource);
+            throw error;
+          }
+          latestPolicy = after;
+          if (!isCurrent()) return;
+          const bracketMatches =
+            (before.policy === null &&
+              after.policy === null &&
+              before.policyToken === null &&
+              after.policyToken === null) ||
+            (before.policy !== null &&
+              before.policy !== undefined &&
+              after.policy !== null &&
+              after.policy !== undefined &&
+              typeof before.policyToken === 'string' &&
+              before.policyToken.length > 0 &&
+              before.policyToken === after.policyToken);
+          if (bracketMatches) {
+            // Publish both resources in one continuation only after the policy bracket matches.
+            publishPolicy(after);
+            confirm(portfolioResource, portfolioValue);
+            review.observeSourceGeneration(
+              portfolioValue.status === 'ready' && portfolioValue.sync.complete
+                ? portfolioValue.sync.generation
+                : null,
+            );
+            return;
+          }
+        }
+        const terminalError = new Error('policy changed while loading portfolio; refresh');
+        if (!isCurrent()) return;
+        failPortfolio();
+        if (latestPolicy) publishPolicy(latestPolicy);
+        throw terminalError;
+      });
     }
 
-    function isCurrentPortfolioSync(sequence: number): boolean {
-      return sequence === portfolioSyncSequence;
+    function loadHealth() {
+      return load('loadHealth', healthResource, () => client.getHealth());
     }
 
+    function loadLots(query?: LotQuery) {
+      if (query) lotFilters.value = { ...query };
+      const filters = { ...lotFilters.value };
+      return load(
+        'loadLots',
+        filteredEntry(lotEntries, filterKey(filters)),
+        () => client.getLots(filters),
+        (value) => review.observeSourceGeneration(value.source_generation),
+      );
+    }
+
+    function loadWashSales() {
+      return load('loadWashSales', washSalesResource, () => client.getWashSales());
+    }
+
+    function loadActivity(query?: ActivityQuery) {
+      if (query) activityFilters.value = { ...query };
+      const filters = { ...activityFilters.value };
+      return load('loadActivity', filteredEntry(activityEntries, filterKey(filters)), () =>
+        client.getActivity(filters),
+      );
+    }
+
+    function ensureInitialWorkspace(): Promise<void> {
+      if (initialLoad) return initialLoad;
+      initialWorkspacePending.value = true;
+      const requests: Promise<unknown>[] = [];
+      if (!health.value) requests.push(loadHealth());
+      if (!portfolio.value || !policy.value) requests.push(loadPortfolioAndPolicy());
+      initialLoad = Promise.allSettled(requests)
+        .then(() => undefined)
+        .finally(() => {
+          initialWorkspacePending.value = false;
+          initialLoad = null;
+        });
+      return initialLoad;
+    }
+
+    async function refreshWorkspace(): Promise<void> {
+      await perform('refreshWorkspace', async () => {
+        await Promise.allSettled([
+          loadHealth(),
+          loadPortfolioAndPolicy(),
+          loadLots(),
+          loadWashSales(),
+          loadActivity(),
+        ]);
+      });
+    }
+
+    function syncPortfolio(): Promise<SyncResponseDTO> {
+      return perform('syncPortfolio', async (isCurrent) => {
+        const result = await client.syncPortfolio();
+        if (isCurrent()) {
+          lastSync.value = result;
+          review.observeSourceGeneration(result.generation);
+          await refreshWorkspace();
+        }
+        return result;
+      });
+    }
+
+    function savePolicy(payload: PolicyUpdateInput) {
+      return perform('savePolicy', async () => {
+        const result = await client.savePolicy(payload);
+        portfolioSequence += 1;
+        confirm(policyResource, { ...result, defaults: policy.value?.defaults ?? result.policy });
+        review.observeActivePolicyRevision(result.policyToken);
+        fail(portfolioResource);
+        await refreshWorkspace().catch(() => undefined);
+        return result;
+      });
+    }
+
+    const policyEditor = createWorkspacePolicyEditor(
+      savePolicy,
+      () => actionState.savePolicy.pending,
+    );
+
+    const overviewLotCountGeneration = computed(() => {
+      const readiness = selectWorkspaceReadiness({
+        health: health.value,
+        portfolio: portfolio.value,
+        activePolicy: activePolicy.value,
+        resourceFreshness: resourceFreshness.value,
+      });
+      return readiness.dataReady &&
+        !workspaceResourceLoadPending.value &&
+        !actionState.syncPortfolio.pending
+        ? readiness.sourceGeneration
+        : null;
+    });
+    const confirmedLotCount = shallowRef<{ generation: number; total: number } | null>(null);
+    const overviewLotCount = computed(() =>
+      confirmedLotCount.value?.generation === overviewLotCountGeneration.value
+        ? confirmedLotCount.value.total
+        : null,
+    );
+
+    async function loadOverviewLotCount(generation: number, signal: AbortSignal): Promise<void> {
+      if (
+        signal.aborted ||
+        generation !== overviewLotCountGeneration.value ||
+        generation === confirmedLotCount.value?.generation
+      )
+        return;
+      await perform('loadOverviewLotCount', async (isCurrent) => {
+        const result = await client.getLots({ limit: 1, offset: 0 });
+        if (
+          !signal.aborted &&
+          isCurrent() &&
+          generation === overviewLotCountGeneration.value &&
+          result.source_generation === generation
+        ) {
+          confirmedLotCount.value = { generation, total: result.total };
+        }
+      });
+    }
+
+    function exportRun(runId: string, format: ExportFormat = 'json') {
+      return perform('exportRun', () => client.exportRun(runId, format));
+    }
+
+    const reviewRefs = toRefs(reviewState);
     return {
+      currentRunView: reviewRefs.currentRunView,
+      observedSourceGeneration: reviewRefs.observedSourceGeneration,
+      lotReviewIntent: reviewRefs.lotReviewIntent,
+      lotReviewIntentGeneration: reviewRefs.lotReviewIntentGeneration,
+      lotReviewIntentDirty: reviewRefs.lotReviewIntentDirty,
+      lotReviewIntentNotice: reviewRefs.lotReviewIntentNotice,
+      lotReviewIntentConfirmedRunId: reviewRefs.lotReviewIntentConfirmedRunId,
       lotFilters,
       activityFilters,
-      currentRunId,
-      currentRunView,
+      currentRun,
       proposedRunIsStale,
-      reviewMutationCount,
       reviewMutationPending,
-      observedSourceGeneration,
-      lotReviewIntent,
-      lotReviewIntentGeneration,
-      lotReviewIntentDirty,
-      lotReviewIntentNotice,
-      lotReviewIntentConfirmedRunId,
       policyEditor,
-      actionState,
+      actionState: readonly(actionState),
       workspaceResourceLoadPending,
-      performWorkspaceAction: perform,
-      bindPolicyMutations,
-      beginPortfolioSync,
-      isCurrentPortfolioSync,
+      health,
+      portfolio,
+      policy,
+      activePolicy,
+      lots,
+      washSales,
+      activity,
+      lastSync,
+      resourceFreshness,
+      initialWorkspacePending,
+      overviewLotCount,
+      overviewLotCountGeneration,
+      loadHealth,
+      loadLots,
+      loadWashSales,
+      loadActivity,
+      loadOverviewLotCount,
+      ensureInitialWorkspace,
+      refreshWorkspace,
+      syncPortfolio,
+      savePolicy,
+      exportRun,
+      runOptimizer: review.runOptimizer,
+      openSavedRun: review.openSavedRun,
+      recalculateSelection: review.recalculateSelection,
+      setLotReviewIntent: review.setLotReviewIntent,
+      clearLotReviewIntent: review.clearLotReviewIntent,
+      applyLotReviewIntent: review.applyLotReviewIntent,
     };
   });
 }

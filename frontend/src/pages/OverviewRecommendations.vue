@@ -141,7 +141,7 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
-import { useWorkspace } from '@/composables/use-workspace';
+import { useWorkspaceStore } from '@/stores/workspace-store';
 import type {
   OptimizerRecommendationsResponse,
   RecommendationGroupResponse,
@@ -168,7 +168,7 @@ const props = defineProps<{
 
 const outcomeMessage = computed(() => (props.run ? optimizerOutcomeMessage(props.run) : null));
 const hasRunOutcome = computed(() => outcomeMessage.value !== null);
-const store = useWorkspace();
+const store = useWorkspaceStore();
 const activeSleeve = ref('all');
 function selectSleeve(value: unknown): void {
   if (typeof value === 'string' && value) activeSleeve.value = value;

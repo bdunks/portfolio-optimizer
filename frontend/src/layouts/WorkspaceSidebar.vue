@@ -18,12 +18,12 @@ import {
   useSidebar,
 } from '@/components/ui/sidebar';
 import { workspaceLinks } from '@/navigation/workspace-navigation';
-import { useWorkspace } from '@/composables/use-workspace';
+import { useWorkspaceStore } from '@/stores/workspace-store';
 import { selectPortfolioStructureSummary } from '@/stores/workspace-selectors';
 
 const route = useRoute();
 const { isMobile, setOpenMobile, mobileCloseFocusTarget } = useSidebar();
-const store = useWorkspace();
+const store = useWorkspaceStore();
 const portfolioStructure = computed(() =>
   selectPortfolioStructureSummary({
     health: store.health,

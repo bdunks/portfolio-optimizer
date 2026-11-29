@@ -281,7 +281,7 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
-import { useWorkspace } from '@/composables/use-workspace';
+import { useWorkspaceStore } from '@/stores/workspace-store';
 import {
   compareSleeves,
   decimalWithinBand,
@@ -295,7 +295,7 @@ import {
   type PolicyValidationErrorResponse,
 } from './policy-form';
 
-const store = useWorkspace();
+const store = useWorkspaceStore();
 const editor = store.policyEditor;
 const editorState = editor.state;
 const settings = computed(() => editorState.form.settings);
@@ -335,7 +335,7 @@ const policyKpis = computed(() => {
   ];
 });
 const initialized = computed(() => editorState.initialized);
-const saving = computed(() => editorState.saving);
+const saving = computed(() => store.actionState.savePolicy.pending);
 const validationErrors = computed(() => editorState.fieldErrors);
 const conversion = computed(() => policyFormToPayload(editorState.form));
 const formIssues = computed(() => conversion.value.issues);

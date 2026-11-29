@@ -14,12 +14,12 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import { Alert, AlertDescription } from '@/components/ui/alert';
-import { useWorkspace } from '@/composables/use-workspace';
+import { useWorkspaceStore } from '@/stores/workspace-store';
 import { selectResourceFreshnessNotices } from '@/stores/workspace-selectors';
 import type { WorkspaceResourceKey } from '@/types/workspace-resources';
 
 const props = defineProps<{ resources?: readonly WorkspaceResourceKey[] }>();
-const store = useWorkspace();
+const store = useWorkspaceStore();
 const notices = computed(() =>
   selectResourceFreshnessNotices(store.resourceFreshness, props.resources),
 );

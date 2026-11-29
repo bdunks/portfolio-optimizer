@@ -262,7 +262,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue';
+import { computed, onMounted, ref, watch } from 'vue';
 
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -277,7 +277,7 @@ import WorkspacePageHeader from '@/components/WorkspacePageHeader.vue';
 import { formatPercent, formatSignedUsd, formatUsd } from '@/utils/display-values';
 import { isZeroExactUsd } from '@/utils/exact-usd';
 import USAllocationTransition from '@/components/USAllocationTransition.vue';
-import { useWorkspace } from '@/composables/use-workspace';
+import { useWorkspaceStore } from '@/stores/workspace-store';
 import {
   canonicalLegs,
   selectedSellGrossLossUsd,
@@ -286,7 +286,6 @@ import {
 } from './recommendations-state';
 import { api } from '@/services/api';
 import { completeFrozenRunSleeveLabels } from './run-context';
-import { useQuery } from '@tanstack/vue-query';
 import {
   selectWorkspaceRunPresentation,
   selectWorkspaceReadiness,
@@ -294,7 +293,7 @@ import {
 import OverviewStatusAlert from './OverviewStatusAlert.vue';
 import OverviewSyncStatus from './OverviewSyncStatus.vue';
 
-const store = useWorkspace();
+const store = useWorkspaceStore();
 const exposureCache = ref<Awaited<ReturnType<typeof api.getExposureCache>> | null>(null);
 const exposurePending = ref(false);
 const exposureError = ref<string | null>(null);
@@ -450,35 +449,12 @@ const workspaceReadiness = computed(() =>
   }),
 );
 const canRunOptimizer = computed(() => workspaceReadiness.value.canRunOptimizer);
-const lotTotalQuery = useQuery({
-  queryKey: computed(() => ['overview-lot-total', workspaceReadiness.value.sourceGeneration]),
-  queryFn: () => api.getLots({ limit: 1, offset: 0 }),
-  enabled: computed(
-    () =>
-      workspaceReadiness.value.dataReady &&
-      !store.workspaceResourceLoadPending &&
-      !store.actionState.syncPortfolio.pending,
-  ),
-});
 const accountCounts = computed(() => {
-  const confirmedPortfolio =
-    workspaceReadiness.value.dataReady &&
-    !store.workspaceResourceLoadPending &&
-    !store.actionState.syncPortfolio.pending
-      ? portfolio.value
-      : null;
-  const response = lotTotalQuery.data.value;
-  const lotCount =
-    confirmedPortfolio &&
-    lotTotalQuery.isSuccess.value &&
-    !lotTotalQuery.isFetching.value &&
-    response?.source_generation === confirmedPortfolio.sync.generation
-      ? response.total
-      : null;
+  const confirmedPortfolio = store.overviewLotCountGeneration !== null ? portfolio.value : null;
   return {
     positionCount:
       confirmedPortfolio?.status === 'ready' ? confirmedPortfolio.position_count : null,
-    lotCount,
+    lotCount: store.overviewLotCount,
   };
 });
 
@@ -502,5 +478,15 @@ async function runOptimizer(): Promise<void> {
 onMounted(() => {
   void loadExposureCache();
   void store.ensureInitialWorkspace();
+  watch(
+    () => store.overviewLotCountGeneration,
+    (generation, _previous, onCleanup) => {
+      if (generation === null) return;
+      const demand = new AbortController();
+      onCleanup(() => demand.abort());
+      void store.loadOverviewLotCount(generation, demand.signal).catch(() => undefined);
+    },
+    { immediate: true },
+  );
 });
 </script>

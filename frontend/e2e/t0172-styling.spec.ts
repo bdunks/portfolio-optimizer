@@ -94,13 +94,20 @@ async function overlayComposite(label: string, node: Locator): Promise<void> {
       const base = [getComputedStyle(document.body).backgroundColor, background];
       const plain = paint(base);
       const covered = paint([...base, overlayColor]);
-      const ratio =
-        (Math.max(luminance(plain), luminance(covered)) + 0.05) /
-        (Math.min(luminance(plain), luminance(covered)) + 0.05);
-      return `${hex(covered)}/${hex(plain)} = ${ratio.toFixed(2)}`;
+      return {
+        plain: hex(plain),
+        covered: hex(covered),
+        plainLuminance: luminance(plain),
+        coveredLuminance: luminance(covered),
+      };
     });
   });
-  console.log(`${label} composited scrim/background + scrim/card: ${samples.join(' ; ')}`);
+  console.log(`${label} composited scrim/background + scrim/card: ${JSON.stringify(samples)}`);
+  for (const sample of samples)
+    expect(
+      sample.coveredLuminance,
+      `${label} scrim dims ${sample.plain} to ${sample.covered}`,
+    ).toBeLessThan(sample.plainLuminance);
 }
 
 async function widths(page: Page, route: string): Promise<void> {
@@ -126,6 +133,117 @@ async function tabTo(page: Page, element: Locator): Promise<void> {
     await page.keyboard.press('Tab');
   }
   throw new Error(`Keyboard Tab did not reach ${element}`);
+}
+
+for (const dark of [false, true]) {
+  test(`activity category wraps at 320px ${dark ? 'dark' : 'light'}`, async ({
+    page,
+    seededApp,
+  }) => {
+    await page.setViewportSize({ width: 320, height: 844 });
+    if (process.env.T0172_USE_BUILT === '1') {
+      expect(existsSync(`${dist}/index.html`)).toBe(true);
+      await page.route(`${seededApp.baseUrl}/`, async (route) => {
+        const html = await readFile(`${dist}/index.html`, 'utf8');
+        await route.fulfill({
+          contentType: 'text/html',
+          body: dark ? html.replace('<html ', '<html class="dark" ') : html,
+        });
+      });
+      await page.route(`${seededApp.baseUrl}/assets/*`, (route) =>
+        route.fulfill({
+          path: `${dist}/assets/${basename(new URL(route.request().url()).pathname)}`,
+        }),
+      );
+    } else if (dark) {
+      await page.route(`${seededApp.baseUrl}/`, async (route) => {
+        const response = await route.fetch();
+        await route.fulfill({
+          response,
+          body: (await response.text()).replace('<html ', '<html class="dark" '),
+        });
+      });
+    }
+    await page.route('**/api/v1/activity?**', async (route) => {
+      const response = await route.fetch();
+      const original = (await response.json()) as ActivityPageResponse;
+      await route.fulfill({
+        response,
+        json: {
+          ...original,
+          total: 1,
+          offset: 0,
+          items: [
+            {
+              id: 'fixture-recommendation-selection',
+              created_at: '2026-01-01T00:00:00Z',
+              event_type: 'recommendation_selection',
+              status: 'complete',
+              correlation_id: 'fixture-selection',
+              details: { selected_group_ids: ['fixture-group'] },
+            },
+          ],
+        } satisfies ActivityPageResponse,
+      });
+    });
+    await page.goto(`${seededApp.baseUrl}/#/activity`);
+    await expect(page.getByRole('heading', { name: 'Activity', level: 1 })).toBeVisible();
+    const category = page.locator('.activity-category-badge');
+    const status = page.locator('.event-card [role=status]');
+    await expect(category).toHaveText('Recommendation selection');
+    await expect(status).toHaveText('Completed');
+    const geometry = await category.evaluate((badge) => {
+      const bounds = badge.getBoundingClientRect();
+      const range = document.createRange();
+      range.selectNodeContents(badge);
+      const text = [...range.getClientRects()].map(({ left, right, top, bottom }) => ({
+        left,
+        right,
+        top,
+        bottom,
+      }));
+      const status = badge
+        .closest('.event-card')!
+        .querySelector('[role=status]')!
+        .getBoundingClientRect();
+      return {
+        badge: { left: bounds.left, right: bounds.right, top: bounds.top, bottom: bounds.bottom },
+        status: { left: status.left, right: status.right, top: status.top, bottom: status.bottom },
+        text,
+        dimensions: {
+          clientWidth: badge.clientWidth,
+          scrollWidth: badge.scrollWidth,
+          clientHeight: badge.clientHeight,
+          scrollHeight: badge.scrollHeight,
+          whiteSpace: getComputedStyle(badge).whiteSpace,
+          maxWidth: getComputedStyle(badge).maxWidth,
+        },
+        clipped: badge.scrollWidth > badge.clientWidth || badge.scrollHeight > badge.clientHeight,
+      };
+    });
+    console.log(
+      `activity category geometry ${dark ? 'dark' : 'light'} 320px ${JSON.stringify(geometry)}`,
+    );
+    expect(geometry.text.length).toBeGreaterThan(0);
+    expect(geometry.clipped).toBe(false);
+    expect(
+      geometry.text.every(
+        (rect) =>
+          rect.left >= geometry.badge.left &&
+          rect.right <= geometry.badge.right &&
+          rect.top >= geometry.badge.top &&
+          rect.bottom <= geometry.badge.bottom,
+      ),
+    ).toBe(true);
+    expect(
+      geometry.badge.left < geometry.status.right &&
+        geometry.status.left < geometry.badge.right &&
+        geometry.badge.top < geometry.status.bottom &&
+        geometry.status.top < geometry.badge.bottom,
+    ).toBe(false);
+    await widths(page, '/#/activity 320px');
+    await snapshot(page, `activity-${dark ? 'dark' : 'light'}-320x844`);
+  });
 }
 
 for (const dark of [false, true])

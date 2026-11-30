@@ -15,7 +15,7 @@
       Previous page
     </Button>
     <span
-      class="workspace-pagination__status min-w-0 break-words text-sm tabular-nums text-muted-foreground"
+      class="workspace-pagination__status min-w-0 break-words text-sm font-medium tabular-nums text-muted-foreground"
       aria-live="polite"
     >
       <slot name="status" :page-number="metadata.pageNumber" :page-count="metadata.pageCount">

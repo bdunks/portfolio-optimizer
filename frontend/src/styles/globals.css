@@ -188,16 +188,21 @@
     font-variant-numeric: tabular-nums;
   }
 
-  /* Bridge generic muted labels until the shell uses sidebar-specific classes. */
+  /* Use the sidebar's focus color for controls inside either navigation layout. */
   :where([data-sidebar='sidebar']) {
-    --muted-foreground: color-mix(in oklab, var(--sidebar-foreground) 75%, var(--sidebar));
     --focus-ring: var(--sidebar-ring);
   }
 
-  /* Primitive outline utilities take precedence; Badge supplies a ring without resetting outline. */
-  :where(a[href], button, input, select, textarea, summary, [tabindex]:not([tabindex='-1'])):not(
-      :where([data-slot='badge'])
-    ):focus-visible {
+  /* The offset keeps keyboard focus distinct from an invalid control's border. */
+  :where(
+    a[href],
+    button,
+    input,
+    select,
+    textarea,
+    summary,
+    [tabindex]:not([tabindex='-1'])
+  ):focus-visible {
     outline: 2px solid var(--focus-ring, var(--ring));
     outline-offset: 2px;
   }

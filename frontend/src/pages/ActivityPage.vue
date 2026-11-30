@@ -1,6 +1,6 @@
 <template>
   <section
-    class="workspace-page activity-page mx-auto my-0 min-w-0 max-w-[1600px] px-4 py-4"
+    class="workspace-page activity-page mx-auto my-0 min-w-0 px-4 py-4"
     data-activity-root
     aria-labelledby="activity-title"
   >

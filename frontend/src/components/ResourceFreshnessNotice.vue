@@ -4,6 +4,7 @@
     :key="notice"
     class="resource-freshness-notice workspace-foundation my-2"
     data-workspace-foundation
+    variant="warning"
     role="status"
     aria-live="polite"
   >

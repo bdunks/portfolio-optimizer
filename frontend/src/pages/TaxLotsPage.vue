@@ -1,6 +1,6 @@
 <template>
   <section
-    class="workspace-page tax-lots-page mx-auto my-0! min-w-0 max-w-[1600px] px-4 py-4"
+    class="workspace-page tax-lots-page mx-auto my-0! min-w-0 px-4 py-4"
     data-tax-lots-root
     aria-labelledby="lots-title"
   >

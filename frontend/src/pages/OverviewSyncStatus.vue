@@ -40,13 +40,16 @@ const label = computed(() =>
 <template>
   <PopoverRoot>
     <PopoverTrigger as-child>
-      <Button variant="outline" class="gap-2">
+      <Button
+        variant="outline"
+        class="h-auto max-w-full min-w-0 flex-wrap justify-start gap-2 whitespace-normal"
+      >
         <span
           aria-hidden="true"
-          class="size-2 rounded-full"
+          class="size-2 shrink-0 rounded-full"
           :class="warning ? 'bg-warning' : 'bg-positive'"
         ></span>
-        <span>{{
+        <span class="min-w-0 break-all">{{
           portfolio?.status === 'ready'
             ? `As of ${portfolio.as_of}`
             : portfolio
@@ -55,6 +58,7 @@ const label = computed(() =>
         }}</span>
         <span
           v-if="portfolio?.status === 'ready'"
+          class="min-w-0"
           :class="warning ? 'text-warning' : 'text-positive'"
           >{{ label }}</span
         >

@@ -78,14 +78,25 @@
                 <TableCell>{{ leg.ticker ?? 'Unavailable' }}</TableCell><TableCell>—</TableCell
                 ><TableCell class="tabular-nums">{{ leg.shares }}</TableCell>
                 <TableCell class="tabular-nums">
-                  <span :class="usdTone(leg.net_st_realized_usd)">{{
-                    formatUsd(leg.net_st_realized_usd)
-                  }}</span>
-                  ST /
-                  <span :class="usdTone(leg.net_lt_realized_usd)">{{
-                    formatUsd(leg.net_lt_realized_usd)
-                  }}</span>
-                  LT
+                  <template
+                    v-if="
+                      (leg.net_st_realized_usd == null ||
+                        isZeroExactUsd(leg.net_st_realized_usd) === true) &&
+                      (leg.net_lt_realized_usd == null ||
+                        isZeroExactUsd(leg.net_lt_realized_usd) === true)
+                    "
+                    >—</template
+                  >
+                  <template v-else>
+                    <span :class="usdTone(leg.net_st_realized_usd)">{{
+                      formatUsd(leg.net_st_realized_usd)
+                    }}</span>
+                    ST /
+                    <span :class="usdTone(leg.net_lt_realized_usd)">{{
+                      formatUsd(leg.net_lt_realized_usd)
+                    }}</span>
+                    LT
+                  </template>
                 </TableCell>
                 ><TableCell>Replacement BUY</TableCell>
               </TableRow>

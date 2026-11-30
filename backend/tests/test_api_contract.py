@@ -231,7 +231,7 @@ def test_unseeded_and_seeded_response_dtos_validate(
         assert ready.unassigned_tickers == sorted(position.ticker for position in ready.positions)
         assert ready.allocation.current is None
         assert ready.us_transition is None
-    unseeded.state.engine.dispose()
+    unseeded.state.runtime.engine.dispose()
 
     _, client = seeded_client
     portfolio_payload = client.get("/api/v1/portfolio").json()

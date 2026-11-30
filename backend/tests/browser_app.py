@@ -14,6 +14,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError
 
 from app.broker.fake import FakeBroker
+from app.dependencies import AppOverrides
 from app.domain import trade_dates
 from app.domain.trade_dates import current_eastern_trade_date as _current_eastern_trade_date
 from app.main import create_app as create_production_app
@@ -63,7 +64,9 @@ def create_browser_app() -> FastAPI:
     with TestClient(bootstrap_app, base_url="http://127.0.0.1") as client:
         activate_test_policy(client)
 
-    app = create_production_app(database_url=database_url, broker=FakeBroker(snapshot))
+    app = create_production_app(
+        AppOverrides(database_url=database_url, broker=FakeBroker(snapshot))
+    )
     original_lifespan = app.router.lifespan_context
 
     @asynccontextmanager

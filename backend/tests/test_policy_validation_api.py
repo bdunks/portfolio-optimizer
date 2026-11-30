@@ -32,7 +32,7 @@ def test_policy_get_is_read_only_and_returns_unsaved_defaults(
     assert set(body) == {"policy", "defaults"}
     assert body["defaults"]["sleeves"] == []
     assert "allowed_securities" not in body["defaults"]
-    with app.state.session_factory() as session:
+    with app.state.runtime.session_factory() as session:
         assert session.get(Policy, 1) is None
         assert session.scalar(select(PolicySleeve.id).limit(1)) is None
         assert session.scalar(select(PolicyAllowedSecurity.id).limit(1)) is None
@@ -50,7 +50,7 @@ def test_policy_put_round_trips_and_replaces_singleton(
     assert origin.headers["access-control-allow-origin"] == "http://localhost:9000"
     assert "ETag" in origin.headers["access-control-expose-headers"]
     assert origin.headers["ETag"] == etag
-    with _app.state.session_factory() as session:
+    with _app.state.runtime.session_factory() as session:
         initial_token = session.get(Policy, 1).save_token
     response = client.put("/api/v1/policy", json=before)
     assert response.status_code == 200, response.text
@@ -62,12 +62,12 @@ def test_policy_put_round_trips_and_replaces_singleton(
     second["settings"]["gain_budget_usd"] = "123.45"
     saved = client.put("/api/v1/policy", json=second)
     assert saved.status_code == 200, saved.text
-    with _app.state.session_factory() as session:
+    with _app.state.runtime.session_factory() as session:
         rotated_token = session.get(Policy, 1).save_token
     assert saved.headers["ETag"] == f'"{rotated_token}"'
     assert rotated_token != initial_token
     assert saved.json()["policy"]["settings"]["gain_budget_usd"] == "123.45"
-    with _app.state.session_factory() as session:
+    with _app.state.runtime.session_factory() as session:
         policy = session.get(Policy, 1)
         assert policy is not None
         assert policy.save_token != initial_token
@@ -85,7 +85,7 @@ def test_policy_put_requires_us_etf_target_pct_without_mutation(
     assert saved.status_code == 200, saved.text
     saved_policy = _saved_policy(client)
     saved_etag = client.get("/api/v1/policy").headers["ETag"]
-    with app.state.session_factory() as session:
+    with app.state.runtime.session_factory() as session:
         saved_token = session.get(Policy, 1).save_token
 
     incomplete_payload = deepcopy(saved_policy)
@@ -96,7 +96,7 @@ def test_policy_put_requires_us_etf_target_pct_without_mutation(
     assert rejected.json()["code"] == "policy_validation_failed"
     assert _saved_policy(client) == saved_policy
     assert client.get("/api/v1/policy").headers["ETag"] == saved_etag
-    with app.state.session_factory() as session:
+    with app.state.runtime.session_factory() as session:
         policy = session.get(Policy, 1)
         assert policy is not None
         assert policy.us_etf_target_pct == 35
@@ -141,9 +141,9 @@ def test_invalid_put_has_field_errors_and_preserves_saved_policy_rows(
     original = _saved_policy(client)
     prior_get = client.get("/api/v1/policy")
     prior_etag = prior_get.headers["ETag"]
-    with _app.state.session_factory() as session:
+    with _app.state.runtime.session_factory() as session:
         original_token = session.get(Policy, 1).save_token
-    with _app.state.session_factory() as session:
+    with _app.state.runtime.session_factory() as session:
         prior_sleeves = len(session.scalars(select(PolicySleeve.id)).all())
         prior_allowed = len(session.scalars(select(PolicyAllowedSecurity.id)).all())
         prior_securities = len(session.scalars(select(Security.id)).all())
@@ -160,7 +160,7 @@ def test_invalid_put_has_field_errors_and_preserves_saved_policy_rows(
     assert first_error["section"] in {"settings", "sleeves", "allowed_securities"}
     assert _saved_policy(client) == original
     assert client.get("/api/v1/policy").headers["ETag"] == prior_etag
-    with _app.state.session_factory() as session:
+    with _app.state.runtime.session_factory() as session:
         assert session.get(Policy, 1).save_token == original_token
         assert len(session.scalars(select(PolicySleeve.id)).all()) == prior_sleeves
         assert len(session.scalars(select(PolicyAllowedSecurity.id)).all()) == prior_allowed
@@ -173,7 +173,7 @@ def test_duplicate_sleeve_sort_order_is_rejected_atomically(
     app, client = seeded_client
     original = _saved_policy(client)
     original_etag = client.get("/api/v1/policy").headers["ETag"]
-    with app.state.session_factory() as session:
+    with app.state.runtime.session_factory() as session:
         original_token = session.get(Policy, 1).save_token
 
     invalid = deepcopy(original)
@@ -190,7 +190,7 @@ def test_duplicate_sleeve_sort_order_is_rejected_atomically(
     )
     assert _saved_policy(client) == original
     assert client.get("/api/v1/policy").headers["ETag"] == original_etag
-    with app.state.session_factory() as session:
+    with app.state.runtime.session_factory() as session:
         assert session.get(Policy, 1).save_token == original_token
 
 
@@ -203,7 +203,7 @@ def test_invalid_ticker_put_preserves_saved_policy_rows(
 ) -> None:
     app, client = seeded_client
     original = _saved_policy(client)
-    with app.state.session_factory() as session:
+    with app.state.runtime.session_factory() as session:
         prior_sleeves = len(session.scalars(select(PolicySleeve.id)).all())
         prior_allowed = len(session.scalars(select(PolicyAllowedSecurity.id)).all())
         prior_securities = len(session.scalars(select(Security.id)).all())
@@ -217,7 +217,7 @@ def test_invalid_ticker_put_preserves_saved_policy_rows(
         error["section"] == "allowed_securities" and error["field"] == "etfs" for error in errors
     )
     assert _saved_policy(client) == original
-    with app.state.session_factory() as session:
+    with app.state.runtime.session_factory() as session:
         assert len(session.scalars(select(PolicySleeve.id)).all()) == prior_sleeves
         assert len(session.scalars(select(PolicyAllowedSecurity.id)).all()) == prior_allowed
         assert len(session.scalars(select(Security.id)).all()) == prior_securities
@@ -359,11 +359,11 @@ def test_policy_put_begins_immediate_transaction_before_validation(
         execution_options = connection.get_execution_options()
         begun_modes.append(str(execution_options.get("sqlite_begin_mode", "DEFERRED")))
 
-    event.listen(app.state.engine, "begin", track_begin)
+    event.listen(app.state.runtime.engine, "begin", track_begin)
     try:
         response = client.put("/api/v1/policy", json=payload)
     finally:
-        event.remove(app.state.engine, "begin", track_begin)
+        event.remove(app.state.runtime.engine, "begin", track_begin)
     assert response.status_code == 200, response.text
     assert begun_modes[0] == "IMMEDIATE"
 
@@ -380,5 +380,5 @@ def test_reserved_replacement_etf_is_rejected(seeded_client: tuple[FastAPI, Test
         for error in errors
     )
     assert "VB" not in _saved_policy(client)["sleeves"][0]["etfs"]
-    with _app.state.session_factory() as session:
+    with _app.state.runtime.session_factory() as session:
         assert session.scalar(select(Security).where(Security.ticker == "VB")) is not None

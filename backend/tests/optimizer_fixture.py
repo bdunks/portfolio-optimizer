@@ -190,7 +190,7 @@ def activate_test_policy(client: TestClient) -> str:
         },
     )
     assert save_response.status_code == 200, save_response.text
-    with cast(FastAPI, client.app).state.session_factory() as session:
+    with cast(FastAPI, client.app).state.runtime.session_factory() as session:
         policy = session.get(Policy, 1)
         assert policy is not None
         return str(policy.save_token)

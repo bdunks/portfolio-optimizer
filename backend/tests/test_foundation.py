@@ -39,7 +39,7 @@ def test_portfolio_preserves_unresolved_holding_display(
     seeded_client: tuple[FastAPI, TestClient],
 ) -> None:
     app, client = seeded_client
-    with app.state.session_factory.begin() as session:
+    with app.state.runtime.session_factory.begin() as session:
         position = session.query(CurrentPosition).first()
         assert position is not None
         security = session.get(Security, position.security_id)
@@ -79,7 +79,7 @@ def test_fresh_upgrade_reupgrade_restart_demo_and_no_order_tables(
             assert (
                 client.get("/api/v1/policy").json()["policy"]["settings"]["gain_budget_usd"] == "0"
             )
-            tables = set(inspect(app.state.engine).get_table_names())
+            tables = set(inspect(app.state.runtime.engine).get_table_names())
             assert not {"order_record", "order_fill"} & tables
     assert observed_generation == 1
 
@@ -129,7 +129,7 @@ def test_policy_settings_are_typed_lossless_and_nested_api_shape_persists(
         == settings["objective_allocation_weight"]
     )
     assert "sector_bands" not in revision
-    with app.state.session_factory() as session:
+    with app.state.runtime.session_factory() as session:
         persisted = session.get(Policy, 1)
         assert persisted is not None
         assert isinstance(settings["target_retained_net_loss_usd"], str)
@@ -200,7 +200,7 @@ def test_default_direct_index_allowed_precedence(
     seeded_client: tuple[FastAPI, TestClient],
 ) -> None:
     app, _ = seeded_client
-    with app.state.session_factory.begin() as session:
+    with app.state.runtime.session_factory.begin() as session:
         active = session.get(Policy, 1)
         aapl = session.query(Security).filter_by(ticker="AAPL").one()
         allocation = load_allocation_policy(session, active.id)
@@ -370,7 +370,7 @@ def test_offset_timestamps_survive_sync_restart_and_frozen_run(
         run_id = created.json()["run_id"]
         detail = client.get(f"/api/v1/optimizer/runs/{run_id}/recommendations").json()
         assert datetime.fromisoformat(detail["as_of"]) == expected
-        with app.state.session_factory() as session:
+        with app.state.runtime.session_factory() as session:
             assert session.get(Account, 1).as_of == expected
             assert session.query(CurrentTaxLot).first().as_of == expected
             assert session.query(CurrentQuote).first().as_of == expected
@@ -384,7 +384,7 @@ def test_offset_timestamps_survive_sync_restart_and_frozen_run(
     with TestClient(restarted, base_url="http://localhost") as client:
         detail = client.get(f"/api/v1/optimizer/runs/{run_id}/recommendations").json()
         assert datetime.fromisoformat(detail["as_of"]) == expected
-        with restarted.state.session_factory() as session:
+        with restarted.state.runtime.session_factory() as session:
             persisted_run = session.get(OptimizerRun, run_id)
             assert persisted_run is not None
             assert persisted_run.frozen_input_bundle["account"]["as_of"] == expected.isoformat()

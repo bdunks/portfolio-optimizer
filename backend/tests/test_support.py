@@ -15,6 +15,7 @@ from app.broker.fake import FakeBroker
 from app.broker.protocol import ReadOnlyBroker
 from app.db.migrate import upgrade_database
 from app.db.models import Account, Policy
+from app.dependencies import AppOverrides
 from app.main import create_app as create_production_app
 from app.schemas import PolicyUpdateInput
 from app.services.policy import validate_and_save_policy
@@ -32,14 +33,16 @@ def create_app(
 ) -> FastAPI:
     """Build an app and optionally seed its database with offline test fixtures."""
     broker_fixture = broker or FakeBroker()
-    application = create_production_app(
+    overrides = AppOverrides(
         database_url=database_url,
         broker=broker_fixture if seed_demo_data else broker,
         **kwargs,
     )
+    application = create_production_app(overrides)
     if seed_demo_data:
-        upgrade_database(application.state.engine)
-        sessions: sessionmaker[Session] = application.state.session_factory
+        runtime = application.state.runtime
+        upgrade_database(runtime.engine)
+        sessions: sessionmaker[Session] = runtime.session_factory
         with sessions() as session:
             has_account = session.get(Account, 1) is not None
             has_policy = session.get(Policy, 1) is not None
@@ -79,7 +82,7 @@ def policy_payload(client: TestClient) -> PolicyPayload:
 def save_policy(client: TestClient, payload: PolicyPayload) -> str:
     response = client.put("/api/v1/policy", json=payload)
     assert response.status_code == 200, response.text
-    sessions = cast(FastAPI, client.app).state.session_factory
+    sessions = cast(FastAPI, client.app).state.runtime.session_factory
     with sessions() as session:
         saved = session.get(Policy, 1)
         assert saved is not None

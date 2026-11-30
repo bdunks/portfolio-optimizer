@@ -4,78 +4,122 @@
 @custom-variant dark (&:is(.dark *));
 
 :root {
-  --background: oklch(1 0 0);
-  --foreground: oklch(0.145 0 0);
+  --background: oklch(0.965 0.009 224);
+  --foreground: oklch(0.245 0.037 247);
   --card: oklch(1 0 0);
-  --card-foreground: oklch(0.145 0 0);
-  --popover: oklch(1 0 0);
-  --popover-foreground: oklch(0.145 0 0);
-  --primary: oklch(0.205 0 0);
-  --primary-foreground: oklch(0.985 0 0);
-  --secondary: oklch(0.97 0 0);
-  --secondary-foreground: oklch(0.205 0 0);
-  --muted: oklch(0.97 0 0);
-  --muted-foreground: oklch(0.556 0 0);
-  --accent: oklch(0.97 0 0);
-  --accent-foreground: oklch(0.205 0 0);
-  --destructive: oklch(0.577 0.245 27.325);
-  --destructive-foreground: oklch(0.577 0.245 27.325);
-  --border: oklch(0.922 0 0);
-  --input: oklch(0.922 0 0);
-  --ring: oklch(0.708 0 0);
-  --chart-1: oklch(0.646 0.222 41.116);
-  --chart-2: oklch(0.6 0.118 184.704);
-  --chart-3: oklch(0.398 0.07 227.392);
-  --chart-4: oklch(0.828 0.189 84.429);
-  --chart-5: oklch(0.769 0.188 70.08);
+  --card-foreground: var(--foreground);
+  --popover: var(--card);
+  --popover-foreground: var(--foreground);
+  --primary: oklch(0.43 0.077 188);
+  --primary-foreground: oklch(0.99 0.006 183);
+  --secondary: oklch(0.918 0.02 236);
+  --secondary-foreground: var(--foreground);
+  --muted: oklch(0.933 0.012 233);
+  --muted-foreground: oklch(0.465 0.038 244);
+  --accent: oklch(0.912 0.032 186);
+  --accent-foreground: oklch(0.3 0.052 191);
+  --destructive: var(--negative);
+  --destructive-foreground: oklch(0.99 0.005 15);
+  --border: oklch(0.875 0.016 233);
+  --input: oklch(0.565 0.035 242);
+  --ring: oklch(0.205 0.055 245);
+
+  /* Use status for plain text; pair status-foreground with status-surface for badges and alerts.
+     BUY/SELL use positive/negative as action labels, not outcomes. Signed P/L uses gain/loss.
+     Use positive/negative for explicit TLH benefit/cost, not a sign inversion. The reference's
+     green harvested losses and amber taxable gains are TLH-specific. Keep visible text labels.
+     Stale/wash = warning; sync success/pending/failure = positive/info/negative. */
+  --positive: oklch(0.423 0.095 157);
+  --positive-surface: oklch(0.947 0.039 158);
+  --positive-foreground: var(--positive);
+  --negative: oklch(0.423 0.15 20);
+  --negative-surface: oklch(0.95 0.024 18);
+  --negative-foreground: var(--negative);
+  --warning: oklch(0.45 0.091 70);
+  --warning-surface: oklch(0.955 0.05 83);
+  --warning-foreground: var(--warning);
+  --info: oklch(0.435 0.113 251);
+  --info-surface: oklch(0.945 0.028 244);
+  --info-foreground: var(--info);
+
+  --chart-1: oklch(0.49 0.084 190);
+  --chart-2: oklch(0.56 0.127 151);
+  --chart-3: oklch(0.55 0.155 255);
+  --chart-4: oklch(0.52 0.165 302);
+  --chart-5: oklch(0.59 0.118 69);
+
+  --sidebar: oklch(0.265 0.047 248);
+  --sidebar-foreground: oklch(0.935 0.02 234);
+  --sidebar-primary: oklch(0.775 0.104 179);
+  --sidebar-primary-foreground: oklch(0.22 0.04 200);
+  --sidebar-accent: oklch(0.355 0.058 244);
+  --sidebar-accent-foreground: oklch(0.98 0.014 194);
+  --sidebar-border: oklch(0.385 0.043 245);
+  --sidebar-ring: oklch(0.845 0.098 185);
+
   --radius: 0.625rem;
   --radius-md: calc(var(--radius) * 0.8);
-  --sidebar: oklch(0.985 0 0);
-  --sidebar-foreground: oklch(0.145 0 0);
-  --sidebar-primary: oklch(0.205 0 0);
-  --sidebar-primary-foreground: oklch(0.985 0 0);
-  --sidebar-accent: oklch(0.97 0 0);
-  --sidebar-accent-foreground: oklch(0.205 0 0);
-  --sidebar-border: oklch(0.922 0 0);
-  --sidebar-ring: oklch(0.708 0 0);
+  --workspace-max-width: 1800px;
+  --font-sans: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --font-mono: ui-monospace, 'SFMono-Regular', Consolas, 'Liberation Mono', monospace;
 }
 
 .dark {
-  --background: oklch(0.145 0 0);
-  --foreground: oklch(0.985 0 0);
-  --card: oklch(0.145 0 0);
-  --card-foreground: oklch(0.985 0 0);
-  --popover: oklch(0.145 0 0);
-  --popover-foreground: oklch(0.985 0 0);
-  --primary: oklch(0.985 0 0);
-  --primary-foreground: oklch(0.205 0 0);
-  --secondary: oklch(0.269 0 0);
-  --secondary-foreground: oklch(0.985 0 0);
-  --muted: oklch(0.269 0 0);
-  --muted-foreground: oklch(0.708 0 0);
-  --accent: oklch(0.269 0 0);
-  --accent-foreground: oklch(0.985 0 0);
-  --destructive: oklch(0.396 0.141 25.723);
-  --destructive-foreground: oklch(0.637 0.237 25.331);
-  --border: oklch(0.269 0 0);
-  --input: oklch(0.269 0 0);
-  --ring: oklch(0.439 0 0);
-  --chart-1: oklch(0.488 0.243 264.376);
-  --chart-2: oklch(0.696 0.17 162.48);
-  --chart-3: oklch(0.769 0.188 70.08);
-  --chart-4: oklch(0.627 0.265 303.9);
-  --chart-5: oklch(0.645 0.246 16.439);
-  --sidebar: oklch(0.205 0 0);
-  --sidebar-foreground: oklch(0.985 0 0);
-  --sidebar-primary: oklch(0.488 0.243 264.376);
-  --sidebar-primary-foreground: oklch(0.985 0 0);
-  --sidebar-accent: oklch(0.269 0 0);
-  --sidebar-accent-foreground: oklch(0.985 0 0);
-  --sidebar-border: oklch(0.269 0 0);
-  --sidebar-ring: oklch(0.439 0 0);
+  --background: oklch(0.178 0.025 250);
+  --foreground: oklch(0.949 0.011 234);
+  --card: oklch(0.217 0.03 248);
+  --card-foreground: var(--foreground);
+  --popover: oklch(0.253 0.036 248);
+  --popover-foreground: var(--foreground);
+  --primary: oklch(0.792 0.111 177);
+  --primary-foreground: oklch(0.205 0.041 190);
+  --secondary: oklch(0.306 0.039 244);
+  --secondary-foreground: var(--foreground);
+  --muted: oklch(0.277 0.025 246);
+  --muted-foreground: oklch(0.895 0.027 239);
+  --accent: oklch(0.325 0.056 195);
+  --accent-foreground: oklch(0.945 0.027 182);
+  --destructive: var(--negative);
+  --destructive-foreground: oklch(0.205 0.05 18);
+  --border: oklch(0.327 0.033 245);
+  --input: oklch(0.68 0.043 242);
+  --ring: oklch(0.958 0.034 208);
+
+  --positive: oklch(0.819 0.116 157);
+  --positive-surface: oklch(0.29 0.057 162);
+  --positive-foreground: var(--positive);
+  --negative: oklch(0.875 0.063 17);
+  --negative-surface: oklch(0.3 0.069 17);
+  --negative-foreground: var(--negative);
+  --warning: oklch(0.862 0.133 83);
+  --warning-surface: oklch(0.31 0.063 70);
+  --warning-foreground: var(--warning);
+  --info: oklch(0.826 0.092 244);
+  --info-surface: oklch(0.3 0.061 248);
+  --info-foreground: var(--info);
+
+  --chart-1: oklch(0.748 0.113 187);
+  --chart-2: oklch(0.815 0.146 143);
+  --chart-3: oklch(0.729 0.139 253);
+  --chart-4: oklch(0.751 0.15 306);
+  --chart-5: oklch(0.831 0.139 77);
+
+  --sidebar: oklch(0.215 0.045 252);
+  --sidebar-foreground: oklch(0.923 0.025 239);
+  --sidebar-primary: oklch(0.8 0.11 179);
+  --sidebar-primary-foreground: oklch(0.2 0.044 198);
+  --sidebar-accent: oklch(0.315 0.054 245);
+  --sidebar-accent-foreground: oklch(0.972 0.018 193);
+  --sidebar-border: oklch(0.336 0.047 247);
+  --sidebar-ring: oklch(0.86 0.09 185);
 }
 
 @theme inline {
+  --container-workspace: var(--workspace-max-width);
+  --text-page-title: 1.5rem;
+  --text-page-title--line-height: 1.25;
+  --default-font-family: var(--font-sans);
+  --default-mono-font-family: var(--font-mono);
   --color-background: var(--background);
   --color-foreground: var(--foreground);
   --color-card: var(--card);
@@ -92,6 +136,18 @@
   --color-accent-foreground: var(--accent-foreground);
   --color-destructive: var(--destructive);
   --color-destructive-foreground: var(--destructive-foreground);
+  --color-positive: var(--positive);
+  --color-positive-surface: var(--positive-surface);
+  --color-positive-foreground: var(--positive-foreground);
+  --color-negative: var(--negative);
+  --color-negative-surface: var(--negative-surface);
+  --color-negative-foreground: var(--negative-foreground);
+  --color-warning: var(--warning);
+  --color-warning-surface: var(--warning-surface);
+  --color-warning-foreground: var(--warning-foreground);
+  --color-info: var(--info);
+  --color-info-surface: var(--info-surface);
+  --color-info-foreground: var(--info-foreground);
   --color-border: var(--border);
   --color-input: var(--input);
   --color-ring: var(--ring);
@@ -117,6 +173,36 @@
   --color-sidebar-ring: var(--sidebar-ring);
 }
 
+@layer base {
+  * {
+    border-color: var(--border);
+  }
+
+  body {
+    background-color: var(--background);
+    color: var(--foreground);
+    font-family: var(--font-sans);
+  }
+
+  input[type='number'] {
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Bridge generic muted labels until the shell uses sidebar-specific classes. */
+  :where([data-sidebar='sidebar']) {
+    --muted-foreground: color-mix(in oklab, var(--sidebar-foreground) 75%, var(--sidebar));
+    --focus-ring: var(--sidebar-ring);
+  }
+
+  /* Primitive outline utilities take precedence; Badge supplies a ring without resetting outline. */
+  :where(a[href], button, input, select, textarea, summary, [tabindex]:not([tabindex='-1'])):not(
+      :where([data-slot='badge'])
+    ):focus-visible {
+    outline: 2px solid var(--focus-ring, var(--ring));
+    outline-offset: 2px;
+  }
+}
+
 @layer components {
   /* Shared workspace gap; negative-margin gutters distort grid tracks. */
   .workspace-page {
@@ -124,7 +210,7 @@
     grid-template-columns: minmax(0, 1fr);
     gap: 16px;
     width: 100%;
-    max-width: 1800px;
+    max-width: var(--workspace-max-width);
     min-width: 0;
   }
 

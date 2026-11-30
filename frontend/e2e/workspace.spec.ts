@@ -3,6 +3,7 @@ import { sumExactUsd } from '../src/utils/exact-usd';
 import { postTradeNetLossUsd, selectedSellGainUsd } from '../src/pages/recommendations-state';
 import { expect, test } from './fixtures';
 import type {
+  ActivityPageResponse,
   LotPageResponse,
   OptimizerRecommendationsResponse,
   PolicySaveResponse,
@@ -870,6 +871,54 @@ test('activity drafts wait for Apply and send trimmed criteria with UTC dates', 
   await expect(eventType).toBeEmpty();
 });
 
+test('long activity categories fit beside their status on narrow screens', async ({
+  page,
+  seededApp,
+}) => {
+  await page.setViewportSize({ width: 320, height: 844 });
+  await page.route('**/api/v1/activity?**', (route) =>
+    route.fulfill({
+      json: {
+        total: 1,
+        offset: 0,
+        limit: 25,
+        items: [
+          {
+            id: 'fixture-recommendation-selection',
+            created_at: '2026-01-01T00:00:00Z',
+            event_type: 'recommendation_selection',
+            status: 'complete',
+            correlation_id: 'fixture-selection',
+            details: { selected_group_ids: ['fixture-group'] },
+          },
+        ],
+      } satisfies ActivityPageResponse,
+    }),
+  );
+  await page.goto(`${seededApp.baseUrl}/#/activity`);
+  const event = page.getByRole('list', { name: 'Activity events' });
+  const category = event.getByRole('heading', { name: 'Recommendation selection' });
+  const status = event.getByRole('status');
+  await expect(status).toHaveText('Completed');
+  await expect(category).toBeVisible();
+  const statusBounds = (await status.boundingBox())!;
+  const fits = await category.evaluate((heading, statusBounds) => {
+    const bounds = heading.getBoundingClientRect();
+    const range = document.createRange();
+    range.selectNodeContents(heading);
+    return [...range.getClientRects()].every(
+      (text) =>
+        text.left >= bounds.left &&
+        text.right <= bounds.right &&
+        (text.right <= statusBounds.x ||
+          text.left >= statusBounds.x + statusBounds.width ||
+          text.bottom <= statusBounds.y ||
+          text.top >= statusBounds.y + statusBounds.height),
+    );
+  }, statusBounds);
+  expect(fits).toBe(true);
+});
+
 test('tax lot sort applies the draft but refresh keeps the last applied filters', async ({
   seededApp,
   page,
@@ -1008,6 +1057,16 @@ test('sync explicitly, run recommendations, and review seeded records', async ({
   const exposureFooter = page.locator('footer.exposure-footer');
   await expect(exposureFooter).toContainText('Look-through: not configured · as of unavailable');
   expect(exposureRefreshPostCount).toBe(0);
+  const fractionalAsOf = '2026-11-30T12:34:56.123456Z';
+  const portfolioUrl = '**/api/v1/portfolio';
+  await page.route(portfolioUrl, async (route) => {
+    const response = await route.fetch();
+    const portfolio = (await response.json()) as PortfolioReadyResponse;
+    await route.fulfill({
+      response,
+      json: portfolio.status === 'ready' ? { ...portfolio, as_of: fractionalAsOf } : portfolio,
+    });
+  });
   const syncResponsePromise = page.waitForResponse(
     (response) =>
       new URL(response.url()).pathname === '/api/v1/portfolio/sync' &&
@@ -1034,6 +1093,23 @@ test('sync explicitly, run recommendations, and review seeded records', async ({
   await page.keyboard.press('Escape');
   await expect(syncStatus).not.toBeVisible();
   await expect(page.getByRole('button', { name: /^As of/ })).toBeFocused();
+  const syncTrigger = page.getByRole('button', { name: /^As of/ });
+  await expect(syncTrigger).toContainText(fractionalAsOf);
+  await expect(syncTrigger).toContainText('Portfolio data current');
+  const desktop = page.viewportSize()!;
+  await page.setViewportSize({ width: 375, height: 812 });
+  expect(
+    await syncTrigger.evaluate((trigger) => {
+      const actions = trigger.closest('.page-actions')!;
+      return (
+        trigger.getBoundingClientRect().right <= actions.getBoundingClientRect().right &&
+        trigger.scrollWidth <= trigger.clientWidth &&
+        document.documentElement.scrollWidth <= window.innerWidth
+      );
+    }),
+  ).toBe(true);
+  await page.setViewportSize(desktop);
+  await page.unroute(portfolioUrl);
   expect(exposureRefreshPostCount).toBe(0);
   const exposureRefreshResponsePromise = page.waitForResponse(
     (response) =>
@@ -1101,6 +1177,20 @@ test('sync explicitly, run recommendations, and review seeded records', async ({
     ).values(),
   ];
   expect(selectedCanonicalLegs.some((leg) => leg.side === 'BUY')).toBeTruthy();
+  const replacementBuy = selectedCanonicalLegs.find(
+    (leg) => leg.side === 'BUY' && leg.group_ids.length === 1,
+  );
+  expect(replacementBuy).toBeDefined();
+  expect(replacementBuy!.net_st_realized_usd ?? '0').toMatch(/^0(?:\.0+)?$/);
+  expect(replacementBuy!.net_lt_realized_usd ?? '0').toMatch(/^0(?:\.0+)?$/);
+  const replacementRow = page
+    .getByRole('row')
+    .filter({
+      has: page.getByRole('cell', { name: 'Replacement BUY', exact: true }),
+    })
+    .filter({ has: page.getByRole('cell', { name: replacementBuy!.ticker!, exact: true }) })
+    .first();
+  await expect(replacementRow.getByRole('cell').nth(5)).toHaveText('—');
   const selectedBuyWithResolvedDependency = selectedCanonicalLegs.find(
     (leg) =>
       leg.side === 'BUY' &&

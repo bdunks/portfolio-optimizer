@@ -230,11 +230,11 @@
         <li v-for="event in activity.items" :key="event.id" class="min-w-0">
           <Card class="event-card min-w-0">
             <CardHeader
-              class="flex min-w-0 flex-row items-start justify-between gap-4 border-b bg-muted/20 pb-3"
+              class="activity-event-header flex min-w-0 flex-row items-start justify-between gap-4 border-b bg-muted/20 pb-3"
             >
               <div class="grid min-w-0 gap-1">
                 <h2 class="m-0! break-words text-foreground text-base font-semibold leading-snug">
-                  <Badge as="span" variant="info" class="text-sm">{{
+                  <Badge as="span" variant="info" class="activity-category-badge text-sm">{{
                     eventCategoryLabel(event.event_type)
                   }}</Badge>
                 </h2>

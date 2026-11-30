@@ -67,6 +67,7 @@
 
 .dark {
   --background: oklch(0.178 0.025 250);
+  --overlay-scrim: oklch(0.08 0.02 250);
   --foreground: oklch(0.949 0.011 234);
   --card: oklch(0.217 0.03 248);
   --card-foreground: var(--foreground);
@@ -228,5 +229,19 @@
   .workspace-page .section-heading > *,
   .workspace-page .page-actions {
     min-width: 0;
+  }
+
+  .activity-category-badge {
+    max-width: 100%;
+    height: auto !important;
+    white-space: normal !important;
+    overflow: visible !important;
+    overflow-wrap: anywhere;
+  }
+
+  @media (max-width: 380px) {
+    .activity-event-header {
+      flex-direction: column;
+    }
   }
 }

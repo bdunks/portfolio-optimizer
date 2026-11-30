@@ -1,8 +1,13 @@
 <template>
-  <section class="workspace-foundation allocation-targets" aria-labelledby="allocation-title">
-    <header>
-      <h2 id="allocation-title">Portfolio Allocation</h2>
-      <p>API-reported sleeve weights as percentages of the whole portfolio.</p>
+  <section
+    class="workspace-foundation allocation-targets @container grid min-w-0 gap-4"
+    aria-labelledby="allocation-title"
+  >
+    <header class="grid gap-1">
+      <h2 id="allocation-title" class="m-0! text-lg font-semibold">Portfolio Allocation</h2>
+      <p class="m-0! text-sm text-muted-foreground">
+        API-reported sleeve weights as percentages of the whole portfolio.
+      </p>
     </header>
 
     <WorkspaceEmptyState
@@ -11,18 +16,21 @@
     />
     <template v-else>
       <WorkspaceEmptyState v-if="!sleeveKeys.length" title="No allocation data is available." />
-      <div v-else class="allocation-content">
+      <div
+        v-else
+        class="allocation-content grid min-w-0 items-center gap-4 @min-[36rem]:grid-cols-[minmax(0,1fr)_auto]"
+      >
         <WorkspaceTableFrame label="Portfolio allocation weights">
-          <Table>
+          <Table class="min-w-[440px]">
             <TableCaption class="sr-only">
               Current, proposed basket, and policy target allocation weights
             </TableCaption>
             <TableHeader>
               <TableRow>
                 <TableHead scope="col">Sleeve</TableHead>
-                <TableHead scope="col">Current (%)</TableHead>
-                <TableHead scope="col">Proposed basket (%)</TableHead>
-                <TableHead scope="col">Policy target (%)</TableHead>
+                <TableHead scope="col" class="text-right">Current (%)</TableHead>
+                <TableHead scope="col" class="text-right">Proposed basket (%)</TableHead>
+                <TableHead scope="col" class="text-right">Policy target (%)</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -31,14 +39,20 @@
                   <span
                     v-if="chartWeights.some((item) => item.key === key)"
                     aria-hidden="true"
-                    class="allocation-swatch"
+                    class="allocation-swatch mr-1.5 inline-block size-3 rounded-full align-middle ring-1 ring-foreground"
                     :style="{ backgroundColor: color(index) }"
                   />
                   {{ labels[key] ?? key }}
                 </TableHead>
-                <TableCell>{{ value(allocation.current?.sleeve_weights_pct[key]) }}</TableCell>
-                <TableCell>{{ value(allocation.proposed?.sleeve_weights_pct[key]) }}</TableCell>
-                <TableCell>{{ value(allocation.target?.sleeve_weights_pct[key]) }}</TableCell>
+                <TableCell class="text-right tabular-nums">{{
+                  value(allocation.current?.sleeve_weights_pct[key])
+                }}</TableCell>
+                <TableCell class="text-right tabular-nums">{{
+                  value(allocation.proposed?.sleeve_weights_pct[key])
+                }}</TableCell>
+                <TableCell class="text-right tabular-nums">{{
+                  value(allocation.target?.sleeve_weights_pct[key])
+                }}</TableCell>
               </TableRow>
             </TableBody>
           </Table>
@@ -46,12 +60,14 @@
 
         <div
           v-if="chartWeights.length"
-          class="donut"
+          class="donut grid size-44 justify-self-center place-items-center rounded-full ring-1 ring-foreground"
           :style="{ background: donutBackground }"
           aria-hidden="true"
         >
-          <div class="donut-center">
-            <strong
+          <div
+            class="donut-center grid size-28 content-center justify-items-center rounded-full bg-card text-center text-sm ring-2 ring-foreground"
+          >
+            <strong class="tabular-nums"
               >{{ currentKeys.length }}
               {{ currentKeys.length === 1 ? 'sleeve' : 'sleeves' }}</strong
             >
@@ -62,8 +78,19 @@
       </div>
     </template>
 
-    <footer class="exposure-footer">
-      <span>Look-through: {{ exposureStatus }} · {{ exposureDateLabel }}</span>
+    <footer class="exposure-footer flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
+      <span
+        :class="
+          exposureStatus === 'current'
+            ? 'text-positive'
+            : exposureStatus === 'loading' || exposureStatus === 'not configured'
+              ? ''
+              : exposureStatus.includes('failed') || exposureStatus === 'cache unavailable'
+                ? 'text-negative'
+                : 'text-warning'
+        "
+        >Look-through: {{ exposureStatus }} · {{ exposureDateLabel }}</span
+      >
       <span v-if="coverageSummary">coverage: {{ coverageSummary }}</span>
       <Button
         type="button"
@@ -75,10 +102,10 @@
       >
         {{ exposurePending ? 'Refreshing…' : 'Refresh' }}
       </Button>
-      <details :open="hasError">
-        <summary>ETF ticker details</summary>
-        <p v-if="exposureError" role="alert">{{ exposureError }}</p>
-        <p v-if="exposureLoadError" role="alert">{{ exposureLoadError }}</p>
+      <details class="open:basis-full" :open="hasError">
+        <summary class="cursor-pointer">ETF ticker details</summary>
+        <p v-if="exposureError" role="alert" class="text-negative">{{ exposureError }}</p>
+        <p v-if="exposureLoadError" role="alert" class="text-negative">{{ exposureLoadError }}</p>
         <p v-if="!exposureCache" role="status">Look-through cache is unavailable.</p>
         <p v-else-if="!exposureCache.length" role="status">No look-through source is configured.</p>
         <ul v-else>
@@ -216,60 +243,3 @@ const exposureStatus = computed(() => {
   return 'current';
 });
 </script>
-
-<style scoped>
-.allocation-content {
-  display: grid;
-  gap: 1rem;
-  align-items: center;
-}
-
-.donut {
-  width: 11rem;
-  height: 11rem;
-  justify-self: center;
-  border-radius: 50%;
-  display: grid;
-  place-items: center;
-}
-
-.donut-center {
-  width: 7rem;
-  height: 7rem;
-  border-radius: 50%;
-  background: var(--background);
-  display: grid;
-  align-content: center;
-  justify-items: center;
-  text-align: center;
-}
-
-.allocation-swatch {
-  display: inline-block;
-  width: 0.65rem;
-  height: 0.65rem;
-  margin-inline-end: 0.375rem;
-  border-radius: 50%;
-}
-
-.exposure-footer {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.75rem;
-}
-
-.exposure-footer details[open] {
-  flex-basis: 100%;
-}
-#allocation-title {
-  font-size: var(--text-lg);
-  font-weight: var(--font-weight-semibold);
-}
-
-@media (min-width: 48rem) {
-  .allocation-content {
-    grid-template-columns: minmax(0, 1fr) auto;
-  }
-}
-</style>

@@ -4,7 +4,7 @@
     class="overview-run-summary flex min-w-0 flex-col gap-2.5"
     aria-label="Run summary and frozen context"
   >
-    <Alert v-if="pending" role="status" aria-live="polite">
+    <Alert variant="info" v-if="pending" role="status" aria-live="polite">
       A review update is awaiting API confirmation. Prior run metrics and basket effects are
       withheld.
     </Alert>
@@ -15,31 +15,40 @@
       >
         <div class="min-w-0 rounded-md border border-border p-3">
           <dt class="text-xs text-muted-foreground">Realized short-term P/L (estimated)</dt>
-          <dd class="m-0 mt-1 break-words font-semibold tabular-nums">
+          <dd
+            class="m-0 mt-1 break-words font-semibold tabular-nums"
+            :class="usdTone(record.estimated_realized_st_usd)"
+          >
             {{ formatUsd(record.estimated_realized_st_usd) }}
           </dd>
         </div>
         <div class="min-w-0 rounded-md border border-border p-3">
           <dt class="text-xs text-muted-foreground">Realized long-term P/L (estimated)</dt>
-          <dd class="m-0 mt-1 break-words font-semibold tabular-nums">
+          <dd
+            class="m-0 mt-1 break-words font-semibold tabular-nums"
+            :class="usdTone(record.estimated_realized_lt_usd)"
+          >
             {{ formatUsd(record.estimated_realized_lt_usd) }}
           </dd>
         </div>
         <div class="min-w-0 rounded-md border border-border p-3">
           <dt class="text-xs text-muted-foreground">Estimated tax benefit</dt>
-          <dd class="m-0 mt-1 break-words font-semibold tabular-nums">
+          <dd
+            class="m-0 mt-1 break-words font-semibold tabular-nums"
+            :class="usdTone(record.estimated_tax_benefit_usd)"
+          >
             {{ formatUsd(record.estimated_tax_benefit_usd) }}
           </dd>
         </div>
         <div class="min-w-0 rounded-md border border-border p-3">
           <dt class="text-xs text-muted-foreground">Lots sold / positions exited</dt>
-          <dd class="m-0 mt-1 break-words font-semibold">
+          <dd class="m-0 mt-1 break-words font-semibold tabular-nums">
             {{ record.lots_sold_count }} / {{ record.positions_exited_count }}
           </dd>
         </div>
         <div class="min-w-0 rounded-md border border-border p-3">
           <dt class="text-xs text-muted-foreground">Orders in recommendation</dt>
-          <dd class="m-0 mt-1 break-words font-semibold">{{ record.orders_count }}</dd>
+          <dd class="m-0 mt-1 break-words font-semibold tabular-nums">{{ record.orders_count }}</dd>
         </div>
         <div class="min-w-0 rounded-md border border-border p-3">
           <dt class="text-xs text-muted-foreground">Cash before / after</dt>
@@ -105,7 +114,7 @@
     :aria-labelledby="headingId"
   >
     <h2 v-if="pending" :id="headingId" class="sr-only">Run summary pending</h2>
-    <Alert v-if="pending" role="status" aria-live="polite">
+    <Alert variant="info" v-if="pending" role="status" aria-live="polite">
       The requested selection is being saved or re-solved. Previous basket effects are withheld
       until the API responds; no unconfirmed selection is shown as active.
     </Alert>
@@ -184,7 +193,7 @@
       </section>
       <ul
         v-if="record.warnings.length"
-        class="warning-list m-0 list-disc pl-5 text-sm text-destructive"
+        class="warning-list m-0 list-disc pl-5 text-sm text-warning"
         aria-label="Run warnings"
       >
         <li v-for="warning in record.warnings" :key="warning">{{ warning }}</li>
@@ -202,6 +211,7 @@ import type {
   FrozenRunDisplayContextResponse,
   OptimizerRecommendationsResponse,
 } from '@/types/api';
+import { isNegativeExactUsd, isZeroExactUsd } from '@/utils/exact-usd';
 import { formatPercent, formatUsd } from '@/utils/display-values';
 
 const props = withDefaults(
@@ -235,20 +245,8 @@ function formatJson(value: unknown): string {
     return 'Unavailable';
   }
 }
+function usdTone(value: string | null | undefined): string {
+  if (isZeroExactUsd(value) !== false) return '';
+  return isNegativeExactUsd(value) ? 'text-negative' : 'text-positive';
+}
 </script>
-
-<style scoped>
-.run-summary h2 {
-  font-size: var(--text-lg);
-  line-height: var(--text-lg--line-height);
-  font-weight: var(--font-weight-semibold);
-  letter-spacing: var(--tracking-tight);
-}
-
-.run-summary h3,
-.overview-run-summary h3 {
-  font-size: var(--text-base);
-  line-height: var(--text-base--line-height);
-  font-weight: var(--font-weight-semibold);
-}
-</style>

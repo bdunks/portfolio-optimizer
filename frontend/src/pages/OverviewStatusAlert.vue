@@ -1,7 +1,7 @@
 <template>
   <Alert
     v-if="!dataReady || hasErrors || warnings.length > 0"
-    :variant="hasErrors ? 'destructive' : 'default'"
+    :variant="hasErrors ? 'negative' : warnings.length ? 'warning' : 'info'"
     :role="hasErrors ? 'alert' : 'status'"
   >
     <AlertDescription>

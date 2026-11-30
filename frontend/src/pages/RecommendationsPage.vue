@@ -76,9 +76,11 @@
         class="mt-3"
         role="status"
         :variant="
-          runPresentation.state === 'stale' || runPresentation.state === 'unverified'
-            ? 'destructive'
-            : 'default'
+          runPresentation.state === 'current'
+            ? 'positive'
+            : runPresentation.state === 'stale' || runPresentation.state === 'unverified'
+              ? 'warning'
+              : 'info'
         "
       >
         <AlertDescription>
@@ -102,7 +104,10 @@
         </AlertDescription>
       </Alert>
 
-      <section class="mt-3 grid min-w-0 gap-2" aria-label="Run summary">
+      <section
+        class="mt-3 grid min-w-0 gap-2 rounded-lg border border-border bg-card p-4"
+        aria-label="Run summary"
+      >
         <p class="m-0 text-sm"><strong>Run outcome:</strong> {{ currentRun.status }}</p>
         <h2 class="m-0 text-base font-semibold">
           {{ currentRun.solver_version }}
@@ -114,28 +119,33 @@
               : 'Metrics and basket totals are withheld because this run is stale or unverified.'
           }}
         </p>
-        <dl v-else class="m-0 grid grid-cols-2 gap-x-4 gap-y-1 text-sm sm:grid-cols-3">
+        <dl v-else class="m-0 grid grid-cols-1 gap-x-4 gap-y-2 text-sm sm:grid-cols-3">
           <div>
             <dt class="text-muted-foreground">Realized ST / LT</dt>
-            <dd class="m-0 font-medium">
-              {{ formatUsd(currentRun.estimated_realized_st_usd) }} /
-              {{ formatUsd(currentRun.estimated_realized_lt_usd) }}
+            <dd class="m-0 font-medium tabular-nums">
+              <span :class="usdTone(currentRun.estimated_realized_st_usd)">{{
+                formatUsd(currentRun.estimated_realized_st_usd)
+              }}</span>
+              /
+              <span :class="usdTone(currentRun.estimated_realized_lt_usd)">{{
+                formatUsd(currentRun.estimated_realized_lt_usd)
+              }}</span>
             </dd>
           </div>
           <div>
             <dt class="text-muted-foreground">Estimated tax benefit</dt>
-            <dd class="m-0 font-medium">
-              {{
+            <dd class="m-0 font-medium tabular-nums break-words">
+              <span :class="usdTone(currentRun.estimated_tax_benefit_usd)">{{
                 formatUsd(
                   currentRun.estimated_tax_benefit_usd,
                   `Unavailable (${currentRun.estimated_tax_benefit_status || 'not returned'})`,
                 )
-              }}
+              }}</span>
             </dd>
           </div>
           <div>
             <dt class="text-muted-foreground">Cash before / after</dt>
-            <dd class="m-0 font-medium">
+            <dd class="m-0 font-medium tabular-nums">
               {{ formatUsd(currentRun.cash_before_usd) }} /
               {{ formatUsd(currentRun.cash_after_usd) }}
             </dd>
@@ -145,10 +155,13 @@
           <strong>No-trade reason:</strong>
           {{ noTradeReason ?? 'No trade-specific reason returned.' }}
         </p>
-        <ul v-if="currentRun.warnings.length" class="m-0 list-disc pl-5 text-sm text-destructive">
+        <ul
+          v-if="currentRun.warnings.length"
+          class="m-0 list-disc pl-5 text-sm text-warning wrap-anywhere"
+        >
           <li v-for="warning in currentRun.warnings" :key="warning">{{ warning }}</li>
         </ul>
-        <p v-if="!linkageValid" class="m-0 text-sm text-destructive" role="alert">
+        <p v-if="!linkageValid" class="m-0 text-sm text-negative" role="alert">
           Recommendation leg references are missing or inconsistent. Group mutations and trade
           review are disabled.
         </p>
@@ -290,25 +303,31 @@
           v-if="showConfirmedMetrics"
           class="flex flex-wrap items-center gap-x-5 gap-y-1 text-sm"
         >
-          <span class="font-medium">{{ selectedCanonicalLegCount }} orders selected</span>
+          <span class="font-medium tabular-nums"
+            >{{ selectedCanonicalLegCount }} orders selected</span
+          >
           <span>
             <span class="text-muted-foreground">Signed net realized P/L:</span>
-            {{
-              signedRunTotal !== null &&
-              isNegativeExactUsd(signedRunTotal) === false &&
-              isZeroExactUsd(signedRunTotal) === false
-                ? '+'
-                : ''
-            }}{{ formatUsd(signedRunTotal, 'Unavailable (ST/LT estimate not valid)') }}
+            {{ ' ' }}
+            <span class="tabular-nums" :class="usdTone(signedRunTotal)"
+              >{{
+                signedRunTotal !== null &&
+                isNegativeExactUsd(signedRunTotal) === false &&
+                isZeroExactUsd(signedRunTotal) === false
+                  ? '+'
+                  : ''
+              }}{{ formatUsd(signedRunTotal, 'Unavailable (ST/LT estimate not valid)') }}</span
+            >
           </span>
           <span>
             <span class="text-muted-foreground">Estimated tax benefit:</span>
-            {{
+            {{ ' ' }}
+            <span class="tabular-nums" :class="usdTone(currentRun.estimated_tax_benefit_usd)">{{
               formatUsd(
                 currentRun.estimated_tax_benefit_usd,
                 `Unavailable (${currentRun.estimated_tax_benefit_status || 'not returned'})`,
               )
-            }}
+            }}</span>
           </span>
         </div>
         <ReviewTradesModal :run="currentRun" :presentation-state="modalPresentationState">
@@ -506,4 +525,8 @@ function clearSelection(): void {
 onMounted(() => {
   void store.ensureInitialWorkspace();
 });
+function usdTone(value: string | null | undefined): string {
+  if (isZeroExactUsd(value) !== false) return '';
+  return isNegativeExactUsd(value) ? 'text-negative' : 'text-positive';
+}
 </script>

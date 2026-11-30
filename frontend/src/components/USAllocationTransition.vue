@@ -1,5 +1,8 @@
 <template>
-  <section class="transition-hero min-w-0 space-y-4" aria-labelledby="transition-title">
+  <section
+    class="transition-hero @container flex min-w-0 flex-col gap-4"
+    aria-labelledby="transition-title"
+  >
     <header class="flex flex-wrap items-start justify-between gap-3">
       <div class="min-w-0">
         <h2 id="transition-title" class="m-0! text-lg font-semibold">US Equities Transition</h2>
@@ -10,11 +13,12 @@
       </Badge>
       <div v-if="transition" class="ml-auto grid min-w-36 gap-1 text-right">
         <template v-if="transition.current.etf_pct !== null">
-          <p class="progress-label">
-            <strong>{{ formatPercent(transition.current.etf_pct) }}</strong> in ETFs today
+          <p class="progress-label m-0! text-xs">
+            <strong class="tabular-nums">{{ formatPercent(transition.current.etf_pct) }}</strong> in
+            ETFs today
           </p>
           <div
-            class="progress-track"
+            class="progress-track h-2 overflow-hidden rounded-full bg-muted ring-1 ring-foreground"
             role="progressbar"
             aria-label="Current ETF share of US sleeve"
             :aria-valuenow="clampedCurrentEtfPct"
@@ -22,10 +26,13 @@
             aria-valuemax="100"
             :aria-valuetext="formatPercent(transition.current.etf_pct)"
           >
-            <span :style="{ width: `${clampedCurrentEtfPct}%` }" />
+            <span
+              class="block h-full rounded-full bg-primary"
+              :style="{ width: `${clampedCurrentEtfPct}%` }"
+            />
           </div>
         </template>
-        <p v-else class="progress-label">Current ETF share unavailable</p>
+        <p v-else class="progress-label m-0! text-xs">Current ETF share unavailable</p>
       </div>
     </header>
 
@@ -33,52 +40,75 @@
       US transition data unavailable.
     </p>
     <template v-else>
-      <div class="transition-grid">
-        <section class="transition-values" aria-label="US allocation percentages">
-          <div class="value-group">
-            <h3>Current</h3>
-            <dl>
-              <div>
-                <dt>ETF sleeve</dt>
-                <dd>{{ formatPercent(transition.current.etf_pct) }}</dd>
+      <div class="transition-grid grid min-w-0 gap-3 @min-[60rem]:grid-cols-3 @min-[60rem]:gap-4">
+        <section
+          class="transition-values grid min-w-0 content-start gap-2"
+          aria-label="US allocation percentages"
+        >
+          <div
+            class="value-group min-w-0 rounded-lg border border-border bg-muted/30 p-2 @min-[60rem]:p-3"
+          >
+            <h3 class="m-0! mb-2 text-sm font-semibold">Current</h3>
+            <dl class="m-0! grid gap-1.5 text-sm">
+              <div class="flex items-start justify-between gap-2">
+                <dt class="text-muted-foreground">ETF sleeve</dt>
+                <dd class="m-0! text-right tabular-nums">
+                  {{ formatPercent(transition.current.etf_pct) }}
+                </dd>
               </div>
-              <div>
-                <dt>Direct indexing</dt>
-                <dd>{{ formatPercent(transition.current.direct_index_pct) }}</dd>
+              <div class="flex items-start justify-between gap-2">
+                <dt class="text-muted-foreground">Direct indexing</dt>
+                <dd class="m-0! text-right tabular-nums">
+                  {{ formatPercent(transition.current.direct_index_pct) }}
+                </dd>
               </div>
             </dl>
           </div>
-          <div class="value-group">
-            <h3>Proposed basket</h3>
-            <dl v-if="transition.proposed_basket">
-              <div>
-                <dt>ETF sleeve</dt>
-                <dd>{{ formatPercent(transition.proposed_basket.etf_pct) }}</dd>
+          <div
+            class="value-group min-w-0 rounded-lg border border-border bg-muted/30 p-2 @min-[60rem]:p-3"
+          >
+            <h3 class="m-0! mb-2 text-sm font-semibold">Proposed basket</h3>
+            <dl class="m-0! grid gap-1.5 text-sm" v-if="transition.proposed_basket">
+              <div class="flex items-start justify-between gap-2">
+                <dt class="text-muted-foreground">ETF sleeve</dt>
+                <dd class="m-0! text-right tabular-nums">
+                  {{ formatPercent(transition.proposed_basket.etf_pct) }}
+                </dd>
               </div>
-              <div>
-                <dt>Direct indexing</dt>
-                <dd>{{ formatPercent(transition.proposed_basket.direct_index_pct) }}</dd>
+              <div class="flex items-start justify-between gap-2">
+                <dt class="text-muted-foreground">Direct indexing</dt>
+                <dd class="m-0! text-right tabular-nums">
+                  {{ formatPercent(transition.proposed_basket.direct_index_pct) }}
+                </dd>
               </div>
             </dl>
             <p v-else class="m-0! text-sm text-muted-foreground">No proposed basket returned.</p>
           </div>
-          <div class="value-group" role="region" aria-label="Policy target">
-            <h3>Policy target</h3>
-            <dl>
-              <div>
-                <dt>ETF sleeve</dt>
-                <dd>{{ formatPercent(transition.target.etf_pct) }}</dd>
+          <div
+            class="value-group min-w-0 rounded-lg border border-border bg-muted/30 p-2 @min-[60rem]:p-3"
+            role="region"
+            aria-label="Policy target"
+          >
+            <h3 class="m-0! mb-2 text-sm font-semibold">Policy target</h3>
+            <dl class="m-0! grid gap-1.5 text-sm">
+              <div class="flex items-start justify-between gap-2">
+                <dt class="text-muted-foreground">ETF sleeve</dt>
+                <dd class="m-0! text-right tabular-nums">
+                  {{ formatPercent(transition.target.etf_pct) }}
+                </dd>
               </div>
-              <div>
-                <dt>Direct indexing</dt>
-                <dd>{{ formatPercent(transition.target.direct_index_pct) }}</dd>
+              <div class="flex items-start justify-between gap-2">
+                <dt class="text-muted-foreground">Direct indexing</dt>
+                <dd class="m-0! text-right tabular-nums">
+                  {{ formatPercent(transition.target.direct_index_pct) }}
+                </dd>
               </div>
             </dl>
           </div>
         </section>
 
         <section
-          class="transition-flow"
+          class="transition-flow grid min-w-0 content-center gap-3 border-y border-border py-3 @min-[60rem]:border-x @min-[60rem]:border-y-0 @min-[60rem]:px-4"
           aria-label="Current and proposed allocation flow to target"
         >
           <div class="flex flex-wrap justify-between gap-2 text-sm font-medium">
@@ -86,51 +116,93 @@
             <span>Current (within US sleeve)</span>
             <span>Proposed basket → Policy target</span>
           </div>
-          <div class="flow-track" aria-hidden="true">
-            <div class="flow-pair">
-              <span class="flow-node">ETF {{ formatPercent(transition.current.etf_pct) }}</span>
-              <span class="flow-node"
+          <div
+            class="flow-track grid min-w-0 gap-1 @min-[60rem]:flex @min-[60rem]:items-center @min-[60rem]:justify-center"
+            aria-hidden="true"
+          >
+            <div
+              class="flow-pair grid min-w-0 grid-cols-2 items-center gap-2 @min-[60rem]:flex @min-[60rem]:flex-1 @min-[60rem]:flex-col @min-[60rem]:gap-1"
+            >
+              <span
+                class="flow-node min-w-0 rounded-lg border border-input bg-accent/40 px-1 py-2 text-center text-xs tabular-nums wrap-anywhere @min-[60rem]:w-full @min-[60rem]:px-2"
+                >ETF {{ formatPercent(transition.current.etf_pct) }}</span
+              >
+              <span
+                class="flow-node min-w-0 rounded-lg border border-input bg-accent/40 px-1 py-2 text-center text-xs tabular-nums wrap-anywhere @min-[60rem]:w-full @min-[60rem]:px-2"
                 >DI {{ formatPercent(transition.current.direct_index_pct) }}</span
               >
             </div>
-            <svg class="flow-arrow" viewBox="0 0 48 24" focusable="false">
+            <svg
+              class="flow-arrow size-4 justify-self-center rotate-90 fill-none stroke-muted-foreground stroke-2 [stroke-linecap:round] [stroke-linejoin:round] @min-[60rem]:h-6 @min-[60rem]:w-5 @min-[60rem]:rotate-0"
+              viewBox="0 0 48 24"
+              focusable="false"
+            >
               <path d="M2 12h40m-9-9 9 9-9 9" />
             </svg>
-            <div class="flow-pair">
-              <span class="flow-node"
+            <div
+              class="flow-pair grid min-w-0 grid-cols-2 items-center gap-2 @min-[60rem]:flex @min-[60rem]:flex-1 @min-[60rem]:flex-col @min-[60rem]:gap-1"
+            >
+              <span
+                class="flow-node min-w-0 rounded-lg border border-input bg-accent/40 px-1 py-2 text-center text-xs tabular-nums wrap-anywhere @min-[60rem]:w-full @min-[60rem]:px-2"
                 >ETF {{ formatPercent(transition.proposed_basket?.etf_pct, '—') }}</span
               >
-              <span class="flow-node"
+              <span
+                class="flow-node min-w-0 rounded-lg border border-input bg-accent/40 px-1 py-2 text-center text-xs tabular-nums wrap-anywhere @min-[60rem]:w-full @min-[60rem]:px-2"
                 >DI {{ formatPercent(transition.proposed_basket?.direct_index_pct, '—') }}</span
               >
             </div>
-            <svg class="flow-arrow" viewBox="0 0 48 24" focusable="false">
+            <svg
+              class="flow-arrow size-4 justify-self-center rotate-90 fill-none stroke-muted-foreground stroke-2 [stroke-linecap:round] [stroke-linejoin:round] @min-[60rem]:h-6 @min-[60rem]:w-5 @min-[60rem]:rotate-0"
+              viewBox="0 0 48 24"
+              focusable="false"
+            >
               <path d="M2 12h40m-9-9 9 9-9 9" />
             </svg>
-            <div class="flow-pair">
-              <span class="flow-node">ETF {{ formatPercent(transition.target.etf_pct) }}</span>
-              <span class="flow-node"
+            <div
+              class="flow-pair grid min-w-0 grid-cols-2 items-center gap-2 @min-[60rem]:flex @min-[60rem]:flex-1 @min-[60rem]:flex-col @min-[60rem]:gap-1"
+            >
+              <span
+                class="flow-node min-w-0 rounded-lg border border-input bg-accent/40 px-1 py-2 text-center text-xs tabular-nums wrap-anywhere @min-[60rem]:w-full @min-[60rem]:px-2"
+                >ETF {{ formatPercent(transition.target.etf_pct) }}</span
+              >
+              <span
+                class="flow-node min-w-0 rounded-lg border border-input bg-accent/40 px-1 py-2 text-center text-xs tabular-nums wrap-anywhere @min-[60rem]:w-full @min-[60rem]:px-2"
                 >DI {{ formatPercent(transition.target.direct_index_pct) }}</span
               >
             </div>
           </div>
         </section>
 
-        <section class="transition-details" aria-label="ETF candidates and direct-index holdings">
-          <div class="detail-group">
-            <h3>Target ETF sleeve</h3>
-            <ul v-if="allowedEtfTickers.length" class="ticker-list">
+        <section
+          class="transition-details grid min-w-0 content-start gap-2"
+          aria-label="ETF candidates and direct-index holdings"
+        >
+          <div
+            class="detail-group min-w-0 rounded-lg border border-border bg-muted/30 p-2 @min-[60rem]:p-3"
+          >
+            <h3 class="m-0! mb-2 text-sm font-semibold">Target ETF sleeve</h3>
+            <ul
+              v-if="allowedEtfTickers.length"
+              class="ticker-list m-0! flex list-none flex-wrap gap-1.5 p-0!"
+            >
               <li v-for="ticker in allowedEtfTickers" :key="ticker">
                 <Badge variant="outline">{{ ticker }}</Badge>
               </li>
             </ul>
             <p v-else class="m-0! text-sm text-muted-foreground">No allowed ETF tickers.</p>
           </div>
-          <div class="detail-group">
-            <h3>Current direct-index sleeve</h3>
-            <p class="m-0! text-sm">{{ transition.direct_equity_count }} individual equities</p>
+          <div
+            class="detail-group min-w-0 rounded-lg border border-border bg-muted/30 p-2 @min-[60rem]:p-3"
+          >
+            <h3 class="m-0! mb-2 text-sm font-semibold">Current direct-index sleeve</h3>
+            <p class="m-0! text-sm tabular-nums">
+              {{ transition.direct_equity_count }} individual equities
+            </p>
             <p class="mt-1! text-xs text-muted-foreground">Completion tickers</p>
-            <ul v-if="transition.completion_etf_tickers.length" class="ticker-list">
+            <ul
+              v-if="transition.completion_etf_tickers.length"
+              class="ticker-list m-0! flex list-none flex-wrap gap-1.5 p-0!"
+            >
               <li v-for="ticker in transition.completion_etf_tickers" :key="ticker">
                 <Badge variant="secondary">{{ ticker }}</Badge>
               </li>
@@ -160,168 +232,3 @@ const clampedCurrentEtfPct = computed(() => {
   return Number.isFinite(numeric) ? Math.min(100, Math.max(0, numeric)) : 0;
 });
 </script>
-
-<style scoped>
-.transition-hero {
-  container-type: inline-size;
-}
-.transition-grid {
-  display: grid;
-  min-width: 0;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 12px;
-}
-.value-group,
-.detail-group {
-  min-width: 0;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  padding: 8px;
-}
-.value-group + .value-group,
-.detail-group + .detail-group {
-  margin-top: 8px;
-}
-.value-group h3,
-.detail-group h3 {
-  margin: 0 0 8px;
-  font-size: var(--text-sm);
-  font-weight: 600;
-}
-.value-group dl {
-  display: grid;
-  gap: 6px;
-  margin: 0;
-}
-.value-group dl > div {
-  display: flex;
-  justify-content: space-between;
-  gap: 8px;
-  font-size: var(--text-sm);
-}
-.value-group dt {
-  color: var(--muted-foreground);
-}
-.value-group dd {
-  margin: 0;
-  font-variant-numeric: tabular-nums;
-  text-align: right;
-}
-.transition-flow {
-  display: grid;
-  align-content: center;
-  gap: 12px;
-  min-width: 0;
-  border-block: 1px solid var(--border);
-  padding: 12px 0;
-}
-.flow-track {
-  display: grid;
-  min-width: 0;
-  gap: 4px;
-}
-.flow-pair {
-  display: grid;
-  min-width: 0;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  align-items: center;
-  gap: 8px;
-}
-.flow-node {
-  min-width: 0;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  padding: 8px 4px;
-  font-size: var(--text-xs);
-  text-align: center;
-  font-variant-numeric: tabular-nums;
-  overflow-wrap: anywhere;
-}
-.flow-arrow {
-  width: 16px;
-  height: 14px;
-  justify-self: center;
-  transform: rotate(90deg);
-  fill: none;
-  stroke: var(--muted-foreground);
-  stroke-linecap: round;
-  stroke-linejoin: round;
-  stroke-width: 2;
-}
-.progress-label {
-  margin: 0;
-  font-size: var(--text-xs);
-}
-.progress-label strong {
-  font-variant-numeric: tabular-nums;
-}
-.progress-track {
-  height: 6px;
-  overflow: hidden;
-  border-radius: 999px;
-  background: var(--muted);
-}
-.progress-track span {
-  display: block;
-  height: 100%;
-  border-radius: inherit;
-  background: var(--primary);
-}
-.ticker-list {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-@container (min-width: 60rem) {
-  .transition-grid {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 16px;
-  }
-  .transition-grid > .transition-values,
-  .transition-grid > .transition-flow,
-  .transition-grid > .transition-details {
-    min-width: 0;
-  }
-  .value-group,
-  .detail-group {
-    border: 1px solid var(--border);
-    padding: 12px;
-  }
-  .value-group + .value-group,
-  .detail-group + .detail-group {
-    margin-top: 10px;
-  }
-  .transition-flow {
-    border-block: 0;
-    border-inline: 1px solid var(--border);
-    padding: 12px 16px;
-  }
-  .flow-track {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    gap: 4px;
-  }
-  .flow-pair {
-    display: flex;
-    flex-direction: column;
-    flex: 1 1 0;
-    gap: 4px;
-  }
-  .flow-node {
-    width: 100%;
-    padding: 8px;
-    overflow-wrap: anywhere;
-  }
-  .flow-arrow {
-    width: 20px;
-    height: 24px;
-    min-width: 0;
-    flex: 0 1 20px;
-    transform: none;
-  }
-}
-</style>

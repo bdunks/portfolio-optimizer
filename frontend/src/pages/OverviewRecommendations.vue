@@ -35,7 +35,7 @@
         <p v-if="!visibleRows.length && !hasRunOutcome" class="m-0 text-sm text-muted-foreground">
           No recommendation rows are available for this sleeve.
         </p>
-        <div v-if="visibleRows.length" class="min-w-0 max-w-full overflow-x-auto">
+        <div v-if="visibleRows.length" class="min-w-0 max-w-full overflow-x-auto pb-1">
           <Table class="min-w-[1050px]">
             <TableHeader>
               <TableRow>
@@ -61,12 +61,23 @@
                     @update:model-value="toggleGroup(row.group.group_id, $event)"
                   />
                 </TableCell>
-                <TableCell>SELL</TableCell>
+                <TableCell><Badge variant="negative">SELL</Badge></TableCell>
                 <TableCell>{{ groupSleeve(row.group) }}</TableCell>
                 <TableCell>{{ row.tickers }}</TableCell>
                 <TableCell>{{ row.specificLots }}</TableCell>
-                <TableCell>{{ row.quantity }}</TableCell>
-                <TableCell>{{ groupPnl(row.group) }}</TableCell>
+                <TableCell class="tabular-nums">{{ row.quantity }}</TableCell>
+                <TableCell class="tabular-nums">
+                  <template v-if="row.group.impact">
+                    <span :class="usdTone(row.group.impact.realized_st_usd)"
+                      >{{ formatSignedUsd(row.group.impact.realized_st_usd) }} ST</span
+                    >
+                    <span class="text-muted-foreground"> / </span>
+                    <span :class="usdTone(row.group.impact.realized_lt_usd)"
+                      >{{ formatSignedUsd(row.group.impact.realized_lt_usd) }} LT</span
+                    >
+                  </template>
+                  <template v-else>Unavailable</template>
+                </TableCell>
                 <TableCell>{{ row.group.rationale || 'Unavailable' }}</TableCell>
               </TableRow>
               <TableRow v-for="leg in visibleBuyLegs" :key="`buy-${leg.leg_id}`">
@@ -78,16 +89,16 @@
                   />
                 </TableCell>
                 <TableCell>
-                  BUY
+                  <Badge variant="positive">BUY</Badge>
                   <Badge v-if="leg.group_ids.length > 1" variant="secondary">Shared BUY</Badge>
                 </TableCell>
                 <TableCell>{{ buySleeves(leg) }}</TableCell>
                 <TableCell>{{ leg.ticker ?? 'Unavailable' }}</TableCell>
-                <TableCell
+                <TableCell class="tabular-nums"
                   >Group
                   {{ leg.group_ids.map(groupRankLabel).join(', ') || 'unavailable' }}</TableCell
                 >
-                <TableCell>{{ leg.shares }}</TableCell>
+                <TableCell class="tabular-nums">{{ leg.shares }}</TableCell>
                 <TableCell>N/A</TableCell>
                 <TableCell>{{ buyDependencies(leg) }}</TableCell>
               </TableRow>
@@ -98,15 +109,16 @@
           class="flex min-w-0 flex-wrap items-center justify-between gap-3 border-t border-border pt-3"
         >
           <div class="flex flex-wrap gap-x-5 gap-y-1 text-sm" aria-label="Selected basket summary">
-            <span>{{ selectedCanonicalLegCount }} orders selected</span>
+            <span class="tabular-nums">{{ selectedCanonicalLegCount }} orders selected</span>
             <span>
               <span class="text-muted-foreground">Signed net realized P/L:</span>
-              {{
+              {{ ' ' }}
+              <span class="tabular-nums" :class="usdTone(confirmedNetRealized)">{{
                 formatSignedUsd(
                   confirmedNetRealized,
                   'Unavailable (no confirmed selection metrics)',
                 )
-              }}
+              }}</span>
             </span>
           </div>
           <ReviewTradesModal :run="run" :presentation-state="modalPresentationState">
@@ -142,7 +154,7 @@ import type {
   RecommendationLegResponse,
 } from '@/types/api';
 import { formatSignedUsd } from '@/utils/display-values';
-import { sumExactUsd } from '@/utils/exact-usd';
+import { isNegativeExactUsd, isZeroExactUsd, sumExactUsd } from '@/utils/exact-usd';
 import {
   canonicalLegs,
   groupLegs,
@@ -308,11 +320,6 @@ const confirmedNetRealized = computed(() =>
     ? sumExactUsd([props.run.estimated_realized_st_usd, props.run.estimated_realized_lt_usd])
     : null,
 );
-function groupPnl(group: RecommendationGroupResponse): string {
-  return group.impact
-    ? `${formatSignedUsd(group.impact.realized_st_usd)} ST / ${formatSignedUsd(group.impact.realized_lt_usd)} LT`
-    : 'Unavailable';
-}
 const groupRankLabel = (groupId: string): string => {
   const group = props.run?.groups.find((item) => item.group_id === groupId);
   return group ? `#${group.rank}` : 'unavailable';
@@ -364,4 +371,8 @@ const modalPresentationState = computed(() => {
     : 'none';
 });
 const canReview = computed(() => Boolean(props.run) && modalPresentationState.value === 'current');
+function usdTone(value: string | null | undefined): string {
+  if (isZeroExactUsd(value) !== false) return '';
+  return isNegativeExactUsd(value) ? 'text-negative' : 'text-positive';
+}
 </script>

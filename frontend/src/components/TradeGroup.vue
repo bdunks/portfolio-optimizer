@@ -14,92 +14,99 @@
             <CardDescription>{{ group.rationale }} · {{ sleeveLabel }}</CardDescription>
           </div>
           <div class="flex flex-wrap items-center gap-1">
-            <Badge variant="secondary">Realized P/L {{ realizedTotal }}</Badge>
-            <Badge variant="outline">{{ selectedCount }}/{{ totalCount }} selected</Badge>
+            <Badge :variant="realizedTone" class="tabular-nums"
+              >Realized P/L {{ realizedTotal }}</Badge
+            >
+            <Badge variant="outline" class="tabular-nums"
+              >{{ selectedCount }}/{{ totalCount }} selected</Badge
+            >
           </div>
         </div>
       </div>
     </CardHeader>
     <CardContent class="grid gap-3">
-      <Table>
-        <TableHeader
-          ><TableRow
-            ><TableHead>Select</TableHead><TableHead>Side</TableHead><TableHead>Security</TableHead
-            ><TableHead>Exact lot</TableHead><TableHead>Qty</TableHead
-            ><TableHead>Realized P/L and ST/LT</TableHead><TableHead>Purpose</TableHead></TableRow
-          ></TableHeader
-        >
-        <TableBody>
-          <template v-for="leg in legs" :key="leg.leg_id">
-            <template v-if="leg.side === 'SELL'">
-              <TableRow
-                v-for="lot in leg.selected_lots"
-                :key="`${leg.leg_id}:${lot.broker_lot_id}`"
-              >
+      <div class="min-w-0 max-w-full overflow-x-auto pb-1">
+        <Table class="min-w-[820px]">
+          <TableHeader
+            ><TableRow
+              ><TableHead>Select</TableHead><TableHead>Side</TableHead
+              ><TableHead>Security</TableHead><TableHead>Exact lot</TableHead
+              ><TableHead>Qty</TableHead><TableHead>Realized P/L and ST/LT</TableHead
+              ><TableHead>Purpose</TableHead></TableRow
+            ></TableHeader
+          >
+          <TableBody>
+            <template v-for="leg in legs" :key="leg.leg_id">
+              <template v-if="leg.side === 'SELL'">
+                <TableRow
+                  v-for="lot in leg.selected_lots"
+                  :key="`${leg.leg_id}:${lot.broker_lot_id}`"
+                >
+                  <TableCell
+                    ><Checkbox
+                      :model-value="lot.selected"
+                      :disabled="!canChangeSelection"
+                      :aria-label="`SELL lot ${lot.broker_lot_id}`"
+                      @update:model-value="
+                        changeLotSelection(lot.broker_lot_id, $event)
+                      " /></TableCell
+                  ><TableCell><Badge variant="negative">SELL</Badge></TableCell>
+                  <TableCell>{{ leg.ticker ?? 'Unavailable' }}</TableCell><TableCell>{{
+                    lot.broker_lot_id
+                  }}</TableCell
+                  ><TableCell class="tabular-nums">{{ lot.shares }}</TableCell>
+                  <TableCell class="tabular-nums"
+                    ><span :class="usdTone(lot.realized_pl_usd)">{{
+                      formatUsd(lot.realized_pl_usd)
+                    }}</span>
+                    · {{ lot.st_lt }}</TableCell
+                  ><TableCell>{{ group.rationale }}</TableCell>
+                </TableRow>
+              </template>
+              <TableRow v-else>
                 <TableCell
                   ><Checkbox
-                    :model-value="lot.selected"
-                    :disabled="!canChangeSelection"
-                    :aria-label="`SELL lot ${lot.broker_lot_id}`"
-                    @update:model-value="
-                      changeLotSelection(lot.broker_lot_id, $event)
-                    " /></TableCell
-                ><TableCell>SELL</TableCell>
-                <TableCell>{{ leg.ticker ?? 'Unavailable' }}</TableCell><TableCell>{{
-                  lot.broker_lot_id
-                }}</TableCell
-                ><TableCell>{{ lot.shares }}</TableCell>
-                <TableCell>{{ formatUsd(lot.realized_pl_usd) }} · {{ lot.st_lt }}</TableCell
-                ><TableCell>{{ group.rationale }}</TableCell>
+                    :model-value="leg.selected"
+                    disabled
+                    aria-label="BUY is not independently selectable" /></TableCell
+                ><TableCell
+                  ><Badge variant="positive">BUY</Badge>
+                  <Badge v-if="leg.group_ids.length > 1" variant="secondary"
+                    >Shared BUY · auto-sized</Badge
+                  ></TableCell
+                >
+                <TableCell>{{ leg.ticker ?? 'Unavailable' }}</TableCell><TableCell>—</TableCell
+                ><TableCell class="tabular-nums">{{ leg.shares }}</TableCell>
+                <TableCell class="tabular-nums">
+                  <span :class="usdTone(leg.net_st_realized_usd)">{{
+                    formatUsd(leg.net_st_realized_usd)
+                  }}</span>
+                  ST /
+                  <span :class="usdTone(leg.net_lt_realized_usd)">{{
+                    formatUsd(leg.net_lt_realized_usd)
+                  }}</span>
+                  LT
+                </TableCell>
+                ><TableCell>Replacement BUY</TableCell>
               </TableRow>
             </template>
-            <TableRow v-else>
-              <TableCell
-                ><Checkbox
-                  :model-value="leg.selected"
-                  disabled
-                  aria-label="BUY is not independently selectable" /></TableCell
-              ><TableCell
-                >BUY
-                <Badge v-if="leg.group_ids.length > 1" variant="secondary"
-                  >Shared BUY · auto-sized</Badge
-                ></TableCell
-              >
-              <TableCell>{{ leg.ticker ?? 'Unavailable' }}</TableCell><TableCell>—</TableCell
-              ><TableCell>{{ leg.shares }}</TableCell>
-              <TableCell
-                ><template
-                  v-if="
-                    (leg.net_st_realized_usd == null ||
-                      isZeroExactUsd(leg.net_st_realized_usd) === true) &&
-                    (leg.net_lt_realized_usd == null ||
-                      isZeroExactUsd(leg.net_lt_realized_usd) === true)
-                  "
-                  >—</template
-                >
-                <template v-else
-                  >{{ formatUsd(leg.net_st_realized_usd) }} ST /
-                  {{ formatUsd(leg.net_lt_realized_usd) }} LT</template
-                ></TableCell
-              ><TableCell>Replacement BUY</TableCell>
+            <TableRow v-if="!legs.length">
+              <TableCell colspan="7">
+                {{
+                  canChangeSelection && !group.selected && !group.leg_ids.length
+                    ? 'Select this group to restore its saved SELL lots.'
+                    : 'No linked legs returned.'
+                }}
+              </TableCell>
             </TableRow>
-          </template>
-          <TableRow v-if="!legs.length">
-            <TableCell colspan="7">
-              {{
-                canChangeSelection && !group.selected && !group.leg_ids.length
-                  ? 'Select this group to restore its saved SELL lots.'
-                  : 'No linked legs returned.'
-              }}
-            </TableCell>
-          </TableRow>
-        </TableBody>
-      </Table>
+          </TableBody>
+        </Table>
+      </div>
       <p class="m-0 text-xs text-muted-foreground">
         Selection changes request an API re-solve; they do not approve or place trades. BUY
         quantities are auto-sized on re-solve.
       </p>
-      <ul v-if="group.warnings.length" class="m-0 list-disc pl-5 text-sm text-destructive">
+      <ul v-if="group.warnings.length" class="m-0 list-disc pl-5 text-sm text-warning">
         <li v-for="warning in group.warnings" :key="warning">{{ warning }}</li>
       </ul>
     </CardContent>
@@ -121,7 +128,7 @@ import {
 import type { GroupSelectionIntent, LotSelectionIntent } from '@/components/trade-review-types';
 import type { RecommendationGroupResponse, RecommendationLegResponse } from '@/types/api';
 import { formatUsd } from '@/utils/display-values';
-import { isZeroExactUsd, sumExactUsd } from '@/utils/exact-usd';
+import { isNegativeExactUsd, isZeroExactUsd, sumExactUsd } from '@/utils/exact-usd';
 const props = defineProps<{
   group: RecommendationGroupResponse;
   legs: RecommendationLegResponse[];
@@ -157,6 +164,14 @@ const realizedTotal = computed(() => {
       : total,
   );
 });
+const realizedTone = computed<'positive' | 'negative' | 'secondary'>(() => {
+  const total = sumExactUsd([
+    props.group.impact?.realized_st_usd,
+    props.group.impact?.realized_lt_usd,
+  ]);
+  if (isZeroExactUsd(total) !== false) return 'secondary';
+  return isNegativeExactUsd(total) ? 'negative' : 'positive';
+});
 const humanizedType = computed(() =>
   props.group.group_type.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()),
 );
@@ -167,5 +182,10 @@ function changeGroupSelection(value: boolean | 'indeterminate'): void {
 function changeLotSelection(lotId: string, value: boolean | 'indeterminate'): void {
   if (value === 'indeterminate') return;
   emit('lotSelection', { groupId: props.group.group_id, brokerLotId: lotId, selected: value });
+}
+
+function usdTone(value: string | null | undefined): string {
+  if (isZeroExactUsd(value) !== false) return '';
+  return isNegativeExactUsd(value) ? 'text-negative' : 'text-positive';
 }
 </script>

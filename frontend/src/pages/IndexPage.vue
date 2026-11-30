@@ -99,7 +99,12 @@
           </CardTitle>
         </CardHeader>
         <CardContent class="grid gap-1">
-          <p class="m-0! text-2xl font-semibold tracking-tight tabular-nums">
+          <p
+            class="m-0! text-2xl font-semibold tracking-tight tabular-nums"
+            :class="
+              usdTone(overviewHasSelectedBasket ? overviewRun?.estimated_tax_benefit_usd : null)
+            "
+          >
             {{ overviewTaxBenefitLabel }}
           </p>
           <CardDescription>{{ overviewTaxBenefitExplanation }}</CardDescription>
@@ -117,8 +122,19 @@
         </CardHeader>
         <CardContent class="grid gap-1">
           <p class="m-0! text-base font-medium tabular-nums">
-            ST {{ overviewRealizedStLabel }} <span class="text-muted-foreground">/</span> LT
-            {{ overviewRealizedLtLabel }}
+            <span
+              :class="
+                usdTone(overviewHasSelectedBasket ? overviewRun?.estimated_realized_st_usd : null)
+              "
+              >ST {{ overviewRealizedStLabel }}</span
+            >
+            <span class="text-muted-foreground"> / </span>
+            <span
+              :class="
+                usdTone(overviewHasSelectedBasket ? overviewRun?.estimated_realized_lt_usd : null)
+              "
+              >LT {{ overviewRealizedLtLabel }}</span
+            >
           </p>
           <CardDescription>Signed run estimates for the selected current basket</CardDescription>
         </CardContent>
@@ -138,7 +154,7 @@
             {{ usTransition?.direct_equity_count ?? 'Unavailable' }}
           </p>
           <CardDescription>Direct equity positions in US transition</CardDescription>
-          <p class="m-0! text-xs text-muted-foreground">
+          <p class="m-0! text-xs text-muted-foreground tabular-nums">
             Account positions: {{ accountCounts.positionCount ?? 'Unavailable' }} · Tax lots:
             {{ accountCounts.lotCount ?? 'Unavailable' }}
           </p>
@@ -164,7 +180,7 @@
           </p>
           <progress
             v-if="usTransition?.current.etf_pct != null"
-            class="h-1 w-full"
+            class="h-2 w-full accent-primary"
             :value="Math.min(100, Math.max(0, Number(usTransition.current.etf_pct)))"
             max="100"
             aria-label="US ETF transition percentage"
@@ -173,7 +189,9 @@
         </CardContent>
       </Card>
     </section>
-    <section class="workspace-card transition-card min-w-0">
+    <section
+      class="workspace-card transition-card min-w-0 rounded-xl border border-border bg-card p-4 shadow-sm"
+    >
       <USAllocationTransition
         :transition="usTransition"
         :allowed-etf-tickers="transitionEtfTickers"
@@ -232,7 +250,7 @@
             ><h2 class="m-0! text-base! font-semibold!">Transition Rules</h2></CardHeader
           >
           <CardContent>
-            <ul class="m-0! grid gap-1 p-0! text-sm">
+            <ul class="m-0! grid gap-1 p-0! text-sm tabular-nums">
               <li class="list-none">
                 ✓ Gain budget: {{ activeSettings ? gainBudgetLabel : 'unavailable' }}
               </li>
@@ -271,7 +289,7 @@ import OverviewRecommendations from './OverviewRecommendations.vue';
 import ReviewTradesModal from '@/components/ReviewTradesModal.vue';
 import WorkspacePageHeader from '@/components/WorkspacePageHeader.vue';
 import { formatPercent, formatSignedUsd, formatUsd } from '@/utils/display-values';
-import { isZeroExactUsd } from '@/utils/exact-usd';
+import { isNegativeExactUsd, isZeroExactUsd } from '@/utils/exact-usd';
 import USAllocationTransition from '@/components/USAllocationTransition.vue';
 import { useWorkspaceStore } from '@/stores/workspace-store';
 import {
@@ -485,4 +503,9 @@ onMounted(() => {
     { immediate: true },
   );
 });
+
+function usdTone(value: string | null | undefined): string {
+  if (isZeroExactUsd(value) !== false) return '';
+  return isNegativeExactUsd(value) ? 'text-negative' : 'text-positive';
+}
 </script>

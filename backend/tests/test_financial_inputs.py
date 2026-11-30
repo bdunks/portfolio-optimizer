@@ -231,7 +231,7 @@ def test_large_portfolio_loads_and_round_trips_immutable_inputs(
         assert empty_page["offset"] == 4
         assert empty_page["limit"] == 2
 
-        with app.state.session_factory.begin() as session:
+        with app.state.runtime.session_factory.begin() as session:
             close_lots = [
                 session.scalar(
                     select(CurrentTaxLot).where(CurrentTaxLot.broker_lot_id == broker_lot_id)
@@ -266,7 +266,7 @@ def test_large_portfolio_loads_and_round_trips_immutable_inputs(
         assert (
             exact_numeric_page["items"][1]["available_shares"] == "0.9999999999999999999999999999"
         )
-        with app.state.session_factory.begin() as session:
+        with app.state.runtime.session_factory.begin() as session:
             state = session.get(SyncState, 1)
             vti = session.scalar(select(Security).where(Security.ticker == "VTI"))
             assert state is not None
@@ -309,7 +309,7 @@ def test_large_portfolio_loads_and_round_trips_immutable_inputs(
             )
 
         def load_inputs() -> FinancialInputs:
-            with app.state.session_factory() as session:
+            with app.state.runtime.session_factory() as session:
                 account = session.get(Account, 1)
                 state = session.get(SyncState, 1)
                 policy = session.scalar(select(Policy).where(Policy.id == 1))
@@ -319,7 +319,7 @@ def test_large_portfolio_loads_and_round_trips_immutable_inputs(
                 return load_financial_inputs(session, account, state, policy, TEST_TRADE_DATE)
 
         def load_without_transactions() -> FinancialInputs:
-            with app.state.session_factory() as session:
+            with app.state.runtime.session_factory() as session:
                 account = session.get(Account, 1)
                 state = session.get(SyncState, 1)
                 policy = session.scalar(select(Policy).where(Policy.id == 1))

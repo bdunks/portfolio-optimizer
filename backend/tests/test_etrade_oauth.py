@@ -395,7 +395,7 @@ def test_default_and_unconfigured_auth_never_fall_back_to_network(
         database_url=f"sqlite:///{tmp_path / 'default.sqlite3'}",
         broker=FakeBroker(),
     )
-    assert default_app.state.etrade_oauth is None
+    assert default_app.state.runtime.etrade_oauth is None
     with TestClient(default_app, base_url="http://localhost") as client:
         assert client.get("/api/v1/auth/etrade/status").json()["status"] == "disabled"
         assert client.post("/api/v1/auth/etrade/start").status_code == 503

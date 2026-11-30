@@ -77,7 +77,7 @@ def test_sync_persists_realized_loss_and_transaction_history_bounds(
         response = client.post("/api/v1/portfolio/sync")
         assert response.status_code == 200, response.text
 
-    with app.state.session_factory() as session:
+    with app.state.runtime.session_factory() as session:
         transaction = session.scalar(select(BrokerTransaction))
         state = session.get(SyncState, 1)
         assert transaction is not None
@@ -121,7 +121,7 @@ def test_unconfigured_and_malformed_origins_cannot_trigger_simple_sync(
         response = client.post("/api/v1/portfolio/sync", headers={"Origin": origin})
         assert response.status_code == 403
         assert response.json()["code"] == "local_origin_required"
-        _assert_no_sync_write(app.state.session_factory, broker)
+        _assert_no_sync_write(app.state.runtime.session_factory, broker)
 
 
 def test_empty_origin_allowlist_allows_actual_same_origin_and_local_cli(
@@ -319,20 +319,24 @@ def test_portfolio_response_keeps_one_read_snapshot_during_sync_commit(
                 if not continue_read.wait(timeout=10):
                     raise RuntimeError("portfolio read was not released")
 
-        event.listen(app.state.engine, "after_cursor_execute", pause_after_account_select)
+        event.listen(app.state.runtime.engine, "after_cursor_execute", pause_after_account_select)
         try:
             with ThreadPoolExecutor(max_workers=1) as pool:
                 response_future = pool.submit(client.get, "/api/v1/portfolio")
                 assert account_read.wait(timeout=10), "portfolio did not read its account row"
                 published = sync_portfolio(
-                    app.state.session_factory, broker, correlation_id="during-portfolio-read"
+                    app.state.runtime.session_factory,
+                    broker,
+                    correlation_id="during-portfolio-read",
                 )
                 assert published["generation"] == old_portfolio["sync"]["generation"] + 1
                 continue_read.set()
                 response = response_future.result(timeout=10)
         finally:
             continue_read.set()
-            event.remove(app.state.engine, "after_cursor_execute", pause_after_account_select)
+            event.remove(
+                app.state.runtime.engine, "after_cursor_execute", pause_after_account_select
+            )
 
         assert response.status_code == 200, response.text
         portfolio = response.json()

@@ -98,7 +98,7 @@ def test_exposure_cache_api_persists_reads_and_preserves_success(
         assert set(calls) == {VANGUARD_URL, ITOT_URL}
         assert len(calls) == 2
 
-        with application.state.session_factory() as session:
+        with application.state.runtime.session_factory() as session:
             itot = session.scalar(select(Security).where(Security.ticker == "ITOT"))
             assert itot is not None
             assert (
@@ -132,7 +132,7 @@ def test_exposure_cache_api_persists_reads_and_preserves_success(
 
         # Cache reads never request any provider; failed staged refresh leaves the successful rows intact.
         prior_vti_rows = None
-        with application.state.session_factory() as session:
+        with application.state.runtime.session_factory() as session:
             prior_vti_rows = session.scalar(
                 select(SecurityExposure.id).join(Security).where(Security.ticker == "VTI").limit(1)
             )
@@ -145,7 +145,7 @@ def test_exposure_cache_api_persists_reads_and_preserves_success(
         assert after_failure.status_code == 200
         assert after_failure.json()[1]["publication_revision"] == 1
         assert after_failure.json()[2]["last_attempt_status"] == "failure"
-        with application.state.session_factory() as session:
+        with application.state.runtime.session_factory() as session:
             assert (
                 session.scalar(
                     select(SecurityExposure.id)
@@ -178,8 +178,8 @@ def test_exposure_cache_api_persists_reads_and_preserves_success(
         assert cached.json()[1]["as_of_date"] == "2026-11-17"
         assert cached.json()[1]["cached_at"] == FETCHED_AT.isoformat().replace("+00:00", "Z")
         assert len(calls) == 4
-    application.state.engine.dispose()
-    restarted.state.engine.dispose()
+    application.state.runtime.engine.dispose()
+    restarted.state.runtime.engine.dispose()
 
     assert not transport_client.is_closed
     transport_client.close()
@@ -198,7 +198,7 @@ def test_standard_startup_opt_in_is_manual_and_itot_only(
         portfolio = client.get("/api/v1/portfolio").json()
         assert portfolio["status"] == "not_synced"
         assert "demo" not in portfolio
-    unconfigured.state.engine.dispose()
+    unconfigured.state.runtime.engine.dispose()
 
     body = (ROOT / "fixtures/ishares/itot_excerpt.csv").read_bytes()
     requests: list[str] = []
@@ -236,7 +236,7 @@ def test_standard_startup_opt_in_is_manual_and_itot_only(
         assert refreshed.status_code == 200, refreshed.text
         assert refreshed.json()[0]["as_of_date"] == "2026-11-17"
         assert requests == [ITOT_URL]
-    enabled.state.engine.dispose()
+    enabled.state.runtime.engine.dispose()
     assert len(owned_clients) == 1
     assert owned_clients[0].is_closed
 
@@ -268,7 +268,7 @@ def test_mixed_remote_opt_in_without_injected_client_does_not_create_transport(
         assert [row["ticker"] for row in cache_rows] == ["ITOT", "VTI"]
         assert [row["publication_revision"] for row in cache_rows] == [0, 0]
         assert all(row["freshness"] == "configured_missing" for row in cache_rows)
-    application.state.engine.dispose()
+    application.state.runtime.engine.dispose()
 
 
 def test_exposure_cache_api_is_unavailable_without_sources(
@@ -297,4 +297,4 @@ def test_exposure_cache_api_is_unavailable_without_sources(
         assert response.status_code == 503
         assert response.json()["code"] == "exposure_sources_unconfigured"
         assert set(response.json()) == {"code", "message", "details", "correlation_id"}
-    application.state.engine.dispose()
+    application.state.runtime.engine.dispose()

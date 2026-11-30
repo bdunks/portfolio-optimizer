@@ -49,6 +49,30 @@ Backend formatting enables Ruff's unsafe fixes; review the diff because they can
 
 Demo mode runs without E*TRADE credentials. Keep local `.env`, account data, tokens, and `backend/data/` out of Git. Live broker submission is implemented only as the **final phase (Phase 5)** and remains gated by exact per-order approval and E*TRADE terms/account permissions.
 
+## Preview changes in a worktree
+
+Keep main on web port `9000` and API port `8000`. To preview uncommitted frontend changes, run this from the worktree root:
+
+```bash
+cd frontend
+npm ci  # first time in this worktree
+PORTFOLIO_API_TARGET=http://127.0.0.1:8000 npm run dev -- --port 9001
+```
+
+Open <http://127.0.0.1:9001>. Vite hot-reloads the worktree files and proxies requests to main's running API. **This is not read-only:** actions that write data will affect main's database.
+
+To test writes or backend changes without touching main's data, start a separate API in another terminal from the same worktree root:
+
+```bash
+cd backend
+PORTFOLIO_DATABASE_URL=sqlite:///data/preview.sqlite3 \
+  uv run uvicorn app.main:app --reload --host 127.0.0.1 --port 8001
+```
+
+Start (or restart) Vite with `PORTFOLIO_API_TARGET=http://127.0.0.1:8001` instead. The API migrates the preview database on startup; it starts empty on first run. Don't copy main's `.env` or account data into the worktree.
+
+For simultaneous previews, give each worktree an unused web port and, if running a separate API, an unused API port (e.g. `9002`/`8002`). Vite fails if its requested port is taken.
+
 ## Specifications and handoff
 
 Read `AGENTS.md` for project rules and source precedence. Functional and technical requirements live in `docs/`. The separate kickoff document `04_codex_kickoff_prompt.md` specifies the phased implementation tasks (with Phase 1 split into Phase 1A Backend and Phase 1B Frontend for subagent execution).

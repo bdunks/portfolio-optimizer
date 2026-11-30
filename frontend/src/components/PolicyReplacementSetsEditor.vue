@@ -53,7 +53,7 @@ function move(index: number, amount: -1 | 1): void {
   <Dialog v-model:open="open">
     <DialogTrigger as-child><slot /></DialogTrigger>
     <DialogPortal>
-      <DialogOverlay class="fixed inset-0 z-50 bg-black/50" />
+      <DialogOverlay class="fixed inset-0 z-50 bg-overlay-scrim/50" />
       <DialogContent
         class="fixed left-1/2 top-1/2 z-50 flex max-h-[85vh] w-[min(92vw,34rem)] -translate-x-1/2 -translate-y-1/2 flex-col gap-4 overflow-y-auto rounded-lg border bg-background p-6 shadow-lg"
       >
@@ -65,8 +65,9 @@ function move(index: number, amount: -1 | 1): void {
             rules.
           </DialogDescription>
         </header>
-        <form ref="form" class="flex gap-2" @submit.prevent="add">
+        <form ref="form" class="flex flex-wrap gap-2" @submit.prevent="add">
           <Input
+            class="min-w-0 flex-1"
             v-model="tickerInput"
             :aria-label="`ETF ticker for ${sleeveName}`"
             autocomplete="off"
@@ -77,13 +78,13 @@ function move(index: number, amount: -1 | 1): void {
           <li
             v-for="(ticker, index) in props.tickers"
             :key="ticker"
-            class="flex items-center gap-2"
+            class="flex flex-wrap items-center gap-2 rounded-md border bg-muted/20 p-2"
           >
             <span class="flex-1">{{ ticker }}</span>
             <span
               v-if="restrictedTickers.has(ticker.trim().toUpperCase())"
               role="status"
-              class="text-sm text-destructive"
+              class="text-sm text-warning"
             >
               Currently wash-sale restricted
             </span>

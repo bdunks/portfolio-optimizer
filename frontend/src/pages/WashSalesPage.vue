@@ -26,7 +26,12 @@
     <ResourceFreshnessNotice :resources="['washSales']" />
 
     <template v-if="washSales">
-      <Alert role="status" aria-live="polite" aria-label="Wash-sale coverage limitations">
+      <Alert
+        variant="warning"
+        role="status"
+        aria-live="polite"
+        aria-label="Wash-sale coverage limitations"
+      >
         <AlertTitle>Coverage is not complete or independently validated</AlertTitle>
         <AlertDescription>
           Overall coverage is unknown beyond returned rows. The API omits conflicting-transaction
@@ -124,6 +129,7 @@
     </form>
 
     <Alert
+      variant="info"
       v-if="store.actionState.loadWashSales.pending && !washSales"
       role="status"
       aria-live="polite"
@@ -171,7 +177,7 @@
               v-if="filteredRestrictions.length"
               label="Wash-sale purchase restrictions"
             >
-              <Table class="min-w-[940px] border-collapse">
+              <Table class="min-w-[940px] border-collapse tabular-nums">
                 <TableCaption class="sr-only">
                   Current and proposed purchase restrictions
                 </TableCaption>
@@ -189,7 +195,7 @@
                 <TableBody>
                   <TableRow v-for="(row, index) in filteredRestrictions" :key="index">
                     <TableHead scope="row" class="text-left font-medium">
-                      {{ row.statusLabel }}
+                      <Badge variant="warning">{{ row.statusLabel }}</Badge>
                     </TableHead>
                     <TableCell>{{ row.ticker }}</TableCell>
                     <TableCell>{{ row.trigger }}</TableCell>
@@ -271,6 +277,7 @@
             </p>
 
             <Alert
+              variant="warning"
               v-if="washSales.warnings.length"
               role="status"
               aria-live="polite"
@@ -306,7 +313,7 @@
               v-if="filteredAcquisitions.length"
               label="Wash-sale acquisition rows"
             >
-              <Table class="min-w-[940px] border-collapse">
+              <Table class="min-w-[940px] border-collapse tabular-nums">
                 <TableCaption class="sr-only">
                   Acquisition history with API-provided lookback dates
                 </TableCaption>
@@ -326,7 +333,9 @@
                     <TableHead scope="row" class="text-left font-medium">
                       {{ row.ticker ?? 'Ticker unavailable' }}
                     </TableHead>
-                    <TableCell>{{ row.transaction_kind }}</TableCell>
+                    <TableCell
+                      ><Badge variant="info">{{ row.transaction_kind }}</Badge></TableCell
+                    >
                     <TableCell>{{ row.trade_date }} · {{ row.transaction_time }}</TableCell>
                     <TableCell>{{ row.shares }}</TableCell>
                     <TableCell>{{ row.lookback_window_end_date }}</TableCell>
@@ -357,7 +366,7 @@
               v-if="filteredHistory.length"
               label="Wash-sale transaction history"
             >
-              <Table class="min-w-[940px] border-collapse">
+              <Table class="min-w-[940px] border-collapse tabular-nums">
                 <TableCaption class="sr-only">
                   Managed-account transaction history returned by the API
                 </TableCaption>
@@ -377,8 +386,14 @@
                     <TableHead scope="row" class="text-left font-medium">
                       {{ row.ticker ?? 'Ticker unavailable' }}
                     </TableHead>
-                    <TableCell>{{ row.transaction_kind }}</TableCell>
-                    <TableCell>{{ row.is_acquisition ? 'Yes' : 'No' }}</TableCell>
+                    <TableCell
+                      ><Badge variant="secondary">{{ row.transaction_kind }}</Badge></TableCell
+                    >
+                    <TableCell
+                      ><Badge :variant="row.is_acquisition ? 'info' : 'secondary'">{{
+                        row.is_acquisition ? 'Yes' : 'No'
+                      }}</Badge></TableCell
+                    >
                     <TableCell>{{ row.trade_date }} · {{ row.transaction_time }}</TableCell>
                     <TableCell>{{ row.shares }}</TableCell>
                     <TableCell class="max-w-56 wrap-anywhere whitespace-normal">
@@ -421,6 +436,7 @@ import WorkspaceTableFrame from '@/components/WorkspaceTableFrame.vue';
 import ResourceFreshnessNotice from '@/components/ResourceFreshnessNotice.vue';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
+import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import {
   Empty,

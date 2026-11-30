@@ -58,6 +58,7 @@
             <div class="grid gap-1">
               <span class="text-sm font-medium">Common event filters</span>
               <select
+                class="h-9 w-full rounded-md border border-input bg-background px-3 text-sm text-foreground"
                 id="activity-common-event-type"
                 aria-label="Quick category selection"
                 @change="selectCommonEventType"
@@ -170,6 +171,7 @@
     </form>
 
     <Alert
+      variant="info"
       v-if="store.actionState.loadActivity.pending && !activity"
       role="status"
       aria-live="polite"
@@ -227,10 +229,14 @@
       <ol v-else class="m-0 grid min-w-0 list-none gap-3 p-0" aria-label="Activity events">
         <li v-for="event in activity.items" :key="event.id" class="min-w-0">
           <Card class="event-card min-w-0">
-            <CardHeader class="flex min-w-0 flex-row items-start justify-between gap-4">
+            <CardHeader
+              class="flex min-w-0 flex-row items-start justify-between gap-4 border-b bg-muted/20 pb-3"
+            >
               <div class="grid min-w-0 gap-1">
                 <h2 class="m-0! break-words text-foreground text-base font-semibold leading-snug">
-                  {{ eventCategoryLabel(event.event_type) }}
+                  <Badge as="span" variant="info" class="text-sm">{{
+                    eventCategoryLabel(event.event_type)
+                  }}</Badge>
                 </h2>
                 <p class="m-0 break-all text-xs text-muted-foreground">
                   API event: {{ event.event_type }}
@@ -267,7 +273,7 @@
                   Event details, including any returned error information
                 </summary>
                 <pre
-                  class="mt-2 max-h-80 min-w-0 overflow-auto rounded-md bg-muted/50 p-3 text-xs text-foreground whitespace-pre-wrap break-all"
+                  class="mt-2 max-h-80 min-w-0 overflow-auto rounded-md border bg-muted/50 p-3 text-xs text-foreground whitespace-pre-wrap break-all"
                   >{{ formatJson(event.details) }}</pre>
               </details>
             </CardContent>
@@ -441,10 +447,12 @@ function isOptimizerRunEvent(event: ActivityEventResponse): boolean {
   return event.event_type === 'optimizer_run' || event.event_type === 'production_optimizer_run';
 }
 
-function statusBadgeVariant(value: string): 'destructive' | 'secondary' {
-  return value.toLocaleLowerCase() === 'error' || value.toLocaleLowerCase() === 'failed'
-    ? 'destructive'
-    : 'secondary';
+function statusBadgeVariant(value: string): 'destructive' | 'positive' | 'info' | 'secondary' {
+  const status = value.toLocaleLowerCase();
+  if (status === 'error' || status === 'failed') return 'destructive';
+  if (status === 'complete') return 'positive';
+  if (status === 'pending') return 'info';
+  return 'secondary';
 }
 
 function selectCommonEventType(event: Event): void {

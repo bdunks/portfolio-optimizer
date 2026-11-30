@@ -29,7 +29,7 @@
     />
     <ResourceFreshnessNotice :resources="['lots']" />
 
-    <Card class="mt-4! min-w-0" aria-labelledby="lot-interpretation-title">
+    <Card class="mt-4! min-w-0 border-l-4 border-l-info" aria-labelledby="lot-interpretation-title">
       <CardHeader>
         <CardTitle id="lot-interpretation-title" role="heading" aria-level="2"
           >How to interpret these lots</CardTitle
@@ -190,7 +190,7 @@
 
     <Alert
       v-if="store.actionState.loadLots.pending && !store.lots"
-      variant="default"
+      variant="info"
       role="status"
       class="mt-4!"
     >
@@ -237,7 +237,7 @@
           :aria-labelledby="`security-${group.ticker}`"
         >
           <header
-            class="security-heading flex min-w-0 flex-wrap items-center justify-between gap-3 p-4"
+            class="security-heading flex min-w-0 flex-wrap items-center justify-between gap-3 border-b bg-muted/30 p-4"
           >
             <h2
               :id="`security-${group.ticker}`"
@@ -249,17 +249,19 @@
               >{{ group.lots.length }} {{ group.lots.length === 1 ? 'lot' : 'lots' }}</span
             >
           </header>
-          <WorkspaceTableFrame :label="`Tax lots for ${group.ticker}`">
-            <TaxLotGroupTable
-              :ticker="group.ticker"
-              :lots="group.lots"
-              :requested-lot-ids="requestedLotIds"
-              :confirmed-sell-lot-ids="confirmedLotIds"
-              :can-change-intent="canChangeLotIntent"
-              :source-generation="store.lots.source_generation"
-              @intent-change="changeLotIntent"
-            />
-          </WorkspaceTableFrame>
+          <div class="p-1">
+            <WorkspaceTableFrame :label="`Tax lots for ${group.ticker}`">
+              <TaxLotGroupTable
+                :ticker="group.ticker"
+                :lots="group.lots"
+                :requested-lot-ids="requestedLotIds"
+                :confirmed-sell-lot-ids="confirmedLotIds"
+                :can-change-intent="canChangeLotIntent"
+                :source-generation="store.lots.source_generation"
+                @intent-change="changeLotIntent"
+              />
+            </WorkspaceTableFrame>
+          </div>
         </section>
       </div>
     </template>
@@ -305,7 +307,7 @@
               !store.lotReviewIntentDirty &&
               !store.actionState.applyLotReviewIntent.error
             "
-            variant="default"
+            variant="info"
             role="status"
           >
             <AlertDescription
@@ -313,10 +315,10 @@
               not order approval.</AlertDescription
             >
           </Alert>
-          <Alert v-if="store.lotReviewIntentNotice" variant="default" role="status">
+          <Alert v-if="store.lotReviewIntentNotice" variant="warning" role="status">
             <AlertDescription>{{ store.lotReviewIntentNotice }}</AlertDescription>
           </Alert>
-          <Alert v-if="store.lots?.source_generation === null" variant="default" role="status">
+          <Alert v-if="store.lots?.source_generation === null" variant="warning" role="status">
             <AlertDescription
               >This lot page has no source generation. It is unvalidated; lot intent cannot be
               submitted.</AlertDescription
@@ -324,7 +326,7 @@
           </Alert>
           <Alert
             v-else-if="store.lots && !lotPageGenerationMatches"
-            variant="default"
+            variant="warning"
             role="status"
           >
             <AlertDescription>
@@ -334,7 +336,7 @@
               submitting any set.
             </AlertDescription>
           </Alert>
-          <Alert v-if="basketUnchanged" variant="default" role="status">
+          <Alert v-if="basketUnchanged" variant="destructive" role="status">
             <AlertDescription
               >The API rejected the complete request atomically. Backend-confirmed selection is
               unchanged.</AlertDescription
@@ -351,13 +353,13 @@
               }})
             </li>
           </ul>
-          <Alert v-if="store.currentRunView === 'stale'" variant="default" role="status">
+          <Alert v-if="store.currentRunView === 'stale'" variant="warning" role="status">
             <AlertDescription>
               The loaded run is stale. Create a new run before applying intent; this page will not
               silently create or merge one.
             </AlertDescription>
           </Alert>
-          <Alert v-else-if="!currentRunIsUsable" variant="default" role="status">
+          <Alert v-else-if="!currentRunIsUsable" variant="info" role="status">
             <AlertDescription>
               No current run is available. Create a run in Overview or Recommendations, then return
               here. Saved runs remain read-only.

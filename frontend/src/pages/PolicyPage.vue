@@ -58,7 +58,7 @@
       class="grid min-w-0 grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4"
       aria-label="Policy summary"
     >
-      <Card v-for="kpi in policyKpis" :key="kpi.label" class="min-w-0">
+      <Card v-for="kpi in policyKpis" :key="kpi.label" class="min-w-0 bg-muted/20">
         <CardHeader
           ><CardTitle>{{ kpi.label }}</CardTitle></CardHeader
         >
@@ -85,13 +85,13 @@
           >
           <CardContent class="grid gap-4">
             <div class="grid gap-3 md:grid-cols-2">
-              <div class="rounded-md border p-3">
+              <div class="rounded-md border bg-muted/20 p-3">
                 <h3 class="m-0! text-sm font-semibold">Current mix</h3>
                 <p class="m-0! mt-2 text-sm">
                   ETF: {{ currentUsMix.etf }} · Direct index: {{ currentUsMix.directIndex }}
                 </p>
               </div>
-              <div class="rounded-md border p-3">
+              <div class="rounded-md border bg-info-surface/30 p-3">
                 <h3 class="m-0! text-sm font-semibold">Proposed target mix</h3>
                 <p class="m-0! mt-2 text-sm">
                   ETF:
@@ -176,7 +176,11 @@
             >
           </CardHeader>
           <CardContent>
-            <div class="overflow-x-auto" role="region" aria-label="Allowed ETF Replacement Sets">
+            <div
+              class="overflow-x-auto rounded-lg border"
+              role="region"
+              aria-label="Allowed ETF Replacement Sets"
+            >
               <Table>
                 <TableHeader>
                   <TableRow>
@@ -199,7 +203,7 @@
                           <span
                             v-if="restrictedTickers.has(ticker.trim().toUpperCase())"
                             role="status"
-                            class="text-xs text-destructive"
+                            class="text-xs text-warning"
                           >
                             Currently wash-sale restricted
                           </span>

@@ -1,6 +1,7 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, test } from './fixtures';
+import type { Route } from '@playwright/test';
 import type { OptimizerRecommendationsResponse, PortfolioReadyResponse } from '../src/types/api';
 import { formatUsd } from '../src/utils/display-values';
 import { isNegativeExactUsd, isZeroExactUsd } from '../src/utils/exact-usd';
@@ -11,6 +12,7 @@ const viewports = [
   { width: 390, height: 844 },
 ] as const;
 const palettes = ['light', 'dark'] as const;
+const focusedSyncViewport = { width: 375, height: 812 } as const;
 
 test('t-0171: seeded Overview and Recommendations semantic states remain legible and scrollable', async ({
   seededApp,
@@ -21,7 +23,7 @@ test('t-0171: seeded Overview and Recommendations semantic states remain legible
   async function capture(
     state: string,
     palette: (typeof palettes)[number],
-    viewport: (typeof viewports)[number],
+    viewport: { width: number; height: number },
   ) {
     await page.setViewportSize(viewport);
     await page.evaluate(
@@ -176,6 +178,26 @@ test('t-0171: seeded Overview and Recommendations semantic states remain legible
         if (style.outlineStyle !== 'none' && style.outlineWidth !== '0px')
           add('keyboard-focus', rgb(style.outlineColor), background(focus), 3);
       }
+      const rect = (element: HTMLElement) => {
+        const bounds = element.getBoundingClientRect();
+        return { left: bounds.left, right: bounds.right, width: bounds.width };
+      };
+      const pageHeader = document.querySelector<HTMLElement>('.overview-page .page-header');
+      const pageHeading = pageHeader?.querySelector<HTMLElement>('.page-heading');
+      const pageActions = pageHeader?.querySelector<HTMLElement>('.page-actions');
+      const syncTrigger = pageActions?.querySelector<HTMLElement>('[data-slot="button"]');
+      const syncBounds =
+        pageHeader && pageHeading && pageActions && syncTrigger
+          ? {
+              header: rect(pageHeader),
+              heading: rect(pageHeading),
+              actions: rect(pageActions),
+              trigger: rect(syncTrigger),
+              clientWidth: syncTrigger.clientWidth,
+              scrollWidth: syncTrigger.scrollWidth,
+              text: syncTrigger.textContent?.trim() ?? '',
+            }
+          : null;
       const overflow = document.documentElement.scrollWidth - document.documentElement.clientWidth;
       const table = document.querySelector<HTMLElement>(
         '.recommendations-page [data-slot="table-container"]',
@@ -189,6 +211,7 @@ test('t-0171: seeded Overview and Recommendations semantic states remain legible
       const overlayBackground = main ? background(main) : [255, 255, 255];
       return {
         pairs,
+        syncBounds,
         overflow,
         overflowElements: [...document.querySelectorAll('body *')]
           .filter(
@@ -257,6 +280,28 @@ test('t-0171: seeded Overview and Recommendations semantic states remain legible
       measurements.overflow,
       `${state}/${palette}/${route}: document overflow`,
     ).toBeLessThanOrEqual(1);
+    if (
+      viewport.width <= 390 &&
+      measurements.syncBounds &&
+      (state.startsWith('ready-overview') || state === 'sync-attention')
+    ) {
+      expect(measurements.syncBounds.heading.right).toBeLessThanOrEqual(
+        measurements.syncBounds.header.right + 1,
+      );
+      expect(measurements.syncBounds.actions.right).toBeLessThanOrEqual(
+        measurements.syncBounds.header.right + 1,
+      );
+      expect(measurements.syncBounds.trigger.left).toBeGreaterThanOrEqual(
+        measurements.syncBounds.actions.left - 1,
+      );
+      expect(measurements.syncBounds.trigger.right).toBeLessThanOrEqual(
+        measurements.syncBounds.actions.right + 1,
+      );
+      expect(measurements.syncBounds.trigger.right).toBeLessThanOrEqual(viewport.width + 1);
+      expect(measurements.syncBounds.scrollWidth).toBeLessThanOrEqual(
+        measurements.syncBounds.clientWidth + 1,
+      );
+    }
     return measurements;
   }
 
@@ -266,6 +311,17 @@ test('t-0171: seeded Overview and Recommendations semantic states remain legible
   for (const palette of palettes)
     for (const viewport of viewports) await capture('withheld', palette, viewport);
 
+  const fractionalTimestamp = '2026-11-30T12:34:56.123456Z';
+  const fractionalTimestampRoute = async (route: Route) => {
+    if (route.request().method() !== 'GET') return route.continue();
+    const response = await route.fetch();
+    const body = (await response.json()) as PortfolioReadyResponse;
+    await route.fulfill({
+      response,
+      json: body.status === 'ready' ? { ...body, as_of: fractionalTimestamp } : body,
+    });
+  };
+  await page.route('**/api/v1/portfolio', fractionalTimestampRoute);
   const syncResponse = page.waitForResponse(
     (response) =>
       response.url().endsWith('/api/v1/portfolio/sync') && response.request().method() === 'POST',
@@ -275,6 +331,35 @@ test('t-0171: seeded Overview and Recommendations semantic states remain legible
   await expect(page.getByRole('button', { name: /^As of/ })).toContainText(
     'Portfolio data current',
   );
+  await expect(page.getByRole('button', { name: /^As of/ })).toContainText(fractionalTimestamp);
+  await page.unroute('**/api/v1/portfolio', fractionalTimestampRoute);
+  let normalizedBuyLegId: string | null = null;
+  await page.route(
+    '**/api/v1/optimizer/runs',
+    async (route) => {
+      if (route.request().method() !== 'POST') return route.continue();
+      const response = await route.fetch();
+      const body = (await response.json()) as OptimizerRecommendationsResponse;
+      const ordinaryBuy = body.consolidated_legs.find(
+        (leg) => leg.side === 'BUY' && leg.group_ids.length === 1,
+      );
+      if (ordinaryBuy) normalizedBuyLegId = ordinaryBuy.leg_id;
+      await route.fulfill({
+        response,
+        json: ordinaryBuy
+          ? {
+              ...body,
+              consolidated_legs: body.consolidated_legs.map((leg) =>
+                leg.leg_id === ordinaryBuy.leg_id
+                  ? { ...leg, net_st_realized_usd: null, net_lt_realized_usd: '0.000' }
+                  : leg,
+              ),
+            }
+          : body,
+      });
+    },
+    { times: 1 },
+  );
   const runResponse = page.waitForResponse(
     (response) =>
       response.url().endsWith('/api/v1/optimizer/runs') && response.request().method() === 'POST',
@@ -282,6 +367,11 @@ test('t-0171: seeded Overview and Recommendations semantic states remain legible
   await page.getByRole('button', { name: 'Run Optimizer' }).click();
   const run = (await (await runResponse).json()) as OptimizerRecommendationsResponse;
   await expect(page.getByRole('button', { name: 'Review Basket' })).toBeEnabled();
+  if (!normalizedBuyLegId) throw new Error('Seeded run must include an ordinary replacement BUY');
+  const normalizedBuy = run.consolidated_legs.find((leg) => leg.leg_id === normalizedBuyLegId);
+  if (!normalizedBuy) throw new Error('Normalized replacement BUY was not returned to the page');
+  expect(normalizedBuy.net_st_realized_usd).toBeNull();
+  expect(normalizedBuy.net_lt_realized_usd).toBe('0.000');
   const overviewTax = page
     .getByRole('region', { name: 'Current optimization outcomes' })
     .getByText('Estimated tax benefit', { exact: true })
@@ -292,6 +382,25 @@ test('t-0171: seeded Overview and Recommendations semantic states remain legible
   for (const palette of palettes)
     for (const viewport of viewports) {
       await capture('ready-overview', palette, viewport);
+      if (viewport.width === 390) {
+        const syncTrigger = page.getByRole('button', { name: /^As of/ });
+        await expect(syncTrigger).toBeVisible();
+        await expect(syncTrigger).toContainText(fractionalTimestamp);
+        await expect(syncTrigger).toContainText('Portfolio data current');
+        await expect(syncTrigger).toHaveAttribute('aria-haspopup', 'dialog');
+        await syncTrigger.click();
+        await expect(syncTrigger).toHaveAttribute('aria-expanded', 'true');
+        await expect(page.getByText('Portfolio sync status', { exact: true })).toBeVisible();
+        await page.keyboard.press('Escape');
+        await expect(syncTrigger).toHaveAttribute('aria-expanded', 'false');
+        await page.setViewportSize(focusedSyncViewport);
+        await expect(syncTrigger).toBeVisible();
+        await expect(syncTrigger).toContainText(fractionalTimestamp);
+        await expect(syncTrigger).toContainText('Portfolio data current');
+        await expect(page.getByText('Portfolio data current', { exact: true })).toBeVisible();
+        await capture('ready-overview-sync-375', palette, focusedSyncViewport);
+        await page.setViewportSize(viewport);
+      }
       await page.evaluate(() => {
         location.hash = '#/recommendations';
       });
@@ -312,6 +421,17 @@ test('t-0171: seeded Overview and Recommendations semantic states remain legible
           : /^(?!.*text-(negative|positive)).*$/,
       );
       const view = await capture('ready-recommendations', palette, viewport);
+      if (viewport.width === 390) {
+        const normalizedBuyRow = page
+          .getByRole('row')
+          .filter({ hasText: 'Replacement BUY' })
+          .filter({ hasText: normalizedBuy.ticker ?? 'Unavailable' })
+          .filter({ hasText: normalizedBuy.shares })
+          .first();
+        await expect(normalizedBuyRow).toBeVisible();
+        await expect(normalizedBuyRow.getByRole('cell').nth(4)).toHaveText(normalizedBuy.shares);
+        await expect(normalizedBuyRow.getByRole('cell').nth(5)).toHaveText('—');
+      }
       if (viewport.width === 390 && view.table)
         expect(view.table.scrollWidth).toBeGreaterThan(view.table.clientWidth);
       if (viewport.width === 390) {

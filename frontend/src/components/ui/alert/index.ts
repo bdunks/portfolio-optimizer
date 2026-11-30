@@ -13,7 +13,14 @@ export const alertVariants = cva(
       variant: {
         default: 'bg-card text-card-foreground',
         destructive:
-          'text-destructive bg-card *:data-[slot=alert-description]:text-destructive/90 *:[svg]:text-current',
+          'bg-negative-surface text-negative-foreground *:data-[slot=alert-description]:text-inherit',
+        positive:
+          'bg-positive-surface text-positive-foreground *:data-[slot=alert-description]:text-inherit',
+        negative:
+          'bg-negative-surface text-negative-foreground *:data-[slot=alert-description]:text-inherit',
+        warning:
+          'bg-warning-surface text-warning-foreground *:data-[slot=alert-description]:text-inherit',
+        info: 'bg-info-surface text-info-foreground *:data-[slot=alert-description]:text-inherit',
       },
     },
     defaultVariants: {

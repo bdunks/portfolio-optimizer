@@ -5,10 +5,7 @@
   >
     <div class="page-heading min-w-0 flex-[1_1_auto]">
       <p class="eyebrow mx-0 mt-0 mb-1 text-primary uppercase">{{ eyebrow }}</p>
-      <h1
-        class="m-0 text-foreground text-[clamp(1.7rem,3vw,2rem)] tracking-[-0.04em]"
-        :id="titleId"
-      >
+      <h1 class="m-0 text-foreground text-page-title font-semibold tracking-tight" :id="titleId">
         {{ title }}
       </h1>
       <p class="page-subtitle mx-0 mt-2 mb-0 max-w-[52rem] text-muted-foreground">

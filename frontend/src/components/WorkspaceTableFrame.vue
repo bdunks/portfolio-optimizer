@@ -1,6 +1,6 @@
 <template>
   <div
-    class="workspace-table-frame workspace-foundation min-w-0 max-w-full overflow-x-auto overscroll-x-contain outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+    class="workspace-table-frame workspace-foundation min-w-0 max-w-full overflow-x-auto overscroll-x-contain rounded-lg bg-card"
     data-workspace-foundation
     role="region"
     :aria-label="label"

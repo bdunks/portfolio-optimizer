@@ -7,7 +7,7 @@
     <SidebarProvider v-model:open="ui.sidebarOpen">
       <WorkspaceSidebar />
       <SidebarInset class="min-w-0 bg-background">
-        <header class="flex h-14 shrink-0 items-center gap-3 border-b bg-background px-4">
+        <header class="flex h-14 shrink-0 items-center gap-3 border-b border-border bg-card px-4">
           <SidebarTrigger />
           <Separator orientation="vertical" class="h-5" />
           <div class="flex min-w-0 flex-col gap-0.5 md:flex-row md:items-baseline md:gap-2">

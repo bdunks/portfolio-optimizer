@@ -1,6 +1,6 @@
 <template>
   <section
-    class="workspace-page recommendations-page mx-auto my-0! min-w-0 max-w-[1600px] px-4 py-4"
+    class="workspace-page recommendations-page mx-auto my-0! min-w-0 px-4 py-4"
     data-recommendations-root
     aria-labelledby="recommendations-title"
   >

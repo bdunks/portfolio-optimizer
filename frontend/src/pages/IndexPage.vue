@@ -1,6 +1,6 @@
 <template>
   <section
-    class="workspace-page overview-page mx-auto w-full max-w-[1800px] gap-4 px-4 py-4"
+    class="workspace-page overview-page mx-auto w-full gap-4 px-4 py-4"
     aria-labelledby="overview-title"
   >
     <WorkspacePageHeader

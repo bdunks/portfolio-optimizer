@@ -51,10 +51,15 @@ function closeOnMobileNavigation(): void {
   <Sidebar collapsible="icon">
     <SidebarHeader>
       <div class="workspace-brand flex items-center gap-3 px-2 py-3">
-        <Badge variant="secondary" class="size-9 shrink-0 justify-center p-0 text-sm"> PO </Badge>
+        <Badge
+          variant="secondary"
+          class="size-9 shrink-0 justify-center bg-sidebar-primary p-0 text-sm text-sidebar-primary-foreground"
+        >
+          PO
+        </Badge>
         <div class="min-w-0 flex-1 leading-tight">
           <p class="m-0! truncate text-sm font-semibold">Portfolio Optimizer</p>
-          <p class="m-0! truncate text-xs text-muted-foreground">Local decision support</p>
+          <p class="m-0! truncate text-xs text-sidebar-foreground/70">Local decision support</p>
         </div>
       </div>
     </SidebarHeader>
@@ -85,7 +90,7 @@ function closeOnMobileNavigation(): void {
                       <span
                         :class="
                           cn(
-                            'truncate text-xs text-muted-foreground group-hover/menu-button:text-sidebar-accent-foreground group-active/menu-button:text-sidebar-accent-foreground',
+                            'truncate text-xs text-sidebar-foreground/70 group-hover/menu-button:text-sidebar-accent-foreground group-active/menu-button:text-sidebar-accent-foreground',
                             route.path === link.to && 'text-sidebar-accent-foreground',
                           )
                         "
@@ -165,7 +170,7 @@ function closeOnMobileNavigation(): void {
     <SidebarFooter>
       <Separator />
       <div class="workspace-sidebar-footer flex flex-col gap-2 px-2 pb-2">
-        <p class="m-0! text-xs text-muted-foreground">No order submission</p>
+        <p class="m-0! text-xs text-sidebar-foreground/70">No order submission</p>
       </div>
     </SidebarFooter>
   </Sidebar>

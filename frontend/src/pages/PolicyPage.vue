@@ -1,6 +1,6 @@
 <template>
   <section
-    class="workspace-page policy-page mx-auto w-full max-w-[1800px] px-4 py-4"
+    class="workspace-page policy-page mx-auto w-full px-4 py-4"
     aria-labelledby="policy-title"
     :inert="saving"
     :aria-busy="saving"

@@ -5,7 +5,7 @@
     role="status"
     aria-live="polite"
   >
-    <AlertTitle class="text-base font-semibold text-foreground" role="heading" aria-level="2">
+    <AlertTitle class="text-base font-semibold" role="heading" aria-level="2">
       {{ title }}
     </AlertTitle>
     <AlertDescription><slot /></AlertDescription>

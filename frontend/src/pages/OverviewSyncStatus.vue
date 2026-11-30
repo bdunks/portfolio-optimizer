@@ -44,7 +44,7 @@ const label = computed(() =>
         <span
           aria-hidden="true"
           class="size-2 rounded-full"
-          :class="warning ? 'bg-muted-foreground' : 'bg-primary'"
+          :class="warning ? 'bg-warning' : 'bg-positive'"
         ></span>
         <span>{{
           portfolio?.status === 'ready'
@@ -53,12 +53,16 @@ const label = computed(() =>
               ? 'Not synced'
               : 'Loading'
         }}</span>
-        <span class="sr-only">{{ label }}</span>
+        <span
+          v-if="portfolio?.status === 'ready'"
+          :class="warning ? 'text-warning' : 'text-positive'"
+          >{{ label }}</span
+        >
       </Button>
     </PopoverTrigger>
     <PopoverPortal>
       <PopoverContent
-        class="z-50 max-w-[calc(100vw-2rem)] w-80 border border-border bg-background p-4 text-foreground rounded-md shadow-md"
+        class="z-50 max-w-[calc(100vw-2rem)] w-80 border border-border bg-popover p-4 text-foreground rounded-md shadow-md"
         align="end"
       >
         <div class="grid gap-3">
@@ -70,7 +74,7 @@ const label = computed(() =>
             </div>
             <div>
               <dt class="text-muted-foreground">Portfolio value</dt>
-              <dd>
+              <dd class="tabular-nums">
                 {{
                   portfolio?.status === 'ready'
                     ? formatUsd(portfolio.portfolio_total_usd)
@@ -80,7 +84,7 @@ const label = computed(() =>
             </div>
             <div>
               <dt class="text-muted-foreground">Cash</dt>
-              <dd>
+              <dd class="tabular-nums">
                 {{
                   portfolio?.status === 'ready'
                     ? formatUsd(portfolio.cash_usd)
@@ -90,7 +94,9 @@ const label = computed(() =>
             </div>
             <div>
               <dt class="text-muted-foreground">Sync generation</dt>
-              <dd>{{ portfolio ? portfolio.sync.generation : 'Unavailable' }}</dd>
+              <dd class="tabular-nums">
+                {{ portfolio ? portfolio.sync.generation : 'Unavailable' }}
+              </dd>
             </div>
           </dl>
           <section aria-label="Data coverage">
@@ -98,19 +104,26 @@ const label = computed(() =>
             <ul class="m-0 grid gap-1 p-0 text-sm">
               <li v-for="[key, covered] in coverageEntries" :key="key">
                 {{ key }}:
-                {{
-                  covered === true
-                    ? 'Available'
-                    : covered === false
-                      ? 'Unavailable'
-                      : (covered ?? 'Not reported')
-                }}
+                <span
+                  :class="
+                    covered === true ? 'text-positive' : covered === false ? 'text-warning' : ''
+                  "
+                  >{{
+                    covered === true
+                      ? 'Available'
+                      : covered === false
+                        ? 'Unavailable'
+                        : (covered ?? 'Not reported')
+                  }}</span
+                >
               </li>
             </ul>
           </section>
           <p class="m-0 text-sm">
             Last sync error:
-            {{ syncError ?? 'None reported' }}
+            <span :class="syncError ? 'text-negative' : ''">{{
+              syncError ?? 'None reported'
+            }}</span>
           </p>
         </div>
       </PopoverContent>

@@ -3,7 +3,11 @@
     <DialogTrigger as-child :disabled="!canReview">
       <slot />
     </DialogTrigger>
-    <DialogContent aria-describedby="review-trades-description" @open-auto-focus="focusReviewTitle">
+    <DialogContent
+      class="min-w-0"
+      aria-describedby="review-trades-description"
+      @open-auto-focus="focusReviewTitle"
+    >
       <DialogHeader>
         <DialogTitle as-child
           ><h2 ref="reviewTitle" tabindex="-1">Review selected trade orders</h2></DialogTitle
@@ -13,7 +17,19 @@
         </DialogDescription>
       </DialogHeader>
 
-      <Alert role="status" aria-live="polite">
+      <Alert
+        :variant="
+          presentationState === 'current'
+            ? 'positive'
+            : presentationState === 'stale'
+              ? 'warning'
+              : presentationState === 'unverified'
+                ? 'negative'
+                : 'info'
+        "
+        role="status"
+        aria-live="polite"
+      >
         <AlertDescription>
           {{ stateMessage }} No orders will be placed. Broker preview and authorization are
           disabled.
@@ -43,11 +59,11 @@
             </div>
             <div>
               <dt class="text-muted-foreground">Selected canonical orders</dt>
-              <dd class="m-0! font-medium">{{ selectedLegs.length }}</dd>
+              <dd class="m-0! font-medium tabular-nums">{{ selectedLegs.length }}</dd>
             </div>
             <div>
               <dt class="text-muted-foreground">Gross harvested losses · selected SELL lots</dt>
-              <dd class="m-0! font-medium">
+              <dd class="m-0! font-medium tabular-nums">
                 {{
                   formatUsd(
                     grossLossUsd,
@@ -58,19 +74,23 @@
             </div>
             <div>
               <dt class="text-muted-foreground">Signed ST / LT realized P/L</dt>
-              <dd class="m-0! font-medium">
-                {{ formatUsd(realizedStUsd) }} / {{ formatUsd(realizedLtUsd) }}
+              <dd class="m-0! font-medium tabular-nums">
+                <span :class="usdTone(realizedStUsd)">{{ formatUsd(realizedStUsd) }}</span> /
+                <span :class="usdTone(realizedLtUsd)">{{ formatUsd(realizedLtUsd) }}</span>
               </dd>
             </div>
             <div>
               <dt class="text-muted-foreground">Signed net realized P/L</dt>
-              <dd class="m-0! font-medium">
+              <dd class="m-0! font-medium tabular-nums" :class="usdTone(netRealizedUsd)">
                 {{ formatUsd(netRealizedUsd, 'Unavailable (ST/LT estimate not valid)') }}
               </dd>
             </div>
             <div>
               <dt class="text-muted-foreground">Estimated tax benefit</dt>
-              <dd class="m-0! font-medium">
+              <dd
+                class="m-0! font-medium tabular-nums"
+                :class="usdTone(run.estimated_tax_benefit_usd)"
+              >
                 {{
                   formatUsd(
                     run.estimated_tax_benefit_usd,
@@ -81,14 +101,14 @@
             </div>
             <div>
               <dt class="text-muted-foreground">Cash before / after</dt>
-              <dd class="m-0! font-medium">
+              <dd class="m-0! font-medium tabular-nums">
                 {{ formatUsd(run.cash_before_usd, 'Unavailable (not returned by API)') }} /
                 {{ formatUsd(run.cash_after_usd, 'Unavailable (not returned by API)') }}
               </dd>
             </div>
             <div>
               <dt class="text-muted-foreground">Gain budget used / frozen cap</dt>
-              <dd class="m-0! font-medium">
+              <dd class="m-0! font-medium tabular-nums">
                 {{
                   formatUsd(
                     gainUsedUsd,
@@ -102,7 +122,7 @@
               <dt class="text-muted-foreground">
                 Post-trade net loss / frozen retained TLH target
               </dt>
-              <dd class="m-0! font-medium">
+              <dd class="m-0! font-medium tabular-nums">
                 {{
                   formatUsd(
                     postTradeNetLoss,
@@ -114,7 +134,7 @@
             </div>
             <div>
               <dt class="text-muted-foreground">API exposure coverage</dt>
-              <dd class="m-0! font-medium">{{ exposureCoverageLabel }}</dd>
+              <dd class="m-0! font-medium tabular-nums">{{ exposureCoverageLabel }}</dd>
             </div>
           </dl>
         </section>
@@ -131,9 +151,12 @@
               :key="leg.leg_id"
               class="list-none rounded-md border border-border p-3 text-sm"
             >
-              <p class="m-0! font-medium">
-                #{{ leg.sequence }} · {{ leg.side }} {{ leg.ticker ?? 'Ticker unavailable' }} ·
-                {{ leg.shares }} shares
+              <p class="m-0! font-medium tabular-nums">
+                #{{ leg.sequence }} ·
+                <Badge :variant="leg.side === 'BUY' ? 'positive' : 'negative'">{{
+                  leg.side
+                }}</Badge>
+                {{ leg.ticker ?? 'Ticker unavailable' }} · {{ leg.shares }} shares
               </p>
               <template v-if="leg.side === 'BUY'">
                 <p class="mb-0! mt-1 text-muted-foreground">
@@ -152,13 +175,16 @@
                     :key="lot.broker_lot_id"
                     class="list-none rounded-md border border-border p-3 text-sm"
                   >
-                    <p class="m-0!">
+                    <p class="m-0! tabular-nums">
                       SELL lot {{ lot.broker_lot_id }} · {{ lot.shares }} shares · {{ lot.st_lt }} ·
-                      P/L {{ formatUsd(lot.realized_pl_usd) }}
+                      P/L
+                      <span :class="usdTone(lot.realized_pl_usd)">{{
+                        formatUsd(lot.realized_pl_usd)
+                      }}</span>
                     </p>
                     <p
                       v-if="isNegativeExactUsd(lot.realized_pl_usd) === true"
-                      class="mb-0! mt-1 text-muted-foreground"
+                      class="mb-0! mt-1 text-warning"
                     >
                       Proposed-sale conditional wash restriction (not executed/live):
                       {{ saleWashRestriction(leg, lot) }}
@@ -182,7 +208,9 @@
             <li v-for="group in selectedGroups" :key="group.group_id" class="list-none text-sm">
               <span class="font-medium">Group {{ group.group_id }}</span> · wash status
               {{ group.impact?.wash_status ?? 'Unavailable (not returned by API)' }}
-              <span v-if="group.warnings.length"> · {{ group.warnings.join('; ') }}</span>
+              <span class="text-warning" v-if="group.warnings.length">
+                · {{ group.warnings.join('; ') }}</span
+              >
               <span v-else> · No group warnings returned</span>
             </li>
           </ul>
@@ -219,6 +247,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
 import { Alert, AlertDescription } from '@/components/ui/alert';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -242,7 +271,7 @@ import {
   selectedSellGrossLossUsd,
 } from '@/pages/recommendations-state';
 import { formatUsd } from '@/utils/display-values';
-import { isNegativeExactUsd, sumExactUsd } from '@/utils/exact-usd';
+import { isNegativeExactUsd, isZeroExactUsd, sumExactUsd } from '@/utils/exact-usd';
 
 const props = defineProps<{
   run: OptimizerRecommendationsResponse | null;
@@ -422,5 +451,9 @@ async function exportRun(format: ExportFormat): Promise<void> {
   } catch {
     // The workspace store retains the structured API error for its callers.
   }
+}
+function usdTone(value: string | null | undefined): string {
+  if (isZeroExactUsd(value) !== false) return '';
+  return isNegativeExactUsd(value) ? 'text-negative' : 'text-positive';
 }
 </script>

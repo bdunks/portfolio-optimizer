@@ -46,6 +46,12 @@ function financialReviewLabel(value: string | null): string {
   return 'Financial review unavailable';
 }
 
+function financialReviewTone(value: string | null): string {
+  const isLoss = isNegativeExactUsd(value);
+  if (isLoss === true) return 'text-negative';
+  return isLoss === false && isZeroExactUsd(value) === false ? 'text-positive' : 'text-foreground';
+}
+
 function changeLotIntent(lot: LotResponse, requested: boolean | 'indeterminate'): void {
   if (
     !props.canChangeIntent ||
@@ -65,7 +71,7 @@ function changeLotIntent(lot: LotResponse, requested: boolean | 'indeterminate')
 </script>
 
 <template>
-  <Table class="tax-lot-table min-w-[1150px] border-collapse">
+  <Table class="tax-lot-table min-w-[1150px] border-collapse tabular-nums">
     <TableCaption class="m-0! sr-only">Tax lots for {{ ticker }}</TableCaption>
     <TableHeader>
       <TableRow>
@@ -82,7 +88,7 @@ function changeLotIntent(lot: LotResponse, requested: boolean | 'indeterminate')
       </TableRow>
     </TableHeader>
     <TableBody>
-      <TableRow v-for="lot in lots" :key="lot.broker_lot_id">
+      <TableRow v-for="lot in lots" :key="lot.broker_lot_id" class="even:bg-muted/20">
         <TableCell class="whitespace-normal">
           <Field orientation="horizontal" class="items-center gap-2">
             <Checkbox
@@ -122,7 +128,7 @@ function changeLotIntent(lot: LotResponse, requested: boolean | 'indeterminate')
         </TableCell>
         <TableCell>{{ formatUsd(lot.current_price_usd) }}</TableCell>
         <TableCell class="whitespace-normal">
-          <span class="block"
+          <span class="block font-semibold" :class="financialReviewTone(lot.unrealized_pl_usd)"
             >{{ formatUsd(lot.unrealized_pl_usd) }} /
             {{ formatPercent(lot.unrealized_pl_pct) }}</span
           >
@@ -130,7 +136,11 @@ function changeLotIntent(lot: LotResponse, requested: boolean | 'indeterminate')
             {{ financialReviewLabel(lot.unrealized_pl_usd) }}
           </span>
         </TableCell>
-        <TableCell>{{ lot.term }}</TableCell>
+        <TableCell
+          ><Badge :variant="lot.term === 'ST' ? 'info' : 'outline'">{{
+            lot.term
+          }}</Badge></TableCell
+        >
         <TableCell class="whitespace-normal">
           <span class="block">{{ lot.sleeve_key ?? 'Unassigned' }}</span>
           <span class="mt-1! block text-xs text-muted-foreground">

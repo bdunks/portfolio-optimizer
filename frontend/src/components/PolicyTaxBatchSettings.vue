@@ -51,7 +51,7 @@
             <div
               v-for="group in visibleFieldGroups"
               :key="group.key"
-              class="tax-settings-group flex flex-col gap-3"
+              class="tax-settings-group flex flex-col gap-3 rounded-lg border bg-muted/20 p-3"
             >
               <h3 class="m-0 text-sm font-semibold">
                 {{ group.title }}

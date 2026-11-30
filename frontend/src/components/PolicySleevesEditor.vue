@@ -12,7 +12,7 @@
     <CardContent>
       <Alert
         v-if="sum !== null"
-        :variant="sumValid ? 'default' : 'destructive'"
+        :variant="sumValid ? 'positive' : 'destructive'"
         class="mb-3"
         :role="sumValid ? 'status' : 'alert'"
       >
@@ -38,8 +38,12 @@
           </ul></AlertDescription
         >
       </Alert>
-      <div class="overflow-x-auto" role="region" aria-label="Top-level allocation targets">
-        <Table aria-label="Top-level allocation targets">
+      <div
+        class="overflow-x-auto rounded-lg border"
+        role="region"
+        aria-label="Top-level allocation targets"
+      >
+        <Table class="tabular-nums" aria-label="Top-level allocation targets">
           <TableHeader
             ><TableRow
               ><TableHead>Sleeve</TableHead><TableHead>Current</TableHead
@@ -141,13 +145,19 @@
                   "
               /></TableCell>
               <TableCell>
-                {{
-                  status(sleeve) === null
-                    ? 'Unavailable'
-                    : status(sleeve)
-                      ? 'Within band'
-                      : 'Outside band'
-                }}
+                <Badge
+                  :variant="
+                    status(sleeve) === null ? 'secondary' : status(sleeve) ? 'info' : 'warning'
+                  "
+                >
+                  {{
+                    status(sleeve) === null
+                      ? 'Unavailable'
+                      : status(sleeve)
+                        ? 'Within band'
+                        : 'Outside band'
+                  }}
+                </Badge>
               </TableCell>
             </TableRow>
             <TableEmpty v-if="!orderedSleeves.length" :colspan="5"

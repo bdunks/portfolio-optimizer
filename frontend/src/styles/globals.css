@@ -24,6 +24,7 @@
   --input: oklch(0.565 0.035 242);
   --ring: oklch(0.205 0.055 245);
 
+  --overlay-scrim: oklch(0.18 0.03 249);
   /* Use status for plain text; pair status-foreground with status-surface for badges and alerts.
      BUY/SELL use positive/negative as action labels, not outcomes. Signed P/L uses gain/loss.
      Use positive/negative for explicit TLH benefit/cost, not a sign inversion. The reference's
@@ -148,6 +149,7 @@
   --color-info: var(--info);
   --color-info-surface: var(--info-surface);
   --color-info-foreground: var(--info-foreground);
+  --color-overlay-scrim: var(--overlay-scrim);
   --color-border: var(--border);
   --color-input: var(--input);
   --color-ring: var(--ring);

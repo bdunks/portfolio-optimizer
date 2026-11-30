@@ -12,7 +12,7 @@ const props = defineProps<{
     data-slot="card-title"
     :class="
       cn(
-        'tw:text-base tw:leading-snug tw:font-medium tw:group-data-[size=sm]/card:text-sm tw:cn-font-heading',
+        'text-base leading-snug font-medium group-data-[size=sm]/card:text-sm cn-font-heading',
         props.class,
       )
     "

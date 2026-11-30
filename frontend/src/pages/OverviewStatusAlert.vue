@@ -28,11 +28,11 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import { Alert, AlertDescription } from '@/components/ui/alert';
-import { useWorkspace } from '@/composables/use-workspace';
+import { useWorkspaceStore } from '@/stores/workspace-store';
 import { selectResourceFreshnessNotices } from '@/stores/workspace-selectors';
 
 defineProps<{ dataReady: boolean }>();
-const store = useWorkspace();
+const store = useWorkspaceStore();
 const names = [
   'loadHealth',
   'loadPortfolio',

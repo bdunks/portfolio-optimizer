@@ -9,8 +9,8 @@
   >
     <AlertTitle>{{ title }}</AlertTitle>
     <AlertDescription>
-      <code class="tw:font-bold">{{ error.code }}</code>: {{ error.message }}
-      <small v-if="error.correlationId" class="tw:block">
+      <code class="font-bold">{{ error.code }}</code>: {{ error.message }}
+      <small v-if="error.correlationId" class="block">
         Correlation ID: {{ error.correlationId }}
       </small>
     </AlertDescription>

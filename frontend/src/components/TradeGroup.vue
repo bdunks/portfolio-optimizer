@@ -1,28 +1,26 @@
 <template>
-  <Card class="tw:min-w-0 tw:overflow-hidden">
-    <CardHeader class="tw:gap-2">
-      <div class="tw:flex tw:items-start tw:gap-3">
+  <Card class="min-w-0 overflow-hidden">
+    <CardHeader class="gap-2">
+      <div class="flex items-start gap-3">
         <Checkbox
           :model-value="groupChecked"
           :disabled="!canChangeSelection || (!sellLots.length && group.selected)"
           :aria-label="`Select group ${group.group_id}`"
           @update:model-value="changeGroupSelection"
         />
-        <div
-          class="tw:flex tw:min-w-0 tw:flex-1 tw:flex-wrap tw:items-start tw:justify-between tw:gap-2"
-        >
-          <div class="tw:min-w-0">
+        <div class="flex min-w-0 flex-1 flex-wrap items-start justify-between gap-2">
+          <div class="min-w-0">
             <CardTitle>Priority {{ group.rank }} · {{ humanizedType }}</CardTitle>
             <CardDescription>{{ group.rationale }} · {{ sleeveLabel }}</CardDescription>
           </div>
-          <div class="tw:flex tw:flex-wrap tw:items-center tw:gap-1">
+          <div class="flex flex-wrap items-center gap-1">
             <Badge variant="secondary">Realized P/L {{ realizedTotal }}</Badge>
             <Badge variant="outline">{{ selectedCount }}/{{ totalCount }} selected</Badge>
           </div>
         </div>
       </div>
     </CardHeader>
-    <CardContent class="tw:grid tw:gap-3">
+    <CardContent class="grid gap-3">
       <Table>
         <TableHeader
           ><TableRow
@@ -97,14 +95,11 @@
           </TableRow>
         </TableBody>
       </Table>
-      <p class="tw:m-0 tw:text-xs tw:text-muted-foreground">
+      <p class="m-0 text-xs text-muted-foreground">
         Selection changes request an API re-solve; they do not approve or place trades. BUY
         quantities are auto-sized on re-solve.
       </p>
-      <ul
-        v-if="group.warnings.length"
-        class="tw:m-0 tw:list-disc tw:pl-5 tw:text-sm tw:text-destructive"
-      >
+      <ul v-if="group.warnings.length" class="m-0 list-disc pl-5 text-sm text-destructive">
         <li v-for="warning in group.warnings" :key="warning">{{ warning }}</li>
       </ul>
     </CardContent>

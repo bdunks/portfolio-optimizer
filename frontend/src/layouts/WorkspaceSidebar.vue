@@ -18,12 +18,12 @@ import {
   useSidebar,
 } from '@/components/ui/sidebar';
 import { workspaceLinks } from '@/navigation/workspace-navigation';
-import { useWorkspace } from '@/composables/use-workspace';
+import { useWorkspaceStore } from '@/stores/workspace-store';
 import { selectPortfolioStructureSummary } from '@/stores/workspace-selectors';
 
 const route = useRoute();
 const { isMobile, setOpenMobile, mobileCloseFocusTarget } = useSidebar();
-const store = useWorkspace();
+const store = useWorkspaceStore();
 const portfolioStructure = computed(() =>
   selectPortfolioStructureSummary({
     health: store.health,
@@ -50,18 +50,11 @@ function closeOnMobileNavigation(): void {
 <template>
   <Sidebar collapsible="icon">
     <SidebarHeader>
-      <div class="workspace-brand tw:flex tw:items-center tw:gap-3 tw:px-2 tw:py-3">
-        <Badge
-          variant="secondary"
-          class="tw:size-9 tw:shrink-0 tw:justify-center tw:p-0 tw:text-sm"
-        >
-          PO
-        </Badge>
-        <div class="tw:min-w-0 tw:flex-1 tw:leading-tight">
-          <p class="tw:m-0! tw:truncate tw:text-sm tw:font-semibold">Portfolio Optimizer</p>
-          <p class="tw:m-0! tw:truncate tw:text-xs tw:text-muted-foreground">
-            Local decision support
-          </p>
+      <div class="workspace-brand flex items-center gap-3 px-2 py-3">
+        <Badge variant="secondary" class="size-9 shrink-0 justify-center p-0 text-sm"> PO </Badge>
+        <div class="min-w-0 flex-1 leading-tight">
+          <p class="m-0! truncate text-sm font-semibold">Portfolio Optimizer</p>
+          <p class="m-0! truncate text-xs text-muted-foreground">Local decision support</p>
         </div>
       </div>
     </SidebarHeader>
@@ -71,29 +64,29 @@ function closeOnMobileNavigation(): void {
         <SidebarGroup>
           <SidebarGroupLabel>Workspace</SidebarGroupLabel>
           <SidebarGroupContent>
-            <SidebarMenu class="tw:m-0 tw:list-none tw:p-0">
+            <SidebarMenu class="m-0 list-none p-0">
               <SidebarMenuItem v-for="link in workspaceLinks" :key="link.to">
                 <SidebarMenuButton
                   as-child
                   size="lg"
-                  class="tw:h-14"
+                  class="h-14"
                   :is-active="route.path === link.to"
                   :tooltip="link.label"
                 >
                   <RouterLink
-                    class="tw:text-sidebar-foreground tw:no-underline"
+                    class="text-sidebar-foreground no-underline"
                     :to="link.to"
                     :aria-current="route.path === link.to ? 'page' : undefined"
                     @click="closeOnMobileNavigation"
                   >
                     <component :is="link.icon" aria-hidden="true" />
-                    <span class="tw:min-w-0 tw:flex-1 tw:flex tw:flex-col tw:gap-0.5">
-                      <span class="tw:truncate tw:font-medium">{{ link.label }}</span>
+                    <span class="min-w-0 flex-1 flex flex-col gap-0.5">
+                      <span class="truncate font-medium">{{ link.label }}</span>
                       <span
                         :class="
                           cn(
-                            'tw:truncate tw:text-xs tw:text-muted-foreground tw:group-hover/menu-button:text-sidebar-accent-foreground tw:group-active/menu-button:text-sidebar-accent-foreground',
-                            route.path === link.to && 'tw:text-sidebar-accent-foreground',
+                            'truncate text-xs text-muted-foreground group-hover/menu-button:text-sidebar-accent-foreground group-active/menu-button:text-sidebar-accent-foreground',
+                            route.path === link.to && 'text-sidebar-accent-foreground',
                           )
                         "
                       >
@@ -108,19 +101,19 @@ function closeOnMobileNavigation(): void {
         </SidebarGroup>
       </nav>
       <section
-        class="tw:mx-2 tw:mb-3 tw:rounded-md tw:border tw:border-sidebar-border tw:p-3 tw:text-xs"
+        class="mx-2 mb-3 rounded-md border border-sidebar-border p-3 text-xs"
         aria-label="Portfolio structure context"
       >
-        <h2 class="tw:m-0! tw:text-xs tw:font-semibold">Portfolio context</h2>
-        <p class="tw:mb-1 tw:mt-2 tw:font-medium">Configured sleeves</p>
+        <h2 class="m-0! text-xs font-semibold">Portfolio context</h2>
+        <p class="mb-1 mt-2 font-medium">Configured sleeves</p>
         <p
           v-if="!portfolioStructure.configurationAvailable"
-          class="tw:m-0! tw:text-sidebar-foreground/70"
+          class="m-0! text-sidebar-foreground/70"
         >
           Active configuration unavailable.
         </p>
         <template v-else>
-          <p class="tw:m-0! tw:text-sidebar-foreground/70">
+          <p class="m-0! text-sidebar-foreground/70">
             {{
               portfolioStructure.configurationFresh
                 ? 'Active configuration'
@@ -128,39 +121,39 @@ function closeOnMobileNavigation(): void {
             }}
             · not holdings coverage
           </p>
-          <ul class="tw:mb-0 tw:mt-1 tw:list-none tw:space-y-0.5 tw:p-0">
+          <ul class="mb-0 mt-1 list-none space-y-0.5 p-0">
             <li v-for="sleeve in portfolioStructure.sleeves" :key="sleeve.key">
               {{ sleeve.name }}
             </li>
           </ul>
         </template>
-        <Separator class="tw:my-2" />
-        <p class="tw:m-0! tw:font-medium">Current holdings</p>
+        <Separator class="my-2" />
+        <p class="m-0! font-medium">Current holdings</p>
         <template v-if="portfolioStructure.countsCurrent">
-          <p class="tw:mb-0 tw:mt-1">
+          <p class="mb-0 mt-1">
             {{ portfolioStructure.positionCount }} account positions ·
             {{ portfolioStructure.directStockPositionCount }} direct-stock positions
           </p>
           <ul
             v-if="portfolioStructure.allocationWeights?.length"
-            class="tw:mb-0 tw:mt-1 tw:list-none tw:space-y-0.5 tw:p-0"
+            class="mb-0 mt-1 list-none space-y-0.5 p-0"
           >
             <li v-for="[key, weight] in portfolioStructure.allocationWeights" :key="key">
               {{ key }}: {{ weight }}% of portfolio (reported)
             </li>
           </ul>
-          <p v-else class="tw:mb-0 tw:mt-1 tw:text-sidebar-foreground/70">
+          <p v-else class="mb-0 mt-1 text-sidebar-foreground/70">
             Current holdings allocation unavailable.
           </p>
         </template>
-        <p v-else class="tw:mb-0 tw:mt-1 tw:text-sidebar-foreground/70">
+        <p v-else class="mb-0 mt-1 text-sidebar-foreground/70">
           Current position counts and holdings allocation unavailable{{
             portfolioStructure.pending
               ? ' while data is pending'
               : ' while data is stale or unverified'
           }}.
         </p>
-        <p class="tw:mb-0 tw:mt-1">
+        <p class="mb-0 mt-1">
           <template v-if="portfolioStructure.lotsCurrent"
             >{{ portfolioStructure.lotCount }} account tax lots</template
           >
@@ -171,8 +164,8 @@ function closeOnMobileNavigation(): void {
 
     <SidebarFooter>
       <Separator />
-      <div class="workspace-sidebar-footer tw:flex tw:flex-col tw:gap-2 tw:px-2 tw:pb-2">
-        <p class="tw:m-0! tw:text-xs tw:text-muted-foreground">No order submission</p>
+      <div class="workspace-sidebar-footer flex flex-col gap-2 px-2 pb-2">
+        <p class="m-0! text-xs text-muted-foreground">No order submission</p>
       </div>
     </SidebarFooter>
   </Sidebar>

@@ -17,7 +17,7 @@ const delegatedProps = reactiveOmit(props, 'class');
     v-bind="omitUndefinedProps(delegatedProps)"
     :class="
       cn(
-        'tw:gap-2 tw:text-sm tw:leading-none tw:font-medium tw:group-data-[disabled=true]:opacity-50 tw:peer-disabled:opacity-50 tw:flex tw:items-center tw:select-none tw:group-data-[disabled=true]:pointer-events-none tw:peer-disabled:cursor-not-allowed',
+        'gap-2 text-sm leading-none font-medium group-data-[disabled=true]:opacity-50 peer-disabled:opacity-50 flex items-center select-none group-data-[disabled=true]:pointer-events-none peer-disabled:cursor-not-allowed',
         props.class,
       )
     "

@@ -718,6 +718,22 @@ test('replacement ETF lists edit, warn, save, and reload by sleeve', async ({
   await expect(page.getByText('ITOT', { exact: true })).toHaveCount(0);
   await page.getByRole('link', { name: /Wash Sales/ }).click();
   await expect(page.getByRole('heading', { name: 'Wash Sales' })).toBeVisible();
+  const purchaseRestrictions = page.getByRole('region', {
+    name: 'Wash-sale purchase restrictions',
+  });
+  const currentRestriction = purchaseRestrictions.getByRole('cell', { name: 'VTI', exact: true });
+  const proposedRestriction = purchaseRestrictions.getByRole('cell', { name: 'ITOT', exact: true });
+  await expect(currentRestriction).toBeVisible();
+  await expect(proposedRestriction).toBeVisible();
+  const beforeLocalFilters = washSalesRequestCount;
+  await page.getByRole('combobox', { name: 'Transaction kind' }).click();
+  await page.getByRole('option', { name: 'OTHER', exact: true }).click();
+  await expect(currentRestriction).toBeVisible();
+  await expect(proposedRestriction).toBeVisible();
+  await page.getByRole('searchbox', { name: 'Filter records' }).fill('  itot  ');
+  await expect(currentRestriction).toHaveCount(0);
+  await expect(proposedRestriction).toBeVisible();
+  expect(washSalesRequestCount).toBe(beforeLocalFilters);
   await page
     .getByRole('link', { name: /Review configured replacement-set assumptions in Policy/ })
     .click();
@@ -802,6 +818,153 @@ test('wash-sale data failure is visible but does not block policy initialization
   await expect(
     page.getByRole('status').filter({ hasText: 'wash-sale data data is unavailable' }),
   ).toBeVisible();
+});
+
+test('activity drafts wait for Apply and send trimmed criteria with UTC dates', async ({
+  seededApp,
+  page,
+}) => {
+  const isActivityUrl = (url: string) => new URL(url).pathname === '/api/v1/activity';
+  const requests: URL[] = [];
+  page.on('request', (request) => {
+    if (isActivityUrl(request.url())) requests.push(new URL(request.url()));
+  });
+  const initial = page.waitForResponse((response) => isActivityUrl(response.url()));
+  await page.goto(new URL('/#/activity', seededApp.baseUrl).toString());
+  expect((await initial).ok()).toBe(true);
+  const apply = page.getByRole('button', { name: 'Apply filters', exact: true });
+  await expect(apply).toBeEnabled();
+  const initialCount = requests.length;
+
+  const eventType = page.getByLabel('Event type', { exact: true });
+  await page.getByLabel('Quick category selection').selectOption('sync');
+  await expect(eventType).toHaveValue('sync');
+  await eventType.fill(' custom.Event / v2 ');
+  await page.getByLabel('Status', { exact: true }).fill(' pending-or-unlisted ');
+  await page.getByLabel('Correlation ID', { exact: true }).fill(' id/with spaces ');
+  await page.getByLabel('Since (UTC)', { exact: true }).fill('2025-02-01T12:30');
+  await page.getByLabel('Until (UTC)', { exact: true }).fill('2025-02-02T13:45:10.123');
+  await page.getByRole('combobox', { name: 'Rows per page' }).click();
+  await page.getByRole('option', { name: '50', exact: true }).click();
+  expect(requests).toHaveLength(initialCount);
+
+  const applied = page.waitForResponse((response) => isActivityUrl(response.url()));
+  await apply.click();
+  expect((await applied).ok()).toBe(true);
+  expect(requests).toHaveLength(initialCount + 1);
+  expect(Object.fromEntries(requests.at(-1)!.searchParams)).toEqual({
+    event_type: 'custom.Event / v2',
+    status: 'pending-or-unlisted',
+    correlation_id: 'id/with spaces',
+    since: '2025-02-01T12:30:00Z',
+    until: '2025-02-02T13:45:10.123Z',
+    offset: '0',
+    limit: '50',
+  });
+  await expect(eventType).toHaveValue(' custom.Event / v2 ');
+
+  const cleared = page.waitForResponse((response) => isActivityUrl(response.url()));
+  await page.getByRole('button', { name: 'Clear filters', exact: true }).click();
+  expect((await cleared).ok()).toBe(true);
+  expect(Object.fromEntries(requests.at(-1)!.searchParams)).toEqual({ offset: '0', limit: '25' });
+  await expect(eventType).toBeEmpty();
+});
+
+test('tax lot sort applies the draft but refresh keeps the last applied filters', async ({
+  seededApp,
+  page,
+}) => {
+  const isLotsUrl = (url: string) => new URL(url).pathname === '/api/v1/lots';
+  const requests: URL[] = [];
+  page.on('request', (request) => {
+    if (isLotsUrl(request.url())) requests.push(new URL(request.url()));
+  });
+  const initial = page.waitForResponse((response) => isLotsUrl(response.url()));
+  await page.goto(new URL('/#/lots', seededApp.baseUrl).toString());
+  expect((await initial).ok()).toBe(true);
+  const sort = page.getByRole('combobox', { name: 'Sort API results by' });
+  await expect(sort).toBeEnabled();
+  const initialCount = requests.length;
+  expect(requests.at(-1)!.searchParams.has('fractional')).toBe(false);
+
+  const search = page.getByRole('searchbox', { name: 'Search all account lots' });
+  await search.fill(' VTI ');
+  await page.getByRole('combobox', { name: 'Fractional cleanup' }).click();
+  await page.getByRole('option', { name: 'No unsupported fractional cleanup' }).click();
+  expect(requests).toHaveLength(initialCount);
+
+  const sorted = page.waitForResponse((response) => isLotsUrl(response.url()));
+  await sort.click();
+  await page.getByRole('option', { name: 'Acquired date', exact: true }).click();
+  expect((await sorted).ok()).toBe(true);
+  expect(requests).toHaveLength(initialCount + 1);
+  const applied = {
+    search: 'VTI',
+    fractional: 'false',
+    sort_by: 'acquired_date',
+    sort_direction: 'asc',
+    offset: '0',
+    limit: '100',
+  };
+  expect(Object.fromEntries(requests.at(-1)!.searchParams)).toEqual(applied);
+
+  await search.fill('different draft');
+  const refreshed = page.waitForResponse((response) => isLotsUrl(response.url()));
+  await page.getByRole('button', { name: 'Refresh lots', exact: true }).click();
+  expect((await refreshed).ok()).toBe(true);
+  expect(requests).toHaveLength(initialCount + 2);
+  expect(Object.fromEntries(requests.at(-1)!.searchParams)).toEqual(applied);
+});
+
+test('a tax-lot checkbox requests and clears only its exact lot without writing', async ({
+  seededApp,
+  page,
+}) => {
+  const writes: string[] = [];
+  await page.route('**/api/v1/**', async (route) => {
+    const request = route.request();
+    if (request.method() === 'GET') {
+      await route.continue();
+    } else {
+      writes.push(`${request.method()} ${new URL(request.url()).pathname}`);
+      await route.abort();
+    }
+  });
+
+  const lotsResponse = page.waitForResponse(
+    (response) => new URL(response.url()).pathname === '/api/v1/lots',
+  );
+  await page.goto(new URL('/#/lots', seededApp.baseUrl).toString());
+  const response = await lotsResponse;
+  expect(response.ok()).toBe(true);
+  const lots = (await response.json()) as LotPageResponse;
+  expect(lots.items.length).toBeGreaterThan(1);
+  const lot = lots.items[1]!;
+  const checkbox = page.getByRole('checkbox', {
+    name: `Request ${lot.ticker} lot ${lot.broker_lot_id}`,
+    exact: true,
+  });
+  const checkedLots = page.getByRole('checkbox', { name: /^Request /, checked: true });
+  const summary = page.getByRole('region', { name: /^Requested lot intent/ });
+  await expect(checkbox).toBeEnabled();
+  await expect(checkedLots).toHaveCount(0);
+
+  await checkbox.press('Space');
+  await expect(checkbox).toBeChecked();
+  await expect(checkedLots).toHaveCount(1);
+  await expect(summary.getByRole('heading')).toHaveText('Requested lot intent · 1');
+  await expect(summary.getByRole('listitem')).toContainText(
+    `${lot.ticker} · ${lot.broker_lot_id} · generation ${lots.source_generation}`,
+  );
+
+  await checkbox.click();
+  await expect(checkbox).not.toBeChecked();
+  await expect(checkedLots).toHaveCount(0);
+  await expect(summary.getByRole('heading')).toHaveText('Requested lot intent · 0');
+  await expect(
+    summary.getByText('Requested set is empty; clearing is explicit and must be applied.'),
+  ).toBeVisible();
+  expect(writes).toEqual([]);
 });
 
 test('sync explicitly, run recommendations, and review seeded records', async ({
@@ -1590,6 +1753,30 @@ test('sync explicitly, run recommendations, and review seeded records', async ({
   await page.getByRole('link', { name: 'Tax Lots' }).click();
   await expect(page.getByRole('heading', { name: 'Tax Lots' })).toBeVisible();
   await expect(page.getByRole('heading', { name: lotTicker, exact: true })).toBeVisible();
+  await page.setViewportSize({ width: 390, height: 844 });
+  const lotsFrame = page.getByRole('region', { name: `Tax lots for ${lotTicker}` });
+  await expect(lotsFrame).toHaveAttribute('tabindex', '0');
+  expect(await lotsFrame.evaluate((frame) => frame.scrollWidth > frame.clientWidth)).toBe(true);
+  const lotIdWrapping = await lotsFrame
+    .getByRole('rowheader')
+    .locator('.broker-lot-id')
+    .first()
+    .evaluate((node) => {
+      const style = getComputedStyle(node);
+      return { whiteSpace: style.whiteSpace, overflowWrap: style.overflowWrap };
+    });
+  expect(lotIdWrapping).toEqual({ whiteSpace: 'normal', overflowWrap: 'anywhere' });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
+    true,
+  );
+  await page.getByRole('searchbox', { name: 'Search all account lots' }).fill(lotTicker);
+  const filteredLotsResponse = page.waitForResponse((response) => {
+    const url = new URL(response.url());
+    return url.pathname === '/api/v1/lots' && url.searchParams.get('search') === lotTicker;
+  });
+  await page.getByRole('button', { name: 'Apply API filters' }).click();
+  expect((await filteredLotsResponse).ok()).toBe(true);
+  await expect(page.getByRole('heading', { name: lotTicker, exact: true })).toBeVisible();
 
   const washResponse = await page.request.get(`${seededApp.apiBaseUrl}/api/v1/wash-sales`);
   expect(washResponse.ok()).toBeTruthy();
@@ -1599,6 +1786,28 @@ test('sync explicitly, run recommendations, and review seeded records', async ({
   expect(washAcquisition ?? washHistory).toBeDefined();
   await page.getByRole('link', { name: 'Wash Sales', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Wash Sales' })).toBeVisible();
+  const washTableLabel = washAcquisition
+    ? 'Wash-sale acquisition rows'
+    : 'Wash-sale transaction history';
+  const washFrame = page.getByRole('region', { name: washTableLabel });
+  await expect(washFrame).toBeVisible();
+  await expect(washFrame).toHaveAttribute('tabindex', '0');
+  expect(await washFrame.evaluate((frame) => frame.scrollWidth > frame.clientWidth)).toBe(true);
+  expect(
+    await washFrame.locator('td').evaluateAll((cells) =>
+      cells.some((cell) => {
+        const style = getComputedStyle(cell);
+        return (
+          style.maxWidth === '224px' &&
+          style.overflowWrap === 'anywhere' &&
+          style.whiteSpace === 'normal'
+        );
+      }),
+    ),
+  ).toBe(true);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
+    true,
+  );
   await expect(
     page.getByRole('heading', { name: 'Acquisition and transaction history' }),
   ).toBeVisible();

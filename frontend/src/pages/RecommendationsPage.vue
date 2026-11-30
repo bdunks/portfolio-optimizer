@@ -1,6 +1,6 @@
 <template>
   <section
-    class="workspace-page recommendations-page tw:mx-auto tw:my-0! tw:min-w-0 tw:max-w-[1600px] tw:px-4 tw:py-4"
+    class="workspace-page recommendations-page mx-auto my-0! min-w-0 max-w-[1600px] px-4 py-4"
     data-recommendations-root
     aria-labelledby="recommendations-title"
   >
@@ -28,16 +28,16 @@
 
     <section
       v-if="!canRunOptimizer"
-      class="tw:mt-4 tw:grid tw:min-w-0 tw:gap-3"
+      class="mt-4 grid min-w-0 gap-3"
       aria-label="Recommendation controls"
     >
-      <p class="tw:m-0 tw:text-sm tw:text-muted-foreground" role="status">
+      <p class="m-0 text-sm text-muted-foreground" role="status">
         A new run requires a ready synchronized portfolio, healthy local API, and valid active
         policy.
       </p>
     </section>
 
-    <div class="tw:mt-3 tw:grid tw:min-w-0 tw:gap-2" aria-label="Recommendation request errors">
+    <div class="mt-3 grid min-w-0 gap-2" aria-label="Recommendation request errors">
       <ApiActionError
         :error="store.actionState.loadHealth.error"
         title="Local API health could not be loaded"
@@ -63,7 +63,7 @@
 
     <WorkspaceEmptyState
       v-if="!currentRun"
-      class="tw:mt-4"
+      class="mt-4"
       :title="loadingRun ? 'Loading recommendations' : 'No recommendation run loaded'"
     >
       <template v-if="loadingRun">The local API is preparing or reopening a run.</template>
@@ -73,7 +73,7 @@
     <template v-else>
       <Alert
         v-if="runPresentation.state !== 'current' || linkageValid"
-        class="tw:mt-3"
+        class="mt-3"
         role="status"
         :variant="
           runPresentation.state === 'stale' || runPresentation.state === 'unverified'
@@ -102,32 +102,29 @@
         </AlertDescription>
       </Alert>
 
-      <section class="tw:mt-3 tw:grid tw:min-w-0 tw:gap-2" aria-label="Run summary">
-        <p class="tw:m-0 tw:text-sm"><strong>Run outcome:</strong> {{ currentRun.status }}</p>
-        <h2 class="tw:m-0 tw:text-base tw:font-semibold">
+      <section class="mt-3 grid min-w-0 gap-2" aria-label="Run summary">
+        <p class="m-0 text-sm"><strong>Run outcome:</strong> {{ currentRun.status }}</p>
+        <h2 class="m-0 text-base font-semibold">
           {{ currentRun.solver_version }}
         </h2>
-        <p v-if="!showConfirmedMetrics" class="tw:m-0 tw:text-sm tw:text-muted-foreground">
+        <p v-if="!showConfirmedMetrics" class="m-0 text-sm text-muted-foreground">
           {{
             runPresentation.state === 'pending'
               ? 'Prior metrics and basket totals are withheld while the re-solve is pending.'
               : 'Metrics and basket totals are withheld because this run is stale or unverified.'
           }}
         </p>
-        <dl
-          v-else
-          class="tw:m-0 tw:grid tw:grid-cols-2 tw:gap-x-4 tw:gap-y-1 tw:text-sm tw:sm:grid-cols-3"
-        >
+        <dl v-else class="m-0 grid grid-cols-2 gap-x-4 gap-y-1 text-sm sm:grid-cols-3">
           <div>
-            <dt class="tw:text-muted-foreground">Realized ST / LT</dt>
-            <dd class="tw:m-0 tw:font-medium">
+            <dt class="text-muted-foreground">Realized ST / LT</dt>
+            <dd class="m-0 font-medium">
               {{ formatUsd(currentRun.estimated_realized_st_usd) }} /
               {{ formatUsd(currentRun.estimated_realized_lt_usd) }}
             </dd>
           </div>
           <div>
-            <dt class="tw:text-muted-foreground">Estimated tax benefit</dt>
-            <dd class="tw:m-0 tw:font-medium">
+            <dt class="text-muted-foreground">Estimated tax benefit</dt>
+            <dd class="m-0 font-medium">
               {{
                 formatUsd(
                   currentRun.estimated_tax_benefit_usd,
@@ -137,62 +134,56 @@
             </dd>
           </div>
           <div>
-            <dt class="tw:text-muted-foreground">Cash before / after</dt>
-            <dd class="tw:m-0 tw:font-medium">
+            <dt class="text-muted-foreground">Cash before / after</dt>
+            <dd class="m-0 font-medium">
               {{ formatUsd(currentRun.cash_before_usd) }} /
               {{ formatUsd(currentRun.cash_after_usd) }}
             </dd>
           </div>
         </dl>
-        <p
-          v-if="noTradeReason !== null || currentRun.status === 'no_trade'"
-          class="tw:m-0 tw:text-sm"
-        >
+        <p v-if="noTradeReason !== null || currentRun.status === 'no_trade'" class="m-0 text-sm">
           <strong>No-trade reason:</strong>
           {{ noTradeReason ?? 'No trade-specific reason returned.' }}
         </p>
-        <ul
-          v-if="currentRun.warnings.length"
-          class="tw:m-0 tw:list-disc tw:pl-5 tw:text-sm tw:text-destructive"
-        >
+        <ul v-if="currentRun.warnings.length" class="m-0 list-disc pl-5 text-sm text-destructive">
           <li v-for="warning in currentRun.warnings" :key="warning">{{ warning }}</li>
         </ul>
-        <p v-if="!linkageValid" class="tw:m-0 tw:text-sm tw:text-destructive" role="alert">
+        <p v-if="!linkageValid" class="m-0 text-sm text-destructive" role="alert">
           Recommendation leg references are missing or inconsistent. Group mutations and trade
           review are disabled.
         </p>
         <details
           v-if="runPresentation.state === 'saved'"
-          class="tw:rounded-md tw:border tw:border-border tw:px-3 tw:py-2"
+          class="rounded-md border border-border px-3 py-2"
         >
-          <summary class="tw:cursor-pointer tw:font-medium">Frozen run assumptions</summary>
-          <p class="tw:mb-0 tw:mt-2 tw:text-sm">
+          <summary class="cursor-pointer font-medium">Frozen run assumptions</summary>
+          <p class="mb-0 mt-2 text-sm">
             Proposed trade date: {{ currentRun.proposed_trade_date ?? 'Unavailable' }}
           </p>
-          <dl class="tw:m-0 tw:grid tw:grid-cols-[auto_1fr] tw:gap-x-3 tw:gap-y-1">
+          <dl class="m-0 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
             <template v-for="(value, key) in currentRun.batch_settings" :key="key">
-              <dt class="tw:text-muted-foreground">{{ humanizeLabel(key) }}</dt>
-              <dd class="tw:m-0 tw:break-words">{{ displayJsonValue(value) }}</dd>
+              <dt class="text-muted-foreground">{{ humanizeLabel(key) }}</dt>
+              <dd class="m-0 break-words">{{ displayJsonValue(value) }}</dd>
             </template>
           </dl>
-          <p v-if="!runDisplayContext?.available" class="tw:mb-0 tw:mt-2 tw:text-sm">
+          <p v-if="!runDisplayContext?.available" class="mb-0 mt-2 text-sm">
             Frozen policy settings unavailable. Active policy is not used to reconstruct this
             historical run.
           </p>
-          <div v-else class="tw:mt-2 tw:grid tw:gap-2 tw:text-sm">
-            <p v-if="runDisplayContext.settings === null" class="tw:m-0">
+          <div v-else class="mt-2 grid gap-2 text-sm">
+            <p v-if="runDisplayContext.settings === null" class="m-0">
               Frozen policy settings: Unavailable
             </p>
-            <dl v-else class="tw:m-0 tw:grid tw:grid-cols-[auto_1fr] tw:gap-x-3 tw:gap-y-1">
+            <dl v-else class="m-0 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
               <template v-for="(value, key) in runDisplayContext.settings" :key="`setting-${key}`">
-                <dt class="tw:text-muted-foreground">{{ humanizeLabel(key) }}</dt>
-                <dd class="tw:m-0 tw:break-words">{{ displayJsonValue(value) }}</dd>
+                <dt class="text-muted-foreground">{{ humanizeLabel(key) }}</dt>
+                <dd class="m-0 break-words">{{ displayJsonValue(value) }}</dd>
               </template>
             </dl>
-            <p class="tw:m-0" v-if="runDisplayContext.allowed_securities === null">
+            <p class="m-0" v-if="runDisplayContext.allowed_securities === null">
               Allowed securities: Unavailable
             </p>
-            <ul v-else class="tw:m-0 tw:list-disc tw:pl-5">
+            <ul v-else class="m-0 list-disc pl-5">
               <li
                 v-for="security in runDisplayContext.allowed_securities"
                 :key="`${security.ticker}-${security.sleeve_key}-${security.priority}`"
@@ -201,10 +192,10 @@
                 {{ security.priority }}
               </li>
             </ul>
-            <p class="tw:m-0" v-if="runDisplayContext.sleeves === null">
+            <p class="m-0" v-if="runDisplayContext.sleeves === null">
               Frozen sleeves and targets: Unavailable
             </p>
-            <ul v-else class="tw:m-0 tw:list-disc tw:pl-5">
+            <ul v-else class="m-0 list-disc pl-5">
               <li v-for="sleeve in runDisplayContext.sleeves" :key="sleeve.sleeve_key">
                 {{ sleeve.display_name }} · target
                 {{ sleeve.target_pct === null ? 'Unavailable' : sleeve.target_pct }}
@@ -214,26 +205,17 @@
         </details>
       </section>
 
-      <section
-        v-if="currentRun.groups.length"
-        class="tw:mt-3 tw:min-w-0"
-        aria-labelledby="groups-title"
-      >
-        <header class="tw:flex tw:flex-wrap tw:items-center tw:justify-between tw:gap-2">
-          <h2 id="groups-title" class="tw:m-0 tw:text-base tw:font-semibold">
-            Ranked trade groups
-          </h2>
-          <fieldset
-            class="tw:flex tw:flex-wrap tw:items-center tw:gap-2"
-            aria-label="Filter groups by sleeve"
-          >
-            <legend class="tw:sr-only">Filter groups by sleeve</legend>
+      <section v-if="currentRun.groups.length" class="mt-3 min-w-0" aria-labelledby="groups-title">
+        <header class="flex flex-wrap items-center justify-between gap-2">
+          <h2 id="groups-title" class="m-0 text-base font-semibold">Ranked trade groups</h2>
+          <fieldset class="flex flex-wrap items-center gap-2" aria-label="Filter groups by sleeve">
+            <legend class="sr-only">Filter groups by sleeve</legend>
             <Button
               v-for="option in sleeveOptions"
               :key="option.key ?? 'all'"
               type="button"
               size="sm"
-              class="tw:rounded-full"
+              class="rounded-full"
               :variant="activeSleeve === option.key ? 'default' : 'outline'"
               :aria-pressed="activeSleeve === option.key"
               @click="activeSleeve = option.key"
@@ -241,13 +223,13 @@
             >
           </fieldset>
         </header>
-        <div class="tw:mt-2 tw:flex tw:flex-wrap tw:gap-2">
+        <div class="mt-2 flex flex-wrap gap-2">
           <Button
             type="button"
             variant="outline"
             size="sm"
             :aria-disabled="!canChangeSelection"
-            class="tw:disabled:opacity-50 tw:aria-disabled:opacity-50"
+            class="disabled:opacity-50 aria-disabled:opacity-50"
             @click="selectAll"
             title="Select groups across all sleeves"
           >
@@ -258,20 +240,17 @@
             variant="outline"
             size="sm"
             :aria-disabled="!canChangeSelection"
-            class="tw:disabled:opacity-50 tw:aria-disabled:opacity-50"
+            class="disabled:opacity-50 aria-disabled:opacity-50"
             title="Clear selection across all sleeves"
             @click="clearSelection"
           >
             Clear
           </Button>
-          <p
-            v-if="!canChangeSelection"
-            class="tw:m-0 tw:self-center tw:text-sm tw:text-muted-foreground"
-          >
+          <p v-if="!canChangeSelection" class="m-0 self-center text-sm text-muted-foreground">
             Saved, stale, pending, or unverified runs are read-only.
           </p>
         </div>
-        <div class="tw:mt-2 tw:grid tw:min-w-0 tw:gap-2">
+        <div class="mt-2 grid min-w-0 gap-2">
           <TradeGroup
             v-for="group in filteredGroups"
             :key="group.group_id"
@@ -287,13 +266,13 @@
 
       <Alert
         v-if="visibleUnlinkedLegs.length"
-        class="tw:mt-3"
+        class="mt-3"
         role="region"
         aria-label="Unlinked API legs"
       >
         <AlertDescription>
           <strong>Unlinked API legs — diagnostic only, not executable.</strong>
-          <ul class="tw:my-1 tw:list-disc tw:pl-5">
+          <ul class="my-1 list-disc pl-5">
             <li v-for="leg in visibleUnlinkedLegs" :key="leg.leg_id">
               Sequence {{ leg.sequence }} · {{ leg.side }}
               {{ leg.ticker ?? 'ticker unavailable' }} · referenced groups unavailable or
@@ -304,16 +283,16 @@
       </Alert>
 
       <footer
-        class="tw:mt-4 tw:flex tw:min-w-0 tw:flex-wrap tw:items-center tw:justify-between tw:gap-3 tw:border-t tw:border-border tw:pt-3"
+        class="mt-4 flex min-w-0 flex-wrap items-center justify-between gap-3 border-t border-border pt-3"
         aria-label="Selected basket summary"
       >
         <div
           v-if="showConfirmedMetrics"
-          class="tw:flex tw:flex-wrap tw:items-center tw:gap-x-5 tw:gap-y-1 tw:text-sm"
+          class="flex flex-wrap items-center gap-x-5 gap-y-1 text-sm"
         >
-          <span class="tw:font-medium">{{ selectedCanonicalLegCount }} orders selected</span>
+          <span class="font-medium">{{ selectedCanonicalLegCount }} orders selected</span>
           <span>
-            <span class="tw:text-muted-foreground">Signed net realized P/L:</span>
+            <span class="text-muted-foreground">Signed net realized P/L:</span>
             {{
               signedRunTotal !== null &&
               isNegativeExactUsd(signedRunTotal) === false &&
@@ -323,7 +302,7 @@
             }}{{ formatUsd(signedRunTotal, 'Unavailable (ST/LT estimate not valid)') }}
           </span>
           <span>
-            <span class="tw:text-muted-foreground">Estimated tax benefit:</span>
+            <span class="text-muted-foreground">Estimated tax benefit:</span>
             {{
               formatUsd(
                 currentRun.estimated_tax_benefit_usd,
@@ -353,7 +332,7 @@ import WorkspacePageHeader from '@/components/WorkspacePageHeader.vue';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 
-import { useWorkspace } from '@/composables/use-workspace';
+import { useWorkspaceStore } from '@/stores/workspace-store';
 import type {
   JSONValue,
   RecommendationGroupResponse,
@@ -366,29 +345,22 @@ import {
   requestGroupSelection,
   requestLotSelection,
   requestAllGroupSelection,
+  extractNoTradeReason,
+  hasValidRunLinkage,
   unlinkedLegs,
   canonicalLegs,
 } from './recommendations-state';
 import { frozenRunSleeveLabel } from './run-context';
-import { selectRunPresentation, selectWorkspaceReadiness } from '@/stores/workspace-selectors';
+import {
+  selectWorkspaceRunPresentation,
+  selectWorkspaceReadiness,
+} from '@/stores/workspace-selectors';
 
-const store = useWorkspace();
+const store = useWorkspaceStore();
 
 const activeSleeve = ref<string | null>(null);
 const currentRun = computed(() => store.currentRun);
-const runPresentation = computed(() =>
-  selectRunPresentation({
-    run: currentRun.value,
-    view: store.currentRunView,
-    proposedRunIsStale: store.proposedRunIsStale,
-    health: store.health,
-    portfolio: store.portfolio,
-    activePolicy: store.activePolicy,
-    resourceFreshness: store.resourceFreshness,
-    resourceReadsPending: store.workspaceResourceLoadPending,
-    reviewMutationPending: store.reviewMutationPending,
-  }),
-);
+const runPresentation = computed(() => selectWorkspaceRunPresentation(store, currentRun.value));
 const workspaceReadiness = computed(() =>
   selectWorkspaceReadiness({
     health: store.health,
@@ -420,15 +392,9 @@ function sleeveLabel(key: string): string {
 const visibleUnlinkedLegs = computed(() =>
   currentRun.value ? unlinkedLegs(currentRun.value) : [],
 );
-const linkageValid = computed(() => {
-  const run = currentRun.value;
-  if (!run) return false;
-  const canonicalIds = new Set(canonicalLegs(run).map((leg) => leg.leg_id));
-  const hasMissingReference = run.groups.some((group) =>
-    group.leg_ids.some((id) => !canonicalIds.has(id)),
-  );
-  return visibleUnlinkedLegs.value.length === 0 && !hasMissingReference;
-});
+const linkageValid = computed(() =>
+  Boolean(currentRun.value && hasValidRunLinkage(currentRun.value)),
+);
 const invalidLegIds = computed(() => new Set(visibleUnlinkedLegs.value.map((leg) => leg.leg_id)));
 const canChangeSelection = computed(
   () =>
@@ -447,15 +413,7 @@ const showConfirmedMetrics = computed(
 const modalPresentationState = computed(() =>
   !currentRun.value || linkageValid.value ? runPresentation.value.state : 'unverified',
 );
-const noTradeReason = computed(() => {
-  const reason: unknown = currentRun.value?.no_trade_reason;
-  if (typeof reason === 'string' && reason.trim()) return reason;
-  if (typeof reason === 'object' && reason !== null && !Array.isArray(reason)) {
-    const message = (reason as { message?: unknown }).message;
-    if (typeof message === 'string' && message.trim()) return message;
-  }
-  return null;
-});
+const noTradeReason = computed(() => extractNoTradeReason(currentRun.value?.no_trade_reason));
 const returnedSleeves = computed(() =>
   [
     ...new Set(

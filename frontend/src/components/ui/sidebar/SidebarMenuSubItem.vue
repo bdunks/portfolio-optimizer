@@ -11,7 +11,7 @@ const props = defineProps<{
   <li
     data-slot="sidebar-menu-sub-item"
     data-sidebar="menu-sub-item"
-    :class="cn('tw:group/menu-sub-item tw:relative', props.class)"
+    :class="cn('group/menu-sub-item relative', props.class)"
   >
     <slot />
   </li>

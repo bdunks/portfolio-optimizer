@@ -12,7 +12,7 @@ const props = defineProps<{
     data-slot="card-footer"
     :class="
       cn(
-        'tw:bg-muted/50 tw:rounded-b-xl tw:border-t tw:p-4 tw:group-data-[size=sm]/card:p-3 tw:flex tw:items-center',
+        'bg-muted/50 rounded-b-xl border-t p-4 group-data-[size=sm]/card:p-3 flex items-center',
         props.class,
       )
     "

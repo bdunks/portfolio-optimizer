@@ -1,16 +1,21 @@
 <template>
   <section
-    class="workspace-foundation tax-settings-root tw:min-w-0"
+    class="workspace-foundation tax-settings-root min-w-0"
     data-workspace-foundation
     data-policy-tax-settings-root
     :aria-labelledby="`${sectionId}-title`"
   >
-    <Card class="tw:min-w-0">
+    <Card class="min-w-0">
       <CardHeader>
-        <CardTitle :id="`${sectionId}-title`" class="tax-title" role="heading" aria-level="2">
+        <CardTitle
+          :id="`${sectionId}-title`"
+          class="text-lg font-semibold tracking-tight leading-7"
+          role="heading"
+          aria-level="2"
+        >
           Tax &amp; Batch Settings
         </CardTitle>
-        <CardDescription class="tax-intro tw:m-0">
+        <CardDescription class="m-0 text-sm text-muted-foreground">
           Blank nullable values are sent as null; blank required values are never guessed as zero.
           Amounts remain exact API decimal strings. Replacement ETF buys are the default
           reinvestment behavior, and gain sales are governed by the incremental realized-gain
@@ -22,10 +27,10 @@
           v-if="unmatchedSettingsErrors.length"
           variant="destructive"
           role="alert"
-          class="tw:mb-4"
+          class="mb-4"
         >
           <AlertDescription>
-            <ul class="tw:m-0 tw:list-disc tw:space-y-1 tw:pl-5">
+            <ul class="m-0 list-disc space-y-1 pl-5">
               <li
                 v-for="(issue, index) in unmatchedSettingsErrors"
                 :key="`${index}:${issue.code}:${issue.field}`"
@@ -40,23 +45,21 @@
           <form
             :id="`${sectionId}-form`"
             aria-label="Tax and batch settings"
-            class="tw:flex tw:flex-col tw:gap-6"
+            class="flex flex-col gap-6"
             @submit.prevent
           >
             <div
               v-for="group in visibleFieldGroups"
               :key="group.key"
-              class="tax-settings-group tw:flex tw:flex-col tw:gap-3"
+              class="tax-settings-group flex flex-col gap-3"
             >
-              <h3 class="tax-group-title tw:m-0">
+              <h3 class="m-0 text-sm font-semibold">
                 {{ group.title }}
               </h3>
-              <FieldDescription v-if="group.helpTop" class="tax-help tw:m-0">
+              <FieldDescription v-if="group.helpTop" class="text-sm text-muted-foreground m-0">
                 {{ group.helpTop }}
               </FieldDescription>
-              <FieldGroup
-                class="tax-fields tw:grid tw:grid-cols-1 tw:gap-4 tw:md:grid-cols-2 tw:xl:grid-cols-4"
-              >
+              <FieldGroup class="tax-fields grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4">
                 <PolicyTaxSettingField
                   v-for="parameter in group.fields"
                   :key="parameter.name"
@@ -72,7 +75,7 @@
                   @blur="touchedFields.add(parameter.name)"
                 />
               </FieldGroup>
-              <FieldDescription v-if="group.helpBottom" class="tax-help tw:m-0">
+              <FieldDescription v-if="group.helpBottom" class="text-sm text-muted-foreground m-0">
                 {{ group.helpBottom }}
               </FieldDescription>
             </div>
@@ -82,25 +85,22 @@
               :key="drawer.key"
               v-model:open="drawerOpenState[drawer.key]"
               :data-advanced-drawer="drawer.key"
-              class="tw:rounded-lg tw:border tw:bg-card tw:p-3"
+              class="rounded-lg border bg-card p-3"
             >
               <CollapsibleTrigger as-child>
                 <Button
                   type="button"
                   variant="ghost"
                   size="sm"
-                  class="tw:flex tw:h-auto tw:w-full tw:flex-wrap tw:items-center tw:justify-between tw:gap-2 tw:px-2 tw:py-1.5 tw:text-left"
+                  class="flex h-auto w-full flex-wrap items-center justify-between gap-2 px-2 py-1.5 text-left"
                   :data-advanced-drawer-trigger="drawer.key"
                 >
-                  <span class="tw:flex tw:items-center tw:gap-2 tw:font-semibold">
+                  <span class="flex items-center gap-2 font-semibold">
                     <ChevronDown
                       aria-hidden="true"
                       data-icon="inline-start"
                       :class="
-                        cn(
-                          'tw:transition-transform',
-                          drawerOpenState[drawer.key] ? 'tw:rotate-180' : '',
-                        )
+                        cn('transition-transform', drawerOpenState[drawer.key] ? 'rotate-180' : '')
                       "
                     />
                     <span>{{ drawer.title }}</span>
@@ -117,13 +117,13 @@
                 </Button>
               </CollapsibleTrigger>
               <CollapsibleContent>
-                <div class="tw:flex tw:flex-col tw:gap-3 tw:pt-3">
-                  <FieldDescription class="tax-help tw:m-0">
+                <div class="flex flex-col gap-3 pt-3">
+                  <FieldDescription class="text-sm text-muted-foreground m-0">
                     {{ drawer.description }}
                   </FieldDescription>
                   <Alert v-if="drawer.sumErrors.length" variant="destructive" role="alert">
                     <AlertDescription>
-                      <ul class="tw:m-0 tw:list-disc tw:space-y-1 tw:pl-5">
+                      <ul class="m-0 list-disc space-y-1 pl-5">
                         <li v-for="message in drawer.sumErrors" :key="message">{{ message }}</li>
                       </ul>
                     </AlertDescription>
@@ -461,48 +461,9 @@ const advancedDrawers = computed(() => [
     description:
       'Set tax-loss-harvesting thresholds and required nonnegative relative objective weights with a positive sum.',
     fields: advancedSettingsFields,
-    gridClass: 'tax-fields tw:grid tw:grid-cols-1 tw:gap-4 tw:md:grid-cols-2 tw:xl:grid-cols-4',
+    gridClass: 'tax-fields grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4',
     sumErrors: objectiveWeightsSumErrors.value,
     errorCount: advancedOptimizerErrorCount.value,
   },
 ]);
 </script>
-
-<style scoped>
-:global([data-policy-tax-settings-root]) {
-  color: var(--foreground);
-}
-
-:global([data-policy-tax-settings-root] .tax-title) {
-  color: var(--foreground);
-  font-size: var(--tw-text-lg);
-  font-weight: var(--tw-font-weight-semibold);
-  letter-spacing: var(--tw-tracking-tight);
-  line-height: var(--tw-text-lg--line-height);
-}
-
-:global([data-policy-tax-settings-root] .tax-group-title) {
-  color: var(--foreground);
-  font-size: var(--tw-text-sm);
-  font-weight: var(--tw-font-weight-semibold);
-  line-height: var(--tw-text-sm--line-height);
-}
-
-:global([data-policy-tax-settings-root] .tax-intro),
-:global([data-policy-tax-settings-root] .tax-help) {
-  color: var(--muted-foreground);
-  font-size: var(--tw-text-sm);
-  font-weight: var(--tw-font-weight-normal);
-  line-height: var(--tw-text-sm--line-height);
-}
-
-:global([data-policy-tax-settings-root] input[data-slot='input-group-control']) {
-  appearance: none;
-  border: 0;
-  background-color: transparent;
-  color: var(--foreground);
-  font-family: inherit;
-  font-size: var(--tw-text-sm);
-  line-height: var(--tw-text-sm--line-height);
-}
-</style>

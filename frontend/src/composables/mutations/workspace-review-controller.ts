@@ -1,5 +1,5 @@
-import { ApiError, type ExportDownload, type ExportFormat } from '../../services/api';
-import type { QueryClient } from '@tanstack/vue-query';
+import type { ShallowRef } from 'vue';
+import { ApiError, type ApiClient } from '../../services/api';
 import type {
   OptimizerLotReviewIntentInput,
   OptimizerRecommendationsResponse,
@@ -7,7 +7,6 @@ import type {
   OptimizerRunInput,
 } from '../../types/api';
 import type { WorkspaceAction } from '../../stores/workspace-store';
-import { workspaceQueryKeys } from '../queries/workspace-queries';
 
 export type LotReviewIntentEntry = {
   broker_lot_id: string;
@@ -21,7 +20,6 @@ type Perform = <T>(action: WorkspaceAction, operation: () => Promise<T>) => Prom
 type RunContext = { runId: string; replacementGeneration: number; reviewGeneration: number };
 
 export type WorkspaceReviewState = {
-  currentRunId: string | null;
   currentRunView: RunView;
   reviewMutationCount: number;
   observedSourceGeneration: number | null;
@@ -33,32 +31,18 @@ export type WorkspaceReviewState = {
 };
 
 type ControllerOptions = {
-  queryClient: QueryClient;
+  client: ApiClient;
+  currentRun: ShallowRef<OptimizerRecommendationsResponse | null>;
   state: WorkspaceReviewState;
   perform: Perform;
 };
 
-export type WorkspaceReviewController = ReturnType<typeof createWorkspaceReviewController>;
-
-const controllers = new WeakMap<QueryClient, WeakMap<object, WorkspaceReviewController>>();
-
-export function getWorkspaceReviewController(
-  options: ControllerOptions & { scope: object },
-): WorkspaceReviewController {
-  let appControllers = controllers.get(options.queryClient);
-  if (!appControllers) {
-    appControllers = new WeakMap();
-    controllers.set(options.queryClient, appControllers);
-  }
-  let controller = appControllers.get(options.scope);
-  if (!controller) {
-    controller = createWorkspaceReviewController(options);
-    appControllers.set(options.scope, controller);
-  }
-  return controller;
-}
-
-function createWorkspaceReviewController({ queryClient, state, perform }: ControllerOptions) {
+export function createWorkspaceReviewController({
+  client,
+  currentRun,
+  state,
+  perform,
+}: ControllerOptions) {
   let replacementGeneration = 0;
   let reviewGeneration = 0;
   let highestObservedSourceGeneration: number | null = null;
@@ -67,28 +51,13 @@ function createWorkspaceReviewController({ queryClient, state, perform }: Contro
   let reviewQueue: Promise<void> = Promise.resolve();
   let lotReviewIntentRevision = 0;
 
-  function currentRun(): OptimizerRecommendationsResponse | null {
-    return state.currentRunId
-      ? (queryClient.getQueryData<OptimizerRecommendationsResponse>(
-          workspaceQueryKeys.currentRun(state.currentRunId),
-        ) ?? null)
-      : null;
-  }
-
-  function setCurrentRun(run: OptimizerRecommendationsResponse): void {
-    const queryKey = workspaceQueryKeys.currentRun(run.run_id);
-    queryClient.setQueryDefaults(queryKey, { gcTime: Infinity });
-    queryClient.setQueryData(queryKey, run);
-    state.currentRunId = run.run_id;
-  }
-
   function clearCurrentRun(): void {
-    state.currentRunId = null;
+    currentRun.value = null;
     state.currentRunView = null;
   }
 
   function markCurrentRunStale(): void {
-    if (!currentRun() || state.currentRunView !== 'current') return;
+    if (!currentRun.value || state.currentRunView !== 'current') return;
     state.currentRunView = 'stale';
     reviewGeneration += 1;
   }
@@ -138,7 +107,7 @@ function createWorkspaceReviewController({ queryClient, state, perform }: Contro
         `Source generation changed to ${generation}. Requested lot intent was cleared; review the current lots again.`,
       );
     }
-    const run = currentRun();
+    const run = currentRun.value;
     if (run && run.source_generation !== generation) markCurrentRunStale();
   }
 
@@ -152,7 +121,7 @@ function createWorkspaceReviewController({ queryClient, state, perform }: Contro
         'The active policy changed. Requested lot intent was cleared; use the current run before applying a basket.',
       );
     }
-    const run = currentRun();
+    const run = currentRun.value;
     if (run && run.policy_revision_id !== revisionId) {
       invalidateLotReviewIntent(
         'The active policy does not match the loaded run. Requested lot intent was cleared.',
@@ -221,17 +190,14 @@ function createWorkspaceReviewController({ queryClient, state, perform }: Contro
     }
   }
 
-  function runOptimizer(
-    input: OptimizerRunInput = {},
-    request: (input: OptimizerRunInput) => Promise<OptimizerRecommendationsResponse>,
-  ): Promise<OptimizerRecommendationsResponse> {
+  function runOptimizer(input: OptimizerRunInput = {}): Promise<OptimizerRecommendationsResponse> {
     const sequence = ++replacementGeneration;
     reviewGeneration += 1;
     clearCurrentRun();
     return perform('runOptimizer', async () => {
-      const result = await request(input);
+      const result = await client.createRun(input);
       if (sequence === replacementGeneration) {
-        setCurrentRun(result);
+        currentRun.value = result;
         state.currentRunView = replacementMatchesObservedResources(result) ? 'current' : 'stale';
         if (state.currentRunView === 'stale') reviewGeneration += 1;
         reconcileLotReviewIntent(result, state.currentRunView === 'current');
@@ -240,15 +206,12 @@ function createWorkspaceReviewController({ queryClient, state, perform }: Contro
     });
   }
 
-  function openSavedRun(
-    runId: string,
-    getRecommendations: (runId: string) => Promise<OptimizerRecommendationsResponse>,
-  ): Promise<OptimizerRecommendationsResponse> {
+  function openSavedRun(runId: string): Promise<OptimizerRecommendationsResponse> {
     const sequence = ++replacementGeneration;
     reviewGeneration += 1;
     clearCurrentRun();
     return perform('openSavedRun', async () => {
-      const recommendations = await getRecommendations(runId);
+      const recommendations = await client.getRecommendations(runId);
       if (recommendations.run_id !== runId) {
         throw new ApiError(
           'run_id_mismatch',
@@ -256,7 +219,7 @@ function createWorkspaceReviewController({ queryClient, state, perform }: Contro
         );
       }
       if (sequence === replacementGeneration) {
-        setCurrentRun(recommendations);
+        currentRun.value = recommendations;
         state.currentRunView = 'saved';
         reconcileLotReviewIntent(recommendations, false);
       }
@@ -268,7 +231,7 @@ function createWorkspaceReviewController({ queryClient, state, perform }: Contro
     if (
       context.replacementGeneration !== replacementGeneration ||
       context.reviewGeneration !== reviewGeneration ||
-      currentRun()?.run_id !== context.runId ||
+      currentRun.value?.run_id !== context.runId ||
       state.currentRunView !== 'current'
     ) {
       throw new ApiError(
@@ -282,7 +245,7 @@ function createWorkspaceReviewController({ queryClient, state, perform }: Contro
     return (
       context.replacementGeneration === replacementGeneration &&
       context.reviewGeneration === reviewGeneration &&
-      currentRun()?.run_id === context.runId &&
+      currentRun.value?.run_id === context.runId &&
       state.currentRunView === 'current'
     );
   }
@@ -330,12 +293,8 @@ function createWorkspaceReviewController({ queryClient, state, perform }: Contro
 
   function recalculateSelection(
     selection: OptimizerSelectionInput,
-    request: (
-      runId: string,
-      input: OptimizerSelectionInput,
-    ) => Promise<OptimizerRecommendationsResponse>,
   ): Promise<OptimizerRecommendationsResponse> {
-    const runId = currentRun()?.run_id;
+    const runId = currentRun.value?.run_id;
     if (!runId) {
       return Promise.reject(
         new ApiError('no_current_run', 'Open or create a run before changing its selection'),
@@ -353,9 +312,9 @@ function createWorkspaceReviewController({ queryClient, state, perform }: Contro
     return enqueueReviewMutation(
       'recalculateSelection',
       runId,
-      () => request(runId, requestBody),
+      () => client.recalculateSelection(runId, requestBody),
       (result) => {
-        setCurrentRun(result);
+        currentRun.value = result;
         reconcileLotReviewIntent(result);
       },
     );
@@ -412,13 +371,8 @@ function createWorkspaceReviewController({ queryClient, state, perform }: Contro
     return true;
   }
 
-  function applyLotReviewIntent(
-    request: (
-      runId: string,
-      input: OptimizerLotReviewIntentInput,
-    ) => Promise<OptimizerRecommendationsResponse>,
-  ): Promise<OptimizerRecommendationsResponse> {
-    const run = currentRun();
+  function applyLotReviewIntent(): Promise<OptimizerRecommendationsResponse> {
+    const run = currentRun.value;
     const generation = state.lotReviewIntentGeneration;
     if (!run || state.currentRunView !== 'current') {
       return Promise.reject(
@@ -469,10 +423,10 @@ function createWorkspaceReviewController({ queryClient, state, perform }: Contro
             ),
           );
         }
-        return request(runId, requestBody);
+        return client.applyLotReviewIntent(runId, requestBody);
       },
       (result) => {
-        setCurrentRun(result);
+        currentRun.value = result;
         reconcileLotReviewIntent(result);
       },
     );
@@ -487,14 +441,6 @@ function createWorkspaceReviewController({ queryClient, state, perform }: Contro
     });
   }
 
-  function exportRun(
-    runId: string,
-    format: ExportFormat,
-    request: (runId: string, format: ExportFormat) => Promise<ExportDownload>,
-  ): Promise<ExportDownload> {
-    return perform('exportRun', () => request(runId, format));
-  }
-
   return {
     observeSourceGeneration,
     observeActivePolicyRevision,
@@ -504,6 +450,5 @@ function createWorkspaceReviewController({ queryClient, state, perform }: Contro
     setLotReviewIntent,
     clearLotReviewIntent,
     applyLotReviewIntent,
-    exportRun,
   };
 }

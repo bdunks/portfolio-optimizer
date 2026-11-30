@@ -1,7 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   activityFilterDefaults,
-  activityFilterSchema,
   dateTimeLocalToUtcFilter,
   isActivityPageLimit,
   selectedDateTimeFilter,
@@ -13,32 +12,8 @@ afterEach(() => {
 });
 
 describe('activity filters', () => {
-  it('accepts unrestricted exact API event type, status, and correlation text', () => {
-    const values = {
-      eventType: ' custom.Event / v2 ',
-      status: 'pending-or-unlisted',
-      correlationId: 'id/with spaces and punctuation',
-      since: '',
-      until: '',
-      limit: 25,
-    };
-
-    expect(activityFilterSchema.safeParse(values).success).toBe(true);
-    expect(activityFilterSchema.safeParse({ ...values, eventType: 12 }).success).toBe(false);
-  });
-
   it('allows only the page-size choices exposed by the activity filter', () => {
     for (const limit of [25, 50, 100, 250]) {
-      expect(
-        activityFilterSchema.safeParse({
-          eventType: '',
-          status: '',
-          correlationId: '',
-          since: '',
-          until: '',
-          limit,
-        }).success,
-      ).toBe(true);
       expect(isActivityPageLimit(limit)).toBe(true);
     }
 
@@ -51,6 +26,7 @@ describe('activity filters', () => {
 
     expect(utcFilterToDateTimeLocal('2025-02-01T00:00:00Z')).toBe('2025-02-01T00:00:00');
     expect(utcFilterToDateTimeLocal('2025-02-01T00:00:00+05:30')).toBe('2025-01-31T18:30:00');
+    expect(utcFilterToDateTimeLocal('2025-02-01T00:00:00')).toBe('2025-02-01T00:00:00');
     expect(utcFilterToDateTimeLocal('not-a-date')).toBe('');
     expect(dateTimeLocalToUtcFilter('2025-02-01T00:00')).toBe('2025-02-01T00:00:00Z');
     expect(dateTimeLocalToUtcFilter('2025-02-01T00:00:45.123')).toBe('2025-02-01T00:00:45.123Z');

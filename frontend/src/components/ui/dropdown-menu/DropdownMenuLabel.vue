@@ -20,10 +20,7 @@ const forwardedProps = useForwardProps(delegatedProps);
     :data-inset="inset ? '' : undefined"
     v-bind="omitUndefinedProps(forwardedProps)"
     :class="
-      cn(
-        'tw:text-muted-foreground tw:px-1.5 tw:py-1 tw:text-xs tw:font-medium tw:data-inset:pl-7',
-        props.class,
-      )
+      cn('text-muted-foreground px-1.5 py-1 text-xs font-medium data-inset:pl-7', props.class)
     "
   >
     <slot />

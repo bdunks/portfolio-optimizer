@@ -1,6 +1,6 @@
 <template>
   <section
-    class="workspace-page activity-page tw:mx-auto tw:my-0 tw:min-w-0 tw:max-w-[1600px] tw:px-4 tw:py-4"
+    class="workspace-page activity-page mx-auto my-0 min-w-0 max-w-[1600px] px-4 py-4"
     data-activity-root
     aria-labelledby="activity-title"
   >
@@ -19,7 +19,7 @@
 
     <div
       v-if="store.actionState.loadActivity.error || store.actionState.openSavedRun.error"
-      class="tw:grid tw:min-w-0 tw:gap-2"
+      class="grid min-w-0 gap-2"
       aria-label="Activity request errors"
     >
       <ApiActionError
@@ -42,9 +42,9 @@
       :pending="store.actionState.openSavedRun.pending"
     />
 
-    <form aria-label="Activity filters" class="tw:min-w-0" @submit.prevent="applyFilters">
-      <Card class="tw:min-w-0">
-        <CardHeader class="tw:sr-only">
+    <form aria-label="Activity filters" class="min-w-0" @submit.prevent="applyFilters">
+      <Card class="min-w-0">
+        <CardHeader class="sr-only">
           <CardTitle id="activity-filter-title" role="heading" aria-level="2">
             Activity filters
           </CardTitle>
@@ -52,11 +52,11 @@
         </CardHeader>
         <CardContent>
           <FieldGroup
-            class="tw:grid tw:min-w-0 tw:grid-cols-1 tw:gap-4 tw:md:grid-cols-2 tw:lg:grid-cols-3"
+            class="grid min-w-0 grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3"
             data-activity-filter-grid
           >
-            <div class="tw:grid tw:gap-1">
-              <span class="tw:text-sm tw:font-medium">Common event filters</span>
+            <div class="grid gap-1">
+              <span class="text-sm font-medium">Common event filters</span>
               <select
                 id="activity-common-event-type"
                 aria-label="Quick category selection"
@@ -72,153 +72,88 @@
                 </option>
               </select>
             </div>
-            <filterForm.Field name="eventType">
-              <template #default="{ field }">
-                <UiField :data-invalid="field.state.meta.errors.length ? 'true' : undefined">
-                  <FieldLabel for="activity-event-type">Event type</FieldLabel>
-                  <Input
-                    id="activity-event-type"
-                    type="search"
-                    :model-value="field.state.value"
-                    placeholder="Exact API event type"
-                    :aria-invalid="field.state.meta.errors.length ? 'true' : undefined"
-                    :aria-describedby="
-                      field.state.meta.errors.length ? 'activity-event-type-error' : undefined
-                    "
-                    @update:model-value="(value) => setTextFilter('eventType', value)"
-                    @blur="field.handleBlur"
-                  />
-                  <FieldError id="activity-event-type-error" :errors="field.state.meta.errors" />
-                </UiField>
-              </template>
-            </filterForm.Field>
+            <UiField>
+              <FieldLabel for="activity-event-type">Event type</FieldLabel>
+              <Input
+                class="text-sm"
+                id="activity-event-type"
+                type="search"
+                :model-value="filters.eventType"
+                placeholder="Exact API event type"
+                @update:model-value="filters.eventType = String($event)"
+              />
+            </UiField>
 
-            <filterForm.Field name="status">
-              <template #default="{ field }">
-                <UiField :data-invalid="field.state.meta.errors.length ? 'true' : undefined">
-                  <FieldLabel for="activity-status">Status</FieldLabel>
-                  <Input
-                    id="activity-status"
-                    type="search"
-                    :model-value="field.state.value"
-                    placeholder="Exact API status"
-                    :aria-invalid="field.state.meta.errors.length ? 'true' : undefined"
-                    :aria-describedby="
-                      field.state.meta.errors.length ? 'activity-status-error' : undefined
-                    "
-                    @update:model-value="(value) => setTextFilter('status', value)"
-                    @blur="field.handleBlur"
-                  />
-                  <FieldError id="activity-status-error" :errors="field.state.meta.errors" />
-                </UiField>
-              </template>
-            </filterForm.Field>
+            <UiField>
+              <FieldLabel for="activity-status">Status</FieldLabel>
+              <Input
+                class="text-sm"
+                id="activity-status"
+                type="search"
+                :model-value="filters.status"
+                placeholder="Exact API status"
+                @update:model-value="filters.status = String($event)"
+              />
+            </UiField>
 
-            <filterForm.Field name="correlationId">
-              <template #default="{ field }">
-                <UiField :data-invalid="field.state.meta.errors.length ? 'true' : undefined">
-                  <FieldLabel for="activity-correlation-id">Correlation ID</FieldLabel>
-                  <Input
-                    id="activity-correlation-id"
-                    type="search"
-                    :model-value="field.state.value"
-                    placeholder="Correlation ID"
-                    :aria-invalid="field.state.meta.errors.length ? 'true' : undefined"
-                    :aria-describedby="
-                      field.state.meta.errors.length ? 'activity-correlation-id-error' : undefined
-                    "
-                    @update:model-value="(value) => setTextFilter('correlationId', value)"
-                    @blur="field.handleBlur"
-                  />
-                  <FieldError
-                    id="activity-correlation-id-error"
-                    :errors="field.state.meta.errors"
-                  />
-                </UiField>
-              </template>
-            </filterForm.Field>
+            <UiField>
+              <FieldLabel for="activity-correlation-id">Correlation ID</FieldLabel>
+              <Input
+                class="text-sm"
+                id="activity-correlation-id"
+                type="search"
+                :model-value="filters.correlationId"
+                placeholder="Correlation ID"
+                @update:model-value="filters.correlationId = String($event)"
+              />
+            </UiField>
 
-            <filterForm.Field name="since">
-              <template #default="{ field }">
-                <UiField :data-invalid="field.state.meta.errors.length ? 'true' : undefined">
-                  <FieldLabel for="activity-since">Since (UTC)</FieldLabel>
-                  <Input
-                    id="activity-since"
-                    type="datetime-local"
-                    step="any"
-                    :model-value="field.state.value"
-                    :aria-invalid="field.state.meta.errors.length ? 'true' : undefined"
-                    :aria-describedby="
-                      field.state.meta.errors.length ? 'activity-since-error' : undefined
-                    "
-                    @update:model-value="(value) => setDateFilter('since', value)"
-                    @blur="field.handleBlur"
-                  />
-                  <FieldError id="activity-since-error" :errors="field.state.meta.errors" />
-                </UiField>
-              </template>
-            </filterForm.Field>
+            <UiField>
+              <FieldLabel for="activity-since">Since (UTC)</FieldLabel>
+              <Input
+                class="text-sm"
+                id="activity-since"
+                type="datetime-local"
+                step="any"
+                :model-value="filters.since"
+                @update:model-value="(value) => setDateFilter('since', value)"
+              />
+            </UiField>
 
-            <filterForm.Field name="until">
-              <template #default="{ field }">
-                <UiField :data-invalid="field.state.meta.errors.length ? 'true' : undefined">
-                  <FieldLabel for="activity-until">Until (UTC)</FieldLabel>
-                  <Input
-                    id="activity-until"
-                    type="datetime-local"
-                    step="any"
-                    :model-value="field.state.value"
-                    :aria-invalid="field.state.meta.errors.length ? 'true' : undefined"
-                    :aria-describedby="
-                      field.state.meta.errors.length ? 'activity-until-error' : undefined
-                    "
-                    @update:model-value="(value) => setDateFilter('until', value)"
-                    @blur="field.handleBlur"
-                  />
-                  <FieldError id="activity-until-error" :errors="field.state.meta.errors" />
-                </UiField>
-              </template>
-            </filterForm.Field>
+            <UiField>
+              <FieldLabel for="activity-until">Until (UTC)</FieldLabel>
+              <Input
+                class="text-sm"
+                id="activity-until"
+                type="datetime-local"
+                step="any"
+                :model-value="filters.until"
+                @update:model-value="(value) => setDateFilter('until', value)"
+              />
+            </UiField>
 
-            <filterForm.Field name="limit">
-              <template #default="{ field }">
-                <UiField :data-invalid="field.state.meta.errors.length ? 'true' : undefined">
-                  <FieldLabel for="activity-page-limit">Rows per page</FieldLabel>
-                  <Select
-                    :model-value="String(field.state.value)"
-                    @update:model-value="updatePageLimit"
-                  >
-                    <SelectTrigger
-                      id="activity-page-limit"
-                      class="tw:w-full"
-                      aria-label="Rows per page"
-                      :aria-invalid="field.state.meta.errors.length ? 'true' : undefined"
-                      :aria-describedby="
-                        field.state.meta.errors.length ? 'activity-page-limit-error' : undefined
-                      "
-                      @blur="field.handleBlur"
+            <UiField>
+              <FieldLabel for="activity-page-limit">Rows per page</FieldLabel>
+              <Select :model-value="String(filters.limit)" @update:model-value="updatePageLimit">
+                <SelectTrigger id="activity-page-limit" class="w-full" aria-label="Rows per page">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectGroup>
+                    <SelectItem
+                      v-for="limit in ACTIVITY_PAGE_LIMITS"
+                      :key="limit"
+                      :value="String(limit)"
                     >
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent class="activity-select-content">
-                      <SelectGroup>
-                        <SelectItem
-                          v-for="limit in ACTIVITY_PAGE_LIMITS"
-                          :key="limit"
-                          :value="String(limit)"
-                        >
-                          {{ limit }}
-                        </SelectItem>
-                      </SelectGroup>
-                    </SelectContent>
-                  </Select>
-                  <FieldError id="activity-page-limit-error" :errors="field.state.meta.errors" />
-                </UiField>
-              </template>
-            </filterForm.Field>
+                      {{ limit }}
+                    </SelectItem>
+                  </SelectGroup>
+                </SelectContent>
+              </Select>
+            </UiField>
           </FieldGroup>
 
-          <div class="tw:mt-4 tw:flex tw:flex-wrap tw:items-center tw:gap-2">
+          <div class="mt-4 flex flex-wrap items-center gap-2">
             <Button type="submit" size="sm" :disabled="isLoading">Apply filters</Button>
             <Button
               type="button"
@@ -242,15 +177,10 @@
       <AlertDescription>Loading activity from the local API…</AlertDescription>
     </Alert>
 
-    <Empty
-      v-else-if="!activity"
-      class="tw:my-2 tw:border tw:border-border"
-      role="status"
-      aria-live="polite"
-    >
+    <Empty v-else-if="!activity" class="my-2 border border-border" role="status" aria-live="polite">
       <EmptyHeader>
         <EmptyTitle role="heading" aria-level="2">No activity page loaded</EmptyTitle>
-        <EmptyDescription class="tw:m-0">
+        <EmptyDescription class="m-0">
           Retry to request current activity. No events are generated by this page.
         </EmptyDescription>
       </EmptyHeader>
@@ -263,95 +193,85 @@
 
     <Empty
       v-else-if="activity.total === 0"
-      class="tw:my-2 tw:border tw:border-border"
+      class="my-2 border border-border"
       role="status"
       aria-live="polite"
     >
       <EmptyHeader>
         <EmptyTitle role="heading" aria-level="2">No activity events returned</EmptyTitle>
-        <EmptyDescription class="tw:m-0">
+        <EmptyDescription class="m-0">
           The API returned no events for the selected filters.
         </EmptyDescription>
       </EmptyHeader>
     </Empty>
 
     <template v-else>
-      <p class="tw:m-0 tw:text-sm tw:leading-relaxed tw:text-muted-foreground">
+      <p class="m-0 text-sm leading-relaxed text-muted-foreground">
         {{ activity.items.length }} events on this page · {{ activity.total }} matching events ·
         page {{ pageNumber }} of {{ pageCount }}
       </p>
       <Empty
         v-if="activity.items.length === 0"
-        class="tw:my-2 tw:border tw:border-border"
+        class="my-2 border border-border"
         role="status"
         aria-live="polite"
       >
         <EmptyHeader>
           <EmptyTitle role="heading" aria-level="2">No events on this page</EmptyTitle>
-          <EmptyDescription class="tw:m-0">
+          <EmptyDescription class="m-0">
             The API returned no events for this offset. Use the filters or return to a previous
             page.
           </EmptyDescription>
         </EmptyHeader>
       </Empty>
-      <ol
-        v-else
-        class="tw:m-0 tw:grid tw:min-w-0 tw:list-none tw:gap-3 tw:p-0"
-        aria-label="Activity events"
-      >
-        <li v-for="event in activity.items" :key="event.id" class="tw:min-w-0">
-          <Card class="event-card tw:min-w-0">
-            <CardHeader
-              class="tw:flex tw:min-w-0 tw:flex-row tw:items-start tw:justify-between tw:gap-4"
-            >
-              <div class="tw:grid tw:min-w-0 tw:gap-1">
-                <h2 class="tw:m-0! tw:break-words tw:text-base tw:font-semibold tw:leading-snug">
+      <ol v-else class="m-0 grid min-w-0 list-none gap-3 p-0" aria-label="Activity events">
+        <li v-for="event in activity.items" :key="event.id" class="min-w-0">
+          <Card class="event-card min-w-0">
+            <CardHeader class="flex min-w-0 flex-row items-start justify-between gap-4">
+              <div class="grid min-w-0 gap-1">
+                <h2 class="m-0! break-words text-foreground text-base font-semibold leading-snug">
                   {{ eventCategoryLabel(event.event_type) }}
                 </h2>
-                <p class="tw:m-0 tw:break-all tw:text-xs tw:text-muted-foreground">
+                <p class="m-0 break-all text-xs text-muted-foreground">
                   API event: {{ event.event_type }}
                 </p>
-                <p class="tw:m-0 tw:text-sm tw:leading-relaxed">{{ eventSummary(event) }}</p>
-                <p class="tw:m-0 tw:break-all tw:text-sm tw:text-muted-foreground">
+                <p class="m-0 text-sm leading-relaxed">{{ eventSummary(event) }}</p>
+                <p class="m-0 break-all text-sm text-muted-foreground">
                   <time :datetime="event.created_at">{{ event.created_at }}</time>
                 </p>
               </div>
               <Badge
                 as="span"
                 role="status"
-                class="tw:shrink-0"
+                class="shrink-0"
                 :variant="statusBadgeVariant(event.status)"
               >
                 {{ eventStatusLabel(event.status) }}
               </Badge>
             </CardHeader>
-            <CardContent class="tw:grid tw:min-w-0 tw:gap-4">
-              <dl class="tw:m-0 tw:grid tw:min-w-0 tw:grid-cols-1 tw:gap-2 tw:sm:grid-cols-2">
-                <div
-                  class="tw:grid tw:min-w-0 tw:gap-1 tw:rounded-lg tw:border tw:border-border tw:bg-muted/30 tw:p-3"
-                >
-                  <dt class="tw:text-xs tw:text-muted-foreground">Correlation ID</dt>
-                  <dd class="tw:m-0 tw:break-all tw:text-sm tw:font-medium">
+            <CardContent class="grid min-w-0 gap-4">
+              <dl class="m-0 grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-2">
+                <div class="grid min-w-0 gap-1 rounded-lg border border-border bg-muted/30 p-3">
+                  <dt class="text-xs text-muted-foreground">Correlation ID</dt>
+                  <dd class="m-0 break-all text-sm font-medium">
                     {{ event.correlation_id }}
                   </dd>
                 </div>
-                <div
-                  class="tw:grid tw:min-w-0 tw:gap-1 tw:rounded-lg tw:border tw:border-border tw:bg-muted/30 tw:p-3"
-                >
-                  <dt class="tw:text-xs tw:text-muted-foreground">Event ID</dt>
-                  <dd class="tw:m-0 tw:break-all tw:text-sm tw:font-medium">{{ event.id }}</dd>
+                <div class="grid min-w-0 gap-1 rounded-lg border border-border bg-muted/30 p-3">
+                  <dt class="text-xs text-muted-foreground">Event ID</dt>
+                  <dd class="m-0 break-all text-sm font-medium">{{ event.id }}</dd>
                 </div>
               </dl>
-              <details class="tw:min-w-0">
-                <summary class="tw:cursor-pointer tw:font-medium">
+              <details class="min-w-0">
+                <summary class="cursor-pointer font-medium">
                   Event details, including any returned error information
                 </summary>
                 <pre
-                  class="tw:mt-2 tw:max-h-80 tw:min-w-0 tw:overflow-auto tw:rounded-md tw:bg-muted/50 tw:p-3 tw:text-xs tw:text-foreground tw:whitespace-pre-wrap tw:break-all"
+                  class="mt-2 max-h-80 min-w-0 overflow-auto rounded-md bg-muted/50 p-3 text-xs text-foreground whitespace-pre-wrap break-all"
                   >{{ formatJson(event.details) }}</pre>
               </details>
             </CardContent>
-            <CardFooter v-if="savedRunId(event)" class="tw:flex tw:flex-wrap tw:gap-2">
+            <CardFooter v-if="savedRunId(event)" class="flex flex-wrap gap-2">
               <Button
                 type="button"
                 variant="outline"
@@ -385,9 +305,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue';
+import { computed, onMounted, reactive, ref } from 'vue';
 import { useRouter } from 'vue-router';
-import { useForm } from '@tanstack/vue-form';
 import ApiActionError from '@/components/ApiActionError.vue';
 import RunSummary from '@/components/RunSummary.vue';
 import WorkspacePageHeader from '@/components/WorkspacePageHeader.vue';
@@ -412,7 +331,7 @@ import {
   EmptyHeader,
   EmptyTitle,
 } from '@/components/ui/empty';
-import { FieldError, FieldGroup, FieldLabel, Field as UiField } from '@/components/ui/field';
+import { FieldGroup, FieldLabel, Field as UiField } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
 import {
   Select,
@@ -422,11 +341,10 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
-import { useWorkspace } from '@/composables/use-workspace';
+import { useWorkspaceStore } from '@/stores/workspace-store';
 import {
   ACTIVITY_PAGE_LIMITS,
   activityFilterDefaults,
-  activityFilterSchema,
   isActivityPageLimit,
   selectedDateTimeFilter,
   type ActivityFilterValues,
@@ -434,7 +352,7 @@ import {
 import type { ActivityQuery } from '@/services/api';
 import type { ActivityEventResponse } from '@/types/api';
 
-const store = useWorkspace();
+const store = useWorkspaceStore();
 const router = useRouter();
 const activity = computed(() => store.activity);
 const savedRun = computed(() => (store.currentRunView === 'saved' ? store.currentRun : null));
@@ -442,14 +360,7 @@ const savedSinceBound = store.activityFilters.since ?? null;
 const savedUntilBound = store.activityFilters.until ?? null;
 const sinceEdited = ref(false);
 const untilEdited = ref(false);
-const filterForm = useForm({
-  defaultValues: activityFilterDefaults(store.activityFilters),
-  validators: { onChange: activityFilterSchema },
-  onSubmit: async ({ value }) => {
-    await loadActivity(0, value);
-  },
-});
-const filters = filterForm.useSelector((state) => state.values);
+const filters = reactive(activityFilterDefaults(store.activityFilters));
 const isLoading = computed(() => store.actionState.loadActivity.pending);
 const pagination = computed(() => {
   const page = activity.value;
@@ -457,8 +368,6 @@ const pagination = computed(() => {
 });
 const pageNumber = computed(() => pagination.value.pageNumber);
 const pageCount = computed(() => pagination.value.pageCount);
-
-type ActivityTextFilterField = 'eventType' | 'status' | 'correlationId';
 
 const COMMON_ACTIVITY_EVENT_TYPES = [
   { code: 'policy_saved', label: 'Policy saved' },
@@ -538,14 +447,10 @@ function statusBadgeVariant(value: string): 'destructive' | 'secondary' {
     : 'secondary';
 }
 
-function setTextFilter(field: ActivityTextFilterField, value: string | number): void {
-  filterForm.setFieldValue(field, String(value));
-}
-
 function selectCommonEventType(event: Event): void {
   const target = event.target;
   if (!(target instanceof HTMLSelectElement)) return;
-  if (target.value) filterForm.setFieldValue('eventType', target.value);
+  if (target.value) filters.eventType = target.value;
 }
 
 function eventStatusLabel(status: string): string {
@@ -559,7 +464,7 @@ function eventStatusLabel(status: string): string {
 
 function setDateFilter(field: 'since' | 'until', value: string | number): void {
   if (typeof value !== 'string') return;
-  filterForm.setFieldValue(field, value);
+  filters[field] = value;
   if (field === 'since') sinceEdited.value = true;
   else untilEdited.value = true;
 }
@@ -567,7 +472,7 @@ function setDateFilter(field: 'since' | 'until', value: string | number): void {
 function updatePageLimit(value: unknown): void {
   if (typeof value !== 'string') return;
   const limit = Number(value);
-  if (isActivityPageLimit(limit)) filterForm.setFieldValue('limit', limit);
+  if (isActivityPageLimit(limit)) filters.limit = limit;
 }
 
 function currentFilters(values: ActivityFilterValues, offset: number): ActivityQuery {
@@ -584,34 +489,23 @@ function currentFilters(values: ActivityFilterValues, offset: number): ActivityQ
   };
 }
 
-async function loadActivity(
-  offset: number,
-  values: ActivityFilterValues = filters.value,
-): Promise<void> {
+async function loadActivity(offset: number): Promise<void> {
   try {
-    await store.loadActivity(currentFilters(values, offset));
+    await store.loadActivity(currentFilters(filters, offset));
   } catch {
     // The shared store retains the structured API error for the page.
   }
 }
 
 function applyFilters(): void {
-  void filterForm.handleSubmit();
+  void loadActivity(0);
 }
 
 function clearFilters(): void {
-  const clearedFilters: ActivityFilterValues = {
-    eventType: '',
-    status: '',
-    correlationId: '',
-    since: '',
-    until: '',
-    limit: 25,
-  };
-  filterForm.reset(clearedFilters);
+  Object.assign(filters, activityFilterDefaults({}));
   sinceEdited.value = true;
   untilEdited.value = true;
-  void loadActivity(0, clearedFilters);
+  void loadActivity(0);
 }
 
 function refresh(): void {
@@ -628,55 +522,6 @@ async function reopenRun(runId: string): Promise<void> {
 }
 
 onMounted(() => {
-  void loadActivity(store.activityFilters.offset ?? 0, filters.value);
+  void loadActivity(store.activityFilters.offset ?? 0);
 });
 </script>
-
-<style scoped>
-:global([data-activity-root]) {
-  color: var(--foreground);
-}
-
-:global([data-activity-root] .event-card h2) {
-  color: var(--foreground);
-  font-size: var(--tw-text-base);
-  font-weight: 600;
-  line-height: 1.375;
-}
-
-:global([data-activity-root] input[data-slot='input']) {
-  appearance: none;
-  border: 1px solid var(--input);
-  border-radius: var(--radius-md);
-  background-color: transparent;
-  color: var(--foreground);
-  font-family: inherit;
-  font-size: var(--tw-text-sm);
-  line-height: var(--tw-text-sm--line-height);
-}
-
-:global([data-activity-root] button[data-slot='button']),
-:global([data-activity-root] button[data-slot='select-trigger']) {
-  appearance: none;
-  font-family: inherit;
-  font-size: var(--tw-text-sm);
-  line-height: var(--tw-text-sm--line-height);
-  text-transform: none;
-}
-
-:global([data-activity-root] button[data-slot='select-trigger']) {
-  border: 1px solid var(--input);
-  background-color: transparent;
-  color: var(--foreground);
-}
-
-:global([data-activity-root] pre) {
-  overflow-wrap: anywhere;
-}
-:global(.activity-select-content) {
-  color: var(--popover-foreground);
-  font-family: inherit;
-  font-size: var(--tw-text-sm);
-  line-height: var(--tw-text-sm--line-height);
-}
-</style>

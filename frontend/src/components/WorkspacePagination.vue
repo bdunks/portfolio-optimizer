@@ -1,13 +1,13 @@
 <template>
   <nav
-    class="workspace-pagination tw:flex tw:min-w-0 tw:flex-wrap tw:items-center tw:justify-between tw:gap-2"
+    class="workspace-pagination flex min-w-0 flex-wrap items-center justify-between gap-2"
     :aria-label="label"
   >
     <Button
       type="button"
       variant="outline"
       size="sm"
-      class="tw:shrink-0"
+      class="shrink-0"
       aria-label="Previous page"
       :disabled="pending || offset <= 0"
       @click="requestPage(-1)"
@@ -15,7 +15,7 @@
       Previous page
     </Button>
     <span
-      class="workspace-pagination__status tw:min-w-0 tw:break-words tw:text-sm tw:tabular-nums tw:text-muted-foreground"
+      class="workspace-pagination__status min-w-0 break-words text-sm tabular-nums text-muted-foreground"
       aria-live="polite"
     >
       <slot name="status" :page-number="metadata.pageNumber" :page-count="metadata.pageCount">
@@ -26,7 +26,7 @@
       type="button"
       variant="outline"
       size="sm"
-      class="tw:shrink-0"
+      class="shrink-0"
       aria-label="Next page"
       :disabled="nextDisabled"
       @click="requestPage(1)"

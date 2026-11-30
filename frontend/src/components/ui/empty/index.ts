@@ -9,12 +9,12 @@ export { default as EmptyMedia } from './EmptyMedia.vue';
 export { default as EmptyTitle } from './EmptyTitle.vue';
 
 export const emptyMediaVariants = cva(
-  'tw:mb-2 tw:flex tw:shrink-0 tw:items-center tw:justify-center tw:[&_svg]:pointer-events-none tw:[&_svg]:shrink-0',
+  'mb-2 flex shrink-0 items-center justify-center [&_svg]:pointer-events-none [&_svg]:shrink-0',
   {
     variants: {
       variant: {
-        default: 'tw:bg-transparent',
-        icon: 'tw:bg-muted tw:text-foreground tw:flex tw:size-8 tw:shrink-0 tw:items-center tw:justify-center tw:rounded-lg tw:[&_svg:not([class*=size-])]:size-4',
+        default: 'bg-transparent',
+        icon: 'bg-muted text-foreground flex size-8 shrink-0 items-center justify-center rounded-lg [&_svg:not([class*=size-])]:size-4',
       },
     },
     defaultVariants: {

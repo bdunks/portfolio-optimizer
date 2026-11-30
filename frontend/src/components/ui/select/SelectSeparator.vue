@@ -15,6 +15,6 @@ const delegatedProps = reactiveOmit(props, 'class');
   <SelectSeparator
     data-slot="select-separator"
     v-bind="omitUndefinedProps(delegatedProps)"
-    :class="cn('tw:bg-border tw:-mx-1 tw:my-1 tw:h-px tw:pointer-events-none', props.class)"
+    :class="cn('bg-border -mx-1 my-1 h-px pointer-events-none', props.class)"
   />
 </template>

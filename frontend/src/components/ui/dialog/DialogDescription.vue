@@ -12,7 +12,7 @@ const delegatedProps = reactiveOmit(props, 'class');
 <template>
   <DialogDescription
     data-slot="dialog-description"
-    :class="cn('tw:text-sm tw:text-muted-foreground', props.class)"
+    :class="cn('text-sm text-muted-foreground', props.class)"
     v-bind="omitUndefinedProps(delegatedProps)"
     ><slot
   /></DialogDescription>

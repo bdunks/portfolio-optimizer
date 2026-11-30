@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { isNegativeExactUsd, isZeroExactUsd, sumExactUsd } from './exact-usd';
+import {
+  isNegativeExactUsd,
+  isZeroExactUsd,
+  normalizeServerDecimalNotation,
+  sumExactUsd,
+} from './exact-usd';
 
 describe('exact USD arithmetic', () => {
   it('sums decimal values without floating-point rounding and preserves the greatest scale', () => {
@@ -19,9 +24,17 @@ describe('exact USD arithmetic', () => {
     expect(isZeroExactUsd('-1e-8')).toBe(false);
     expect(isZeroExactUsd(null)).toBeNull();
     expect(isZeroExactUsd('invalid')).toBeNull();
+    expect(isZeroExactUsd('')).toBeNull();
+    expect(isZeroExactUsd(' 1.00')).toBeNull();
     expect(isNegativeExactUsd(null)).toBeNull();
     expect(sumExactUsd(['1.00', 'invalid'])).toBeNull();
     expect(sumExactUsd([null, '2.00'])).toBeNull();
     expect(sumExactUsd([])).toBeNull();
+  });
+  it('rejects oversized USD inputs while retaining bounded scientific fallback and full sums', () => {
+    expect(isZeroExactUsd('1'.repeat(4097))).toBeNull();
+    expect(sumExactUsd(['1'.repeat(4097)])).toBeNull();
+    expect(normalizeServerDecimalNotation('1E-10000000')).toBe('1E-10000000');
+    expect(sumExactUsd(['9'.repeat(4096), '1'])).toBe(`1${'0'.repeat(4096)}`);
   });
 });

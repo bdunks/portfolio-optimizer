@@ -21,7 +21,7 @@ const emits = defineEmits<{
     v-bind="omitUndefinedProps({ defaultValue: props.defaultValue, modelValue: props.modelValue })"
     :class="
       cn(
-        'tw:rounded-none tw:border-0 tw:bg-transparent tw:py-2 tw:shadow-none tw:ring-0 tw:focus-visible:ring-0 tw:disabled:bg-transparent tw:aria-invalid:ring-0 tw:dark:bg-transparent tw:dark:disabled:bg-transparent tw:flex-1 tw:resize-none',
+        'rounded-none border-0 bg-transparent py-2 shadow-none ring-0 focus-visible:ring-0 disabled:bg-transparent aria-invalid:ring-0 dark:bg-transparent dark:disabled:bg-transparent flex-1 resize-none',
         props.class,
       )
     "

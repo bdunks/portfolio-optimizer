@@ -1,4 +1,3 @@
-import { z } from 'zod';
 import type { LotQuery } from '@/services/api';
 
 export const TAX_LOT_PAGE_LIMITS = [50, 100, 250, 500] as const;
@@ -19,16 +18,14 @@ export const TAX_LOT_SORT_FIELDS = [
   'sub_sleeve_key',
 ] as const satisfies readonly NonNullable<LotQuery['sort_by']>[];
 
-export const taxLotFilterSchema = z.object({
-  search: z.string(),
-  term: z.union([z.literal(''), z.literal('ST'), z.literal('LT')]),
-  fractional: z.union([z.literal(''), z.literal('true'), z.literal('false')]),
-  limit: z.union([z.literal(50), z.literal(100), z.literal(250), z.literal(500)]),
-  sortBy: z.enum(TAX_LOT_SORT_FIELDS),
-  sortDirection: z.enum(['asc', 'desc']),
-});
-
-export type TaxLotFilterValues = z.infer<typeof taxLotFilterSchema>;
+export type TaxLotFilterValues = {
+  search: string;
+  term: '' | 'ST' | 'LT';
+  fractional: '' | 'true' | 'false';
+  limit: (typeof TAX_LOT_PAGE_LIMITS)[number];
+  sortBy: (typeof TAX_LOT_SORT_FIELDS)[number];
+  sortDirection: 'asc' | 'desc';
+};
 
 export function isTaxLotPageLimit(value: unknown): value is TaxLotFilterValues['limit'] {
   return TAX_LOT_PAGE_LIMITS.some((limit) => limit === value);

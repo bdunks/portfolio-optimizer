@@ -1,12 +1,12 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import { PopoverContent, PopoverPortal, PopoverRoot, PopoverTrigger } from 'reka-ui';
-import { useWorkspace } from '@/composables/use-workspace';
+import { useWorkspaceStore } from '@/stores/workspace-store';
 import { formatUsd } from '@/utils/display-values';
 
 import { Button } from '@/components/ui/button';
 
-const store = useWorkspace();
+const store = useWorkspaceStore();
 const portfolio = computed(() => store.portfolio);
 const coverageEntries = computed(() =>
   Object.entries<boolean | string | null>(portfolio.value?.coverage ?? {}),
@@ -40,11 +40,11 @@ const label = computed(() =>
 <template>
   <PopoverRoot>
     <PopoverTrigger as-child>
-      <Button variant="outline" class="tw:gap-2">
+      <Button variant="outline" class="gap-2">
         <span
           aria-hidden="true"
-          class="tw:size-2 tw:rounded-full"
-          :class="warning ? 'tw:bg-muted-foreground' : 'tw:bg-primary'"
+          class="size-2 rounded-full"
+          :class="warning ? 'bg-muted-foreground' : 'bg-primary'"
         ></span>
         <span>{{
           portfolio?.status === 'ready'
@@ -53,23 +53,23 @@ const label = computed(() =>
               ? 'Not synced'
               : 'Loading'
         }}</span>
-        <span class="tw:sr-only">{{ label }}</span>
+        <span class="sr-only">{{ label }}</span>
       </Button>
     </PopoverTrigger>
     <PopoverPortal>
       <PopoverContent
-        class="tw:z-50 tw:max-w-[calc(100vw-2rem)] tw:w-80 tw:border tw:border-border tw:bg-background tw:p-4 tw:text-foreground tw:rounded-md tw:shadow-md"
+        class="z-50 max-w-[calc(100vw-2rem)] w-80 border border-border bg-background p-4 text-foreground rounded-md shadow-md"
         align="end"
       >
-        <div class="tw:grid tw:gap-3">
-          <h2 class="tw:m-0! tw:text-base! tw:font-semibold">Portfolio sync status</h2>
-          <dl class="tw:grid tw:gap-2 tw:text-sm">
+        <div class="grid gap-3">
+          <h2 class="m-0! text-base! font-semibold">Portfolio sync status</h2>
+          <dl class="grid gap-2 text-sm">
             <div>
-              <dt class="tw:text-muted-foreground">Account</dt>
+              <dt class="text-muted-foreground">Account</dt>
               <dd>{{ portfolio?.account?.display_name ?? 'Unavailable' }}</dd>
             </div>
             <div>
-              <dt class="tw:text-muted-foreground">Portfolio value</dt>
+              <dt class="text-muted-foreground">Portfolio value</dt>
               <dd>
                 {{
                   portfolio?.status === 'ready'
@@ -79,7 +79,7 @@ const label = computed(() =>
               </dd>
             </div>
             <div>
-              <dt class="tw:text-muted-foreground">Cash</dt>
+              <dt class="text-muted-foreground">Cash</dt>
               <dd>
                 {{
                   portfolio?.status === 'ready'
@@ -89,13 +89,13 @@ const label = computed(() =>
               </dd>
             </div>
             <div>
-              <dt class="tw:text-muted-foreground">Sync generation</dt>
+              <dt class="text-muted-foreground">Sync generation</dt>
               <dd>{{ portfolio ? portfolio.sync.generation : 'Unavailable' }}</dd>
             </div>
           </dl>
           <section aria-label="Data coverage">
-            <h3 class="tw:text-sm tw:font-semibold">Data coverage</h3>
-            <ul class="tw:m-0 tw:grid tw:gap-1 tw:p-0 tw:text-sm">
+            <h3 class="text-sm font-semibold">Data coverage</h3>
+            <ul class="m-0 grid gap-1 p-0 text-sm">
               <li v-for="[key, covered] in coverageEntries" :key="key">
                 {{ key }}:
                 {{
@@ -108,7 +108,7 @@ const label = computed(() =>
               </li>
             </ul>
           </section>
-          <p class="tw:m-0 tw:text-sm">
+          <p class="m-0 text-sm">
             Last sync error:
             {{ syncError ?? 'None reported' }}
           </p>

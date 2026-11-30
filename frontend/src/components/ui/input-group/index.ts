@@ -11,18 +11,16 @@ export { default as InputGroupText } from './InputGroupText.vue';
 export { default as InputGroupTextarea } from './InputGroupTextarea.vue';
 
 export const inputGroupAddonVariants = cva(
-  'tw:text-muted-foreground tw:h-auto tw:gap-2 tw:py-1.5 tw:text-sm tw:font-medium tw:group-data-[disabled=true]/input-group:opacity-50 tw:[&>kbd]:rounded-[calc(var(--radius)-5px)] tw:[&>svg:not([class*=size-])]:size-4 tw:flex tw:cursor-text tw:items-center tw:justify-center tw:select-none',
+  'text-muted-foreground h-auto gap-2 py-1.5 text-sm font-medium group-data-[disabled=true]/input-group:opacity-50 [&>kbd]:rounded-[calc(var(--radius)-5px)] [&>svg:not([class*=size-])]:size-4 flex cursor-text items-center justify-center select-none',
   {
     variants: {
       align: {
-        'inline-start':
-          'tw:pl-2 tw:has-[>button]:ml-[-0.3rem] tw:has-[>kbd]:ml-[-0.15rem] tw:order-first',
-        'inline-end':
-          'tw:pr-2 tw:has-[>button]:mr-[-0.3rem] tw:has-[>kbd]:mr-[-0.15rem] tw:order-last',
+        'inline-start': 'pl-2 has-[>button]:ml-[-0.3rem] has-[>kbd]:ml-[-0.15rem] order-first',
+        'inline-end': 'pr-2 has-[>button]:mr-[-0.3rem] has-[>kbd]:mr-[-0.15rem] order-last',
         'block-start':
-          'tw:px-2.5 tw:pt-2 tw:group-has-[>input]/input-group:pt-2 tw:[.border-b]:pb-2 tw:order-first tw:w-full tw:justify-start',
+          'px-2.5 pt-2 group-has-[>input]/input-group:pt-2 [.border-b]:pb-2 order-first w-full justify-start',
         'block-end':
-          'tw:px-2.5 tw:pb-2 tw:group-has-[>input]/input-group:pb-2 tw:[.border-t]:pt-2 tw:order-last tw:w-full tw:justify-start',
+          'px-2.5 pb-2 group-has-[>input]/input-group:pb-2 [.border-t]:pt-2 order-last w-full justify-start',
       },
     },
     defaultVariants: {
@@ -33,22 +31,19 @@ export const inputGroupAddonVariants = cva(
 
 export type InputGroupVariants = VariantProps<typeof inputGroupAddonVariants>;
 
-export const inputGroupButtonVariants = cva(
-  'tw:gap-2 tw:text-sm tw:flex tw:items-center tw:shadow-none',
-  {
-    variants: {
-      size: {
-        xs: 'tw:h-6 tw:gap-1 tw:rounded-[calc(var(--radius)-3px)] tw:px-1.5 tw:[&>svg:not([class*=size-])]:size-3.5',
-        sm: '',
-        'icon-xs': 'tw:size-6 tw:rounded-[calc(var(--radius)-3px)] tw:p-0 tw:has-[>svg]:p-0',
-        'icon-sm': 'tw:size-8 tw:p-0 tw:has-[>svg]:p-0',
-      },
-    },
-    defaultVariants: {
-      size: 'xs',
+export const inputGroupButtonVariants = cva('gap-2 text-sm flex items-center shadow-none', {
+  variants: {
+    size: {
+      xs: 'h-6 gap-1 rounded-[calc(var(--radius)-3px)] px-1.5 [&>svg:not([class*=size-])]:size-3.5',
+      sm: '',
+      'icon-xs': 'size-6 rounded-[calc(var(--radius)-3px)] p-0 has-[>svg]:p-0',
+      'icon-sm': 'size-8 p-0 has-[>svg]:p-0',
     },
   },
-);
+  defaultVariants: {
+    size: 'xs',
+  },
+});
 
 export type InputGroupButtonVariants = VariantProps<typeof inputGroupButtonVariants>;
 

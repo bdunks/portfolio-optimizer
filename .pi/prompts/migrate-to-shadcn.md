@@ -56,7 +56,6 @@ Keep remote fetching and cache policy in query/mutation composables, transport a
 - Prefer standard shadcn-vue components, documented variants, and semantic design tokens. Do not create a custom visual design, bespoke theme, or unnecessary component styling.
 - Keep work limited to the frontend migration. Preserve existing product behavior, financial meaning, backend/API contracts, routes, and tests; do not introduce live brokerage access or unrelated features.
 - Use the installed `shadcn-vue` skill and its focused rules. Consult the installed shadcn-vue MCP, current CLI documentation, and current upstream documentation/metadata before depending on component APIs or versions. If an expected MCP or capability is unavailable, report it as a blocker.
-- Run `frontend/scripts/quasar-inventory.mjs` at discovery and repeat its candidate audit as shared code and feature slices migrate and before retiring legacy setup. Treat its findings as candidates for review, not proof of completeness.
 
 ## Preserve application contracts
 

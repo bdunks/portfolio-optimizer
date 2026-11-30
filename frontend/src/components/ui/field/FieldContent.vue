@@ -10,12 +10,7 @@ const props = defineProps<{
 <template>
   <div
     data-slot="field-content"
-    :class="
-      cn(
-        'tw:gap-0.5 tw:group/field-content tw:flex tw:flex-1 tw:flex-col tw:leading-snug',
-        props.class,
-      )
-    "
+    :class="cn('gap-0.5 group/field-content flex flex-1 flex-col leading-snug', props.class)"
   >
     <slot />
   </div>

@@ -19,24 +19,23 @@ export type PolicyEditorState = {
   form: EditablePolicyForm;
   initialized: boolean;
   dirty: boolean;
-  saving: boolean;
   fieldErrors: PolicyFieldError[];
 };
 export type SavedPolicy = { policy: PolicyDocument; policyToken: string | null };
 
 export function createWorkspacePolicyEditor(
   save: (payload: PolicyUpdateInput) => Promise<SavedPolicy>,
+  isSaving: () => boolean,
 ) {
   const state = reactive<PolicyEditorState>({
     form: createEmptyPolicyForm(),
     initialized: false,
     dirty: false,
-    saving: false,
     fieldErrors: [],
   });
 
   function initialize(resource: (PolicyResponse & { policyToken: string | null }) | null): void {
-    if (state.dirty || state.saving) return;
+    if (state.dirty || isSaving()) return;
     const document = resource?.policy ?? resource?.defaults;
     if (!document) return;
     state.form = policyDocumentToForm(document);
@@ -45,7 +44,7 @@ export function createWorkspacePolicyEditor(
     state.fieldErrors = [];
   }
   function markDirty(): void {
-    if (state.saving) return;
+    if (isSaving()) return;
     state.dirty = true;
     state.fieldErrors = [];
   }
@@ -53,8 +52,7 @@ export function createWorkspacePolicyEditor(
     state.fieldErrors = errors;
   }
   async function savePolicy(payload: PolicyUpdateInput): Promise<boolean> {
-    if (!state.initialized || state.saving) return false;
-    state.saving = true;
+    if (!state.initialized || isSaving()) return false;
     try {
       const result = await save(payload);
       state.form = policyDocumentToForm(result.policy);
@@ -85,12 +83,10 @@ export function createWorkspacePolicyEditor(
         });
       }
       return false;
-    } finally {
-      state.saving = false;
     }
   }
   const beforeUnload = (event: BeforeUnloadEvent): void => {
-    if (!state.dirty && !state.saving) return;
+    if (!state.dirty && !isSaving()) return;
     event.preventDefault();
     event.returnValue = '';
   };

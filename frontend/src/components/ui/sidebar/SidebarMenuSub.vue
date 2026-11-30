@@ -13,7 +13,7 @@ const props = defineProps<{
     data-sidebar="menu-sub"
     :class="
       cn(
-        'tw:border-sidebar-border tw:mx-3.5 tw:translate-x-px tw:gap-1 tw:border-l tw:px-2.5 tw:py-0.5 tw:group-data-[collapsible=icon]:hidden tw:flex tw:min-w-0 tw:flex-col',
+        'border-sidebar-border mx-3.5 translate-x-px gap-1 border-l px-2.5 py-0.5 group-data-[collapsible=icon]:hidden flex min-w-0 flex-col',
         props.class,
       )
     "

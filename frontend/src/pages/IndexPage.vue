@@ -1,6 +1,6 @@
 <template>
   <section
-    class="workspace-page overview-page tw:mx-auto tw:w-full tw:max-w-[1800px] tw:gap-4 tw:px-4 tw:py-4"
+    class="workspace-page overview-page mx-auto w-full max-w-[1800px] gap-4 px-4 py-4"
     aria-labelledby="overview-title"
   >
     <WorkspacePageHeader
@@ -14,7 +14,7 @@
         <Button
           type="button"
           variant="outline"
-          class="overview-page-action tw:min-w-0 tw:whitespace-normal"
+          class="overview-page-action min-w-0 whitespace-normal"
           :disabled="store.actionState.syncPortfolio.pending"
           :aria-busy="store.actionState.syncPortfolio.pending"
           @click="syncPortfolio"
@@ -23,7 +23,7 @@
             v-if="store.actionState.syncPortfolio.pending"
             aria-hidden="true"
             data-icon="inline-start"
-            class="tw:animate-spin"
+            class="animate-spin"
           />
           <RefreshCw v-else aria-hidden="true" data-icon="inline-start" />
           {{ store.actionState.syncPortfolio.pending ? 'Syncing portfolio…' : 'Sync Portfolio' }}
@@ -31,7 +31,7 @@
         <Button
           type="button"
           variant="outline"
-          class="overview-page-action tw:min-w-0 tw:whitespace-normal"
+          class="overview-page-action min-w-0 whitespace-normal"
           :disabled="!canRunOptimizer"
           :aria-busy="store.actionState.runOptimizer.pending"
           @click="runOptimizer"
@@ -40,7 +40,7 @@
             v-if="store.actionState.runOptimizer.pending"
             aria-hidden="true"
             data-icon="inline-start"
-            class="tw:animate-spin"
+            class="animate-spin"
           />
           <Play v-else aria-hidden="true" data-icon="inline-start" />
           {{ store.actionState.runOptimizer.pending ? 'Running optimizer…' : 'Run Optimizer' }}
@@ -58,21 +58,21 @@
 
     <OverviewStatusAlert :data-ready="workspaceReadiness.dataReady" />
     <section
-      class="summary-grid overview-summary-grid tw:grid tw:grid-cols-1 tw:gap-4 tw:sm:grid-cols-2 tw:xl:grid-cols-5"
+      class="summary-grid overview-summary-grid grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-5"
       aria-label="Current optimization outcomes"
     >
-      <Card class="summary-card tw:min-w-0">
-        <CardHeader class="tw:gap-1 tw:pb-2">
+      <Card class="summary-card min-w-0">
+        <CardHeader class="gap-1 pb-2">
           <CardTitle
             role="heading"
             aria-level="2"
-            class="tw:text-sm tw:font-medium tw:text-muted-foreground"
+            class="text-sm font-medium text-muted-foreground"
           >
             Selected gross losses
           </CardTitle>
         </CardHeader>
-        <CardContent class="tw:grid tw:gap-1">
-          <p class="tw:m-0! tw:text-2xl tw:font-semibold tw:tracking-tight tw:tabular-nums">
+        <CardContent class="grid gap-1">
+          <p class="m-0! text-2xl font-semibold tracking-tight tabular-nums">
             {{
               overviewHasSelectedBasket && overviewGrossLossUsd !== null
                 ? formatUsd(overviewGrossLossUsd)
@@ -88,74 +88,74 @@
           </CardDescription>
         </CardContent>
       </Card>
-      <Card class="summary-card tw:min-w-0">
-        <CardHeader class="tw:gap-1 tw:pb-2">
+      <Card class="summary-card min-w-0">
+        <CardHeader class="gap-1 pb-2">
           <CardTitle
             role="heading"
             aria-level="2"
-            class="tw:text-sm tw:font-medium tw:text-muted-foreground"
+            class="text-sm font-medium text-muted-foreground"
           >
             Estimated tax benefit
           </CardTitle>
         </CardHeader>
-        <CardContent class="tw:grid tw:gap-1">
-          <p class="tw:m-0! tw:text-2xl tw:font-semibold tw:tracking-tight tw:tabular-nums">
+        <CardContent class="grid gap-1">
+          <p class="m-0! text-2xl font-semibold tracking-tight tabular-nums">
             {{ overviewTaxBenefitLabel }}
           </p>
           <CardDescription>{{ overviewTaxBenefitExplanation }}</CardDescription>
         </CardContent>
       </Card>
-      <Card class="summary-card tw:min-w-0">
-        <CardHeader class="tw:gap-1 tw:pb-2">
+      <Card class="summary-card min-w-0">
+        <CardHeader class="gap-1 pb-2">
           <CardTitle
             role="heading"
             aria-level="2"
-            class="tw:text-sm tw:font-medium tw:text-muted-foreground"
+            class="text-sm font-medium text-muted-foreground"
           >
             ST / LT realized P/L
           </CardTitle>
         </CardHeader>
-        <CardContent class="tw:grid tw:gap-1">
-          <p class="tw:m-0! tw:text-base tw:font-medium tw:tabular-nums">
-            ST {{ overviewRealizedStLabel }} <span class="tw:text-muted-foreground">/</span> LT
+        <CardContent class="grid gap-1">
+          <p class="m-0! text-base font-medium tabular-nums">
+            ST {{ overviewRealizedStLabel }} <span class="text-muted-foreground">/</span> LT
             {{ overviewRealizedLtLabel }}
           </p>
           <CardDescription>Signed run estimates for the selected current basket</CardDescription>
         </CardContent>
       </Card>
-      <Card class="summary-card tw:min-w-0">
-        <CardHeader class="tw:gap-1 tw:pb-2">
+      <Card class="summary-card min-w-0">
+        <CardHeader class="gap-1 pb-2">
           <CardTitle
             role="heading"
             aria-level="2"
-            class="tw:text-sm tw:font-medium tw:text-muted-foreground"
+            class="text-sm font-medium text-muted-foreground"
           >
             Direct equities
           </CardTitle>
         </CardHeader>
-        <CardContent class="tw:grid tw:gap-1">
-          <p class="tw:m-0! tw:text-2xl tw:font-semibold tw:tracking-tight tw:tabular-nums">
+        <CardContent class="grid gap-1">
+          <p class="m-0! text-2xl font-semibold tracking-tight tabular-nums">
             {{ usTransition?.direct_equity_count ?? 'Unavailable' }}
           </p>
           <CardDescription>Direct equity positions in US transition</CardDescription>
-          <p class="tw:m-0! tw:text-xs tw:text-muted-foreground">
+          <p class="m-0! text-xs text-muted-foreground">
             Account positions: {{ accountCounts.positionCount ?? 'Unavailable' }} · Tax lots:
             {{ accountCounts.lotCount ?? 'Unavailable' }}
           </p>
         </CardContent>
       </Card>
-      <Card class="summary-card tw:min-w-0">
-        <CardHeader class="tw:gap-1 tw:pb-2">
+      <Card class="summary-card min-w-0">
+        <CardHeader class="gap-1 pb-2">
           <CardTitle
             role="heading"
             aria-level="2"
-            class="tw:text-sm tw:font-medium tw:text-muted-foreground"
+            class="text-sm font-medium text-muted-foreground"
           >
             US ETF transition
           </CardTitle>
         </CardHeader>
-        <CardContent class="tw:grid tw:gap-1">
-          <p class="tw:m-0! tw:text-2xl tw:font-semibold tw:tracking-tight tw:tabular-nums">
+        <CardContent class="grid gap-1">
+          <p class="m-0! text-2xl font-semibold tracking-tight tabular-nums">
             {{
               usTransition?.current.etf_pct == null
                 ? 'Unavailable'
@@ -164,7 +164,7 @@
           </p>
           <progress
             v-if="usTransition?.current.etf_pct != null"
-            class="tw:h-1 tw:w-full"
+            class="h-1 w-full"
             :value="Math.min(100, Math.max(0, Number(usTransition.current.etf_pct)))"
             max="100"
             aria-label="US ETF transition percentage"
@@ -173,7 +173,7 @@
         </CardContent>
       </Card>
     </section>
-    <section class="workspace-card transition-card tw:min-w-0">
+    <section class="workspace-card transition-card min-w-0">
       <USAllocationTransition
         :transition="usTransition"
         :allowed-etf-tickers="transitionEtfTickers"
@@ -181,11 +181,11 @@
     </section>
 
     <section
-      class="content-grid tw:grid tw:items-start tw:gap-4 tw:grid-cols-1 tw:lg:grid-cols-[345px_minmax(0,1fr)]"
+      class="content-grid grid items-start gap-4 grid-cols-1 lg:grid-cols-[345px_minmax(0,1fr)]"
     >
-      <div class="tw:grid tw:min-w-0 tw:content-start tw:gap-4">
-        <Card class="workspace-card allocation-card tw:min-w-0">
-          <CardContent class="tw:pt-4">
+      <div class="grid min-w-0 content-start gap-4">
+        <Card class="workspace-card allocation-card min-w-0">
+          <CardContent class="pt-4">
             <AllocationTargets
               :allocation="allocation"
               :labels="effectLabels"
@@ -197,58 +197,54 @@
             />
           </CardContent>
         </Card>
-        <Card class="workspace-card policy-card tw:min-w-0">
-          <CardHeader
-            class="tw:flex tw:flex-row tw:items-center tw:justify-between tw:gap-2 tw:pb-2"
-          >
-            <h2 class="tw:m-0! tw:text-base! tw:font-semibold!">Allowed ETF Sets</h2>
+        <Card class="workspace-card policy-card min-w-0">
+          <CardHeader class="flex flex-row items-center justify-between gap-2 pb-2">
+            <h2 class="m-0! text-base! font-semibold!">Allowed ETF Sets</h2>
             <Button as-child variant="outline" size="sm">
               <RouterLink to="/policy">Edit <span aria-hidden="true">→</span></RouterLink>
             </Button>
           </CardHeader>
-          <CardContent class="tw:grid tw:gap-3">
+          <CardContent class="grid gap-3">
             <template v-if="activePolicy">
-              <ul class="tw:m-0! tw:grid tw:gap-2 tw:p-0!">
+              <ul class="m-0! grid gap-2 p-0!">
                 <li
                   v-for="sleeve in activePolicy.sleeves"
                   :key="sleeve.sleeve_key"
-                  class="tw:flex tw:flex-wrap tw:items-center tw:justify-between tw:gap-2 tw:list-none"
+                  class="flex flex-wrap items-center justify-between gap-2 list-none"
                 >
-                  <span class="tw:text-sm">{{ sleeve.display_name }}</span>
-                  <span v-if="sleeve.etfs.length" class="tw:flex tw:flex-wrap tw:gap-1">
+                  <span class="text-sm">{{ sleeve.display_name }}</span>
+                  <span v-if="sleeve.etfs.length" class="flex flex-wrap gap-1">
                     <Badge v-for="ticker in sleeve.etfs" :key="ticker" variant="outline">{{
                       ticker
                     }}</Badge>
                   </span>
-                  <span v-else class="tw:text-xs tw:text-muted-foreground"
+                  <span v-else class="text-xs text-muted-foreground"
                     >No replacement candidates</span
                   >
                 </li>
               </ul>
             </template>
-            <p v-else class="tw:m-0! tw:text-sm tw:text-muted-foreground">
-              Saved ETF sets unavailable.
-            </p>
+            <p v-else class="m-0! text-sm text-muted-foreground">Saved ETF sets unavailable.</p>
           </CardContent>
         </Card>
-        <Card class="workspace-card transition-rules-card tw:min-w-0">
-          <CardHeader class="tw:pb-2"
-            ><h2 class="tw:m-0! tw:text-base! tw:font-semibold!">Transition Rules</h2></CardHeader
+        <Card class="workspace-card transition-rules-card min-w-0">
+          <CardHeader class="pb-2"
+            ><h2 class="m-0! text-base! font-semibold!">Transition Rules</h2></CardHeader
           >
           <CardContent>
-            <ul class="tw:m-0! tw:grid tw:gap-1 tw:p-0! tw:text-sm">
-              <li class="tw:list-none">
+            <ul class="m-0! grid gap-1 p-0! text-sm">
+              <li class="list-none">
                 ✓ Gain budget: {{ activeSettings ? gainBudgetLabel : 'unavailable' }}
               </li>
-              <li class="tw:list-none">
+              <li class="list-none">
                 ✓ Sell ticker batch limit:
                 {{ activeSettings?.max_sell_tickers_per_batch ?? 'unavailable' }}
               </li>
-              <li class="tw:list-none">
+              <li class="list-none">
                 ✓ Sell lot batch limit:
                 {{ activeSettings?.max_sell_lots_per_batch ?? 'unavailable' }}
               </li>
-              <li class="tw:list-none">
+              <li class="list-none">
                 ✓ Total order batch limit:
                 {{ activeSettings?.max_total_orders_per_batch ?? 'unavailable' }}
               </li>
@@ -256,13 +252,13 @@
           </CardContent>
         </Card>
       </div>
-      <OverviewRecommendations :run="overviewRun" :pending="overviewPending" class="tw:min-w-0" />
+      <OverviewRecommendations :run="overviewRun" :pending="overviewPending" class="min-w-0" />
     </section>
   </section>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue';
+import { computed, onMounted, ref, watch } from 'vue';
 
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -277,21 +273,23 @@ import WorkspacePageHeader from '@/components/WorkspacePageHeader.vue';
 import { formatPercent, formatSignedUsd, formatUsd } from '@/utils/display-values';
 import { isZeroExactUsd } from '@/utils/exact-usd';
 import USAllocationTransition from '@/components/USAllocationTransition.vue';
-import { useWorkspace } from '@/composables/use-workspace';
+import { useWorkspaceStore } from '@/stores/workspace-store';
 import {
   canonicalLegs,
   selectedSellGrossLossUsd,
   selectionFromRun,
-  unlinkedLegs,
+  hasValidRunLinkage,
 } from './recommendations-state';
 import { api } from '@/services/api';
 import { completeFrozenRunSleeveLabels } from './run-context';
-import { useQuery } from '@tanstack/vue-query';
-import { selectRunPresentation, selectWorkspaceReadiness } from '@/stores/workspace-selectors';
+import {
+  selectWorkspaceRunPresentation,
+  selectWorkspaceReadiness,
+} from '@/stores/workspace-selectors';
 import OverviewStatusAlert from './OverviewStatusAlert.vue';
 import OverviewSyncStatus from './OverviewSyncStatus.vue';
 
-const store = useWorkspace();
+const store = useWorkspaceStore();
 const exposureCache = ref<Awaited<ReturnType<typeof api.getExposureCache>> | null>(null);
 const exposurePending = ref(false);
 const exposureError = ref<string | null>(null);
@@ -330,21 +328,7 @@ async function refreshExposure(): Promise<void> {
 }
 const portfolio = computed(() => store.portfolio);
 const activePolicy = computed(() => store.activePolicy);
-const runPresentation = computed(() =>
-  selectRunPresentation({
-    run: store.currentRun,
-
-    view: store.currentRunView,
-    proposedRunIsStale: store.proposedRunIsStale,
-    health: store.health,
-    portfolio: portfolio.value,
-    activePolicy: activePolicy.value,
-    resourceFreshness: store.resourceFreshness,
-
-    resourceReadsPending: store.workspaceResourceLoadPending,
-    reviewMutationPending: store.reviewMutationPending,
-  }),
-);
+const runPresentation = computed(() => selectWorkspaceRunPresentation(store, store.currentRun));
 const runDisplayContext = computed(() => runPresentation.value.displayContext);
 const currentRunMatches = computed(() => runPresentation.value.currentRunMatches);
 
@@ -358,14 +342,7 @@ const overviewPending = computed(
 const overviewRun = computed(() => {
   const run = store.currentRun;
   if (!run || !currentRunMatches.value || overviewPending.value) return null;
-  try {
-    const canonicalIds = new Set(canonicalLegs(run).map((leg) => leg.leg_id));
-    if (unlinkedLegs(run).length > 0) return null;
-    if (run.groups.some((group) => group.leg_ids.some((id) => !canonicalIds.has(id)))) return null;
-    return run;
-  } catch {
-    return null;
-  }
+  return hasValidRunLinkage(run) ? run : null;
 });
 const overviewSelection = computed(() => {
   const run = overviewRun.value;
@@ -468,35 +445,12 @@ const workspaceReadiness = computed(() =>
   }),
 );
 const canRunOptimizer = computed(() => workspaceReadiness.value.canRunOptimizer);
-const lotTotalQuery = useQuery({
-  queryKey: computed(() => ['overview-lot-total', workspaceReadiness.value.sourceGeneration]),
-  queryFn: () => api.getLots({ limit: 1, offset: 0 }),
-  enabled: computed(
-    () =>
-      workspaceReadiness.value.dataReady &&
-      !store.workspaceResourceLoadPending &&
-      !store.actionState.syncPortfolio.pending,
-  ),
-});
 const accountCounts = computed(() => {
-  const confirmedPortfolio =
-    workspaceReadiness.value.dataReady &&
-    !store.workspaceResourceLoadPending &&
-    !store.actionState.syncPortfolio.pending
-      ? portfolio.value
-      : null;
-  const response = lotTotalQuery.data.value;
-  const lotCount =
-    confirmedPortfolio &&
-    lotTotalQuery.isSuccess.value &&
-    !lotTotalQuery.isFetching.value &&
-    response?.source_generation === confirmedPortfolio.sync.generation
-      ? response.total
-      : null;
+  const confirmedPortfolio = store.overviewLotCountGeneration !== null ? portfolio.value : null;
   return {
     positionCount:
       confirmedPortfolio?.status === 'ready' ? confirmedPortfolio.position_count : null,
-    lotCount,
+    lotCount: store.overviewLotCount,
   };
 });
 
@@ -520,5 +474,15 @@ async function runOptimizer(): Promise<void> {
 onMounted(() => {
   void loadExposureCache();
   void store.ensureInitialWorkspace();
+  watch(
+    () => store.overviewLotCountGeneration,
+    (generation, _previous, onCleanup) => {
+      if (generation === null) return;
+      const demand = new AbortController();
+      onCleanup(() => demand.abort());
+      void store.loadOverviewLotCount(generation, demand.signal).catch(() => undefined);
+    },
+    { immediate: true },
+  );
 });
 </script>

@@ -2,7 +2,7 @@
   <Alert
     v-for="notice in notices"
     :key="notice"
-    class="resource-freshness-notice workspace-foundation tw:my-2"
+    class="resource-freshness-notice workspace-foundation my-2"
     data-workspace-foundation
     role="status"
     aria-live="polite"
@@ -14,12 +14,12 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import { Alert, AlertDescription } from '@/components/ui/alert';
-import { useWorkspace } from '@/composables/use-workspace';
+import { useWorkspaceStore } from '@/stores/workspace-store';
 import { selectResourceFreshnessNotices } from '@/stores/workspace-selectors';
 import type { WorkspaceResourceKey } from '@/types/workspace-resources';
 
 const props = defineProps<{ resources?: readonly WorkspaceResourceKey[] }>();
-const store = useWorkspace();
+const store = useWorkspaceStore();
 const notices = computed(() =>
   selectResourceFreshnessNotices(store.resourceFreshness, props.resources),
 );

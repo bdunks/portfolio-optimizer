@@ -1,7 +1,7 @@
 <template>
   <section
     v-if="mode === 'overview'"
-    class="overview-run-summary tw:flex tw:min-w-0 tw:flex-col tw:gap-2.5"
+    class="overview-run-summary flex min-w-0 flex-col gap-2.5"
     aria-label="Run summary and frozen context"
   >
     <Alert v-if="pending" role="status" aria-live="polite">
@@ -11,85 +11,85 @@
     <template v-else>
       <dl
         v-if="record && showMetrics"
-        class="overview-metrics tw:m-0 tw:grid tw:grid-cols-1 tw:gap-2 tw:sm:grid-cols-2 tw:xl:grid-cols-4"
+        class="overview-metrics m-0 grid grid-cols-1 gap-2 sm:grid-cols-2 xl:grid-cols-4"
       >
-        <div class="tw:min-w-0 tw:rounded-md tw:border tw:border-border tw:p-3">
-          <dt class="tw:text-xs tw:text-muted-foreground">Realized short-term P/L (estimated)</dt>
-          <dd class="tw:m-0 tw:mt-1 tw:break-words tw:font-semibold tw:tabular-nums">
+        <div class="min-w-0 rounded-md border border-border p-3">
+          <dt class="text-xs text-muted-foreground">Realized short-term P/L (estimated)</dt>
+          <dd class="m-0 mt-1 break-words font-semibold tabular-nums">
             {{ formatUsd(record.estimated_realized_st_usd) }}
           </dd>
         </div>
-        <div class="tw:min-w-0 tw:rounded-md tw:border tw:border-border tw:p-3">
-          <dt class="tw:text-xs tw:text-muted-foreground">Realized long-term P/L (estimated)</dt>
-          <dd class="tw:m-0 tw:mt-1 tw:break-words tw:font-semibold tw:tabular-nums">
+        <div class="min-w-0 rounded-md border border-border p-3">
+          <dt class="text-xs text-muted-foreground">Realized long-term P/L (estimated)</dt>
+          <dd class="m-0 mt-1 break-words font-semibold tabular-nums">
             {{ formatUsd(record.estimated_realized_lt_usd) }}
           </dd>
         </div>
-        <div class="tw:min-w-0 tw:rounded-md tw:border tw:border-border tw:p-3">
-          <dt class="tw:text-xs tw:text-muted-foreground">Estimated tax benefit</dt>
-          <dd class="tw:m-0 tw:mt-1 tw:break-words tw:font-semibold tw:tabular-nums">
+        <div class="min-w-0 rounded-md border border-border p-3">
+          <dt class="text-xs text-muted-foreground">Estimated tax benefit</dt>
+          <dd class="m-0 mt-1 break-words font-semibold tabular-nums">
             {{ formatUsd(record.estimated_tax_benefit_usd) }}
           </dd>
         </div>
-        <div class="tw:min-w-0 tw:rounded-md tw:border tw:border-border tw:p-3">
-          <dt class="tw:text-xs tw:text-muted-foreground">Lots sold / positions exited</dt>
-          <dd class="tw:m-0 tw:mt-1 tw:break-words tw:font-semibold">
+        <div class="min-w-0 rounded-md border border-border p-3">
+          <dt class="text-xs text-muted-foreground">Lots sold / positions exited</dt>
+          <dd class="m-0 mt-1 break-words font-semibold">
             {{ record.lots_sold_count }} / {{ record.positions_exited_count }}
           </dd>
         </div>
-        <div class="tw:min-w-0 tw:rounded-md tw:border tw:border-border tw:p-3">
-          <dt class="tw:text-xs tw:text-muted-foreground">Orders in recommendation</dt>
-          <dd class="tw:m-0 tw:mt-1 tw:break-words tw:font-semibold">{{ record.orders_count }}</dd>
+        <div class="min-w-0 rounded-md border border-border p-3">
+          <dt class="text-xs text-muted-foreground">Orders in recommendation</dt>
+          <dd class="m-0 mt-1 break-words font-semibold">{{ record.orders_count }}</dd>
         </div>
-        <div class="tw:min-w-0 tw:rounded-md tw:border tw:border-border tw:p-3">
-          <dt class="tw:text-xs tw:text-muted-foreground">Cash before / after</dt>
-          <dd class="tw:m-0 tw:mt-1 tw:break-words tw:font-semibold tw:tabular-nums">
+        <div class="min-w-0 rounded-md border border-border p-3">
+          <dt class="text-xs text-muted-foreground">Cash before / after</dt>
+          <dd class="m-0 mt-1 break-words font-semibold tabular-nums">
             {{ formatUsd(record.cash_before_usd) }} / {{ formatUsd(record.cash_after_usd) }}
           </dd>
         </div>
-        <div class="tw:min-w-0 tw:rounded-md tw:border tw:border-border tw:p-3">
-          <dt class="tw:text-xs tw:text-muted-foreground">Tax estimate status</dt>
-          <dd class="tw:m-0 tw:mt-1 tw:break-words tw:font-semibold">
+        <div class="min-w-0 rounded-md border border-border p-3">
+          <dt class="text-xs text-muted-foreground">Tax estimate status</dt>
+          <dd class="m-0 mt-1 break-words font-semibold">
             {{ record.estimated_tax_benefit_status }}
           </dd>
         </div>
       </dl>
       <section
         v-if="record || context"
-        class="frozen-context overview-context tw:min-w-0 tw:rounded-lg tw:border tw:border-border tw:p-3"
+        class="frozen-context overview-context min-w-0 rounded-lg border border-border p-3"
         aria-label="Overview frozen run context"
       >
-        <h3 class="tw:m-0! tw:text-base tw:font-semibold">Frozen run policy context</h3>
+        <h3 class="m-0! text-base font-semibold">Frozen run policy context</h3>
         <template v-if="context?.available">
-          <p class="tw:mb-0 tw:mt-2 tw:text-sm tw:text-muted-foreground">
+          <p class="mb-0 mt-2 text-sm text-muted-foreground">
             {{ view === 'saved' ? 'Historical saved run' : 'Run policy snapshot' }} · revision
             {{ context.policy_revision_id }} · {{ context.source ?? 'Unavailable source' }}
           </p>
-          <p class="tw:mb-0 tw:mt-2 tw:text-sm" v-if="context.sleeves === null">
+          <p class="mb-0 mt-2 text-sm" v-if="context.sleeves === null">
             Frozen sleeve labels and targets: Unavailable
           </p>
-          <ul class="tw:mb-0 tw:mt-2 tw:list-disc tw:pl-5 tw:text-sm" v-else>
+          <ul class="mb-0 mt-2 list-disc pl-5 text-sm" v-else>
             <li v-for="sleeve in context.sleeves" :key="sleeve.sleeve_key">
               {{ sleeve.display_name }} · target {{ formatPercent(sleeve.target_pct) }}
             </li>
           </ul>
-          <details class="tw:mt-2 tw:min-w-0 tw:rounded-md tw:border tw:border-border">
+          <details class="mt-2 min-w-0 rounded-md border border-border">
             <summary
-              class="tw:cursor-pointer tw:px-3 tw:py-2 tw:font-medium tw:focus-visible:rounded-sm tw:focus-visible:outline-none tw:focus-visible:ring-2 tw:focus-visible:ring-ring"
+              class="cursor-pointer px-3 py-2 font-medium focus-visible:rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               Frozen policy assumptions and allowed securities
             </summary>
-            <div class="tw:space-y-2 tw:border-t tw:border-border tw:p-3">
+            <div class="space-y-2 border-t border-border p-3">
               <pre
-                class="tw:m-0 tw:max-h-64 tw:overflow-auto tw:rounded-md tw:bg-muted tw:p-3 tw:text-xs tw:whitespace-pre-wrap tw:break-words"
+                class="m-0 max-h-64 overflow-auto rounded-md bg-muted p-3 text-xs whitespace-pre-wrap break-words"
                 >{{ formatJson(context.settings) }}</pre>
-              <p class="tw:m-0 tw:break-words tw:text-sm">
+              <p class="m-0 break-words text-sm">
                 Allowed securities: {{ formatJson(context.allowed_securities) }}
               </p>
             </div>
           </details>
         </template>
-        <p class="tw:mb-0 tw:mt-2 tw:text-sm" v-else>
+        <p class="mb-0 mt-2 text-sm" v-else>
           Unavailable ({{
             context?.unavailable_reason ?? 'the API returned no frozen run context'
           }}). Active policy data is not used to reconstruct run history.
@@ -101,88 +101,82 @@
   <Card
     v-else-if="record || pending"
     role="region"
-    class="run-summary tw:min-w-0 tw:flex tw:flex-col tw:gap-4 tw:p-4 tw:sm:p-6"
+    class="run-summary min-w-0 flex flex-col gap-4 p-4 sm:p-6"
     :aria-labelledby="headingId"
   >
-    <h2 v-if="pending" :id="headingId" class="tw:sr-only">Run summary pending</h2>
+    <h2 v-if="pending" :id="headingId" class="sr-only">Run summary pending</h2>
     <Alert v-if="pending" role="status" aria-live="polite">
       The requested selection is being saved or re-solved. Previous basket effects are withheld
       until the API responds; no unconfirmed selection is shown as active.
     </Alert>
     <template v-else-if="record">
-      <div
-        class="run-title-row tw:flex tw:min-w-0 tw:flex-wrap tw:items-center tw:justify-between tw:gap-4"
-      >
-        <div class="tw:min-w-0">
-          <h2 class="tw:m-0! tw:text-lg tw:font-semibold tw:tracking-tight" :id="headingId">
+      <div class="run-title-row flex min-w-0 flex-wrap items-center justify-between gap-4">
+        <div class="min-w-0">
+          <h2 class="m-0! text-lg font-semibold tracking-tight" :id="headingId">
             Saved run and frozen settings
           </h2>
-          <p class="tw:mb-0 tw:mt-2 tw:text-sm tw:text-muted-foreground">
+          <p class="mb-0 mt-2 text-sm text-muted-foreground">
             Historical API run only. Missing assumptions are not reconstructed from current policy.
           </p>
         </div>
-        <Badge
-          variant="secondary"
-          class="tw:h-auto tw:whitespace-normal tw:px-2 tw:py-1"
-          role="status"
-        >
+        <Badge variant="secondary" class="h-auto whitespace-normal px-2 py-1" role="status">
           NON-ACTIONABLE
         </Badge>
       </div>
       <dl
-        class="run-metrics saved-metrics tw:m-0 tw:grid tw:grid-cols-1 tw:gap-2 tw:sm:grid-cols-2 tw:xl:grid-cols-3"
+        class="run-metrics saved-metrics m-0 grid grid-cols-1 gap-2 sm:grid-cols-2 xl:grid-cols-3"
       >
-        <div class="tw:min-w-0 tw:rounded-md tw:border tw:border-border tw:p-3">
-          <dt class="tw:text-xs tw:text-muted-foreground">Run ID</dt>
-          <dd class="tw:m-0 tw:mt-1 tw:break-words tw:font-semibold">{{ record.run_id }}</dd>
+        <div class="min-w-0 rounded-md border border-border p-3">
+          <dt class="text-xs text-muted-foreground">Run ID</dt>
+          <dd class="m-0 mt-1 break-words font-semibold">{{ record.run_id }}</dd>
         </div>
-        <div class="tw:min-w-0 tw:rounded-md tw:border tw:border-border tw:p-3">
-          <dt class="tw:text-xs tw:text-muted-foreground">Status</dt>
-          <dd class="tw:m-0 tw:mt-1 tw:break-words tw:font-semibold">{{ record.status }}</dd>
+        <div class="min-w-0 rounded-md border border-border p-3">
+          <dt class="text-xs text-muted-foreground">Status</dt>
+          <dd class="m-0 mt-1 break-words font-semibold">{{ record.status }}</dd>
         </div>
-        <div class="tw:min-w-0 tw:rounded-md tw:border tw:border-border tw:p-3">
-          <dt class="tw:text-xs tw:text-muted-foreground">Policy revision</dt>
-          <dd class="tw:m-0 tw:mt-1 tw:break-words tw:font-semibold">
+        <div class="min-w-0 rounded-md border border-border p-3">
+          <dt class="text-xs text-muted-foreground">Policy revision</dt>
+          <dd class="m-0 mt-1 break-words font-semibold">
             {{ record.policy_revision_id }}
           </dd>
         </div>
-        <div class="tw:min-w-0 tw:rounded-md tw:border tw:border-border tw:p-3">
-          <dt class="tw:text-xs tw:text-muted-foreground">Source generation</dt>
-          <dd class="tw:m-0 tw:mt-1 tw:break-words tw:font-semibold">
+        <div class="min-w-0 rounded-md border border-border p-3">
+          <dt class="text-xs text-muted-foreground">Source generation</dt>
+          <dd class="m-0 mt-1 break-words font-semibold">
             {{ record.source_generation }}
           </dd>
         </div>
-        <div class="tw:min-w-0 tw:rounded-md tw:border tw:border-border tw:p-3">
-          <dt class="tw:text-xs tw:text-muted-foreground">As of</dt>
-          <dd class="tw:m-0 tw:mt-1 tw:break-words tw:font-semibold">{{ record.as_of }}</dd>
+        <div class="min-w-0 rounded-md border border-border p-3">
+          <dt class="text-xs text-muted-foreground">As of</dt>
+          <dd class="m-0 mt-1 break-words font-semibold">{{ record.as_of }}</dd>
         </div>
-        <div class="tw:min-w-0 tw:rounded-md tw:border tw:border-border tw:p-3">
-          <dt class="tw:text-xs tw:text-muted-foreground">Proposed trade date</dt>
-          <dd class="tw:m-0 tw:mt-1 tw:break-words tw:font-semibold">
+        <div class="min-w-0 rounded-md border border-border p-3">
+          <dt class="text-xs text-muted-foreground">Proposed trade date</dt>
+          <dd class="m-0 mt-1 break-words font-semibold">
             {{ record.proposed_trade_date ?? 'Unavailable' }}
           </dd>
         </div>
       </dl>
       <section
-        class="frozen-context tw:min-w-0 tw:rounded-lg tw:border tw:border-border tw:p-3"
+        class="frozen-context min-w-0 rounded-lg border border-border p-3"
         aria-label="Frozen run display context"
       >
-        <h3 class="tw:m-0! tw:text-base tw:font-semibold">Frozen policy display context</h3>
+        <h3 class="m-0! text-base font-semibold">Frozen policy display context</h3>
         <template v-if="context?.available">
-          <p class="tw:mb-0 tw:mt-2 tw:text-sm tw:text-muted-foreground">
+          <p class="mb-0 mt-2 text-sm text-muted-foreground">
             Policy revision {{ context.policy_revision_id }} ·
             {{ context.source ?? 'Unavailable source' }}
           </p>
-          <p v-if="context.sleeves === null" class="tw:mb-0 tw:mt-2 tw:text-sm">
+          <p v-if="context.sleeves === null" class="mb-0 mt-2 text-sm">
             Frozen sleeve labels and targets: Unavailable
           </p>
-          <ul v-else class="tw:mb-0 tw:mt-2 tw:list-disc tw:pl-5 tw:text-sm">
+          <ul v-else class="mb-0 mt-2 list-disc pl-5 text-sm">
             <li v-for="sleeve in context.sleeves" :key="sleeve.sleeve_key">
               {{ sleeve.display_name }} · target {{ formatPercent(sleeve.target_pct) }}
             </li>
           </ul>
         </template>
-        <p v-else class="tw:mb-0 tw:mt-2 tw:text-sm">
+        <p v-else class="mb-0 mt-2 text-sm">
           Unavailable ({{
             context?.unavailable_reason ?? 'the API returned no frozen run context'
           }}). Active policy data is not used to reconstruct this historical run.
@@ -190,7 +184,7 @@
       </section>
       <ul
         v-if="record.warnings.length"
-        class="warning-list tw:m-0 tw:list-disc tw:pl-5 tw:text-sm tw:text-destructive"
+        class="warning-list m-0 list-disc pl-5 text-sm text-destructive"
         aria-label="Run warnings"
       >
         <li v-for="warning in record.warnings" :key="warning">{{ warning }}</li>
@@ -245,16 +239,16 @@ function formatJson(value: unknown): string {
 
 <style scoped>
 .run-summary h2 {
-  font-size: var(--tw-text-lg);
-  line-height: var(--tw-text-lg--line-height);
-  font-weight: var(--tw-font-weight-semibold);
-  letter-spacing: var(--tw-tracking-tight);
+  font-size: var(--text-lg);
+  line-height: var(--text-lg--line-height);
+  font-weight: var(--font-weight-semibold);
+  letter-spacing: var(--tracking-tight);
 }
 
 .run-summary h3,
 .overview-run-summary h3 {
-  font-size: var(--tw-text-base);
-  line-height: var(--tw-text-base--line-height);
-  font-weight: var(--tw-font-weight-semibold);
+  font-size: var(--text-base);
+  line-height: var(--text-base--line-height);
+  font-weight: var(--font-weight-semibold);
 }
 </style>

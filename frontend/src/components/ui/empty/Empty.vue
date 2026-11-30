@@ -12,7 +12,7 @@ const props = defineProps<{
     data-slot="empty"
     :class="
       cn(
-        'tw:gap-4 tw:rounded-xl tw:border-dashed tw:p-6 tw:flex tw:w-full tw:min-w-0 tw:flex-1 tw:flex-col tw:items-center tw:justify-center tw:text-center tw:text-balance',
+        'gap-4 rounded-xl border-dashed p-6 flex w-full min-w-0 flex-1 flex-col items-center justify-center text-center text-balance',
         props.class,
       )
     "

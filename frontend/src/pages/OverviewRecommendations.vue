@@ -1,18 +1,18 @@
 <template>
-  <Card class="tw:min-w-0 tw:overflow-hidden">
+  <Card class="min-w-0 overflow-hidden">
     <CardHeader>
-      <CardTitle><h2 class="tw:m-0 tw:text-base tw:font-semibold">Recommendations</h2></CardTitle>
+      <CardTitle><h2 class="m-0 text-base font-semibold">Recommendations</h2></CardTitle>
     </CardHeader>
-    <CardContent class="tw:grid tw:min-w-0 tw:gap-3">
-      <p v-if="pending" class="tw:m-0 tw:text-sm tw:text-muted-foreground" role="status">
+    <CardContent class="grid min-w-0 gap-3">
+      <p v-if="pending" class="m-0 text-sm text-muted-foreground" role="status">
         {{ pendingCopy }}
       </p>
-      <p v-else-if="!run" class="tw:m-0 tw:text-sm tw:text-muted-foreground">
+      <p v-else-if="!run" class="m-0 text-sm text-muted-foreground">
         No confirmed recommendations are available. Sync the portfolio or run the optimizer to
         review recommendations.
       </p>
       <template v-else>
-        <p v-if="outcomeMessage" class="tw:m-0 tw:text-sm" role="status">
+        <p v-if="outcomeMessage" class="m-0 text-sm" role="status">
           {{ outcomeMessage }}
         </p>
         <ToggleGroupRoot
@@ -21,25 +21,22 @@
           type="single"
           @update:model-value="selectSleeve"
           aria-label="Filter recommendations by sleeve"
-          class="tw:flex tw:min-w-0 tw:flex-wrap tw:gap-1"
+          class="flex min-w-0 flex-wrap gap-1"
         >
           <ToggleGroupItem
             v-for="option in sleeveOptions"
             :key="option.key"
             :value="option.key"
-            class="tw:rounded-md tw:border tw:border-input tw:px-3 tw:py-1.5 tw:text-sm tw:data-[state=on]:bg-primary tw:data-[state=on]:text-primary-foreground"
+            class="rounded-md border border-input px-3 py-1.5 text-sm data-[state=on]:bg-primary data-[state=on]:text-primary-foreground"
           >
             {{ option.label }}
           </ToggleGroupItem>
         </ToggleGroupRoot>
-        <p
-          v-if="!visibleRows.length && !hasRunOutcome"
-          class="tw:m-0 tw:text-sm tw:text-muted-foreground"
-        >
+        <p v-if="!visibleRows.length && !hasRunOutcome" class="m-0 text-sm text-muted-foreground">
           No recommendation rows are available for this sleeve.
         </p>
-        <div v-if="visibleRows.length" class="tw:min-w-0 tw:max-w-full tw:overflow-x-auto">
-          <Table class="tw:min-w-[1050px]">
+        <div v-if="visibleRows.length" class="min-w-0 max-w-full overflow-x-auto">
+          <Table class="min-w-[1050px]">
             <TableHeader>
               <TableRow>
                 <TableHead>Select</TableHead>
@@ -98,15 +95,12 @@
           </Table>
         </div>
         <footer
-          class="tw:flex tw:min-w-0 tw:flex-wrap tw:items-center tw:justify-between tw:gap-3 tw:border-t tw:border-border tw:pt-3"
+          class="flex min-w-0 flex-wrap items-center justify-between gap-3 border-t border-border pt-3"
         >
-          <div
-            class="tw:flex tw:flex-wrap tw:gap-x-5 tw:gap-y-1 tw:text-sm"
-            aria-label="Selected basket summary"
-          >
+          <div class="flex flex-wrap gap-x-5 gap-y-1 text-sm" aria-label="Selected basket summary">
             <span>{{ selectedCanonicalLegCount }} orders selected</span>
             <span>
-              <span class="tw:text-muted-foreground">Signed net realized P/L:</span>
+              <span class="text-muted-foreground">Signed net realized P/L:</span>
               {{
                 formatSignedUsd(
                   confirmedNetRealized,
@@ -141,7 +135,7 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
-import { useWorkspace } from '@/composables/use-workspace';
+import { useWorkspaceStore } from '@/stores/workspace-store';
 import type {
   OptimizerRecommendationsResponse,
   RecommendationGroupResponse,
@@ -158,7 +152,7 @@ import {
   selectedSellLotIds,
 } from './recommendations-state';
 import { frozenRunSleeveLabel } from './run-context';
-import { selectRunPresentation } from '@/stores/workspace-selectors';
+import { selectWorkspaceRunPresentation } from '@/stores/workspace-selectors';
 import { ToggleGroupItem, ToggleGroupRoot } from 'reka-ui';
 
 const props = defineProps<{
@@ -168,7 +162,7 @@ const props = defineProps<{
 
 const outcomeMessage = computed(() => (props.run ? optimizerOutcomeMessage(props.run) : null));
 const hasRunOutcome = computed(() => outcomeMessage.value !== null);
-const store = useWorkspace();
+const store = useWorkspaceStore();
 const activeSleeve = ref('all');
 function selectSleeve(value: unknown): void {
   if (typeof value === 'string' && value) activeSleeve.value = value;
@@ -363,17 +357,7 @@ const presentationState = computed(() => {
   return props.run ? ('current' as const) : ('none' as const);
 });
 const modalPresentationState = computed(() => {
-  const presentation = selectRunPresentation({
-    run: props.run,
-    view: store.currentRunView,
-    proposedRunIsStale: store.proposedRunIsStale,
-    health: store.health,
-    portfolio: store.portfolio,
-    activePolicy: store.activePolicy,
-    resourceFreshness: store.resourceFreshness,
-    resourceReadsPending: store.workspaceResourceLoadPending,
-    reviewMutationPending: store.reviewMutationPending,
-  });
+  const presentation = selectWorkspaceRunPresentation(store, props.run);
   if (presentationState.value === 'pending' || presentation.state === 'pending') return 'pending';
   return presentationState.value === 'current' && presentation.state === 'current'
     ? 'current'

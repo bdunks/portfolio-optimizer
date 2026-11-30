@@ -1,6 +1,6 @@
 <template>
-  <Card class="tw:min-w-0" aria-labelledby="sleeves-title">
-    <CardHeader class="tw:flex tw:flex-row tw:items-center tw:justify-between tw:gap-3">
+  <Card class="min-w-0" aria-labelledby="sleeves-title">
+    <CardHeader class="flex flex-row items-center justify-between gap-3">
       <div>
         <CardTitle id="sleeves-title">Top-Level Allocation Targets</CardTitle>
         <CardDescription
@@ -13,7 +13,7 @@
       <Alert
         v-if="sum !== null"
         :variant="sumValid ? 'default' : 'destructive'"
-        class="tw:mb-3"
+        class="mb-3"
         :role="sumValid ? 'status' : 'alert'"
       >
         <AlertDescription
@@ -23,22 +23,22 @@
           }}</AlertDescription
         >
       </Alert>
-      <Alert v-else class="tw:mb-3" variant="destructive" role="alert">
+      <Alert v-else class="mb-3" variant="destructive" role="alert">
         <AlertDescription
           >All sleeve targets must be valid exact decimal values before the total can be
           calculated.</AlertDescription
         >
       </Alert>
-      <Alert v-if="sleeveErrors.length" variant="destructive" role="alert" class="tw:mb-3">
+      <Alert v-if="sleeveErrors.length" variant="destructive" role="alert" class="mb-3">
         <AlertDescription
-          ><ul class="tw:list-disc tw:pl-5">
+          ><ul class="list-disc pl-5">
             <li v-for="(error, i) in sleeveErrors" :key="`${i}:${error.field}`">
               {{ error.message }}
             </li>
           </ul></AlertDescription
         >
       </Alert>
-      <div class="tw:overflow-x-auto" role="region" aria-label="Top-level allocation targets">
+      <div class="overflow-x-auto" role="region" aria-label="Top-level allocation targets">
         <Table aria-label="Top-level allocation targets">
           <TableHeader
             ><TableRow
@@ -53,8 +53,8 @@
               :key="sleeve.sleeve_key"
               :data-sleeve-key="sleeve.sleeve_key"
             >
-              <TableHead scope="row" class="tw:min-w-64">
-                <div class="tw:grid tw:gap-2">
+              <TableHead scope="row" class="min-w-64">
+                <div class="grid gap-2">
                   <Input
                     :aria-label="`Name for ${sleeve.display_name || sleeve.sleeve_key}`"
                     :model-value="sleeve.display_name"
@@ -62,7 +62,7 @@
                       update(sleeve.sleeve_key, { display_name: String($event ?? '') })
                     "
                   />
-                  <div class="tw:flex tw:flex-wrap tw:items-center tw:gap-1">
+                  <div class="flex flex-wrap items-center gap-1">
                     <Badge v-if="sleeve.is_direct_index_container" variant="secondary"
                       >US equities</Badge
                     >
@@ -111,7 +111,7 @@
                   </div>
                   <p
                     v-if="sleeve.is_direct_index_container && usSleeveCount === 1"
-                    class="tw:m-0! tw:text-xs tw:text-muted-foreground"
+                    class="m-0! text-xs text-muted-foreground"
                   >
                     The sole required US equities sleeve cannot be deleted.
                   </p>

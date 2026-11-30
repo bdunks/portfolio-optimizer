@@ -12,7 +12,7 @@ const props = defineProps<{
     data-slot="alert-title"
     :class="
       cn(
-        'tw:font-medium tw:group-has-[>svg]/alert:col-start-2 tw:cn-font-heading tw:[&_a]:underline tw:[&_a]:underline-offset-3 tw:[&_a]:hover:text-foreground',
+        'font-medium group-has-[>svg]/alert:col-start-2 cn-font-heading [&_a]:underline [&_a]:underline-offset-3 [&_a]:hover:text-foreground',
         props.class,
       )
     "

@@ -5,21 +5,23 @@ import type {
   RecommendationLegResponse,
 } from '@/types/api';
 import { isNegativeExactUsd, isZeroExactUsd, sumExactUsd } from '@/utils/exact-usd';
+
+/** Return meaningful API-provided copy without changing its whitespace. */
+export function extractNoTradeReason(
+  reason: OptimizerRecommendationsResponse['no_trade_reason'] | undefined,
+): string | null {
+  const message =
+    reason && typeof reason === 'object' && !Array.isArray(reason) ? reason.message : reason;
+  return typeof message === 'string' && message.trim() ? message : null;
+}
+
 /** Explain optimizer terminal outcomes using its detailed metric code when available. */
 export function optimizerOutcomeMessage(
   run: Pick<OptimizerRecommendationsResponse, 'status' | 'optimizer_metrics' | 'no_trade_reason'>,
 ): string | null {
   const metricCode = run.optimizer_metrics?.optimizer_status;
   const code = typeof metricCode === 'string' ? metricCode.toLowerCase() : run.status.toLowerCase();
-  const reason =
-    typeof run.no_trade_reason === 'string'
-      ? run.no_trade_reason.trim()
-      : typeof run.no_trade_reason === 'object' &&
-          run.no_trade_reason !== null &&
-          !Array.isArray(run.no_trade_reason) &&
-          typeof run.no_trade_reason.message === 'string'
-        ? run.no_trade_reason.message.trim()
-        : '';
+  const reason = extractNoTradeReason(run.no_trade_reason)?.trim();
   switch (code) {
     case 'no_trade':
       return `No trade was recommended.${reason ? ` ${reason}` : ''}`;
@@ -282,4 +284,17 @@ export function unlinkedLegs(run: OptimizerRecommendationsResponse): Recommendat
       return !group?.leg_ids.includes(leg.leg_id);
     });
   });
+}
+
+/** Withhold runs with missing canonical references or non-bidirectional links. */
+export function hasValidRunLinkage(run: OptimizerRecommendationsResponse): boolean {
+  try {
+    const canonicalIds = new Set(canonicalLegs(run).map((leg) => leg.leg_id));
+    return (
+      unlinkedLegs(run).length === 0 &&
+      run.groups.every((group) => group.leg_ids.every((id) => canonicalIds.has(id)))
+    );
+  } catch {
+    return false;
+  }
 }

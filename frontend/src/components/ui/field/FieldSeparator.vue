@@ -13,16 +13,13 @@ const props = defineProps<{
     data-slot="field-separator"
     :data-content="!!$slots.default"
     :class="
-      cn(
-        'tw:-my-2 tw:h-5 tw:text-sm tw:group-data-[variant=outline]/field-group:-mb-2 tw:relative',
-        props.class,
-      )
+      cn('-my-2 h-5 text-sm group-data-[variant=outline]/field-group:-mb-2 relative', props.class)
     "
   >
-    <Separator class="tw:absolute tw:inset-0 tw:top-1/2" />
+    <Separator class="absolute inset-0 top-1/2" />
     <span
       v-if="$slots.default"
-      class="tw:text-muted-foreground tw:px-2 tw:relative tw:mx-auto tw:block tw:w-fit tw:bg-background"
+      class="text-muted-foreground px-2 relative mx-auto block w-fit bg-background"
       data-slot="field-separator-content"
     >
       <slot />

@@ -11,12 +11,7 @@ const props = defineProps<{
   <ul
     data-slot="sidebar-menu"
     data-sidebar="menu"
-    :class="
-      cn(
-        'tw:m-0 tw:list-none tw:p-0 tw:gap-0 tw:flex tw:w-full tw:min-w-0 tw:flex-col',
-        props.class,
-      )
-    "
+    :class="cn('m-0 list-none p-0 gap-0 flex w-full min-w-0 flex-col', props.class)"
   >
     <slot />
   </ul>

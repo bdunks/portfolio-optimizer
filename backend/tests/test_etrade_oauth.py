@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import json
 import logging
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta
@@ -26,10 +27,27 @@ from app.services.errors import AppError
 from tests.test_support import AppFactory
 
 
-def test_default_oauth_transport_is_standard_adapter() -> None:
-    service = EtradeOAuthService("key", "secret")
+def test_default_transport_sends_an_oauth_signed_request_through_http_adapter(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    transport = StubAdapter([_token_response("request-token", "request-secret")])
+    monkeypatch.setattr(HTTPAdapter, "send", transport.send)
+    service = EtradeOAuthService("consumer-key", "consumer-secret")
     try:
-        assert isinstance(service._transport, HTTPAdapter)
+        authorization = service.start()
+        assert parse_qs(urlsplit(authorization["authorize_url"]).query) == {
+            "key": ["consumer-key"],
+            "token": ["request-token"],
+        }
+        request = transport.calls[0]
+        assert request.url == "https://api.etrade.com/oauth/request_token"
+        assert request.method == "GET"
+        parameters = _oauth_parameters(request)
+        assert parameters["oauth_callback"] == "oob"
+        assert parameters["oauth_signature_method"] == "HMAC-SHA1"
+        assert unquote(parameters["oauth_signature"]) == _expected_signature(
+            request, consumer_secret="consumer-secret"
+        )
     finally:
         service.close()
 
@@ -52,41 +70,98 @@ def test_etrade_factory_requires_nonblank_credentials(
     assert build_etrade_services_from_env() is None
 
 
-def test_etrade_factory_composes_production_reader_without_sending(
+@pytest.mark.parametrize("account_key", ["1234567890", " \t ", None])
+def test_etrade_factory_composes_read_services_with_observable_account_binding(
     monkeypatch: pytest.MonkeyPatch,
+    account_key: str | None,
 ) -> None:
-    tripwire = StubAdapter([])
-    monkeypatch.setattr(HTTPAdapter, "send", tripwire.send)
-    monkeypatch.setenv("ETRADE_CONSUMER_KEY", " key-verbatim ")
-    monkeypatch.setenv("ETRADE_CONSUMER_SECRET", " secret-verbatim ")
-    monkeypatch.setenv("ETRADE_ACCOUNT_ID_KEY", "1234567890")
-    oauth, reader = build_etrade_services_from_env() or pytest.fail("Expected configured services")
+    if account_key is None:
+        monkeypatch.delenv("ETRADE_ACCOUNT_ID_KEY", raising=False)
+    else:
+        monkeypatch.setenv("ETRADE_ACCOUNT_ID_KEY", account_key)
+    monkeypatch.setenv("ETRADE_CONSUMER_KEY", "factory-test-key")
+    monkeypatch.setenv("ETRADE_CONSUMER_SECRET", "factory-test-secret")
+
+    def json_response(payload: object) -> requests.Response:
+        response = _response(text=json.dumps(payload))
+        response.headers["Content-Type"] = "application/json"
+        return response
+
+    accounts = {
+        "AccountListResponse": {
+            "Accounts": {
+                "Account": [
+                    {
+                        "accountIdKey": "1234567890",
+                        "accountType": "INDIVIDUAL",
+                        "institutionType": "BROKERAGE",
+                    },
+                    {
+                        "accountIdKey": "0987654321",
+                        "accountType": "INDIVIDUAL",
+                        "institutionType": "BROKERAGE",
+                    },
+                ]
+            }
+        }
+    }
+    responses = [
+        _token_response("request-public-token", "request-private-secret"),
+        _token_response("access-public-token", "access-private-secret"),
+        json_response(accounts),
+    ]
+    if account_key == "1234567890":
+        responses.append(
+            json_response(
+                {
+                    "PortfolioResponse": {
+                        "AccountPortfolio": {
+                            "accountIdKey": "1234567890",
+                            "Position": [],
+                        }
+                    }
+                }
+            )
+        )
+    transport = StubAdapter(responses)
+    oauth, reader = build_etrade_services_from_env(transport=transport) or pytest.fail(
+        "Expected configured services"
+    )
     try:
         assert oauth.available is True
         assert isinstance(reader, EtradeReadAdapter)
-        assert reader._oauth is oauth
-        assert reader._base_url == "https://api.etrade.com/v1"
-        assert reader._configured_account_id_key == "1234567890"
-        assert oauth._consumer_key == " key-verbatim "
-        assert oauth._consumer_secret == " secret-verbatim "
-        assert tripwire.calls == []
-    finally:
-        oauth.close()
+        assert transport.calls == []
 
-
-@pytest.mark.parametrize("account_id_key", [None, " \t "])
-def test_etrade_factory_blank_account_key_becomes_unconfigured(
-    monkeypatch: pytest.MonkeyPatch, account_id_key: str | None
-) -> None:
-    monkeypatch.setenv("ETRADE_CONSUMER_KEY", "key")
-    monkeypatch.setenv("ETRADE_CONSUMER_SECRET", "secret")
-    if account_id_key is None:
-        monkeypatch.delenv("ETRADE_ACCOUNT_ID_KEY", raising=False)
-    else:
-        monkeypatch.setenv("ETRADE_ACCOUNT_ID_KEY", account_id_key)
-    oauth, reader = build_etrade_services_from_env() or pytest.fail("Expected configured services")
-    try:
-        assert reader._configured_account_id_key is None
+        oauth.start()
+        oauth.verify("123456")
+        if account_key == "1234567890":
+            result = reader.fetch_portfolio_with_lots()
+            assert result.account.account_id_key == "1234567890"
+            assert result.positions == ()
+            assert [
+                (parts.hostname, parts.path)
+                for request in transport.calls[2:]
+                if request.url is not None
+                for parts in [urlsplit(request.url)]
+            ] == [
+                ("api.etrade.com", "/v1/accounts/list"),
+                ("api.etrade.com", "/v1/accounts/1234567890/portfolio"),
+            ]
+        else:
+            with pytest.raises(AppError) as error:
+                reader.fetch_portfolio_with_lots()
+            assert error.value.code == "etrade_read_account_ambiguous"
+            assert [
+                (parts.hostname, parts.path)
+                for request in transport.calls[2:]
+                if request.url is not None
+                for parts in [urlsplit(request.url)]
+            ] == [("api.etrade.com", "/v1/accounts/list")]
+        assert all(
+            _oauth_parameters(request)["oauth_signature_method"] == "HMAC-SHA1"
+            for request in transport.calls[2:]
+        )
+        assert transport.remaining == []
     finally:
         oauth.close()
 
@@ -246,7 +321,7 @@ def _active_service(
     return service, transport, calls
 
 
-def test_auth_api_flow_signing_status_demo_and_memory_only(
+def test_oauth_api_flow_signs_requests_and_keeps_sync_manual(
     app_factory: AppFactory,
     tmp_path: Path,
     caplog: pytest.LogCaptureFixture,
@@ -266,10 +341,9 @@ def test_auth_api_flow_signing_status_demo_and_memory_only(
         transport=transport,
         clock=clock,
     )
-    database_path = tmp_path / "oauth-demo.sqlite3"
     broker = FakeBroker()
     application = app_factory(
-        database_url=f"sqlite:///{database_path}",
+        database_url=f"sqlite:///{tmp_path / 'oauth-flow.sqlite3'}",
         broker=broker,
         seed_demo_data=True,
         etrade_oauth=service,
@@ -293,36 +367,28 @@ def test_auth_api_flow_signing_status_demo_and_memory_only(
         }
         assert "request-private-secret" not in started.text
         assert "consumer-private-secret" not in started.text
-        assert "access-private-token" not in started.text
 
         pending = client.get("/api/v1/auth/etrade/status").json()
         assert pending["status"] == "pending"
         assert pending["authenticated"] is False
         assert pending["pending_expires_at"] == "2026-11-05T16:05:00Z"
 
-        verified = client.post(
-            "/api/v1/auth/etrade/verify",
-            json={"verifier": "246810"},
-        )
+        verified = client.post("/api/v1/auth/etrade/verify", json={"verifier": "246810"})
         assert verified.status_code == 200, verified.text
         assert verified.json()["status"] == "authenticated"
-        assert verified.json()["authenticated"] is True
         assert verified.json()["account_id_key"] is None
         assert verified.json()["expires_at"] == "2026-11-06T00:00:00-05:00"
         assert "access-private-token" not in verified.text
         assert "access-private-secret" not in verified.text
         assert "246810" not in verified.text
-        repeated = client.post("/api/v1/auth/etrade/verify", json={"verifier": "246810"})
-        assert repeated.status_code == 409
+        assert (
+            client.post("/api/v1/auth/etrade/verify", json={"verifier": "246810"}).status_code
+            == 409
+        )
         assert len(calls) == 2
-
         polled = client.get("/api/v1/auth/etrade/status").json()
         assert polled["last_activity_at"] == verified.json()["last_activity_at"]
         assert polled["renewal_due"] is False
-        demo = client.get("/api/v1/portfolio").json()
-        assert "demo" not in demo
-        assert demo["account"]["display_name"] == "DEMO — Hypothetical Account"
-        assert broker.fetch_count == fetch_count
 
         read_session = service.auth_for_read()
         try:
@@ -336,7 +402,7 @@ def test_auth_api_flow_signing_status_demo_and_memory_only(
         assert read.status_code == 200
         read_request = calls[-1]
         assert _oauth_parameters(read_request)["oauth_token"] == "access-private-token"
-        signature = unquote(_oauth_parameters(read_request)["oauth_signature"])
+        signature = _oauth_parameters(read_request)["oauth_signature"]
         assert signature == _expected_signature(
             read_request,
             consumer_secret="consumer-private-secret",
@@ -348,18 +414,19 @@ def test_auth_api_flow_signing_status_demo_and_memory_only(
             token_secret="access-private-secret",
             include_query=False,
         )
-
         request_auth = _oauth_parameters(calls[0])
         assert calls[0].url == "https://api.etrade.com/oauth/request_token"
-        assert calls[0].method == "GET"
-        assert request_auth["oauth_callback"] == "oob"
         assert request_auth["oauth_signature_method"] == "HMAC-SHA1"
-        assert request_auth["oauth_signature"]
-        access_auth = _oauth_parameters(calls[1])
         assert calls[1].url == "https://api.etrade.com/oauth/access_token"
+        access_auth = _oauth_parameters(calls[1])
         assert access_auth["oauth_token"] == "request-public-token"
         assert access_auth["oauth_verifier"] == "246810"
         assert access_auth["oauth_signature_method"] == "HMAC-SHA1"
+        assert access_auth["oauth_signature"] == _expected_signature(
+            calls[1],
+            consumer_secret="consumer-private-secret",
+            token_secret="request-private-secret",
+        )
         assert broker.fetch_count == fetch_count
 
     forbidden = (
@@ -371,6 +438,47 @@ def test_auth_api_flow_signing_status_demo_and_memory_only(
     )
     assert all(value not in caplog.text for value in forbidden)
 
+
+def test_oauth_tokens_are_not_persisted_or_restored_after_restart(
+    app_factory: AppFactory,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.INFO, logger="app.broker.etrade_oauth")
+    database_path = tmp_path / "oauth-memory-only.sqlite3"
+    transport, _ = _queued_transport(
+        [
+            _token_response("request-public-token", "request-private-secret"),
+            _token_response("access-private-token", "access-private-secret"),
+        ]
+    )
+    service = EtradeOAuthService(
+        "consumer-public-key",
+        "consumer-private-secret",
+        transport=transport,
+        clock=FixedClock(datetime(2026, 11, 5, 16, 0, tzinfo=UTC)),
+    )
+    app = app_factory(
+        database_url=f"sqlite:///{database_path}",
+        broker=FakeBroker(),
+        seed_demo_data=True,
+        etrade_oauth=service,
+    )
+    with TestClient(app, base_url="http://localhost") as client:
+        assert client.post("/api/v1/auth/etrade/start").status_code == 200
+        verified = client.post("/api/v1/auth/etrade/verify", json={"verifier": "246810"})
+        assert verified.status_code == 200
+        assert "access-private-token" not in verified.text
+        assert "access-private-secret" not in verified.text
+
+    forbidden = (
+        "consumer-private-secret",
+        "request-private-secret",
+        "access-private-token",
+        "access-private-secret",
+        "246810",
+    )
+    assert all(value not in caplog.text for value in forbidden)
     database_bytes = database_path.read_bytes()
     assert all(value.encode() not in database_bytes for value in forbidden)
 
@@ -398,7 +506,6 @@ def test_default_and_unconfigured_auth_never_fall_back_to_network(
         database_url=f"sqlite:///{tmp_path / 'default.sqlite3'}",
         broker=FakeBroker(),
     )
-    assert default_app.state.runtime.etrade_oauth is None
     with TestClient(default_app, base_url="http://localhost") as client:
         assert client.get("/api/v1/auth/etrade/status").json()["status"] == "disabled"
         assert client.post("/api/v1/auth/etrade/start").status_code == 503

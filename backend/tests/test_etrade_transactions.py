@@ -703,12 +703,9 @@ def test_distinct_account_id_is_required_and_foreign_rows_are_rejected() -> None
     )
 
 
-def test_invalid_continuation_query_details_are_sanitized_and_not_followed(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    marker = "synthetic-cursor"
-    caplog.set_level(logging.INFO, logger="app.broker.etrade_read")
-    invalid_queries = [
+@pytest.mark.parametrize(
+    ("next_url", "reason", "marker_count", "unknown_count", "more_transactions"),
+    [
         (
             "https://apisb.etrade.com/v1/accounts/encoded-account-key/transactions",
             "missing_marker",
@@ -716,121 +713,132 @@ def test_invalid_continuation_query_details_are_sanitized_and_not_followed(
             0,
             False,
         ),
-        (_next_url(marker) + "&marker=second-cursor", "duplicate_marker", 2, 0, True),
+        (_next_url("synthetic-cursor") + "&marker=second-cursor", "duplicate_marker", 2, 0, True),
         (_next_url("different-cursor"), "marker_mismatch", 1, 0, None),
         (
-            _next_url(marker) + "&count=50&sortOrder=ASC&unknown=private-value",
+            _next_url("synthetic-cursor") + "&count=50&sortOrder=ASC&unknown=private-value",
             "extra_parameters",
             1,
             1,
             False,
         ),
-    ]
-    for next_url, reason, marker_count, unknown_count, more_transactions in invalid_queries:
-        first_page = _page(
-            [_transaction("first-page")],
-            next_url=_next_url(marker),
-            marker=marker,
-            more_transactions=False,
-        )
-        invalid_page = _page(
-            [_transaction("second-page")],
-            next_url=next_url,
-            marker=marker,
-            more_transactions=more_transactions,
-        )
-        reader, transport = _adapter(
-            [_response(_account_payload()), _response(first_page), _response(invalid_page)]
-        )
-
-        caplog.clear()
-        error = _raise_code(
-            lambda current=reader: current.fetch_transactions(TRADE_DATE, TRADE_DATE),
-            "etrade_read_transactions_pagination_invalid",
-        )
-
-        assert error.details == {
-            "reason": reason,
-            "page_ordinal": 2,
-            "row_count": 1,
-            "parameter_counts": {
-                "startDate": 0,
-                "endDate": 0,
-                "count": int(reason == "extra_parameters"),
-                "sortOrder": int(reason == "extra_parameters"),
-                "marker": marker_count,
-            },
-            "unknown_parameter_count": unknown_count,
-            "request_parameter_matches": {
-                "startDate": None,
-                "endDate": None,
-                "count": True if reason == "extra_parameters" else None,
-            },
-            "marker_matches": reason == "extra_parameters",
-            "more_transactions_signal": (
-                "more"
-                if more_transactions is True
-                else "no_more"
-                if more_transactions is False
-                else "unspecified"
-            ),
-        }
-        diagnostic_lines = [
-            record.getMessage()
-            for record in caplog.records
-            if record.getMessage().startswith("E*TRADE transaction continuation rejected:")
-        ]
-        assert diagnostic_lines == [f"E*TRADE transaction continuation rejected: {error.details}"]
-        assert all(
-            private_value not in diagnostic_lines[0]
-            for private_value in (
-                marker,
-                "second-cursor",
-                "different-cursor",
-                "private-value",
-                "unknown=",
-            )
-        )
-        assert "backend progress terminal" in error.message
-        assert marker not in str(error.details)
-        assert "private-value" not in str(error.details)
-        assert len(_api_calls(transport)) == 3
-
-
-def test_continuation_request_echo_mismatch_or_duplicate_is_not_followed() -> None:
+    ],
+)
+def test_invalid_continuation_query_details_are_sanitized_and_not_followed(
+    caplog: pytest.LogCaptureFixture,
+    next_url: str,
+    reason: str,
+    marker_count: int,
+    unknown_count: int,
+    more_transactions: bool | None,
+) -> None:
     marker = "synthetic-cursor"
-    invalid_urls = [
-        (
-            _next_url(marker) + "&startDate=01012000&endDate=11132026&count=50",
-            "request_parameters_mismatch",
+    caplog.set_level(logging.INFO, logger="app.broker.etrade_read")
+    first_page = _page(
+        [_transaction("first-page")],
+        next_url=_next_url(marker),
+        marker=marker,
+        more_transactions=False,
+    )
+    invalid_page = _page(
+        [_transaction("second-page")],
+        next_url=next_url,
+        marker=marker,
+        more_transactions=more_transactions,
+    )
+    reader, transport = _adapter(
+        [_response(_account_payload()), _response(first_page), _response(invalid_page)]
+    )
+
+    error = _raise_code(
+        lambda: reader.fetch_transactions(TRADE_DATE, TRADE_DATE),
+        "etrade_read_transactions_pagination_invalid",
+    )
+
+    assert error.details == {
+        "reason": reason,
+        "page_ordinal": 2,
+        "row_count": 1,
+        "parameter_counts": {
+            "startDate": 0,
+            "endDate": 0,
+            "count": int(reason == "extra_parameters"),
+            "sortOrder": int(reason == "extra_parameters"),
+            "marker": marker_count,
+        },
+        "unknown_parameter_count": unknown_count,
+        "request_parameter_matches": {
+            "startDate": None,
+            "endDate": None,
+            "count": True if reason == "extra_parameters" else None,
+        },
+        "marker_matches": reason == "extra_parameters",
+        "more_transactions_signal": (
+            "more"
+            if more_transactions is True
+            else "no_more"
+            if more_transactions is False
+            else "unspecified"
         ),
-        (
-            _next_url(marker) + "&startDate=11132026&startDate=11132026&endDate=11132026&count=50",
-            "extra_parameters",
-        ),
+    }
+    diagnostic_lines = [
+        record.getMessage()
+        for record in caplog.records
+        if record.getMessage().startswith("E*TRADE transaction continuation rejected:")
     ]
-    for next_url, reason in invalid_urls:
-        page = _page(
-            [_transaction("first-page")],
-            next_url=next_url,
-            marker=marker,
-            more_transactions=False,
-        )
-        reader, transport = _adapter([_response(_account_payload()), _response(page)])
+    assert len(diagnostic_lines) == 1
+    assert "continuation rejected" in diagnostic_lines[0]
+    private_values = (
+        marker,
+        "second-cursor",
+        "different-cursor",
+        "private-value",
+        "unknown=",
+    )
+    assert all(value not in error.message for value in private_values)
+    assert all(value not in str(error.details) for value in private_values)
+    assert all(value not in caplog.text for value in private_values)
+    assert "backend progress terminal" in error.message
+    assert len(_api_calls(transport)) == 3
 
-        error = _raise_code(
-            lambda current=reader: current.fetch_transactions(TRADE_DATE, TRADE_DATE),
-            "etrade_read_transactions_pagination_invalid",
-        )
 
-        assert isinstance(error.details, dict)
-        assert error.details.get("reason") == reason
-        assert error.details.get("request_parameter_matches") == (
-            {"startDate": False, "endDate": True, "count": True}
-            if reason == "request_parameters_mismatch"
-            else {"startDate": None, "endDate": True, "count": True}
-        )
-        assert len(_api_calls(transport)) == 2
+@pytest.mark.parametrize(
+    ("next_url", "reason", "parameter_matches"),
+    [
+        (
+            _next_url("synthetic-cursor") + "&startDate=01012000&endDate=11132026&count=50",
+            "request_parameters_mismatch",
+            {"startDate": False, "endDate": True, "count": True},
+        ),
+        (
+            _next_url("synthetic-cursor")
+            + "&startDate=11132026&startDate=11132026&endDate=11132026&count=50",
+            "extra_parameters",
+            {"startDate": None, "endDate": True, "count": True},
+        ),
+    ],
+)
+def test_continuation_request_echo_mismatch_or_duplicate_is_not_followed(
+    next_url: str, reason: str, parameter_matches: dict[str, bool | None]
+) -> None:
+    marker = "synthetic-cursor"
+    page = _page(
+        [_transaction("first-page")],
+        next_url=next_url,
+        marker=marker,
+        more_transactions=False,
+    )
+    reader, transport = _adapter([_response(_account_payload()), _response(page)])
+
+    error = _raise_code(
+        lambda: reader.fetch_transactions(TRADE_DATE, TRADE_DATE),
+        "etrade_read_transactions_pagination_invalid",
+    )
+
+    assert isinstance(error.details, dict)
+    assert error.details.get("reason") == reason
+    assert error.details.get("request_parameter_matches") == parameter_matches
+    assert len(_api_calls(transport)) == 2
 
 
 def test_continuation_host_and_account_are_validated_before_following() -> None:

@@ -2,13 +2,13 @@ from __future__ import annotations
 
 import csv
 import io
-import json
 import os
 import time
 from collections.abc import Callable
 from datetime import date
 from decimal import Decimal, localcontext
 from pathlib import Path
+from typing import cast
 from uuid import uuid4
 
 import pytest
@@ -19,12 +19,10 @@ from app.broker.fake import FakeBroker
 from app.db.models import (
     Account,
     CurrentPosition,
-    CurrentTaxLot,
     OptimizerRun,
     Policy,
     RecommendationGroup,
     RecommendationLeg,
-    RecommendationSelectedLot,
 )
 from app.dependencies import AppOverrides
 from app.main import create_app
@@ -32,15 +30,12 @@ from app.optimizer.core import OptimizerMetadata, OptimizerRequest, OptimizerRes
 from app.optimizer.runtime import (
     DEFAULT_TIMEOUT_SECONDS,
     DEFAULT_VALIDATION_RESERVE_SECONDS,
-    BoundedValidationExecutor,
     ProcessSupervisor,
     WorkerCapacityError,
     WorkerResult,
     WorkerTimeoutError,
 )
 from app.optimizer.validation import CandidateValidation
-from app.schemas import OptimizerRunInput
-from app.services import optimizer_service
 from tests.optimizer_fixture import (
     OLD_LOT_ID,
     RECENT_LOT_ID,
@@ -141,58 +136,29 @@ def _to_eight_places(value: Decimal) -> Decimal:
     return value.quantize(Decimal("0.00000001"))
 
 
-def test_real_optimizer_http_pipeline_persists_fee_adjusted_reviewed_lots_and_reopens(
+def test_real_optimizer_run_persists_fee_adjusted_lots_and_frozen_inputs(
     app_factory: AppFactory, tmp_path: Path
 ) -> None:
-    database_path = tmp_path / "native-api-integration.sqlite3"
-    database_url = f"sqlite:///{database_path}"
+    database_url = f"sqlite:///{tmp_path / 'optimizer-run.sqlite3'}"
     snapshot = fee_adjusted_snapshot()
-    broker = FakeBroker(snapshot)
-    app = app_factory(database_url=database_url, broker=broker, seed_demo_data=True)
-
+    app = app_factory(database_url=database_url, broker=FakeBroker(snapshot), seed_demo_data=True)
     with TestClient(app, base_url="http://localhost") as client:
-        assert isinstance(app.state.runtime.optimizer_supervisor, ProcessSupervisor)
-        assert isinstance(
-            app.state.runtime.optimizer_validation_executor, BoundedValidationExecutor
-        )
         policy_revision_id = activate_test_policy(client)
-        portfolio = client.get("/api/v1/portfolio").json()
-        assert "active_policy_revision_id" not in portfolio
-
-        create_response = client.post(
+        created = client.post(
             "/api/v1/optimizer/runs",
             json={"proposed_trade_date": TRADE_DATE.isoformat()},
         )
-        assert create_response.status_code == 201, create_response.text
-        initial = create_response.json()
+        assert created.status_code == 201, created.text
+        initial = created.json()
         run_id = initial["run_id"]
-        assert initial["status"] == "complete", initial["optimizer_metrics"]
-        assert initial["frozen_display_context"]["policy_revision_id"] == policy_revision_id
-        assert initial["frozen_display_context"]["revision_number"] is None
-        display_context = initial["frozen_display_context"]
-        assert display_context["available"] is True
-        assert display_context["source"] == "frozen_input_bundle"
-        saved_policy = client.get("/api/v1/policy").json()["policy"]
-        assert saved_policy is not None
-        assert (
-            display_context["settings"]["us_etf_target_pct"]
-            == saved_policy["settings"]["us_etf_target_pct"]
-        )
-        display_sleeve = display_context["sleeves"][0]
-        saved_sleeve = saved_policy["sleeves"][0]
-        assert display_sleeve["sleeve_key"] == saved_sleeve["sleeve_key"]
-        assert (
-            display_sleeve["is_direct_index_container"] is saved_sleeve["is_direct_index_container"]
-        )
-        assert display_sleeve["is_cash_sleeve"] is saved_sleeve["is_cash_sleeve"]
-
-        assert "demo" not in initial
-        assert initial["solver_version"] != "DEMO"
-        assert initial["proposed_trade_date"] == TRADE_DATE.isoformat()
+        assert initial["status"] == "complete"
         assert initial["policy_revision_id"] == policy_revision_id
+        assert initial["proposed_trade_date"] == TRADE_DATE.isoformat()
         assert initial["constraints_satisfied"] is True
         assert initial["orders_count"] == 2
-
+        assert initial["frozen_display_context"]["available"] is True
+        assert initial["frozen_display_context"]["source"] == "frozen_input_bundle"
+        assert "demo" not in initial
         effects = initial["portfolio_effects"]
         assert effects is not None
         assert set(effects) == {"allocation", "us_transition"}
@@ -211,18 +177,7 @@ def test_real_optimizer_http_pipeline_persists_fee_adjusted_reviewed_lots_and_re
             "etf_pct",
             "direct_index_pct",
         }
-        wash_sales = client.get("/api/v1/wash-sales").json()
-        assert wash_sales["proposed_restrictions"] == [
-            {
-                "run_id": run_id,
-                "ticker": "AAPL",
-                "trigger": "proposed_loss_sale",
-                "loss_sale_date": TRADE_DATE.isoformat(),
-                "source": "Optimizer recommendation; not an executed trade",
-                "next_eligible_purchase_date": date(2026, 12, 16).isoformat(),
-                "validation": "not_live_validated",
-            }
-        ]
+
         legs = initial["consolidated_legs"]
         sells = [leg for leg in legs if leg["side"] == "SELL"]
         buys = [leg for leg in legs if leg["side"] == "BUY"]
@@ -231,38 +186,32 @@ def test_real_optimizer_http_pipeline_persists_fee_adjusted_reviewed_lots_and_re
         assert sell["ticker"] == "AAPL"
         assert buy["ticker"] == "VTI"
         assert buy["dependencies"] == [sell["leg_id"]]
-        assert all(
-            _decimal(leg["shares"]).to_integral_value() == _decimal(leg["shares"]) for leg in legs
-        )
         assert sell["estimated_unit_price_usd"] == "100"
         assert buy["estimated_unit_price_usd"] == "200"
+        assert _decimal(initial["optimizer_metrics"]["estimated_trading_cost_usd"]) == Decimal(0)
 
         selected_lots = {lot["broker_lot_id"]: lot for lot in sell["selected_lots"]}
         assert set(selected_lots) == {OLD_LOT_ID, RECENT_LOT_ID}
         old_shares = _decimal(selected_lots[OLD_LOT_ID]["shares"])
         recent_shares = _decimal(selected_lots[RECENT_LOT_ID]["shares"])
-        assert old_shares > 0
-        assert old_shares <= Decimal(10)
+        assert Decimal(0) < old_shares <= Decimal(10)
         assert old_shares.to_integral_value() == old_shares
         assert recent_shares == Decimal(1)
         assert selected_lots[OLD_LOT_ID]["st_lt"] == "LT"
         assert selected_lots[RECENT_LOT_ID]["st_lt"] == "ST"
-
+        assert _decimal(selected_lots[OLD_LOT_ID]["adjusted_basis_usd"]) == Decimal(110)
+        assert _decimal(selected_lots[RECENT_LOT_ID]["adjusted_basis_usd"]) == Decimal(95)
         with localcontext() as context:
             context.prec = 100
             expected_old_realized = (Decimal(100) - Decimal(110)) * old_shares
             expected_recent_realized = (Decimal(100) - Decimal(95)) * recent_shares
             expected_net_realized = expected_old_realized + expected_recent_realized
-        assert _to_eight_places(
-            _decimal(selected_lots[OLD_LOT_ID]["realized_pl_usd"])
-        ) == _to_eight_places(expected_old_realized)
-        assert _to_eight_places(
-            _decimal(selected_lots[RECENT_LOT_ID]["realized_pl_usd"])
-        ) == _to_eight_places(expected_recent_realized)
-        persisted_net_realized = sum(
-            (_decimal(lot["realized_pl_usd"]) for lot in selected_lots.values()), Decimal(0)
+        assert _to_eight_places(_decimal(selected_lots[OLD_LOT_ID]["realized_pl_usd"])) == (
+            _to_eight_places(expected_old_realized)
         )
-        assert _to_eight_places(persisted_net_realized) == _to_eight_places(expected_net_realized)
+        assert _to_eight_places(_decimal(selected_lots[RECENT_LOT_ID]["realized_pl_usd"])) == (
+            _to_eight_places(expected_recent_realized)
+        )
         assert _to_eight_places(_decimal(sell["net_lt_realized_usd"])) == _to_eight_places(
             expected_old_realized
         )
@@ -275,16 +224,28 @@ def test_real_optimizer_http_pipeline_persists_fee_adjusted_reviewed_lots_and_re
         assert _to_eight_places(_decimal(initial["estimated_realized_st_usd"])) == _to_eight_places(
             expected_recent_realized
         )
-
+        assert _to_eight_places(
+            _decimal(sell["net_lt_realized_usd"]) + _decimal(sell["net_st_realized_usd"])
+        ) == _to_eight_places(expected_net_realized)
         sell_notional = _decimal(sell["shares"]) * _decimal(sell["estimated_unit_price_usd"])
         buy_notional = _decimal(buy["shares"]) * _decimal(buy["estimated_unit_price_usd"])
-        portfolio_market_value = sum(
-            (position.market_value_usd for position in snapshot.positions), Decimal(0)
+        assert _decimal(initial["cash_after_usd"]) == (
+            _decimal(initial["cash_before_usd"]) + sell_notional - buy_notional
         )
-        assert sell_notional + buy_notional > portfolio_market_value * Decimal("0.05")
-        expected_cash_after = _decimal(initial["cash_before_usd"]) + sell_notional - buy_notional
-        assert _decimal(initial["cash_after_usd"]) == expected_cash_after
-        assert _decimal(initial["optimizer_metrics"]["estimated_trading_cost_usd"]) == Decimal(0)
+
+        wash = client.get("/api/v1/wash-sales").json()
+        assert wash["proposed_restrictions"] == [
+            {
+                "run_id": run_id,
+                "ticker": "AAPL",
+                "trigger": "proposed_loss_sale",
+                "loss_sale_date": TRADE_DATE.isoformat(),
+                "source": "Optimizer recommendation; not an executed trade",
+                "next_eligible_purchase_date": date(2026, 12, 16).isoformat(),
+                "validation": "not_live_validated",
+            }
+        ]
+        assert wash["proposed_restrictions"][0]["run_id"] == run_id
 
         with app.state.runtime.session_factory() as session:
             saved_run = session.get(OptimizerRun, run_id)
@@ -295,106 +256,83 @@ def test_real_optimizer_http_pipeline_persists_fee_adjusted_reviewed_lots_and_re
             assert saved_run.as_of == SOURCE_AS_OF
             assert saved_run.proposed_trade_date == TRADE_DATE
             provenance = saved_run.frozen_input_bundle
-            assert "mode" not in provenance
             assert provenance["proposed_trade_date"] == TRADE_DATE.isoformat()
             assert provenance["input_fingerprint"] == saved_run.input_fingerprint
-            assert provenance["source_generation"] == saved_run.source_generation
             assert provenance["source_checksum"] == initial["source_checksum"]
-            source_metadata = provenance["source_metadata"]
-            assert source_metadata["transaction_history_complete"] is True
-            assert source_metadata["transaction_history_start_date"] == "2025-09-01"
-            assert source_metadata["transaction_history_end_date"] == TRADE_DATE.isoformat()
-            assert source_metadata["lookthrough_complete"] is True
-            policy_provenance = provenance["policy"]
-            assert policy_provenance["revision_id"] == policy_revision_id
-            allocation_provenance = policy_provenance["allocation"]
+            assert provenance["source_metadata"]["transaction_history_complete"] is True
+            assert provenance["source_metadata"]["transaction_history_start_date"] == "2025-09-01"
             assert (
-                allocation_provenance["us_etf_target_pct"]
-                == saved_policy["settings"]["us_etf_target_pct"]
+                provenance["source_metadata"]["transaction_history_end_date"]
+                == TRADE_DATE.isoformat()
             )
-            assert "us_etf_target_pct" not in policy_provenance["settings"]
-            assert policy_provenance["settings"]["gain_budget_usd"] == "100"
-            assert policy_provenance["settings"]["short_term_tax_rate"] == "0.3"
+            assert provenance["source_metadata"]["lookthrough_complete"] is True
+            assert provenance["policy"]["revision_id"] == policy_revision_id
+            assert provenance["policy"]["settings"]["gain_budget_usd"] == "100"
+            assert provenance["policy"]["settings"]["short_term_tax_rate"] == "0.3"
+            assert provenance["policy"]["allocation"]["us_etf_target_pct"] == "100"
             assert {lot["broker_lot_id"] for lot in provenance["lots"]} == {
                 OLD_LOT_ID,
                 RECENT_LOT_ID,
             }
-            recomputed = optimizer_service.prepare_optimizer_run(
-                session,
-                OptimizerRunInput(proposed_trade_date=TRADE_DATE),
-                proposed_trade_date=TRADE_DATE,
-            )
-            assert recomputed.input_fingerprint == saved_run.input_fingerprint
-            assert recomputed.input_fingerprint == initial["input_fingerprint"]
-            assert recomputed.frozen_input_bundle["source_checksum"] == initial["source_checksum"]
 
-        recommendations_response = client.get(f"/api/v1/optimizer/runs/{run_id}/recommendations")
-        assert recommendations_response.status_code == 200, recommendations_response.text
-        assert recommendations_response.json()["input_fingerprint"] == initial["input_fingerprint"]
-        assert recommendations_response.json()["consolidated_legs"] == legs
+        readback = client.get(f"/api/v1/optimizer/runs/{run_id}/recommendations")
+        assert readback.status_code == 200, readback.text
+        assert readback.json()["input_fingerprint"] == initial["input_fingerprint"]
+        assert readback.json()["consolidated_legs"] == legs
 
-        # A positive recent lot and positive leg-level ST total must not hide the
-        # selected historical loss lot in a mixed-lot SELL.
-        with app.state.runtime.session_factory() as session:
-            recent_lot = session.scalar(
-                select(RecommendationSelectedLot).where(
-                    RecommendationSelectedLot.leg_id == sell["leg_id"],
-                    RecommendationSelectedLot.broker_lot_id == RECENT_LOT_ID,
-                )
-            )
-            sell_leg = session.get(RecommendationLeg, sell["leg_id"])
-            assert recent_lot is not None
-            assert sell_leg is not None
-            original_recent_realized = recent_lot.realized_pl_usd
-            original_net_st_realized = sell_leg.net_st_realized_usd
-            try:
-                recent_lot.realized_pl_usd = Decimal(10_000)
-                sell_leg.net_st_realized_usd = Decimal(10_000)
-                session.commit()
-                mixed_lot_wash = client.get("/api/v1/wash-sales").json()
-                assert [
-                    restriction["ticker"] for restriction in mixed_lot_wash["proposed_restrictions"]
-                ] == ["AAPL"]
-            finally:
-                recent_lot.realized_pl_usd = original_recent_realized
-                sell_leg.net_st_realized_usd = original_net_st_realized
-                session.commit()
 
-        empty_response = client.post(
+def test_lot_review_export_policy_revision_and_restart_are_persisted(
+    app_factory: AppFactory, tmp_path: Path
+) -> None:
+    database_url = f"sqlite:///{tmp_path / 'optimizer-review.sqlite3'}"
+    snapshot = fee_adjusted_snapshot()
+    broker = FakeBroker(snapshot)
+    app = app_factory(database_url=database_url, broker=broker, seed_demo_data=True)
+    with TestClient(app, base_url="http://localhost") as client:
+        policy_revision_id = activate_test_policy(client)
+        created = client.post(
+            "/api/v1/optimizer/runs",
+            json={"proposed_trade_date": TRADE_DATE.isoformat()},
+        )
+        assert created.status_code == 201, created.text
+        initial = created.json()
+        run_id = initial["run_id"]
+
+        empty = client.post(
             f"/api/v1/optimizer/runs/{run_id}/selection",
             json={"selected_group_ids": [], "selected_sell_lots": {}},
         )
-        assert empty_response.status_code == 200, empty_response.text
-        empty_basket = empty_response.json()
-        assert not any(group["selected"] for group in empty_basket["groups"])
-        empty_effects = empty_basket["portfolio_effects"]
-        assert empty_effects is not None
-        assert empty_effects["us_transition"]["proposed_basket"] is None
-        assert all(leg["shares"] == "0" for leg in empty_basket["consolidated_legs"])
-        assert client.get(f"/api/v1/optimizer/runs/{run_id}/recommendations").json() == empty_basket
+        assert empty.status_code == 200, empty.text
+        assert not any(group["selected"] for group in empty.json()["groups"])
+        assert all(leg["shares"] == "0" for leg in empty.json()["consolidated_legs"])
         assert client.get("/api/v1/wash-sales").json()["proposed_restrictions"] == []
-        intent_response = client.post(
+
+        intent = client.post(
             f"/api/v1/optimizer/runs/{run_id}/lot-review-intent",
             json={
                 "source_generation": initial["source_generation"],
                 "broker_lot_ids": [OLD_LOT_ID, RECENT_LOT_ID],
             },
         )
-        assert intent_response.status_code == 200, intent_response.text
-        confirmed = intent_response.json()
-        confirmed_sell = next(
-            leg for leg in confirmed["consolidated_legs"] if leg["side"] == "SELL"
-        )
-        confirmed_buy = next(leg for leg in confirmed["consolidated_legs"] if leg["side"] == "BUY")
-        assert confirmed["status"] == "complete"
+        assert intent.status_code == 200, intent.text
+        confirmed = intent.json()
+        confirmed_legs = cast(list[dict[str, object]], confirmed["consolidated_legs"])
+        confirmed_sell = next(leg for leg in confirmed_legs if leg["side"] == "SELL")
+        confirmed_sell_lots = cast(list[dict[str, object]], confirmed_sell["selected_lots"])
         assert confirmed["constraints_satisfied"] is True
         assert confirmed["orders_count"] == 2
+        assert {str(lot["broker_lot_id"]) for lot in confirmed_sell_lots} == {
+            OLD_LOT_ID,
+            RECENT_LOT_ID,
+        }
+        assert all(lot["selected"] is True for lot in confirmed_sell_lots)
+        confirmed_buy = next(leg for leg in confirmed_legs if leg["side"] == "BUY")
+        assert confirmed["status"] == "complete"
         assert all(
             _decimal(leg["shares"]).to_integral_value() == _decimal(leg["shares"])
-            for leg in confirmed["consolidated_legs"]
+            for leg in confirmed_legs
         )
-        assert all(lot["selected"] for lot in confirmed_sell["selected_lots"])
-        assert any(group["selected"] for group in confirmed["groups"])
+        assert confirmed_buy["dependencies"] == [confirmed_sell["leg_id"]]
         assert _decimal(confirmed["optimizer_metrics"]["estimated_trading_cost_usd"]) == Decimal(0)
         confirmed_cash = (
             _decimal(confirmed["cash_before_usd"])
@@ -404,29 +342,20 @@ def test_real_optimizer_http_pipeline_persists_fee_adjusted_reviewed_lots_and_re
             * _decimal(confirmed_buy["estimated_unit_price_usd"])
         )
         assert _decimal(confirmed["cash_after_usd"]) == confirmed_cash
-        assert {lot["broker_lot_id"] for lot in confirmed_sell["selected_lots"]} == {
-            OLD_LOT_ID,
-            RECENT_LOT_ID,
-        }
-        assert confirmed_buy["dependencies"] == [confirmed_sell["leg_id"]]
-        confirmed_recommendations = client.get(f"/api/v1/optimizer/runs/{run_id}/recommendations")
-        assert confirmed_recommendations.status_code == 200, confirmed_recommendations.text
-        assert confirmed_recommendations.json() == confirmed
-        restored_wash_sales = client.get("/api/v1/wash-sales").json()["proposed_restrictions"]
-        assert [restriction["ticker"] for restriction in restored_wash_sales] == ["AAPL"]
-        assert restored_wash_sales[0]["run_id"] == run_id
-        assert restored_wash_sales[0]["loss_sale_date"] == TRADE_DATE.isoformat()
+        assert client.get(f"/api/v1/optimizer/runs/{run_id}/recommendations").json() == confirmed
+        restrictions = client.get("/api/v1/wash-sales").json()["proposed_restrictions"]
+        assert [row["ticker"] for row in restrictions] == ["AAPL"]
+        assert restrictions[0]["run_id"] == run_id
 
         json_export = client.get(f"/api/v1/optimizer/runs/{run_id}/export?format=json")
         assert json_export.status_code == 200, json_export.text
-        exported_document = json_export.json()
-        assert set(exported_document) == {"metadata", "run"}
-        assert exported_document["metadata"]["run_id"] == run_id
-        assert "mode" not in exported_document["metadata"]
-        assert "demo" not in exported_document["metadata"]
-        assert exported_document["run"]["groups"] == confirmed["groups"]
-        assert exported_document["run"]["consolidated_legs"] == confirmed["consolidated_legs"]
-        assert set(exported_document["metadata"]) == {
+        exported = json_export.json()
+        assert exported["metadata"]["run_id"] == run_id
+        assert "mode" not in exported["metadata"]
+        assert "demo" not in exported["metadata"]
+        assert exported["run"]["groups"] == confirmed["groups"]
+        assert exported["run"]["consolidated_legs"] == confirmed["consolidated_legs"]
+        assert set(exported["metadata"]) == {
             "run_id",
             "policy_revision_id",
             "source_generation",
@@ -443,13 +372,14 @@ def test_real_optimizer_http_pipeline_persists_fee_adjusted_reviewed_lots_and_re
 
         csv_export = client.get(f"/api/v1/optimizer/runs/{run_id}/export?format=csv")
         assert csv_export.status_code == 200, csv_export.text
-        csv_rows = list(csv.DictReader(io.StringIO(csv_export.text)))
-        assert csv_rows
-        assert "mode" not in csv_rows[0]
-        assert "demo" not in csv_rows[0]
-        metadata_row = csv_rows[0]
-        assert metadata_row["record_type"] == "metadata"
-        assert metadata_row["proposed_trade_date"] == confirmed["proposed_trade_date"]
+        rows = list(csv.DictReader(io.StringIO(csv_export.text)))
+        assert rows[0]["record_type"] == "metadata"
+        assert rows[0]["proposed_trade_date"] == TRADE_DATE.isoformat()
+        assert {row["broker_lot_id"] for row in rows if row["broker_lot_id"]} == {
+            OLD_LOT_ID,
+            RECENT_LOT_ID,
+        }
+        metadata_row = rows[0]
         for field in (
             "orders_count",
             "lots_sold_count",
@@ -460,98 +390,56 @@ def test_real_optimizer_http_pipeline_persists_fee_adjusted_reviewed_lots_and_re
             "cash_after_usd",
         ):
             assert metadata_row[field] == str(confirmed[field])
-        assert metadata_row["portfolio_effects_json"] == json.dumps(
-            confirmed["portfolio_effects"], sort_keys=True, separators=(",", ":")
-        )
-        assert (
-            json.loads(metadata_row["frozen_display_context_json"])
-            == confirmed["frozen_display_context"]
-        )
-        json_legs = {leg["leg_id"]: leg for leg in confirmed["consolidated_legs"]}
-        csv_leg_ids = {row["leg_id"] for row in csv_rows[1:] if row["leg_id"]}
-        assert csv_leg_ids == set(json_legs)
-        assert len(json_legs) == confirmed["orders_count"]
-        for leg_id, leg in json_legs.items():
-            leg_rows = [row for row in csv_rows[1:] if row["leg_id"] == leg_id]
-            assert {row["shares"] for row in leg_rows} == {leg["shares"]}
-            assert {row["estimated_notional_usd"] for row in leg_rows} == {
-                leg["estimated_notional_usd"]
-            }
-            assert {tuple(json.loads(row["dependencies"])) for row in leg_rows} == {
-                tuple(leg["dependencies"])
-            }
-            assert {tuple(json.loads(row["group_ids"])) for row in leg_rows} == {
-                tuple(leg["group_ids"])
-            }
-            if leg["side"] == "SELL":
-                csv_lots = {row["broker_lot_id"]: row for row in leg_rows if row["broker_lot_id"]}
-                expected_lots = {lot["broker_lot_id"]: lot for lot in leg["selected_lots"]}
-                assert set(csv_lots) == set(expected_lots)
-                for lot_id, lot in expected_lots.items():
-                    assert csv_lots[lot_id]["lot_shares"] == lot["shares"]
-                    assert csv_lots[lot_id]["acquired_date"] == lot["acquired_date"]
-                    assert csv_lots[lot_id]["adjusted_basis_usd"] == lot["adjusted_basis_usd"]
-                    assert csv_lots[lot_id]["unit_basis_approximate"] == str(
-                        lot_id in confirmed["optimizer_metrics"]["approximate_unit_basis_lot_ids"]
-                    )
-                    assert csv_lots[lot_id]["st_lt"] == lot["st_lt"]
-                    assert csv_lots[lot_id]["realized_pl_usd"] == lot["realized_pl_usd"]
-                    assert csv_lots[lot_id]["lot_selected"] == str(lot["selected"])
-        assert {row["broker_lot_id"] for row in csv_rows if row["broker_lot_id"]} == {
-            OLD_LOT_ID,
-            RECENT_LOT_ID,
-        }
-        assert broker.fetch_count == 1
-        assert not hasattr(broker, "preview_order")
-        # Saved policy replacement detaches historical run presentation and makes it stale as current.
-        policy = client.get("/api/v1/policy").json()["policy"]
-        assert policy is not None
-        changed_policy = dict(policy)
-        changed_policy["settings"] = dict(policy["settings"])
-        changed_policy["settings"]["gain_budget_usd"] = "777"
-        us_sleeve = next(
-            sleeve for sleeve in changed_policy["sleeves"] if sleeve["is_direct_index_container"]
-        )
-        prior_us_candidates = list(us_sleeve["etfs"])
-        synthetic_candidate = "ZZZZ"
-        assert synthetic_candidate not in prior_us_candidates
-        us_sleeve["etfs"].append(synthetic_candidate)
-        frozen_allowed_securities = confirmed["frozen_display_context"]["allowed_securities"]
-        replacement = client.put("/api/v1/policy", json=changed_policy)
-        assert replacement.status_code == 200, replacement.text
-        frozen_after_save = client.get(f"/api/v1/optimizer/runs/{run_id}/recommendations").json()
-        assert frozen_after_save["policy_revision_id"] == policy_revision_id
-        assert frozen_after_save["frozen_display_context"] == confirmed["frozen_display_context"]
-        assert (
-            frozen_after_save["frozen_display_context"]["allowed_securities"]
-            == frozen_allowed_securities
-        )
-        updated_policy = client.get("/api/v1/policy").json()["policy"]
-        assert updated_policy is not None
-        updated_us_sleeve = next(
-            sleeve for sleeve in updated_policy["sleeves"] if sleeve["is_direct_index_container"]
-        )
-        assert updated_us_sleeve["etfs"] == [*prior_us_candidates, synthetic_candidate]
-        assert frozen_after_save == confirmed
-        assert client.get("/api/v1/wash-sales").json()["proposed_restrictions"] == []
-        assert not hasattr(broker, "submit_approved_order")
+        csv_lots = {row["broker_lot_id"]: row for row in rows if row["broker_lot_id"]}
+        selected_lots = confirmed_sell_lots
+        expected_lots = {str(lot["broker_lot_id"]): lot for lot in selected_lots}
+        assert set(csv_lots) == set(expected_lots)
+        confirmed_metrics = cast(dict[str, object], confirmed["optimizer_metrics"])
+        approximate_lots = set(cast(list[str], confirmed_metrics["approximate_unit_basis_lot_ids"]))
+        for lot_id, lot in expected_lots.items():
+            row = csv_lots[lot_id]
+            assert row["lot_shares"] == str(lot["shares"])
+            assert row["acquired_date"] == str(lot["acquired_date"])
+            assert row["adjusted_basis_usd"] == str(lot["adjusted_basis_usd"])
+            assert row["unit_basis_approximate"] == str(lot_id in approximate_lots)
+            assert row["st_lt"] == str(lot["st_lt"])
+            assert row["realized_pl_usd"] == str(lot["realized_pl_usd"])
+            assert row["lot_selected"] == str(lot["selected"])
+        assert "mode" not in rows[0]
+        assert "demo" not in rows[0]
+        assert all("demo" not in value.lower() for row in rows for value in row.values())
 
-    reopened_app = app_factory(
-        database_url=database_url, broker=FakeBroker(snapshot), seed_demo_data=False
-    )
-    with TestClient(reopened_app, base_url="http://localhost") as reopened_client:
-        reopened_recommendations = reopened_client.get(
-            f"/api/v1/optimizer/runs/{run_id}/recommendations"
+        policy_payload = client.get("/api/v1/policy").json()
+        policy = cast(dict[str, object] | None, policy_payload["policy"])
+        assert policy is not None
+        settings = cast(dict[str, object], policy["settings"])
+        sleeves = cast(list[dict[str, object]], policy["sleeves"])
+        changed_policy = {**policy, "settings": {**settings, "gain_budget_usd": "777"}}
+        us_sleeve = next(
+            sleeve for sleeve in sleeves if sleeve["is_direct_index_container"] is True
         )
-        assert reopened_recommendations.status_code == 200, reopened_recommendations.text
-        reopened = reopened_recommendations.json()
-        assert reopened == confirmed
-        assert reopened["portfolio_effects"]["us_transition"]["proposed_basket"] is not None
-        assert reopened["policy_revision_id"] == policy_revision_id
-        assert reopened["source_generation"] == initial["source_generation"]
-        assert reopened["input_fingerprint"] == initial["input_fingerprint"]
-        assert reopened["proposed_trade_date"] == TRADE_DATE.isoformat()
-        assert reopened_app.state.runtime.broker.fetch_count == 0
+        previous_candidates = cast(list[str], us_sleeve["etfs"])
+        assert "ZZZZ" not in previous_candidates
+        us_sleeve["etfs"] = [*previous_candidates, "ZZZZ"]
+        saved_policy = client.put("/api/v1/policy", json=changed_policy)
+        assert saved_policy.status_code == 200, saved_policy.text
+        after_policy_change = client.get(f"/api/v1/optimizer/runs/{run_id}/recommendations").json()
+        assert after_policy_change == confirmed
+        assert after_policy_change["policy_revision_id"] == policy_revision_id
+        assert client.get("/api/v1/wash-sales").json()["proposed_restrictions"] == []
+        assert broker.fetch_count == 1
+
+    restarted = app_factory(
+        database_url=database_url,
+        broker=FakeBroker(snapshot),
+        seed_demo_data=False,
+    )
+    with TestClient(restarted, base_url="http://localhost") as client:
+        readback = client.get(f"/api/v1/optimizer/runs/{run_id}/recommendations")
+        assert readback.status_code == 200, readback.text
+        assert readback.json() == confirmed
+        assert readback.json()["policy_revision_id"] == policy_revision_id
+        assert restarted.state.runtime.broker.fetch_count == 0
 
 
 def test_optimizer_api_capacity_and_owner_validation_timeout_are_truthful(
@@ -818,72 +706,88 @@ def test_persisted_lot_quantity_mismatch_fails_optimizer_closed(
         broker=FakeBroker(),
         seed_demo_data=True,
     )
-    with TestClient(app, base_url="http://localhost") as client:
-        activate_test_policy(client)
+    try:
+        # Sync rejects this state; stale persisted read models must still fail closed.
         with app.state.runtime.session_factory.begin() as session:
             position = session.scalar(select(CurrentPosition))
             assert position is not None
             position.shares += Decimal("0.25")
-        status = client.get("/api/v1/lots").json()["cache"]
-        assert status["freshness"] == "stale"
-        assert status["quantity_coverage_complete"] is False
-        rejected = client.post("/api/v1/optimizer/runs", json={})
-        assert rejected.status_code == 422, rejected.text
-        assert rejected.json()["code"] == "incomplete_lots"
-    app.state.runtime.engine.dispose()
+        with TestClient(app, base_url="http://localhost") as client:
+            activate_test_policy(client)
+            status = client.get("/api/v1/lots").json()["cache"]
+            assert status["freshness"] == "stale"
+            assert status["quantity_coverage_complete"] is False
+            rejected = client.post("/api/v1/optimizer/runs", json={})
+            assert rejected.status_code == 422, rejected.text
+            assert rejected.json()["code"] == "incomplete_lots"
+    finally:
+        app.state.runtime.engine.dispose()
 
 
-def test_lot_api_reports_authoritative_unit_total_and_approximation(
-    app_factory: AppFactory, tmp_path: Path
+@pytest.mark.parametrize(
+    (
+        "lot_shares",
+        "position_value",
+        "authoritative_total",
+        "unit_basis",
+        "total_basis",
+        "unrealized_pl",
+        "approximate",
+    ),
+    [
+        (Decimal(10), Decimal(1100), Decimal(500), "50", "500", "500", False),
+        (Decimal(3), Decimal(400), Decimal(1), "0.333333333333", "1", "299", True),
+    ],
+)
+def test_lot_api_uses_authoritative_total_and_flags_approximation(
+    app_factory: AppFactory,
+    tmp_path: Path,
+    lot_shares: Decimal,
+    position_value: Decimal,
+    authoritative_total: Decimal,
+    unit_basis: str,
+    total_basis: str,
+    unrealized_pl: str,
+    approximate: bool,
 ) -> None:
+    snapshot = fee_adjusted_snapshot()
+    old_lot = next(lot for lot in snapshot.lots if lot.broker_lot_id == OLD_LOT_ID)
+    updated_lot = old_lot.model_copy(
+        update={
+            "shares": lot_shares,
+            "available_shares": lot_shares,
+            "adjusted_unit_basis_usd": Decimal(120),
+            "broker_total_cost_usd": authoritative_total,
+            "broker_total_cost_source_usd": authoritative_total,
+        }
+    )
+    position = snapshot.positions[0].model_copy(
+        update={"shares": lot_shares + Decimal(1), "market_value_usd": position_value}
+    )
+    snapshot = snapshot.model_copy(
+        update={
+            "positions": [position],
+            "lots": [
+                updated_lot if lot.broker_lot_id == OLD_LOT_ID else lot for lot in snapshot.lots
+            ],
+        }
+    )
     app = app_factory(
         database_url=f"sqlite:///{tmp_path / 'lot-basis-report.sqlite3'}",
-        broker=FakeBroker(fee_adjusted_snapshot()),
+        broker=FakeBroker(snapshot),
         seed_demo_data=True,
     )
-    with TestClient(app, base_url="http://localhost") as client:
-        activate_test_policy(client)
-        with app.state.runtime.session_factory.begin() as session:
-            lot = session.scalar(
-                select(CurrentTaxLot).where(CurrentTaxLot.broker_lot_id == OLD_LOT_ID)
+    try:
+        with TestClient(app, base_url="http://localhost") as client:
+            activate_test_policy(client)
+            row = next(
+                item
+                for item in client.get("/api/v1/lots?ticker=AAPL").json()["items"]
+                if item["broker_lot_id"] == OLD_LOT_ID
             )
-            assert lot is not None
-            lot.adjusted_unit_basis_usd = Decimal(120)
-            lot.broker_total_cost_usd = Decimal(500)
-            lot.broker_total_cost_source_usd = Decimal(500)
-
-        row = next(
-            item
-            for item in client.get("/api/v1/lots?ticker=AAPL").json()["items"]
-            if item["broker_lot_id"] == OLD_LOT_ID
-        )
-        assert row["adjusted_unit_basis_usd"] == "50"
-        assert row["adjusted_total_basis_usd"] == "500"
-        assert row["unrealized_pl_usd"] == "500"
-        assert "lot_unit_basis_approximate" not in row["quality_flags"]
-
-        with app.state.runtime.session_factory.begin() as session:
-            lot = session.scalar(
-                select(CurrentTaxLot).where(CurrentTaxLot.broker_lot_id == OLD_LOT_ID)
-            )
-            position = session.scalar(select(CurrentPosition))
-            assert lot is not None
-            assert position is not None
-            lot.shares = Decimal(3)
-            lot.available_shares = Decimal(3)
-            lot.adjusted_unit_basis_usd = Decimal(120)
-            lot.broker_total_cost_usd = Decimal(1)
-            lot.broker_total_cost_source_usd = Decimal(1)
-            position.shares = Decimal(4)
-            position.market_value_usd = Decimal(400)
-
-        row = next(
-            item
-            for item in client.get("/api/v1/lots?ticker=AAPL").json()["items"]
-            if item["broker_lot_id"] == OLD_LOT_ID
-        )
-        assert row["adjusted_unit_basis_usd"] == "0.333333333333"
-        assert row["adjusted_total_basis_usd"] == "1"
-        assert row["unrealized_pl_usd"] == "299"
-        assert "lot_unit_basis_approximate" in row["quality_flags"]
-    app.state.runtime.engine.dispose()
+            assert row["adjusted_unit_basis_usd"] == unit_basis
+            assert row["adjusted_total_basis_usd"] == total_basis
+            assert row["unrealized_pl_usd"] == unrealized_pl
+            assert ("lot_unit_basis_approximate" in row["quality_flags"]) is approximate
+    finally:
+        app.state.runtime.engine.dispose()

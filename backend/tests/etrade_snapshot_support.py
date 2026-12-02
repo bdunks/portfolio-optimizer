@@ -311,21 +311,19 @@ def _http_responses(
     lots = list(lot_rows if lot_rows is not None else (_lot(),))
     responses = [
         _response(_accounts(*(account_rows if account_rows is not None else (_account(),)))),
+        _response(_history(*transaction_rows)),
         _response(_portfolio(positions, account_key=portfolio_account_key)),
     ]
     if positions:
         responses.append(_response(_detail(*lots)))
-    responses.extend(
-        (
-            _response(_history(*transaction_rows)),
-            _response(
-                _balance(
-                    account_id=balance_account_id,
-                    as_of=balance_source,
-                    cash_usd=balance_cash_usd,
-                    settled_cash_usd=balance_settled_cash_usd,
-                )
-            ),
+    responses.append(
+        _response(
+            _balance(
+                account_id=balance_account_id,
+                as_of=balance_source,
+                cash_usd=balance_cash_usd,
+                settled_cash_usd=balance_settled_cash_usd,
+            )
         )
     )
     if include_quote_response:

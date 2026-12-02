@@ -721,6 +721,14 @@ def test_composed_sync_publishes_exact_generation_readback_and_restart(
                 f"/v1/accounts/{ACCOUNT_KEY}/balance",
                 "/v1/market/quote/AAA,BBB,CCC",
             }
+            second_cycle_order = [
+                urlsplit(call.url).path
+                for call in transport.calls[second_cycle_call_offset:]
+                if call.url is not None
+            ]
+            assert second_cycle_order.index(
+                f"/v1/accounts/{ACCOUNT_KEY}/transactions"
+            ) < second_cycle_order.index(f"/v1/accounts/{ACCOUNT_KEY}/portfolio/101")
             assert client.get("/api/v1/portfolio").json()["coverage"]["lookthrough"] is True
             assert client.get("/api/v1/lots").json()["total"] == 1
             with factory() as session:

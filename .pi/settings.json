@@ -8,11 +8,6 @@
       "prompts": ["!**"]
     },
     {
-      "source": "npm:@juicesharp/rpiv-ask-user-question",
-      "autoload": false,
-      "extensions": ["!**"]
-    },
-    {
       "source": "npm:@juicesharp/rpiv-todo",
       "autoload": false,
       "extensions": ["!**"]

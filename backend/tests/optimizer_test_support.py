@@ -3,9 +3,7 @@ from __future__ import annotations
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
-from fractions import Fraction
 
-import app.optimizer.core as core_module
 from app.domain.allocation import (
     AllocationPolicy,
     AllocationSleeve,
@@ -27,7 +25,7 @@ from app.domain.financial_inputs import (
     TransactionInput,
 )
 from app.domain.portfolio_accounting import ConsolidatedLeg, LotAllocation
-from app.optimizer.validation import CandidateValidation, validate_candidate
+from app.optimizer.validation import validate_candidate
 
 TRADE_DATE = date(2026, 11, 13)
 NOW = datetime(2026, 11, 13, 16, 0, tzinfo=UTC)
@@ -134,12 +132,7 @@ def _inputs(*, objective_settings: bool = True) -> FinancialInputs:
     )
 
 
-def _shared_funding_case() -> tuple[
-    FinancialInputs,
-    CandidateValidation,
-    core_module._Screen,
-    tuple[ConsolidatedLeg, ...],
-]:
+def _shared_funding_case() -> tuple[FinancialInputs, tuple[ConsolidatedLeg, ...]]:
     inputs = _inputs()
     inputs = replace(
         inputs,
@@ -191,25 +184,6 @@ def _shared_funding_case() -> tuple[
             LookThroughExposureInput("MSFT", "sector", "TEST", Decimal(1), "TEST", TRADE_DATE),
         ),
     )
-    baseline = validate_candidate(inputs, ())
-    assert baseline.accepted, baseline.reasons
-    assert baseline.evaluation is not None
-    sale_candidates = tuple(
-        core_module._SaleCandidate(
-            lot,
-            Decimal(10),
-            Decimal(100),
-            Decimal(100),
-            Decimal(-10),
-            "LT",
-            ("stock_tlh",),
-            Fraction(1),
-        )
-        for lot in inputs.lots
-    )
-    screen = core_module._Screen(
-        baseline.evaluation, sale_candidates, (), (), ("stock_tlh",), len(sale_candidates)
-    )
     legs = (
         ConsolidatedLeg(
             "sell:AAPL",
@@ -245,7 +219,9 @@ def _shared_funding_case() -> tuple[
             ("sale:AAPL", "sale:MSFT"),
         ),
     )
-    return inputs, baseline, screen, legs
+    validation = validate_candidate(inputs, legs)
+    assert validation.accepted, validation.reasons
+    return inputs, legs
 
 
 def _wash_clearance_inputs(

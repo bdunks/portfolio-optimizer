@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import time
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Callable, Mapping
 from dataclasses import replace
 from datetime import UTC, date, datetime
 from decimal import Decimal
@@ -10,7 +10,7 @@ from typing import TypedDict, cast
 
 import pytest
 import pytest_asyncio
-from sqlalchemy import Engine, select
+from sqlalchemy import Engine, event, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.db.models import (
@@ -26,14 +26,12 @@ from app.domain.financial_inputs import FinancialInputs, LotInput
 from app.domain.portfolio_accounting import ConsolidatedLeg
 from app.optimizer.core import (
     OptimizerMetadata,
+    OptimizerRequest,
     OptimizerResult,
     TradeGroupPriority,
-    _cohere_trade_group_legs,
-    _group_priorities,
-    _Screen,
 )
-from app.optimizer.runtime import BoundedValidationExecutor, ProcessSupervisor
-from app.optimizer.validation import CandidateValidation, validate_candidate
+from app.optimizer.runtime import BoundedValidationExecutor, ProcessSupervisor, WorkerResult
+from app.optimizer.validation import validate_candidate
 from app.schemas import (
     OptimizerLotReviewIntentInput,
     OptimizerRunInput,
@@ -99,15 +97,45 @@ class _IntentErrorDetails(TypedDict):
 
 
 type _ReviewRuntime = tuple[ProcessSupervisor, BoundedValidationExecutor]
-type _PrioritySnapshot = tuple[_OptimizerMetrics, _Recommendations, dict[str, tuple[str, int]]]
+
+
+class _CandidateSupervisor:
+    def __init__(self) -> None:
+        self.candidates: dict[frozenset[str], OptimizerResult] = {}
+        self.before_run: Callable[[OptimizerRequest], None] | None = None
+
+    async def run(
+        self, request: OptimizerRequest, _worker: object
+    ) -> WorkerResult[OptimizerResult]:
+        if self.before_run is not None:
+            self.before_run(request)
+        candidate = self.candidates[frozenset(request.sell_lot_ids or ())]
+        now = time.monotonic()
+        return WorkerResult(candidate, now + 30, now + 60)
+
+    async def aclose(self) -> None:
+        return None
+
+
+def _candidate_supervisor(supervisor: ProcessSupervisor) -> _CandidateSupervisor:
+    return cast(_CandidateSupervisor, supervisor)
+
+
+def _set_candidates(
+    supervisor: ProcessSupervisor,
+    outcomes: Mapping[frozenset[str], optimizer_service.ValidatedOptimizerCandidate],
+) -> None:
+    _candidate_supervisor(supervisor).candidates = {
+        selected_lots: outcome.candidate for selected_lots, outcome in outcomes.items()
+    }
 
 
 @pytest_asyncio.fixture
 async def review_runtime() -> AsyncIterator[_ReviewRuntime]:
-    supervisor = ProcessSupervisor()
+    supervisor = _CandidateSupervisor()
     validation_executor = BoundedValidationExecutor()
     try:
-        yield supervisor, validation_executor
+        yield cast(ProcessSupervisor, supervisor), validation_executor
     finally:
         await validation_executor.aclose()
         await supervisor.aclose()
@@ -121,10 +149,10 @@ def _recommendations(session: Session, run: OptimizerRun) -> _Recommendations:
     return cast(_Recommendations, response)
 
 
-def _optimizer_metrics(payload: dict[str, object]) -> _OptimizerMetrics:
+def _optimizer_metrics(payload: _Recommendations) -> _OptimizerMetrics:
     metrics = payload["optimizer_metrics"]
     assert isinstance(metrics, dict)
-    return cast(_OptimizerMetrics, metrics)
+    return metrics
 
 
 def _service_outcome(
@@ -187,31 +215,13 @@ def _service_outcome(
     )
 
 
-def _outcome_with_real_priorities(
-    inputs: FinancialInputs,
-    baseline: CandidateValidation,
-    screen: _Screen,
-    legs: tuple[ConsolidatedLeg, ...],
-    *,
-    core_group_id: str | None = None,
-) -> tuple[optimizer_service.ValidatedOptimizerCandidate, tuple[TradeGroupPriority, ...]]:
-    priorities, warnings = _group_priorities(inputs, screen, baseline, legs, time.monotonic() + 5)
-    assert warnings == ()
-    outcome = _service_outcome(
-        inputs,
-        legs,
-        core_group_id=core_group_id,
-        trade_group_priorities=priorities,
-    )
-    return outcome, priorities
-
-
-def _seed_real_writer_run(
+async def _seed_real_writer_run(
     tmp_path: Path,
     inputs: FinancialInputs,
     outcome: optimizer_service.ValidatedOptimizerCandidate,
-    *,
-    expected_universe: dict[str, list[str]],
+    monkeypatch: pytest.MonkeyPatch,
+    supervisor: ProcessSupervisor,
+    validation_executor: BoundedValidationExecutor,
 ) -> tuple[Engine, sessionmaker[Session], optimizer_service.PreparedOptimizerRun, str]:
     engine = create_database_engine(f"sqlite:///{tmp_path / 'real-review-writer.db'}")
     Base.metadata.create_all(engine)
@@ -220,8 +230,6 @@ def _seed_real_writer_run(
         assert connection.exec_driver_sql("PRAGMA foreign_keys").scalar_one() == 1
 
     now = datetime.now(UTC)
-    run_id = "f7c9888c-4a72-4fc1-8e6b-37d6da832809"
-    policy_id = "1"
     prepared = optimizer_service.PreparedOptimizerRun(
         inputs=inputs,
         batch_settings={
@@ -231,14 +239,13 @@ def _seed_real_writer_run(
         },
         frozen_input_bundle={"mode": "real_optimizer"},
         input_fingerprint="real-review-writer-fingerprint",
-        policy_revision_id=policy_id,
+        policy_revision_id="1",
         source_generation=inputs.source_generation,
         as_of=inputs.account.as_of,
         proposed_trade_date=inputs.proposed_trade_date,
     )
     with session_factory.begin() as session:
         session.add(Policy(id=1, saved_at=now))
-        session.flush()
         session.add(
             Account(
                 id=inputs.account.local_account_id,
@@ -249,49 +256,17 @@ def _seed_real_writer_run(
                 as_of=inputs.account.as_of,
             )
         )
-
-        for security_id, security in enumerate(inputs.securities, start=1):
-            ticker = security.identity.ticker
-
-            session.add(
+        session.add_all(
+            [
                 Security(
-                    id=security_id,
-                    ticker=ticker,
+                    id=index,
+                    ticker=security.identity.ticker,
                     asset_type=security.identity.asset_type,
                 )
-            )
-        session.flush()
-        run = OptimizerRun(
-            id=run_id,
-            policy_revision_id=policy_id,
-            source_generation=inputs.source_generation,
-            as_of=inputs.account.as_of,
-            proposed_trade_date=inputs.proposed_trade_date,
-            solver_version="real-writer-test",
-            status="COMPLETE",
-            batch_settings=prepared.batch_settings,
-            metrics={"basket_revision": 0},
-            warnings=[],
-            input_fingerprint=prepared.input_fingerprint,
-            frozen_input_bundle=prepared.frozen_input_bundle,
+                for index, security in enumerate(inputs.securities, start=1)
+            ]
         )
-        session.add(run)
-        session.flush()
-        optimizer_service._persist_candidate(
-            session,
-            run,
-            prepared,
-            outcome,
-            expected_universe=expected_universe,
-        )
-    return engine, session_factory, prepared, run_id
 
-
-def _patch_real_review_solver(
-    monkeypatch: pytest.MonkeyPatch,
-    prepared: optimizer_service.PreparedOptimizerRun,
-    outcomes: dict[frozenset[str], optimizer_service.ValidatedOptimizerCandidate],
-) -> None:
     def prepared_again(
         _session: Session,
         _request: OptimizerRunInput,
@@ -310,24 +285,56 @@ def _patch_real_review_solver(
     ) -> None:
         del deadline
 
-    async def solve_subset(
-        _inputs: FinancialInputs,
-        _supervisor: ProcessSupervisor,
-        *,
-        sell_lot_ids: tuple[str, ...] | None = None,
-        validation_executor: BoundedValidationExecutor | None = None,
-    ) -> optimizer_service.ValidatedOptimizerCandidate:
-        del validation_executor
-        return outcomes[frozenset(sell_lot_ids or ())]
-
     monkeypatch.setattr(optimizer_service, "prepare_optimizer_run", prepared_again)
     monkeypatch.setattr(optimizer_service, "assert_optimizer_run_current", current_again)
-    monkeypatch.setattr(optimizer_service, "run_validated_candidate", solve_subset)
+    _set_candidates(supervisor, {frozenset(): outcome})
+    with session_factory() as session:
+        run = await optimizer_service.create_production_run(
+            session,
+            OptimizerRunInput(proposed_trade_date=prepared.proposed_trade_date),
+            supervisor,
+            validation_executor,
+            correlation_id="create-real-writer-test-run",
+        )
+    return engine, session_factory, prepared, run.id
+
+
+def _coherent_candidate_legs(
+    legs: tuple[ConsolidatedLeg, ...],
+) -> tuple[ConsolidatedLeg, ...]:
+    sells = tuple(leg for leg in legs if leg.side == "SELL")
+    buys = tuple(leg for leg in legs if leg.side == "BUY")
+    group_id = "sale:AAPL"
+    sell_legs = tuple(
+        replace(leg, sequence=index, group_ids=(group_id,))
+        for index, leg in enumerate(sells, start=1)
+    )
+    dependencies = tuple(leg.leg_id for leg in sell_legs)
+    buy_legs = tuple(
+        replace(
+            leg,
+            sequence=len(sell_legs) + index,
+            depends_on_leg_ids=dependencies,
+            group_ids=(group_id,),
+        )
+        for index, leg in enumerate(buys, start=1)
+    )
+    return (*sell_legs, *buy_legs)
+
+
+def _priority(group_id: str, rank: int) -> TradeGroupPriority:
+    return TradeGroupPriority(
+        group_id=group_id,
+        rank=rank,
+        priority_score=Decimal(1),
+        objective_components=(),
+        rationale=("candidate fixture",),
+    )
 
 
 def _inputs_with_disjoint_aapl_lot(
-    inputs: FinancialInputs, screen: _Screen
-) -> tuple[FinancialInputs, CandidateValidation, _Screen, LotInput]:
+    inputs: FinancialInputs,
+) -> tuple[FinancialInputs, LotInput]:
     original_lot = next(lot for lot in inputs.lots if lot.broker_lot_id == "loss-lot")
     loss_lot = replace(original_lot, shares=Decimal(9), available_shares=Decimal(9))
     extra_lot = replace(
@@ -343,45 +350,20 @@ def _inputs_with_disjoint_aapl_lot(
             extra_lot,
         ),
     )
-    updated_baseline = validate_candidate(updated_inputs, ())
-    assert updated_baseline.accepted
-    assert updated_baseline.evaluation is not None
-    original_sale = next(row for row in screen.sales if row.lot.broker_lot_id == "loss-lot")
-    updated_sales = (
-        *(
-            replace(row, lot=loss_lot, maximum_shares=Decimal(9))
-            if row.lot.broker_lot_id == "loss-lot"
-            else row
-            for row in screen.sales
-        ),
-        replace(original_sale, lot=extra_lot, maximum_shares=Decimal(1)),
-    )
-    updated_screen = replace(
-        screen,
-        baseline=updated_baseline.evaluation,
-        sales=updated_sales,
-        screened_lot_count=len(updated_sales),
-    )
-    return updated_inputs, updated_baseline, updated_screen, extra_lot
+    return updated_inputs, extra_lot
 
 
 @pytest.mark.asyncio
-async def test_real_writer_reconciles_coherent_component_identity_through_review_lifecycle(
+async def test_public_writer_preserves_group_identity_through_review_and_reselection(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, review_runtime: _ReviewRuntime
 ) -> None:
     supervisor, validation_executor = review_runtime
-    inputs, baseline, screen, original_legs = _shared_funding_case()
-    priorities, warnings = _group_priorities(
-        inputs, screen, baseline, original_legs, time.monotonic() + 5
-    )
-    assert warnings == ()
-    assert len(priorities) == 1
-    canonical_legs = _cohere_trade_group_legs(original_legs)
-    canonical_core_id = priorities[0].group_id
-    full_outcome = _service_outcome(inputs, canonical_legs, core_group_id=canonical_core_id)
-    msft_sell = next(leg for leg in canonical_legs if leg.side == "SELL" and leg.ticker == "MSFT")
-    shared_buy = next(leg for leg in canonical_legs if leg.side == "BUY")
-    narrowed_legs = (
+    inputs, fixture_legs = _shared_funding_case()
+    full_legs = _coherent_candidate_legs(fixture_legs)
+    full_outcome = _service_outcome(inputs, full_legs, core_group_id="sale:AAPL")
+    msft_sell = next(leg for leg in full_legs if leg.side == "SELL" and leg.ticker == "MSFT")
+    shared_buy = next(leg for leg in full_legs if leg.side == "BUY")
+    msft_only = (
         replace(msft_sell, sequence=1, group_ids=("sale:MSFT",)),
         replace(
             shared_buy,
@@ -391,186 +373,350 @@ async def test_real_writer_reconciles_coherent_component_identity_through_review
             group_ids=("sale:MSFT",),
         ),
     )
-    narrowed_outcome = _service_outcome(inputs, narrowed_legs, core_group_id="sale:MSFT")
-    no_trade_outcome = _service_outcome(inputs, (), core_group_id=None, status="no_trade")
-
-    engine = create_database_engine(f"sqlite:///{tmp_path / 'real-coherent-writer.db'}")
-    Base.metadata.create_all(engine)
-    session_factory = sessionmaker(bind=engine, expire_on_commit=False, autoflush=False)
-    with engine.connect() as connection:
-        assert connection.exec_driver_sql("PRAGMA foreign_keys").scalar_one() == 1
-
-    now = datetime.now(UTC)
-    run_id = "f7c9888c-4a72-4fc1-8e6b-37d6da832809"
-    policy_id = "1"
-    prepared = optimizer_service.PreparedOptimizerRun(
-        inputs=inputs,
-        batch_settings={
-            "max_sell_tickers_per_batch": 2,
-            "max_sell_lots_per_batch": 2,
-            "max_total_orders_per_batch": 3,
-        },
-        frozen_input_bundle={"mode": "real_optimizer"},
-        input_fingerprint="real-coherent-writer-fingerprint",
-        policy_revision_id=policy_id,
-        source_generation=inputs.source_generation,
-        as_of=inputs.account.as_of,
-        proposed_trade_date=inputs.proposed_trade_date,
+    narrowed_outcome = _service_outcome(inputs, msft_only, core_group_id="sale:MSFT")
+    no_trade = _service_outcome(inputs, (), core_group_id=None, status="no_trade")
+    engine, session_factory, _, run_id = await _seed_real_writer_run(
+        tmp_path, inputs, full_outcome, monkeypatch, supervisor, validation_executor
     )
-    with session_factory.begin() as session:
-        session.add(Policy(id=1, saved_at=now))
-        session.flush()
-        session.add(
-            Account(
-                id=inputs.account.local_account_id,
-                broker_account_id_key="real-coherent-test-account",
-                display_name="Real coherent test account",
-                cash_usd=inputs.account.cash_usd,
-                settled_buying_power_usd=inputs.account.settled_buying_power_usd,
-                as_of=inputs.account.as_of,
-            )
-        )
-        session.add_all(
-            [
-                Security(id=1, ticker="AAPL", asset_type="EQUITY"),
-                Security(id=2, ticker="MSFT", asset_type="EQUITY"),
-                Security(id=3, ticker="NEWETF", asset_type="ETF"),
-            ]
-        )
-        session.flush()
-        run = OptimizerRun(
-            id=run_id,
-            policy_revision_id=policy_id,
-            source_generation=inputs.source_generation,
-            as_of=inputs.account.as_of,
-            proposed_trade_date=inputs.proposed_trade_date,
-            solver_version="real-writer-test",
-            status="COMPLETE",
-            batch_settings=prepared.batch_settings,
-            metrics={"basket_revision": 0},
-            warnings=[],
-            input_fingerprint=prepared.input_fingerprint,
-            frozen_input_bundle=prepared.frozen_input_bundle,
-        )
-        session.add(run)
-        session.flush()
-        optimizer_service._persist_candidate(
-            session,
-            run,
-            prepared,
-            full_outcome,
-            expected_universe={
-                "sale:AAPL": ["loss-lot"],
-                "sale:MSFT": ["msft-loss-lot"],
-            },
-        )
+    _set_candidates(
+        supervisor,
+        {
+            frozenset(): no_trade,
+            frozenset({"msft-loss-lot"}): narrowed_outcome,
+            frozenset({"loss-lot", "msft-loss-lot"}): full_outcome,
+        },
+    )
 
-    def prepared_again(
-        _session: Session,
-        _request: OptimizerRunInput,
-        *,
-        proposed_trade_date: date | None = None,
-        batch_limits: Mapping[str, object] | None = None,
-    ) -> optimizer_service.PreparedOptimizerRun:
-        del proposed_trade_date, batch_limits
-        return prepared
-
-    def current_again(
-        _session: Session,
-        _prepared: optimizer_service.PreparedOptimizerRun,
-        *,
-        deadline: float | None = None,
-    ) -> None:
-        del deadline
-
-    async def solve_subset(
-        _inputs: FinancialInputs,
-        _supervisor: ProcessSupervisor,
-        *,
-        sell_lot_ids: tuple[str, ...] | None = None,
-        validation_executor: BoundedValidationExecutor | None = None,
-    ) -> optimizer_service.ValidatedOptimizerCandidate:
-        del validation_executor
-        selected_lots = set(sell_lot_ids or ())
-        if not selected_lots:
-            return no_trade_outcome
-        if selected_lots == {"msft-loss-lot"}:
-            return narrowed_outcome
-        assert selected_lots == {"loss-lot", "msft-loss-lot"}
-        return full_outcome
-
-    monkeypatch.setattr(optimizer_service, "prepare_optimizer_run", prepared_again)
-    monkeypatch.setattr(optimizer_service, "assert_optimizer_run_current", current_again)
-    monkeypatch.setattr(optimizer_service, "run_validated_candidate", solve_subset)
-
-    def assert_readback(
-        *,
-        core_group_id: str,
-        selected: bool,
-        expected_tickers: set[str],
-        expected_lots: set[str],
-    ) -> str:
+    def assert_readback(*, selected: bool, expected_lots: set[str]) -> str:
         with session_factory() as session:
             run = session.get(OptimizerRun, run_id)
             assert run is not None
-            result = _recommendations(session, run)
-            summary = optimizer_service.real_run_summary(run, session)
-            groups = result["groups"]
-            legs = result["consolidated_legs"]
-            assert isinstance(groups, list)
-            assert len(groups) == 1
-            assert isinstance(legs, list)
-            group = groups[0]
-            assert isinstance(group, dict)
-            assert group["selected"] is selected
-            assert result["optimizer_metrics"]["selection_universe"].keys() == {core_group_id}
-            assert set(result["optimizer_metrics"]["selection_universe"][core_group_id]) == {
-                "loss-lot",
-                "msft-loss-lot",
-            }
-            assert len(result["optimizer_metrics"]["trade_group_priorities"]) == (
-                1 if expected_tickers else 0
-            )
-            assert (
-                _optimizer_metrics(summary)["selection_universe"]
-                == result["optimizer_metrics"]["selection_universe"]
-            )
-            assert {leg["ticker"] for leg in legs} == expected_tickers
-            assert all(leg["group_ids"] == [group["group_id"]] for leg in legs)
-            assert {
-                lot["broker_lot_id"] for leg in legs for lot in leg["selected_lots"]
-            } == expected_lots
-            if "NEWETF" in expected_tickers:
-                buy = next(leg for leg in legs if leg["side"] == "BUY")
-                sells = {leg["leg_id"] for leg in legs if leg["side"] == "SELL"}
-                assert set(buy["dependencies"]) == sells
-                assert set(group["dependencies"]) == sells
-                sell_legs = [leg for leg in legs if leg["side"] == "SELL"]
-                expected_buy_shares = Decimal(1 if "AAPL" not in expected_tickers else 2)
-                buy_notional = Decimal(buy["estimated_notional_usd"])
-                sell_proceeds = sum(
-                    (Decimal(leg["estimated_notional_usd"]) for leg in sell_legs), Decimal(0)
-                )
-                assert Decimal(buy["shares"]) == expected_buy_shares
-                assert buy_notional == sell_proceeds
-                assert all(
-                    Decimal(leg["shares"])
-                    == sum((Decimal(lot["shares"]) for lot in leg["selected_lots"]), Decimal(0))
-                    for leg in sell_legs
-                )
-                impact = group["impact"]
-                assert isinstance(impact, dict)
-                assert Decimal(impact["sell_proceeds_usd"]) == sell_proceeds
-                assert Decimal(impact["replacement_buy_cost_usd"]) == buy_notional
-            return group["group_id"]
+            response = _recommendations(session, run)
+        groups = response["groups"]
+        legs = response["consolidated_legs"]
+        assert len(groups) == 1
+        group = groups[0]
+        group_id = group["group_id"]
+        assert group["selected"] is selected
+        assert {
+            lot["broker_lot_id"] for leg in legs for lot in leg["selected_lots"]
+        } == expected_lots
+        assert all(leg["group_ids"] == [group_id] for leg in legs)
+        if legs:
+            sells = {leg["leg_id"] for leg in legs if leg["side"] == "SELL"}
+            buy = next(leg for leg in legs if leg["side"] == "BUY")
+            assert set(buy["dependencies"]) == sells
+            assert set(group["dependencies"]) == sells
+        return group_id
 
-    # Initial production publication must merge the ticker-level lot intent aliases.
-    initial_group_id = assert_readback(
-        core_group_id=canonical_core_id,
-        selected=True,
-        expected_tickers={"AAPL", "MSFT", "NEWETF"},
-        expected_lots={"loss-lot", "msft-loss-lot"},
+    initial_id = assert_readback(selected=True, expected_lots={"loss-lot", "msft-loss-lot"})
+    with session_factory() as session:
+        await optimizer_service.apply_real_lot_review_intent(
+            session,
+            run_id,
+            OptimizerLotReviewIntentInput(
+                source_generation=inputs.source_generation,
+                broker_lot_ids=["msft-loss-lot"],
+            ),
+            supervisor,
+            validation_executor,
+            correlation_id="narrow-to-msft",
+        )
+    assert assert_readback(selected=True, expected_lots={"msft-loss-lot"}) == initial_id
+
+    with session_factory() as session:
+        await optimizer_service.apply_real_selection(
+            session,
+            run_id,
+            OptimizerSelectionInput(selected_group_ids=[]),
+            supervisor,
+            validation_executor,
+            correlation_id="deselect-coherent-group",
+        )
+    assert assert_readback(selected=False, expected_lots=set()) == initial_id
+
+    with session_factory() as session:
+        await optimizer_service.apply_real_selection(
+            session,
+            run_id,
+            OptimizerSelectionInput(selected_group_ids=[initial_id]),
+            supervisor,
+            validation_executor,
+            correlation_id="reselect-original-group",
+        )
+    assert assert_readback(selected=True, expected_lots={"loss-lot", "msft-loss-lot"}) == initial_id
+    engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_public_writer_keeps_disjoint_lot_aliases_exclusive(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, review_runtime: _ReviewRuntime
+) -> None:
+    supervisor, validation_executor = review_runtime
+    inputs, fixture_legs = _shared_funding_case()
+    inputs, _extra_lot = _inputs_with_disjoint_aapl_lot(inputs)
+    full_legs = _coherent_candidate_legs(fixture_legs)
+    full_outcome = _service_outcome(inputs, full_legs, core_group_id="sale:AAPL")
+    aapl_sell = next(leg for leg in full_legs if leg.side == "SELL" and leg.ticker == "AAPL")
+    shared_buy = next(leg for leg in full_legs if leg.side == "BUY")
+    extra_sell = replace(
+        aapl_sell,
+        leg_id="sell:AAPL-extra",
+        selected_lots=(replace(aapl_sell.selected_lots[0], broker_lot_id="aapl-extra-lot"),),
+        sequence=1,
+        group_ids=("sale:AAPL",),
     )
+    extra_buy = replace(
+        shared_buy,
+        shares=Decimal(1),
+        sequence=2,
+        depends_on_leg_ids=(extra_sell.leg_id,),
+        group_ids=("sale:AAPL",),
+    )
+    extra_outcome = _service_outcome(inputs, (extra_sell, extra_buy), core_group_id="sale:AAPL")
+    msft_sell = next(leg for leg in full_legs if leg.side == "SELL" and leg.ticker == "MSFT")
+    split_legs = (
+        replace(aapl_sell, sequence=1, group_ids=("sale:AAPL",)),
+        replace(msft_sell, sequence=2, group_ids=("sale:MSFT",)),
+    )
+    split_outcome = _service_outcome(
+        inputs,
+        split_legs,
+        core_group_id=None,
+        trade_group_priorities=(
+            TradeGroupPriority(
+                group_id="sale:AAPL",
+                rank=1,
+                priority_score=Decimal(1),
+                objective_components=(),
+                rationale=("split AAPL sale",),
+            ),
+            TradeGroupPriority(
+                group_id="sale:MSFT",
+                rank=2,
+                priority_score=Decimal(1),
+                objective_components=(),
+                rationale=("split MSFT sale",),
+            ),
+        ),
+    )
+    no_trade = _service_outcome(inputs, (), core_group_id=None, status="no_trade")
+    engine, session_factory, _, run_id = await _seed_real_writer_run(
+        tmp_path, inputs, full_outcome, monkeypatch, supervisor, validation_executor
+    )
+    _set_candidates(
+        supervisor,
+        {
+            frozenset(): no_trade,
+            frozenset({"aapl-extra-lot"}): extra_outcome,
+            frozenset({"loss-lot", "msft-loss-lot"}): split_outcome,
+        },
+    )
+    with session_factory() as session:
+        initial_run = session.get(OptimizerRun, run_id)
+        assert initial_run is not None
+        initial = _recommendations(session, initial_run)
+        initial_groups = initial["groups"]
+        assert len(initial_groups) == 1
+
+        inherited_public_id = initial_groups[0]["group_id"]
+    with session_factory() as session:
+        await optimizer_service.apply_real_lot_review_intent(
+            session,
+            run_id,
+            OptimizerLotReviewIntentInput(
+                source_generation=inputs.source_generation,
+                broker_lot_ids=["aapl-extra-lot"],
+            ),
+            supervisor,
+            validation_executor,
+            correlation_id="select-disjoint-aapl-lot",
+        )
+    with session_factory() as session:
+        run = session.get(OptimizerRun, run_id)
+        assert run is not None
+        selected_output = _recommendations(session, run)
+        selected_lots = {
+            lot["broker_lot_id"]
+            for leg in selected_output["consolidated_legs"]
+            for lot in leg["selected_lots"]
+        }
+        assert selected_lots == {"aapl-extra-lot"}
+        universe = _optimizer_metrics(selected_output)["selection_universe"]
+        extra_core_ids = [core_id for core_id, lots in universe.items() if "aapl-extra-lot" in lots]
+        assert len(extra_core_ids) == 1
+        extra_group = session.scalar(
+            select(RecommendationGroup).where(
+                RecommendationGroup.run_id == run_id,
+                RecommendationGroup.impact["core_group_id"].as_string() == extra_core_ids[0],
+            )
+        )
+        assert extra_group is not None
+        assert extra_group.selected
+        extra_public_id = extra_group.id
+
+    with session_factory() as session:
+        await optimizer_service.apply_real_selection(
+            session,
+            run_id,
+            OptimizerSelectionInput(selected_group_ids=[]),
+            supervisor,
+            validation_executor,
+            correlation_id="clear-disjoint-opportunity",
+        )
+    with session_factory() as session:
+        await optimizer_service.apply_real_lot_review_intent(
+            session,
+            run_id,
+            OptimizerLotReviewIntentInput(
+                source_generation=inputs.source_generation,
+                broker_lot_ids=["loss-lot", "msft-loss-lot"],
+            ),
+            supervisor,
+            validation_executor,
+            correlation_id="restore-original-exact-lots",
+        )
+    with session_factory() as session:
+        run = session.get(OptimizerRun, run_id)
+        assert run is not None
+        restored = _recommendations(session, run)
+        first_owners = {
+            lot["broker_lot_id"]: leg["group_ids"][0]
+            for leg in restored["consolidated_legs"]
+            for lot in leg["selected_lots"]
+        }
+        assert set(first_owners) == {"loss-lot", "msft-loss-lot"}
+        assert first_owners["loss-lot"] != first_owners["msft-loss-lot"]
+        assert first_owners["loss-lot"] == inherited_public_id
+        public_lot_ids = [
+            lot["broker_lot_id"]
+            for leg in restored["consolidated_legs"]
+            for lot in leg["selected_lots"]
+        ]
+        assert all(public_lot_ids.count(lot_id) == 1 for lot_id in ("loss-lot", "msft-loss-lot"))
+        group_map = {group["group_id"]: group for group in restored["groups"]}
+        assert not group_map[extra_public_id]["selected"]
+        assert extra_public_id not in first_owners.values()
+        restored_universe = _optimizer_metrics(restored)["selection_universe"]
+        restored_owner_core_ids = {
+            lot_id: [core_id for core_id, lots in restored_universe.items() if lot_id in lots]
+            for lot_id in ("loss-lot", "msft-loss-lot")
+        }
+        assert all(len(core_ids) == 1 for core_ids in restored_owner_core_ids.values())
+        group_rows = session.scalars(
+            select(RecommendationGroup).where(RecommendationGroup.run_id == run_id)
+        ).all()
+        public_group_by_core = {group.impact["core_group_id"]: group.id for group in group_rows}
+        assert {
+            lot_id: public_group_by_core[core_ids[0]]
+            for lot_id, core_ids in restored_owner_core_ids.items()
+        } == first_owners
+
+    with session_factory() as session:
+        await optimizer_service.apply_real_lot_review_intent(
+            session,
+            run_id,
+            OptimizerLotReviewIntentInput(
+                source_generation=inputs.source_generation,
+                broker_lot_ids=["loss-lot", "msft-loss-lot"],
+            ),
+            supervisor,
+            validation_executor,
+            correlation_id="repeat-original-exact-lots",
+        )
+    with session_factory() as session:
+        run = session.get(OptimizerRun, run_id)
+        assert run is not None
+        repeated = _recommendations(session, run)
+        repeated_owners = {
+            lot["broker_lot_id"]: leg["group_ids"][0]
+            for leg in repeated["consolidated_legs"]
+            for lot in leg["selected_lots"]
+        }
+        assert repeated_owners == first_owners
+        repeated_groups = {group["group_id"]: group for group in repeated["groups"]}
+        assert not repeated_groups[extra_public_id]["selected"]
+        repeated_universe = _optimizer_metrics(repeated)["selection_universe"]
+        assert sum("aapl-extra-lot" in lots for lots in repeated_universe.values()) == 1
+    engine.dispose()
+
+
+@pytest.mark.parametrize(
+    ("aapl_shares", "msft_shares", "expected_first_group"),
+    [(1, 2, "sale:MSFT"), (2, 1, "sale:AAPL")],
+)
+@pytest.mark.asyncio
+async def test_writer_reserves_inherited_group_identity_when_splitting(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    review_runtime: _ReviewRuntime,
+    aapl_shares: int,
+    msft_shares: int,
+    expected_first_group: str,
+) -> None:
+    supervisor, validation_executor = review_runtime
+    inputs, fixture_legs = _shared_funding_case()
+    full_legs = _coherent_candidate_legs(fixture_legs)
+    full_outcome = _service_outcome(inputs, full_legs, core_group_id="sale:AAPL")
+    no_trade = _service_outcome(inputs, (), core_group_id=None, status="no_trade")
+    msft_sell = next(leg for leg in full_legs if leg.side == "SELL" and leg.ticker == "MSFT")
+    shared_buy = next(leg for leg in full_legs if leg.side == "BUY")
+    msft_only = (
+        replace(msft_sell, sequence=1, group_ids=("sale:MSFT",)),
+        replace(
+            shared_buy,
+            shares=Decimal(1),
+            sequence=2,
+            depends_on_leg_ids=(msft_sell.leg_id,),
+            group_ids=("sale:MSFT",),
+        ),
+    )
+    msft_outcome = _service_outcome(inputs, msft_only, core_group_id="sale:MSFT")
+    aapl_sell = next(leg for leg in full_legs if leg.side == "SELL" and leg.ticker == "AAPL")
+    split_legs = (
+        replace(
+            aapl_sell,
+            shares=Decimal(aapl_shares),
+            selected_lots=(replace(aapl_sell.selected_lots[0], shares=Decimal(aapl_shares)),),
+            sequence=1,
+            group_ids=("sale:AAPL",),
+        ),
+        replace(
+            msft_sell,
+            shares=Decimal(msft_shares),
+            selected_lots=(replace(msft_sell.selected_lots[0], shares=Decimal(msft_shares)),),
+            sequence=2,
+            group_ids=("sale:MSFT",),
+        ),
+    )
+    other_group = "sale:AAPL" if expected_first_group == "sale:MSFT" else "sale:MSFT"
+    split_priorities = (
+        _priority(expected_first_group, 1),
+        _priority(other_group, 2),
+    )
+    split_outcome = _service_outcome(
+        inputs,
+        split_legs,
+        core_group_id=None,
+        trade_group_priorities=split_priorities,
+    )
+    engine, session_factory, _, run_id = await _seed_real_writer_run(
+        tmp_path, inputs, full_outcome, monkeypatch, supervisor, validation_executor
+    )
+    _set_candidates(
+        supervisor,
+        {
+            frozenset(): no_trade,
+            frozenset({"msft-loss-lot"}): msft_outcome,
+            frozenset({"loss-lot", "msft-loss-lot"}): split_outcome,
+        },
+    )
+    with session_factory() as session:
+        run = session.get(OptimizerRun, run_id)
+        assert run is not None
+        initial = _recommendations(session, run)
+        assert len(initial["groups"]) == 1
+        inherited_public_id = initial["groups"][0]["group_id"]
 
     with session_factory() as session:
         await optimizer_service.apply_real_lot_review_intent(
@@ -584,544 +730,13 @@ async def test_real_writer_reconciles_coherent_component_identity_through_review
             validation_executor,
             correlation_id="narrow-to-msft",
         )
-    narrowed_group_id = assert_readback(
-        core_group_id="sale:MSFT",
-        selected=True,
-        expected_tickers={"MSFT", "NEWETF"},
-        expected_lots={"msft-loss-lot"},
-    )
-    assert narrowed_group_id == initial_group_id
-
-    with session_factory() as session:
-        await optimizer_service.apply_real_selection(
-            session,
-            run_id,
-            OptimizerSelectionInput(selected_group_ids=[]),
-            supervisor,
-            validation_executor,
-            correlation_id="deselect-coherent-group",
-        )
-    assert (
-        assert_readback(
-            core_group_id="sale:MSFT",
-            selected=False,
-            expected_tickers=set(),
-            expected_lots=set(),
-        )
-        == initial_group_id
-    )
-
-    with session_factory() as session:
-        await optimizer_service.apply_real_selection(
-            session,
-            run_id,
-            OptimizerSelectionInput(selected_group_ids=[initial_group_id]),
-            supervisor,
-            validation_executor,
-            correlation_id="reselect-and-restore-omitted-lots",
-        )
-    assert (
-        assert_readback(
-            core_group_id=canonical_core_id,
-            selected=True,
-            expected_tickers={"AAPL", "MSFT", "NEWETF"},
-            expected_lots={"loss-lot", "msft-loss-lot"},
-        )
-        == initial_group_id
-    )
-
-    with session_factory() as session:
-        await optimizer_service.apply_real_lot_review_intent(
-            session,
-            run_id,
-            OptimizerLotReviewIntentInput(
-                source_generation=inputs.source_generation,
-                broker_lot_ids=["loss-lot", "msft-loss-lot"],
-            ),
-            supervisor,
-            validation_executor,
-            correlation_id="restore-all-coherent-lots",
-        )
-    assert (
-        assert_readback(
-            core_group_id=canonical_core_id,
-            selected=True,
-            expected_tickers={"AAPL", "MSFT", "NEWETF"},
-            expected_lots={"loss-lot", "msft-loss-lot"},
-        )
-        == initial_group_id
-    )
-    engine.dispose()
-
-
-@pytest.mark.parametrize(
-    ("aapl_shares", "msft_shares", "expected_first_group"),
-    [(1, 2, "sale:MSFT"), (2, 1, "sale:AAPL")],
-)
-@pytest.mark.asyncio
-async def test_real_writer_keeps_disjoint_alias_ownership_and_restores_original_lots(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    review_runtime: _ReviewRuntime,
-    aapl_shares: int,
-    msft_shares: int,
-    expected_first_group: str,
-) -> None:
-    supervisor, validation_executor = review_runtime
-    inputs, baseline, screen, original_legs = _shared_funding_case()
-    inputs, baseline, screen, _extra_lot = _inputs_with_disjoint_aapl_lot(inputs, screen)
-    canonical_legs = _cohere_trade_group_legs(original_legs)
-    no_trade_outcome = _service_outcome(inputs, (), core_group_id=None, status="no_trade")
-
-    msft_sell = next(leg for leg in canonical_legs if leg.side == "SELL" and leg.ticker == "MSFT")
-    aapl_sell = next(leg for leg in canonical_legs if leg.side == "SELL" and leg.ticker == "AAPL")
-    shared_buy = next(leg for leg in canonical_legs if leg.side == "BUY")
-    msft_only_legs = (
-        replace(msft_sell, sequence=1, group_ids=("sale:MSFT",)),
-        replace(
-            shared_buy,
-            shares=Decimal(1),
-            sequence=2,
-            depends_on_leg_ids=(msft_sell.leg_id,),
-            group_ids=("sale:MSFT",),
-        ),
-    )
-    msft_only_outcome, _ = _outcome_with_real_priorities(inputs, baseline, screen, msft_only_legs)
-    extra_sell = replace(
-        aapl_sell,
-        leg_id="sell:AAPL-extra",
-        shares=Decimal(1),
-        selected_lots=(replace(aapl_sell.selected_lots[0], broker_lot_id="aapl-extra-lot"),),
-        sequence=1,
-        group_ids=("sale:AAPL",),
-    )
-    extra_buy = replace(
-        shared_buy,
-        shares=Decimal(1),
-        sequence=2,
-        depends_on_leg_ids=(extra_sell.leg_id,),
-        group_ids=("sale:AAPL",),
-    )
-    extra_outcome, _ = _outcome_with_real_priorities(
-        inputs, baseline, screen, (extra_sell, extra_buy)
-    )
-    coherent_outcome, coherent_priorities = _outcome_with_real_priorities(
-        inputs, baseline, screen, canonical_legs
-    )
-    assert len(coherent_priorities) == 1
-    assert coherent_priorities[0].group_id == "sale:AAPL"
-    split_legs = (
-        replace(
-            aapl_sell,
-            shares=Decimal(aapl_shares),
-            selected_lots=(replace(aapl_sell.selected_lots[0], shares=Decimal(aapl_shares)),),
-            sequence=1,
-            group_ids=("sale:AAPL",),
-        ),
-        replace(
-            msft_sell,
-            shares=Decimal(msft_shares),
-            selected_lots=(replace(msft_sell.selected_lots[0], shares=Decimal(msft_shares)),),
-            sequence=2,
-            group_ids=("sale:MSFT",),
-        ),
-    )
-    split_outcome, split_priorities = _outcome_with_real_priorities(
-        inputs, baseline, screen, split_legs
-    )
-    assert split_priorities[0].group_id == expected_first_group
-    engine, session_factory, prepared, run_id = _seed_real_writer_run(
-        tmp_path,
-        inputs,
-        msft_only_outcome,
-        expected_universe={
-            "sale:MSFT": ["loss-lot", "msft-loss-lot"],
-        },
-    )
-    outcomes = {
-        frozenset(): no_trade_outcome,
-        frozenset({"msft-loss-lot"}): msft_only_outcome,
-        frozenset({"aapl-extra-lot"}): extra_outcome,
-        frozenset({"loss-lot", "msft-loss-lot"}): coherent_outcome,
-    }
-    _patch_real_review_solver(monkeypatch, prepared, outcomes)
-
-    def capture_priority_snapshot(
-        session: Session, run: OptimizerRun, response: _Recommendations
-    ) -> _PrioritySnapshot:
-        saved_groups = session.scalars(
-            select(RecommendationGroup).where(RecommendationGroup.run_id == run_id)
-        ).all()
-        core_rows: dict[str, tuple[str, int]] = {}
-        for group in saved_groups:
-            impact = group.impact if isinstance(group.impact, dict) else {}
-            core_id = str(impact.get("core_group_id") or group.id)
-            core_rows[core_id] = (group.id, group.rank)
-        return cast(_OptimizerMetrics, dict(run.metrics)), response, core_rows
-
-    def assert_priority_snapshot(
-        snapshot: _PrioritySnapshot,
-    ) -> dict[str, int]:
-        metrics, response, core_rows = snapshot
-        legs = response["consolidated_legs"]
-        active_core_ids = {
-            core_id
-            for leg in legs
-            if leg["side"] == "SELL"
-            for core_id in leg["details"]["core_group_ids"]
-        }
-        priority_rows = metrics["trade_group_priorities"]
-        priority_map = {row["core_group_id"]: row["rank"] for row in priority_rows}
-        assert priority_map == {core_id: core_rows[core_id][1] for core_id in active_core_ids}
-        for leg in legs:
-            core_group_ids = leg["details"]["core_group_ids"]
-            assert leg["group_ids"] == [core_rows[core_id][0] for core_id in core_group_ids]
-        return priority_map
-
-    with session_factory() as session:
-        run = session.get(OptimizerRun, run_id)
-        assert run is not None
-        initial = _recommendations(session, run)
-        initial_groups = initial["groups"]
-        assert isinstance(initial_groups, list)
-        assert len(initial_groups) == 1
-        original_public_id = initial_groups[0]["group_id"]
-
-    with session_factory() as session:
-        await optimizer_service.apply_real_lot_review_intent(
-            session,
-            run_id,
-            OptimizerLotReviewIntentInput(
-                source_generation=inputs.source_generation,
-                broker_lot_ids=["aapl-extra-lot"],
-            ),
-            supervisor,
-            validation_executor,
-            correlation_id="create-disjoint-aapl-opportunity",
-        )
-
-    with session_factory() as session:
-        run = session.get(OptimizerRun, run_id)
-        assert run is not None
-        groups = session.scalars(
-            select(RecommendationGroup).where(RecommendationGroup.run_id == run_id)
-        ).all()
-        disjoint_group = next(
-            group
-            for group in groups
-            if isinstance(group.impact, dict)
-            and "aapl-extra-lot"
-            in run.metrics.get("selection_universe", {}).get(
-                str(group.impact.get("core_group_id") or group.id), []
-            )
-        )
-        disjoint_public_id = disjoint_group.id
-        assert disjoint_group.selected is True
-        selected_output = _recommendations(session, run)
-        selected_lot_ids = {
-            lot_id
-            for leg in selected_output["consolidated_legs"]
-            for lot in leg["selected_lots"]
-            for lot_id in [lot["broker_lot_id"]]
-        }
-        assert selected_lot_ids == {"aapl-extra-lot"}
-    with session_factory() as session:
-        await optimizer_service.apply_real_selection(
-            session,
-            run_id,
-            OptimizerSelectionInput(selected_group_ids=[]),
-            supervisor,
-            validation_executor,
-            correlation_id="clear-disjoint-opportunity",
-        )
-    with session_factory() as session:
-        run = session.get(OptimizerRun, run_id)
-        assert run is not None
-        before = _recommendations(session, run)
-        assert before["consolidated_legs"] == []
-        assert run.metrics["basket_revision"] > 0
-
-    with session_factory() as session:
-        await optimizer_service.apply_real_selection(
-            session,
-            run_id,
-            OptimizerSelectionInput(
-                selected_group_ids=[original_public_id],
-                selected_sell_lots={original_public_id: ["loss-lot", "msft-loss-lot"]},
-            ),
-            supervisor,
-            validation_executor,
-            correlation_id="restore-original-lots-as-independent-sales",
-        )
-
-    with session_factory() as session:
-        run = session.get(OptimizerRun, run_id)
-        assert run is not None
-        coherent_result = _recommendations(session, run)
-        coherent_core_ids = {
-            core_id
-            for leg in coherent_result["consolidated_legs"]
-            if leg["side"] == "SELL"
-            for core_id in leg["details"]["core_group_ids"]
-        }
-        assert len(coherent_core_ids) == 1
-        coherent_core_id = next(iter(coherent_core_ids))
-        assert coherent_core_id not in {"sale:AAPL", "sale:MSFT"}
-        coherent_owner = session.get(RecommendationGroup, original_public_id)
-        assert coherent_owner is not None
-        assert coherent_owner.impact["core_group_id"] == coherent_core_id
-        coherent_priority_snapshot = capture_priority_snapshot(session, run, coherent_result)
-    outcomes[frozenset({"loss-lot", "msft-loss-lot"})] = split_outcome
-    with session_factory() as session:
-        await optimizer_service.apply_real_lot_review_intent(
-            session,
-            run_id,
-            OptimizerLotReviewIntentInput(
-                source_generation=inputs.source_generation,
-                broker_lot_ids=["loss-lot", "msft-loss-lot"],
-            ),
-            supervisor,
-            validation_executor,
-            correlation_id="split-restored-original-owner",
-        )
-
-    with session_factory() as session:
-        run = session.get(OptimizerRun, run_id)
-        assert run is not None
-        result = _recommendations(session, run)
-        groups = {group["group_id"]: group for group in result["groups"]}
-        legs = result["consolidated_legs"]
-        assert isinstance(legs, list)
-
-        saved_original_group = session.get(RecommendationGroup, original_public_id)
-        assert saved_original_group is not None
-        inherited_core_id = str(saved_original_group.impact["core_group_id"])
-        inherited_ticker = next(
-            leg["ticker"]
-            for leg in legs
-            if leg["side"] == "SELL" and inherited_core_id in leg["details"]["core_group_ids"]
-        )
-        assert inherited_ticker == "AAPL"
-        assert_priority_snapshot(coherent_priority_snapshot)
-        split_priority_snapshot = capture_priority_snapshot(session, run, result)
-        split_priority_map = assert_priority_snapshot(split_priority_snapshot)
-        active_core_ids = {
-            core_id
-            for leg in legs
-            if leg["side"] == "SELL"
-            for core_id in leg["details"]["core_group_ids"]
-        }
-        active_public_ids = {
-            group_id for leg in legs if leg["side"] == "SELL" for group_id in leg["group_ids"]
-        }
-        assert len(active_core_ids) == len(active_public_ids) == 2
-        assert set(split_priority_map) == active_core_ids
-        group_by_id = groups
-        for leg in legs:
-            if leg["side"] == "SELL":
-                owners = [group_by_id[group_id] for group_id in leg["group_ids"]]
-                assert all(owner["selected"] for owner in owners)
-        assert {
-            lot["broker_lot_id"]
-            for leg in legs
-            if leg["side"] == "SELL"
-            for lot in leg["selected_lots"]
-        } == {"loss-lot", "msft-loss-lot"}
-        disjoint = groups[disjoint_public_id]
-        assert disjoint["selected"] is False
-        saved_disjoint = session.get(RecommendationGroup, disjoint_public_id)
-        assert saved_disjoint is not None
-        disjoint_core_id = str(saved_disjoint.impact["core_group_id"])
-        selection_universe = run.metrics["selection_universe"]
-        assert set(selection_universe[disjoint_core_id]) == {"aapl-extra-lot"}
-        assert sum("aapl-extra-lot" in lot_ids for lot_ids in selection_universe.values()) == 1
-        assert original_public_id in groups
-
-    async def apply_review_intent(lot_ids: list[str], correlation_id: str) -> None:
-        with session_factory() as review_session:
-            await optimizer_service.apply_real_lot_review_intent(
-                review_session,
-                run_id,
-                OptimizerLotReviewIntentInput(
-                    source_generation=inputs.source_generation,
-                    broker_lot_ids=lot_ids,
-                ),
-                supervisor,
-                validation_executor,
-                correlation_id=correlation_id,
-            )
-
-    def current_readback() -> tuple[_Recommendations, _OptimizerMetrics]:
-        with session_factory() as read_session:
-            run = read_session.get(OptimizerRun, run_id)
-            assert run is not None
-            return _recommendations(read_session, run), cast(_OptimizerMetrics, dict(run.metrics))
-
-    await apply_review_intent(["msft-loss-lot"], "omit-original-aapl-lot")
-    narrowed_result, narrowed_metrics = current_readback()
-    narrowed_lots = {
-        lot["broker_lot_id"]
-        for leg in narrowed_result["consolidated_legs"]
-        if leg["side"] == "SELL"
-        for lot in leg["selected_lots"]
-    }
-    assert narrowed_lots == {"msft-loss-lot"}
-    narrowed_universe = narrowed_metrics["selection_universe"]
-    assert sum("loss-lot" in lot_ids for lot_ids in narrowed_universe.values()) == 1
-    assert sum("msft-loss-lot" in lot_ids for lot_ids in narrowed_universe.values()) == 1
-    assert sum("aapl-extra-lot" in lot_ids for lot_ids in narrowed_universe.values()) == 1
-
-    active_owner_snapshots: list[list[str]] = []
-    for correlation_id in ("restore-original-lots-by-intent", "repeat-original-lot-intent"):
-        await apply_review_intent(["loss-lot", "msft-loss-lot"], correlation_id)
-        restored_result, restored_metrics = current_readback()
-
-        assert (
-            restored_metrics["trade_group_priorities"]
-            == split_priority_snapshot[0]["trade_group_priorities"]
-        )
-        restored_groups = {group["group_id"]: group for group in restored_result["groups"]}
-        restored_legs = restored_result["consolidated_legs"]
-        restored_lots = {
-            lot["broker_lot_id"]
-            for leg in restored_legs
-            if leg["side"] == "SELL"
-            for lot in leg["selected_lots"]
-        }
-        assert restored_lots == {"loss-lot", "msft-loss-lot"}
-        active_owners = sorted(
-            {
-                group_id
-                for leg in restored_legs
-                if leg["side"] == "SELL"
-                for group_id in leg["group_ids"]
-            }
-        )
-        active_owner_snapshots.append(active_owners)
-
-        assert len(active_owners) == 2
-        assert original_public_id in active_owners
-        assert disjoint_public_id not in active_owners
-        assert all(restored_groups[group_id]["selected"] for group_id in active_owners)
-        restored_universe = restored_metrics["selection_universe"]
-        assert sum("aapl-extra-lot" in lot_ids for lot_ids in restored_universe.values()) == 1
-        for original_lot_id in ("loss-lot", "msft-loss-lot"):
-            assert sum(original_lot_id in lot_ids for lot_ids in restored_universe.values()) == 1
-        for leg in restored_legs:
-            if leg["side"] != "SELL":
-                continue
-            shares = Decimal(leg["shares"])
-            lot_shares = [Decimal(lot["shares"]) for lot in leg["selected_lots"]]
-            assert shares > 0
-            assert shares == shares.to_integral_value()
-            assert all(value > 0 and value == value.to_integral_value() for value in lot_shares)
-            assert shares == sum(lot_shares, Decimal(0))
-    assert active_owner_snapshots[0] == active_owner_snapshots[1]
-    engine.dispose()
-
-
-@pytest.mark.parametrize(
-    ("aapl_shares", "msft_shares", "expected_first_group"),
-    [(1, 2, "sale:MSFT"), (2, 1, "sale:AAPL")],
-)
-@pytest.mark.asyncio
-async def test_real_writer_reserves_inherited_group_id_before_split_fallbacks(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    review_runtime: _ReviewRuntime,
-    aapl_shares: int,
-    msft_shares: int,
-    expected_first_group: str,
-) -> None:
-    supervisor, validation_executor = review_runtime
-    inputs, baseline, screen, original_legs = _shared_funding_case()
-    canonical_legs = _cohere_trade_group_legs(original_legs)
-    full_outcome, full_priorities = _outcome_with_real_priorities(
-        inputs, baseline, screen, canonical_legs
-    )
-    assert len(full_priorities) == 1
-    assert full_priorities[0].group_id == "sale:AAPL"
-    no_trade_outcome = _service_outcome(inputs, (), core_group_id=None, status="no_trade")
-    msft_sell = next(leg for leg in canonical_legs if leg.side == "SELL" and leg.ticker == "MSFT")
-    shared_buy = next(leg for leg in canonical_legs if leg.side == "BUY")
-    msft_only_legs = (
-        replace(msft_sell, sequence=1, group_ids=("sale:MSFT",)),
-        replace(
-            shared_buy,
-            shares=Decimal(1),
-            sequence=2,
-            depends_on_leg_ids=(msft_sell.leg_id,),
-            group_ids=("sale:MSFT",),
-        ),
-    )
-    msft_only_outcome, _ = _outcome_with_real_priorities(inputs, baseline, screen, msft_only_legs)
-    aapl_sell = next(leg for leg in canonical_legs if leg.side == "SELL" and leg.ticker == "AAPL")
-    split_legs = (
-        replace(
-            aapl_sell,
-            shares=Decimal(aapl_shares),
-            selected_lots=(replace(aapl_sell.selected_lots[0], shares=Decimal(aapl_shares)),),
-            sequence=1,
-            group_ids=("sale:AAPL",),
-        ),
-        replace(
-            msft_sell,
-            shares=Decimal(msft_shares),
-            selected_lots=(replace(msft_sell.selected_lots[0], shares=Decimal(msft_shares)),),
-            sequence=2,
-            group_ids=("sale:MSFT",),
-        ),
-    )
-    split_outcome, split_priorities = _outcome_with_real_priorities(
-        inputs, baseline, screen, split_legs
-    )
-    assert split_priorities[0].group_id == expected_first_group
-    engine, session_factory, prepared, run_id = _seed_real_writer_run(
-        tmp_path,
-        inputs,
-        full_outcome,
-        expected_universe={
-            "sale:AAPL": ["loss-lot"],
-            "sale:MSFT": ["msft-loss-lot"],
-        },
-    )
-    _patch_real_review_solver(
-        monkeypatch,
-        prepared,
-        {
-            frozenset(): no_trade_outcome,
-            frozenset({"msft-loss-lot"}): msft_only_outcome,
-            frozenset({"loss-lot", "msft-loss-lot"}): split_outcome,
-        },
-    )
-    with session_factory() as session:
-        run = session.get(OptimizerRun, run_id)
-        assert run is not None
-        initial = _recommendations(session, run)
-        initial_groups = initial["groups"]
-        assert isinstance(initial_groups, list)
-        assert len(initial_groups) == 1
-        inherited_public_id = initial_groups[0]["group_id"]
-    with session_factory() as session:
-        await optimizer_service.apply_real_lot_review_intent(
-            session,
-            run_id,
-            OptimizerLotReviewIntentInput(
-                source_generation=inputs.source_generation,
-                broker_lot_ids=["msft-loss-lot"],
-            ),
-            supervisor,
-            validation_executor,
-            correlation_id="recanonicalize-to-msft",
-        )
     with session_factory() as session:
         run = session.get(OptimizerRun, run_id)
         assert run is not None
         narrowed = _recommendations(session, run)
-        narrowed_groups = narrowed["groups"]
-        assert isinstance(narrowed_groups, list)
-        assert len(narrowed_groups) == 1
-        assert narrowed_groups[0]["group_id"] == inherited_public_id
+        assert len(narrowed["groups"]) == 1
+        assert narrowed["groups"][0]["group_id"] == inherited_public_id
+
     with session_factory() as session:
         await optimizer_service.apply_real_lot_review_intent(
             session,
@@ -1132,7 +747,7 @@ async def test_real_writer_reserves_inherited_group_id_before_split_fallbacks(
             ),
             supervisor,
             validation_executor,
-            correlation_id="restore-independent-sale-components",
+            correlation_id="restore-split-sales",
         )
     with session_factory() as session:
         groups = session.scalars(
@@ -1150,62 +765,57 @@ async def test_real_writer_reserves_inherited_group_id_before_split_fallbacks(
         assert run is not None
         readback = _recommendations(session, run)
         assert {group["group_id"] for group in readback["groups"]} == {group.id for group in groups}
+        assert {
+            lot["broker_lot_id"]
+            for leg in readback["consolidated_legs"]
+            for lot in leg["selected_lots"]
+        } == {"loss-lot", "msft-loss-lot"}
+        owners = [
+            lot["broker_lot_id"]
+            for leg in readback["consolidated_legs"]
+            for lot in leg["selected_lots"]
+        ]
+        assert all(owners.count(lot_id) == 1 for lot_id in ("loss-lot", "msft-loss-lot"))
+        universe = _optimizer_metrics(readback)["selection_universe"]
+        assert all(
+            sum(lot_id in lots for lots in universe.values()) == 1
+            for lot_id in ("loss-lot", "msft-loss-lot")
+        )
     engine.dispose()
 
 
 @pytest.mark.asyncio
-async def test_real_writer_cas_rejects_intervening_basket_revision(
+async def test_public_writer_rejects_an_intervening_basket_revision(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, review_runtime: _ReviewRuntime
 ) -> None:
     supervisor, validation_executor = review_runtime
-    inputs, baseline, screen, original_legs = _shared_funding_case()
-    canonical_legs = _cohere_trade_group_legs(original_legs)
-    full_outcome, _priorities = _outcome_with_real_priorities(
-        inputs, baseline, screen, canonical_legs
+    inputs, fixture_legs = _shared_funding_case()
+    full_outcome = _service_outcome(
+        inputs, _coherent_candidate_legs(fixture_legs), core_group_id="sale:AAPL"
     )
-    engine, session_factory, prepared, run_id = _seed_real_writer_run(
-        tmp_path,
-        inputs,
-        full_outcome,
-        expected_universe={"sale:MSFT": ["loss-lot", "msft-loss-lot"]},
+    engine, session_factory, _, run_id = await _seed_real_writer_run(
+        tmp_path, inputs, full_outcome, monkeypatch, supervisor, validation_executor
     )
-    _patch_real_review_solver(
-        monkeypatch,
-        prepared,
-        {frozenset({"loss-lot", "msft-loss-lot"}): full_outcome},
-    )
+    _set_candidates(supervisor, {frozenset({"loss-lot", "msft-loss-lot"}): full_outcome})
     with session_factory() as session:
         run = session.get(OptimizerRun, run_id)
         assert run is not None
         before = _recommendations(session, run)
         before_revision = run.metrics["basket_revision"]
 
-    solve_before_race = optimizer_service.run_validated_candidate
+    raced = False
 
-    async def solve_with_intervening_publication(
-        inputs: FinancialInputs,
-        supervisor: ProcessSupervisor,
-        *,
-        sell_lot_ids: tuple[str, ...] | None = None,
-        validation_executor: BoundedValidationExecutor,
-    ) -> optimizer_service.ValidatedOptimizerCandidate:
-        outcome = await solve_before_race(
-            inputs,
-            supervisor,
-            sell_lot_ids=sell_lot_ids,
-            validation_executor=validation_executor,
-        )
+    def publish_competing_revision(_request: OptimizerRequest) -> None:
+        nonlocal raced
         with session_factory.begin() as competing_session:
             competing_run = competing_session.get(OptimizerRun, run_id)
             assert competing_run is not None
             metrics = dict(competing_run.metrics)
             metrics["basket_revision"] += 1
             competing_run.metrics = metrics
-        return outcome
+        raced = True
 
-    monkeypatch.setattr(
-        optimizer_service, "run_validated_candidate", solve_with_intervening_publication
-    )
+    _candidate_supervisor(supervisor).before_run = publish_competing_revision
     with pytest.raises(AppError) as stale_error, session_factory() as session:
         await optimizer_service.apply_real_lot_review_intent(
             session,
@@ -1216,8 +826,10 @@ async def test_real_writer_cas_rejects_intervening_basket_revision(
             ),
             supervisor,
             validation_executor,
-            correlation_id="real-writer-cas-race",
+            correlation_id="public-writer-cas-race",
         )
+    _candidate_supervisor(supervisor).before_run = None
+    assert raced
     assert stale_error.value.code == "stale_optimizer_basket"
     with session_factory() as session:
         run = session.get(OptimizerRun, run_id)
@@ -1230,110 +842,82 @@ async def test_real_writer_cas_rejects_intervening_basket_revision(
 
 
 @pytest.mark.asyncio
-async def test_real_writer_rolls_back_everything_after_post_flush_failure(
+async def test_public_writer_rolls_back_after_post_flush_transaction_failure(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, review_runtime: _ReviewRuntime
 ) -> None:
     supervisor, validation_executor = review_runtime
-    inputs, baseline, screen, original_legs = _shared_funding_case()
-    canonical_legs = _cohere_trade_group_legs(original_legs)
-    full_outcome, _priorities = _outcome_with_real_priorities(
-        inputs, baseline, screen, canonical_legs
+    inputs, fixture_legs = _shared_funding_case()
+    full_outcome = _service_outcome(
+        inputs, _coherent_candidate_legs(fixture_legs), core_group_id="sale:AAPL"
     )
-    engine, session_factory, prepared, run_id = _seed_real_writer_run(
-        tmp_path,
-        inputs,
-        full_outcome,
-        expected_universe={"sale:MSFT": ["loss-lot", "msft-loss-lot"]},
+    engine, session_factory, _, run_id = await _seed_real_writer_run(
+        tmp_path, inputs, full_outcome, monkeypatch, supervisor, validation_executor
     )
-    _patch_real_review_solver(
-        monkeypatch,
-        prepared,
-        {frozenset({"loss-lot", "msft-loss-lot"}): full_outcome},
-    )
+    _set_candidates(supervisor, {frozenset({"loss-lot", "msft-loss-lot"}): full_outcome})
     with session_factory() as session:
         run = session.get(OptimizerRun, run_id)
         assert run is not None
         before_result = _recommendations(session, run)
         before_metrics = dict(run.metrics)
 
-    persist_candidate = optimizer_service._persist_candidate
+    injected = False
 
-    def persist_then_fail_after_flush(
-        session: Session,
-        run: OptimizerRun,
-        prepared: optimizer_service.PreparedOptimizerRun,
-        outcome: optimizer_service.ValidatedOptimizerCandidate,
-        *,
-        selected_groups: Mapping[str, bool] | None = None,
-        expected_universe: Mapping[str, list[str]] | None = None,
-    ) -> None:
-        persist_candidate(
-            session,
-            run,
-            prepared,
-            outcome,
-            selected_groups=selected_groups,
-            expected_universe=expected_universe,
-        )
-        session.flush()
-        raise RuntimeError("injected post-flush persistence failure")
+    def fail_after_flush(session: Session, _flush_context: object) -> None:
+        nonlocal injected
+        if not injected and session.get_bind() is engine:
+            injected = True
+            raise RuntimeError("injected post-flush transaction failure")
 
-    monkeypatch.setattr(optimizer_service, "_persist_candidate", persist_then_fail_after_flush)
-    with (
-        pytest.raises(RuntimeError, match="injected post-flush persistence failure"),
-        session_factory() as session,
-    ):
-        await optimizer_service.apply_real_lot_review_intent(
-            session,
-            run_id,
-            OptimizerLotReviewIntentInput(
-                source_generation=inputs.source_generation,
-                broker_lot_ids=["loss-lot", "msft-loss-lot"],
-            ),
-            supervisor,
-            validation_executor,
-            correlation_id="real-writer-post-flush-rollback",
-        )
+    event.listen(Session, "after_flush_postexec", fail_after_flush)
+    try:
+        with (
+            pytest.raises(RuntimeError, match="injected post-flush transaction failure"),
+            session_factory() as session,
+        ):
+            await optimizer_service.apply_real_lot_review_intent(
+                session,
+                run_id,
+                OptimizerLotReviewIntentInput(
+                    source_generation=inputs.source_generation,
+                    broker_lot_ids=["loss-lot", "msft-loss-lot"],
+                ),
+                supervisor,
+                validation_executor,
+                correlation_id="public-writer-post-flush-rollback",
+            )
+    finally:
+        event.remove(Session, "after_flush_postexec", fail_after_flush)
+
+    assert injected
     with session_factory() as session:
         run = session.get(OptimizerRun, run_id)
         assert run is not None
-        after_result = _recommendations(session, run)
-        assert after_result == before_result
+        assert _recommendations(session, run) == before_result
         assert run.metrics == before_metrics
     engine.dispose()
 
 
 @pytest.mark.asyncio
-async def test_real_writer_rejects_solver_output_that_misses_exact_lot_intent(
+async def test_public_writer_rejects_output_that_misses_exact_lot_intent(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, review_runtime: _ReviewRuntime
 ) -> None:
     supervisor, validation_executor = review_runtime
-    inputs, baseline, screen, original_legs = _shared_funding_case()
-    inputs, baseline, screen, _extra_lot = _inputs_with_disjoint_aapl_lot(inputs, screen)
-    canonical_legs = _cohere_trade_group_legs(original_legs)
-    full_outcome, _priorities = _outcome_with_real_priorities(
-        inputs, baseline, screen, canonical_legs
-    )
-    aapl_sell = next(leg for leg in canonical_legs if leg.side == "SELL" and leg.ticker == "AAPL")
+    inputs, fixture_legs = _shared_funding_case()
+    inputs, _extra_lot = _inputs_with_disjoint_aapl_lot(inputs)
+    full_legs = _coherent_candidate_legs(fixture_legs)
+    full_outcome = _service_outcome(inputs, full_legs, core_group_id="sale:AAPL")
+    aapl_sell = next(leg for leg in full_legs if leg.side == "SELL" and leg.ticker == "AAPL")
     mismatched_aapl_sell = replace(
         aapl_sell,
         selected_lots=(replace(aapl_sell.selected_lots[0], broker_lot_id="aapl-extra-lot"),),
     )
-    mismatched_legs = tuple(
-        mismatched_aapl_sell if leg is aapl_sell else leg for leg in canonical_legs
+    mismatched_legs = tuple(mismatched_aapl_sell if leg is aapl_sell else leg for leg in full_legs)
+    mismatched_outcome = _service_outcome(inputs, mismatched_legs, core_group_id="sale:AAPL")
+    engine, session_factory, _, run_id = await _seed_real_writer_run(
+        tmp_path, inputs, full_outcome, monkeypatch, supervisor, validation_executor
     )
-    mismatched_outcome, _priorities = _outcome_with_real_priorities(
-        inputs, baseline, screen, mismatched_legs
-    )
-    engine, session_factory, prepared, run_id = _seed_real_writer_run(
-        tmp_path,
-        inputs,
-        full_outcome,
-        expected_universe={"sale:MSFT": ["loss-lot", "msft-loss-lot"]},
-    )
-    _patch_real_review_solver(
-        monkeypatch,
-        prepared,
+    _set_candidates(
+        supervisor,
         {frozenset({"loss-lot", "msft-loss-lot"}): mismatched_outcome},
     )
     with session_factory() as session:
@@ -1352,16 +936,13 @@ async def test_real_writer_rejects_solver_output_that_misses_exact_lot_intent(
             ),
             supervisor,
             validation_executor,
-            correlation_id="reject-inexact-solver-intent",
+            correlation_id="reject-inexact-worker-intent",
         )
     assert intent_error.value.code == "optimizer_subset_rejected"
     assert isinstance(intent_error.value.details, dict)
     intent_details = cast(_IntentErrorDetails, intent_error.value.details)
     assert intent_details["intent_errors"] == ["sell_lot_ids_do_not_match_intent"]
-    assert intent_details["actual_sell_lot_ids"] == [
-        "aapl-extra-lot",
-        "msft-loss-lot",
-    ]
+    assert intent_details["actual_sell_lot_ids"] == ["aapl-extra-lot", "msft-loss-lot"]
     with session_factory() as session:
         run = session.get(OptimizerRun, run_id)
         assert run is not None

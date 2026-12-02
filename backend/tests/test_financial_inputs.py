@@ -10,16 +10,11 @@ from typing import cast
 import pytest
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
-from sqlalchemy import select
 
 from app.broker.fake import FakeBroker
 from app.db.models import (
     Account,
-    BrokerTransaction,
-    CurrentTaxLot,
     Policy,
-    Security,
-    SecurityExposure,
     SyncState,
 )
 from app.domain.allocation import (
@@ -31,8 +26,7 @@ from app.domain.allocation import (
     resolve_cash,
     resolve_holding,
 )
-from app.domain.financial_inputs import FinancialInputs, financial_inputs_from_provenance
-from app.domain.portfolio_accounting import evaluate_portfolio
+from app.domain.financial_inputs import financial_inputs_from_provenance
 from app.domain.trade_dates import (
     classify_holding_period,
     current_eastern_trade_date,
@@ -131,9 +125,9 @@ def test_trade_date_defaults_timezone_anniversary_and_leap_day() -> None:
 def _large_snapshot() -> BrokerSnapshot:
     template = FakeBroker.demo_snapshot()
     account_as_of = template.as_of
-    positions = []
-    lots = []
-    quotes = []
+    positions: list[dict[str, object]] = []
+    lots: list[dict[str, object]] = []
+    quotes: list[dict[str, object]] = []
     for index in range(460):
         ticker = f"STK{index:03d}"
         positions.append(
@@ -144,20 +138,29 @@ def _large_snapshot() -> BrokerSnapshot:
                 "market_value_usd": "1000",
             }
         )
-        lot_count = 6 if index < 200 else 5
-        quantities = [Decimal(1)] * 5 + [Decimal(5)] if lot_count == 6 else [Decimal(2)] * 5
+        quantities = [Decimal(1)] * 5 + [Decimal(5)] if index < 200 else [Decimal(2)] * 5
         for lot_index, shares in enumerate(quantities):
+            available = (
+                Decimal("0.9999999999999999999999999999")
+                if index == 0 and lot_index == 0
+                else Decimal(1)
+                if index == 0 and lot_index == 1
+                else Decimal(0)
+                if index == 0 and lot_index >= 2
+                else shares
+            )
             lots.append(
                 {
                     "ticker": ticker,
                     "broker_lot_id": f"{ticker}-LOT-{lot_index:02d}",
                     "acquired_date": date(2020, 1, 1),
                     "shares": str(shares),
-                    "available_shares": str(shares),
+                    "available_shares": str(available),
                     "adjusted_unit_basis_usd": "50",
-                    "source": "DEMO",
+                    "broker_total_cost_usd": str(shares * Decimal(50)),
+                    "source": "ETRADE",
                     "as_of": account_as_of,
-                    "quality_flags": list[str](),
+                    "quality_flags": [],
                 }
             )
         quotes.append(
@@ -166,242 +169,227 @@ def _large_snapshot() -> BrokerSnapshot:
                 "bid_usd": "99.99",
                 "ask_usd": "100.01",
                 "last_usd": "100",
-                "source": "DEMO",
+                "source": "ETRADE",
                 "as_of": account_as_of,
                 "quality": "good",
             }
         )
-    vti_quote = next(row.model_dump() for row in template.quotes if row.ticker == "VTI")
-    quotes.append(vti_quote)
+
     snapshot_data = template.model_dump()
+    coverage = dict(snapshot_data["coverage"])
+    coverage.update(
+        {
+            "transaction_history_start_date": date(2026, 10, 1),
+            "transaction_history_end_date": TEST_TRADE_DATE,
+            "lookthrough": True,
+        }
+    )
     snapshot_data.update(
         {
             "positions": positions,
             "lots": lots,
-            "quotes": quotes,
-            "transactions": [],
+            "quotes": [
+                *quotes,
+                next(row.model_dump() for row in template.quotes if row.ticker == "VTI"),
+            ],
+            "transactions": [
+                {
+                    "broker_transaction_key": "TEST-EXECUTED-LOSS",
+                    "ticker": "STK000",
+                    "transaction_kind": "SELL",
+                    "transaction_time": datetime(2026, 11, 4, 20, tzinfo=UTC),
+                    "trade_date": date(2026, 11, 4),
+                    "shares": "1",
+                    "amount_usd": "0",
+                    "realized_pl_usd": "-5",
+                    "is_acquisition": False,
+                    "source": "ETRADE",
+                }
+            ],
+            "exposures": [
+                {
+                    "ticker": "VTI",
+                    "dimension": "security",
+                    "exposure_key": "AAPL",
+                    "weight": "0.25",
+                    "provider": "vanguard",
+                    "as_of_date": date(2026, 11, 4),
+                }
+            ],
+            "coverage": coverage,
         }
     )
     return BrokerSnapshot.model_validate(snapshot_data)
 
 
-def test_large_portfolio_loads_and_round_trips_immutable_inputs(
+def test_large_portfolio_lot_api_pages_and_sorts_exact_available_shares(
     app_factory: AppFactory, tmp_path: Path
 ) -> None:
     app = app_factory(
-        database_url=f"sqlite:///{tmp_path / 'bulk-inputs.sqlite3'}",
+        database_url=f"sqlite:///{tmp_path / 'bulk-lots.sqlite3'}",
         broker=FakeBroker(_large_snapshot()),
         seed_demo_data=True,
     )
-    with TestClient(app, base_url="http://localhost") as client:
-        response = client.get("/api/v1/portfolio")
-        assert response.status_code == 200, response.text
-        assert response.json()["position_count"] == 460
+    try:
+        with TestClient(app, base_url="http://localhost") as client:
+            portfolio = client.get("/api/v1/portfolio")
+            assert portfolio.status_code == 200, portfolio.text
+            assert portfolio.json()["position_count"] == 460
 
-        lot_page = client.get("/api/v1/lots?limit=500")
-        assert lot_page.status_code == 200, lot_page.text
-        assert lot_page.json()["total"] == 2500
-        assert len(lot_page.json()["items"]) == 500
+            lot_page = client.get("/api/v1/lots?limit=500")
+            assert lot_page.status_code == 200, lot_page.text
+            assert lot_page.json()["total"] == 2500
+            assert len(lot_page.json()["items"]) == 500
+            assert lot_page.json()["source_generation"] == 1
 
-        assert lot_page.json()["source_generation"] == 1
+            outside_page = client.get("/api/v1/lots?search=stk459-lot-04&limit=1")
+            assert outside_page.status_code == 200, outside_page.text
+            assert outside_page.json()["items"][0]["broker_lot_id"] == "STK459-LOT-04"
+            assert outside_page.json()["source_generation"] == 1
 
-        outside_loaded_page = client.get("/api/v1/lots?search=stk459-lot-04&limit=1")
-        assert outside_loaded_page.status_code == 200, outside_loaded_page.text
-        assert outside_loaded_page.json()["total"] == 1
-        assert outside_loaded_page.json()["items"][0]["broker_lot_id"] == "STK459-LOT-04"
-        assert outside_loaded_page.json()["source_generation"] == 1
-
-        tied_first = client.get(
-            "/api/v1/lots?search=LOT-05&sort_by=remaining_shares&sort_direction=desc&limit=2"
-        ).json()
-        tied_second = client.get(
-            "/api/v1/lots?search=LOT-05&sort_by=remaining_shares&sort_direction=desc&offset=2&limit=2"
-        ).json()
-        assert tied_first["total"] == tied_second["total"] == 200
-        assert [row["broker_lot_id"] for row in tied_first["items"]] == [
-            "STK000-LOT-05",
-            "STK001-LOT-05",
-        ]
-        assert [row["broker_lot_id"] for row in tied_second["items"]] == [
-            "STK002-LOT-05",
-            "STK003-LOT-05",
-        ]
-        empty_page = client.get("/api/v1/lots?search=no-such-lot&offset=4&limit=2").json()
-        assert empty_page["items"] == []
-        assert empty_page["total"] == 0
-        assert empty_page["offset"] == 4
-        assert empty_page["limit"] == 2
-
-        with app.state.runtime.session_factory.begin() as session:
-            close_lots = [
-                session.scalar(
-                    select(CurrentTaxLot).where(CurrentTaxLot.broker_lot_id == broker_lot_id)
-                )
-                for broker_lot_id in ("STK000-LOT-00", "STK000-LOT-01")
-            ]
-            assert all(lot is not None for lot in close_lots)
-            first_lot, second_lot = close_lots
-            assert first_lot is not None
-            assert second_lot is not None
-            first_lot.available_shares = Decimal("0.9999999999999999999999999999")
-            second_lot.available_shares = Decimal(1)
-            for broker_lot_id in (
-                "STK000-LOT-02",
-                "STK000-LOT-03",
-                "STK000-LOT-04",
+            tied_first = client.get(
+                "/api/v1/lots?search=LOT-05&sort_by=remaining_shares&sort_direction=desc&limit=2"
+            ).json()
+            tied_second = client.get(
+                "/api/v1/lots?search=LOT-05&sort_by=remaining_shares&sort_direction=desc&offset=2&limit=2"
+            ).json()
+            assert tied_first["total"] == tied_second["total"] == 200
+            assert [row["broker_lot_id"] for row in tied_first["items"]] == [
                 "STK000-LOT-05",
-            ):
-                lot = session.scalar(
-                    select(CurrentTaxLot).where(CurrentTaxLot.broker_lot_id == broker_lot_id)
-                )
-                assert lot is not None
-                lot.available_shares = Decimal(0)
-        exact_numeric_page = client.get(
-            "/api/v1/lots?search=STK000-LOT-0&sort_by=available_shares&sort_direction=desc&limit=2"
-        ).json()
-        assert [row["broker_lot_id"] for row in exact_numeric_page["items"]] == [
-            "STK000-LOT-01",
-            "STK000-LOT-00",
-        ]
-        assert exact_numeric_page["items"][0]["available_shares"] == "1"
-        assert (
-            exact_numeric_page["items"][1]["available_shares"] == "0.9999999999999999999999999999"
-        )
-        with app.state.runtime.session_factory.begin() as session:
+                "STK001-LOT-05",
+            ]
+            assert [row["broker_lot_id"] for row in tied_second["items"]] == [
+                "STK002-LOT-05",
+                "STK003-LOT-05",
+            ]
+
+            exact_numeric_page = client.get(
+                "/api/v1/lots?search=STK000-LOT-0&sort_by=available_shares&sort_direction=desc&limit=2"
+            ).json()
+            assert [row["broker_lot_id"] for row in exact_numeric_page["items"]] == [
+                "STK000-LOT-01",
+                "STK000-LOT-00",
+            ]
+            assert exact_numeric_page["items"][0]["available_shares"] == "1"
+            assert exact_numeric_page["items"][1]["available_shares"] == (
+                "0.9999999999999999999999999999"
+            )
+
+            empty_page = client.get("/api/v1/lots?search=no-such-lot&offset=4&limit=2").json()
+            assert empty_page["items"] == []
+            assert empty_page["total"] == 0
+            assert empty_page["offset"] == 4
+            assert empty_page["limit"] == 2
+    finally:
+        app.state.runtime.engine.dispose()
+
+
+def test_financial_input_loader_preserves_snapshot_coverage_exposures_and_transactions(
+    app_factory: AppFactory, tmp_path: Path
+) -> None:
+    app = app_factory(
+        database_url=f"sqlite:///{tmp_path / 'financial-inputs.sqlite3'}",
+        broker=FakeBroker(_large_snapshot()),
+        seed_demo_data=True,
+    )
+    try:
+        with (
+            TestClient(app, base_url="http://localhost"),
+            app.state.runtime.session_factory() as session,
+        ):
+            account = session.get(Account, 1)
             state = session.get(SyncState, 1)
-            vti = session.scalar(select(Security).where(Security.ticker == "VTI"))
+            policy = session.get(Policy, 1)
+            assert account is not None
             assert state is not None
-            assert vti is not None
-            stk000 = session.scalar(select(Security).where(Security.ticker == "STK000"))
-            assert stk000 is not None
-            state.complete = True
-            state.coverage = {
-                **state.coverage,
-                "transactions": True,
-                "transaction_history_start_date": "2026-10-01",
-                "transaction_history_end_date": TEST_TRADE_DATE.isoformat(),
-                "lookthrough": True,
-            }
-            session.add(
-                SecurityExposure(
-                    security_id=vti.id,
-                    dimension="security",
-                    exposure_key="AAPL",
-                    weight=Decimal("0.25"),
-                    provider="vanguard",
-                    as_of_date=date(2026, 11, 4),
-                )
+            assert policy is not None
+            inputs = load_financial_inputs(session, account, state, policy, TEST_TRADE_DATE)
+            without_transactions = load_financial_inputs(
+                session,
+                account,
+                state,
+                policy,
+                TEST_TRADE_DATE,
+                include_transactions=False,
             )
-            session.add(
-                BrokerTransaction(
-                    broker_transaction_key="TEST-EXECUTED-LOSS",
-                    account_id=1,
-                    security_id=stk000.id,
-                    transaction_kind="SELL",
-                    transaction_time=datetime(2026, 11, 4, 20, tzinfo=UTC),
-                    trade_date=date(2026, 11, 4),
-                    shares=Decimal(1),
-                    amount_usd=Decimal(0),
-                    realized_pl_usd=Decimal(-5),
-                    is_acquisition=False,
-                    broker_lot_id=None,
-                    source="DEMO",
-                )
-            )
-
-        def load_inputs() -> FinancialInputs:
-            with app.state.runtime.session_factory() as session:
-                account = session.get(Account, 1)
-                state = session.get(SyncState, 1)
-                policy = session.scalar(select(Policy).where(Policy.id == 1))
-                assert account is not None
-                assert state is not None
-                assert policy is not None
-                return load_financial_inputs(session, account, state, policy, TEST_TRADE_DATE)
-
-        def load_without_transactions() -> FinancialInputs:
-            with app.state.runtime.session_factory() as session:
-                account = session.get(Account, 1)
-                state = session.get(SyncState, 1)
-                policy = session.scalar(select(Policy).where(Policy.id == 1))
-                assert account is not None
-                assert state is not None
-                assert policy is not None
-                return load_financial_inputs(
-                    session,
-                    account,
-                    state,
-                    policy,
-                    TEST_TRADE_DATE,
-                    include_transactions=False,
-                )
-
-        inputs = load_inputs()
-        without_transactions = load_without_transactions()
+        assert inputs.account.as_of == account.as_of
+        assert len(inputs.positions) == 460
+        assert len(inputs.lots) == 2500
+        lot = next(lot for lot in inputs.lots if lot.broker_lot_id == "STK000-LOT-00")
+        assert lot.broker_total_cost_usd == Decimal(50)
+        quote = inputs.quote_for("STK000")
+        assert quote is not None
+        assert quote.bid_usd == Decimal("99.99")
+        assert inputs.exposures[0].ticker == "VTI"
+        assert inputs.exposures[0].weight == Decimal("0.25")
+        (transaction,) = inputs.transactions
+        assert transaction.broker_transaction_key == "TEST-EXECUTED-LOSS"
+        assert transaction.realized_pl_usd == Decimal(-5)
+        assert inputs.source_metadata.transaction_history_complete is True
+        assert inputs.source_metadata.transaction_history_start_date == date(2026, 10, 1)
+        assert inputs.source_metadata.transaction_history_end_date == TEST_TRADE_DATE
+        assert inputs.source_metadata.lookthrough_complete is True
         assert without_transactions.transactions == ()
         assert without_transactions.source_metadata.transaction_history_complete is False
         assert without_transactions.source_metadata.transaction_history_start_date == date(
             2026, 10, 1
         )
-        assert len(inputs.positions) == 460
-        assert len(inputs.lots) == 2500
-        assert inputs.exposures[0].ticker == "VTI"
-        assert inputs.exposures[0].weight == Decimal("0.25")
-        assert len(inputs.transactions) == 1
-        assert inputs.transactions[0].realized_pl_usd == Decimal(-5)
-        assert inputs.source_metadata.transaction_history_complete is True
-        assert inputs.source_metadata.transaction_history_start_date == date(2026, 10, 1)
-        assert inputs.source_metadata.transaction_history_end_date == TEST_TRADE_DATE
-        assert inputs.source_metadata.lookthrough_complete is True
-        accounting = evaluate_portfolio(inputs)
-        assert accounting.current == accounting.proposed
-        long_cash = Decimal("123456789012345678901234567890.00000000000000000000000000000012300")
-        offset_as_of = datetime(
-            2026,
-            11,
-            5,
-            15,
-            2,
-            3,
-            456789,
-            tzinfo=timezone(timedelta(hours=5, minutes=30)),
-        )
-        precise_inputs = replace(
-            inputs,
-            account=replace(inputs.account, cash_usd=long_cash, as_of=offset_as_of),
-        )
-        provenance = precise_inputs.to_provenance()
-        restored = financial_inputs_from_provenance(
-            json.loads(json.dumps(provenance)), proposed_trade_date=TEST_TRADE_DATE
-        )
-        assert restored == precise_inputs
+    finally:
+        app.state.runtime.engine.dispose()
 
-        legacy_provenance = cast(dict[str, object], json.loads(json.dumps(provenance)))
-        legacy_lots = cast(list[dict[str, object]], legacy_provenance["lots"])
-        for frozen_lot in legacy_lots:
-            frozen_lot.pop("broker_total_cost_usd", None)
-        assert financial_inputs_from_provenance(legacy_provenance) == precise_inputs
-        assert restored.account.cash_usd.as_tuple() == long_cash.as_tuple()
-        assert restored.account.as_of.isoformat() == offset_as_of.isoformat()
-        assert restored.proposed_trade_date == TEST_TRADE_DATE
 
-        mismatched_date = dict(provenance)
-        with pytest.raises(ValueError, match="do not match"):
-            financial_inputs_from_provenance(mismatched_date, proposed_trade_date=date(2026, 11, 6))
-        missing_schema = dict(provenance)
-        missing_schema.pop("schema")
-        with pytest.raises(ValueError, match="unsupported schema"):
-            financial_inputs_from_provenance(missing_schema)
-        unsupported_schema = {**provenance, "schema": "unsupported-run-input"}
-        with pytest.raises(ValueError, match="unsupported schema"):
-            financial_inputs_from_provenance(unsupported_schema)
+def test_frozen_input_provenance_round_trips_exact_values_and_legacy_basis() -> None:
+    inputs = _optimizer_inputs()
+    long_cash = Decimal("123456789012345678901234567890.00000000000000000000000000000012300")
+    offset_as_of = datetime(
+        2026,
+        11,
+        5,
+        15,
+        2,
+        3,
+        456789,
+        tzinfo=timezone(timedelta(hours=5, minutes=30)),
+    )
+    precise_inputs = replace(
+        inputs,
+        account=replace(inputs.account, cash_usd=long_cash, as_of=offset_as_of),
+        proposed_trade_date=TEST_TRADE_DATE,
+    )
+    provenance = precise_inputs.to_provenance()
+    restored = financial_inputs_from_provenance(
+        json.loads(json.dumps(provenance)), proposed_trade_date=TEST_TRADE_DATE
+    )
+    assert restored == precise_inputs
+    assert restored.account.cash_usd.as_tuple() == long_cash.as_tuple()
+    assert restored.account.as_of.isoformat() == offset_as_of.isoformat()
+    assert restored.proposed_trade_date == TEST_TRADE_DATE
 
-        unknown_setting = cast(dict[str, object], json.loads(json.dumps(provenance)))
-        frozen_policy = cast(dict[str, object], unknown_setting["policy"])
-        frozen_settings = cast(dict[str, object], frozen_policy["settings"])
-        frozen_settings["unrecognized_optimizer_setting"] = "reject"
-        with pytest.raises(ValidationError):
-            financial_inputs_from_provenance(unknown_setting)
+    legacy_provenance = cast(dict[str, object], json.loads(json.dumps(provenance)))
+    for frozen_lot in cast(list[dict[str, object]], legacy_provenance["lots"]):
+        assert frozen_lot.pop("broker_total_cost_usd") is None
+    assert financial_inputs_from_provenance(legacy_provenance) == precise_inputs
+
+
+def test_frozen_input_provenance_rejects_mismatched_or_unknown_documents() -> None:
+    provenance = _optimizer_inputs().to_provenance()
+    with pytest.raises(ValueError, match="do not match"):
+        financial_inputs_from_provenance(provenance, proposed_trade_date=date(2026, 11, 6))
+
+    missing_schema = dict(provenance)
+    missing_schema.pop("schema")
+    with pytest.raises(ValueError, match="unsupported schema"):
+        financial_inputs_from_provenance(missing_schema)
+    unsupported_schema = {**provenance, "schema": "unsupported-run-input"}
+    with pytest.raises(ValueError, match="unsupported schema"):
+        financial_inputs_from_provenance(unsupported_schema)
+
+    unknown_setting = cast(dict[str, object], json.loads(json.dumps(provenance)))
+    frozen_policy = cast(dict[str, object], unknown_setting["policy"])
+    frozen_settings = cast(dict[str, object], frozen_policy["settings"])
+    frozen_settings["unrecognized_optimizer_setting"] = "reject"
+    with pytest.raises(ValidationError):
+        financial_inputs_from_provenance(unknown_setting)
 
 
 @pytest.mark.parametrize("total", ["-1", "NaN", "Infinity"])

@@ -6,11 +6,17 @@ import type {
   EtradeAuthStatusResponse,
   HealthResponse,
   LotPageResponse,
+  OptimizerRecommendationsResponse,
   PolicyDocument,
+  PolicyUpdateInput,
   PortfolioReadyResponse,
 } from '../types/api';
 import { createWorkspaceStore } from './workspace-store';
 
+import { createSSRApp } from 'vue';
+import { renderToString } from '@vue/server-renderer';
+import { createMemoryHistory, createRouter } from 'vue-router';
+import RecommendationsPage from '@/pages/RecommendationsPage.vue';
 const health = {
   status: 'ok',
   schema_ready: true,
@@ -67,16 +73,26 @@ const portfolio = {
   us_transition: null,
 } satisfies PortfolioReadyResponse;
 
-function workspace(overrides: Partial<ApiClient>) {
+function workspace(overrides: Partial<ApiClient>, pinia = createPinia()) {
   const fetch = vi
     .fn<typeof globalThis.fetch>()
     .mockRejectedValue(new Error('Unexpected API request'));
-  const store = createWorkspaceStore({ ...createApiClient(fetch), ...overrides })(createPinia());
-  return { store, fetch };
+  const store = createWorkspaceStore({ ...createApiClient(fetch), ...overrides })(pinia);
+  return { store, fetch, pinia };
 }
-
 function lotPage(total: number, source_generation: number): LotPageResponse {
   return { items: [], limit: 1, offset: 0, total, source_generation };
+}
+
+function optimizerRun(run_id: string): OptimizerRecommendationsResponse {
+  return {
+    run_id,
+    status: 'complete',
+    policy_revision_id: 'policy-1',
+    source_generation: 1,
+    groups: [],
+    consolidated_legs: [],
+  } as unknown as OptimizerRecommendationsResponse;
 }
 
 afterEach(() => vi.useRealTimers());
@@ -157,6 +173,129 @@ it('dedupes initialization and publishes only the readable policy when saved ETa
   expect(store.resourceFreshness.portfolio).toEqual({ status: 'error', confirmedAt: null });
   expect(store.actionState.loadPortfolio.error?.message).toContain('policy changed');
   expect(store.observedSourceGeneration).toBeNull();
+});
+
+it('keeps an acknowledged policy when the following workspace refresh fails', async () => {
+  const previous = { policy: defaults, defaults, policyToken: 'policy-1' };
+  const changed = { ...defaults, settings: { ...defaults.settings, us_etf_target_pct: '61' } };
+  const failure = new ApiError('policy_unavailable', 'Policy read failed', {}, 'fixture', 503);
+  const getPolicy = vi
+    .fn<ApiClient['getPolicy']>()
+    .mockResolvedValueOnce(previous)
+    .mockResolvedValueOnce(previous)
+    .mockRejectedValueOnce(failure);
+  const getPortfolio = vi.fn<ApiClient['getPortfolio']>().mockResolvedValue(portfolio);
+  const savePolicy = vi.fn<ApiClient['savePolicy']>().mockResolvedValue({
+    policy: changed,
+    policyToken: 'policy-2',
+  });
+  const { store } = workspace({
+    getHealth: () => Promise.resolve(health),
+    getPortfolio,
+    getPolicy,
+    savePolicy,
+    getLots: () => Promise.resolve(lotPage(0, 1)),
+    getWashSales: () =>
+      Promise.resolve({
+        source: 'fake',
+        history: [],
+        acquisitions: [],
+        current_restrictions: [],
+        proposed_restrictions: [],
+        warnings: [],
+      }),
+    getActivity: () => Promise.resolve({ items: [], total: 0, offset: 0, limit: 1 }),
+  });
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
+  await store.ensureInitialWorkspace();
+  expect(store.resourceFreshness.policy.status).toBe('fresh');
+  expect(store.resourceFreshness.portfolio.status).toBe('fresh');
+
+  const payload: PolicyUpdateInput = { settings: defaults.settings, sleeves: [] };
+  vi.setSystemTime(new Date('2026-01-02T00:00:00.000Z'));
+  await store.savePolicy(payload);
+
+  expect(savePolicy).toHaveBeenCalledWith(payload);
+  expect(getPolicy).toHaveBeenCalledTimes(3);
+  expect(getPortfolio).toHaveBeenCalledTimes(1);
+  expect(store.policy?.policy?.settings.us_etf_target_pct).toBe('61');
+  expect(store.resourceFreshness.policy.status).toBe('stale');
+  expect(store.resourceFreshness.portfolio.status).toBe('stale');
+  expect(store.actionState.loadPortfolio.error).toBe(failure);
+});
+
+it('does not let a late post-save policy read reconfirm freshness after a newer sync read fails', async () => {
+  type PolicyData = Awaited<ReturnType<ApiClient['getPolicy']>>;
+  const previous: PolicyData = { policy: defaults, defaults, policyToken: 'policy-1' };
+  const changed = { ...defaults, settings: { ...defaults.settings, us_etf_target_pct: '61' } };
+  const acknowledged: PolicyData = { policy: changed, defaults, policyToken: 'policy-2' };
+  const failure = new ApiError('policy_unavailable', 'Policy read failed', {}, 'fixture', 503);
+  const latePolicyRead = Promise.withResolvers<PolicyData>();
+  const saveReadStarted = Promise.withResolvers<void>();
+  const newerReadStarted = Promise.withResolvers<void>();
+  const getPolicy = vi
+    .fn<ApiClient['getPolicy']>()
+    .mockResolvedValueOnce(previous)
+    .mockResolvedValueOnce(previous)
+    .mockImplementationOnce(() => {
+      saveReadStarted.resolve();
+      return latePolicyRead.promise;
+    })
+    .mockResolvedValueOnce(acknowledged)
+    .mockImplementationOnce(() => {
+      newerReadStarted.resolve();
+      return Promise.reject(failure);
+    })
+    .mockResolvedValueOnce(previous);
+  const getPortfolio = vi.fn<ApiClient['getPortfolio']>().mockResolvedValue(portfolio);
+  const savePolicy = vi.fn<ApiClient['savePolicy']>().mockResolvedValue({
+    policy: changed,
+    policyToken: 'policy-2',
+  });
+  const syncPortfolio = vi
+    .fn<ApiClient['syncPortfolio']>()
+    .mockResolvedValue({ generation: 2 } as Awaited<ReturnType<ApiClient['syncPortfolio']>>);
+  const { store } = workspace({
+    getHealth: () => Promise.resolve(health),
+    getPortfolio,
+    getPolicy,
+    savePolicy,
+    syncPortfolio,
+    getLots: () => Promise.resolve(lotPage(0, 1)),
+    getWashSales: () =>
+      Promise.resolve({
+        source: 'fake',
+        history: [],
+        acquisitions: [],
+        current_restrictions: [],
+        proposed_restrictions: [],
+        warnings: [],
+      }),
+    getActivity: () => Promise.resolve({ items: [], total: 0, offset: 0, limit: 1 }),
+  });
+  await store.ensureInitialWorkspace();
+
+  const payload: PolicyUpdateInput = { settings: defaults.settings, sleeves: [] };
+  const saving = store.savePolicy(payload);
+  await saveReadStarted.promise;
+  const syncing = store.syncPortfolio();
+  await newerReadStarted.promise;
+  expect(store.actionState.savePolicy.pending).toBe(true);
+  expect(store.actionState.syncPortfolio.pending).toBe(true);
+  await syncing;
+  expect(store.policy?.policy?.settings.us_etf_target_pct).toBe('61');
+  expect(store.resourceFreshness.policy.status).toBe('stale');
+  expect(store.resourceFreshness.portfolio.status).toBe('stale');
+
+  latePolicyRead.resolve(previous);
+  await saving;
+  expect(getPolicy).toHaveBeenCalledTimes(6);
+  expect(getPortfolio).toHaveBeenCalledTimes(3);
+  expect(store.policy?.policy?.settings.us_etf_target_pct).toBe('61');
+  expect(store.resourceFreshness.policy.status).toBe('stale');
+  expect(store.resourceFreshness.portfolio.status).toBe('stale');
+  expect(store.actionState.loadPortfolio.error).toBe(failure);
 });
 
 it('re-publishes the cached policy, but not the portfolio, if the opening policy read fails', async () => {
@@ -316,4 +455,193 @@ it('keeps the last E*TRADE status and records verifier exchange failures', async
   await expect(store.verifyEtradeAuth('12345')).rejects.toBe(failure);
   expect(store.etradeAuthStatus).toEqual(unauthenticated);
   expect(store.actionState.verifyEtradeAuth.error).toBe(failure);
+});
+
+it('retries portfolio initialization when the policy token changes during the request', async () => {
+  const changed = { ...defaults, settings: { ...defaults.settings, us_etf_target_pct: '61' } };
+  let policyChanged = false;
+  const getPolicy = vi.fn<ApiClient['getPolicy']>(() => {
+    const document = policyChanged ? changed : defaults;
+    return Promise.resolve({
+      policy: document,
+      defaults,
+      policyToken: policyChanged ? 'policy-2' : 'policy-1',
+    });
+  });
+  const firstPortfolio = Promise.withResolvers<PortfolioReadyResponse>();
+  const portfolioStarted = Promise.withResolvers<void>();
+  const getPortfolio = vi
+    .fn<ApiClient['getPortfolio']>()
+    .mockImplementationOnce(() => {
+      policyChanged = true;
+      portfolioStarted.resolve();
+      return firstPortfolio.promise;
+    })
+    .mockResolvedValue(portfolio);
+  const { store } = workspace({
+    getHealth: () => Promise.resolve(health),
+    getPolicy,
+    getPortfolio,
+  });
+
+  const initializing = store.ensureInitialWorkspace();
+  await portfolioStarted.promise;
+  expect(store.portfolio).toBeNull();
+  firstPortfolio.resolve({ ...portfolio, cash_usd: '9' });
+  await initializing;
+  expect(store.policy?.policy).toEqual(changed);
+  expect(store.portfolio).toBe(portfolio);
+  expect(store.resourceFreshness.policy.status).toBe('fresh');
+  expect(store.resourceFreshness.portfolio.status).toBe('fresh');
+});
+
+it.each(['stale_run_source', 'stale_optimizer_input'])(
+  'tracks pending selection and stales a run after %s',
+  async (code) => {
+    const run = optimizerRun('run-1');
+    const nextSelection = Promise.withResolvers<OptimizerRecommendationsResponse>();
+    const stale = new ApiError(
+      code,
+      'The run no longer matches the current source generation',
+      {},
+      'fixture',
+      409,
+    );
+    const recalculateSelection = vi
+      .fn<ApiClient['recalculateSelection']>()
+      .mockReturnValueOnce(nextSelection.promise)
+      .mockRejectedValueOnce(stale);
+    const { store } = workspace({
+      createRun: () => Promise.resolve(run),
+      recalculateSelection,
+    });
+    await store.runOptimizer();
+    expect(store.currentRun).toEqual(run);
+
+    const input = { selected_group_ids: [], selected_sell_lots: {} };
+    const pending = store.recalculateSelection(input);
+    expect(store.reviewMutationPending).toBe(true);
+    await vi.waitFor(() => {
+      expect(recalculateSelection).toHaveBeenCalledWith('run-1', input);
+    });
+    nextSelection.resolve(run);
+    await pending;
+    expect(store.reviewMutationPending).toBe(false);
+
+    await expect(store.recalculateSelection(input)).rejects.toBe(stale);
+    expect(store.currentRunView).toBe('stale');
+    expect(store.currentRun).toEqual(run);
+    expect(store.actionState.recalculateSelection.error).toBe(stale);
+    expect(store.reviewMutationPending).toBe(false);
+  },
+);
+it('shows the rejected selected lot and API error in Recommendations', async () => {
+  const run = {
+    ...optimizerRun('run-1'),
+    status: 'complete',
+    solver_version: 'fixture',
+    as_of: '2026-01-01T00:00:00Z',
+    actionable: true,
+    warnings: [],
+    batch_settings: {},
+    groups: [
+      {
+        group_id: 'group-1',
+        rank: 1,
+        group_type: 'optimizer_trade',
+        sleeve_key: 'us',
+        rationale: 'Fixture',
+        estimated_benefit_usd: '1.00',
+        impact: {},
+        dependencies: [],
+        selected: true,
+        leg_ids: ['sell-1'],
+        warnings: [],
+      },
+    ],
+    consolidated_legs: [
+      {
+        leg_id: 'sell-1',
+        side: 'SELL',
+        ticker: 'AAPL',
+        shares: '1',
+        estimated_unit_price_usd: '10.00',
+        estimated_notional_usd: '10.00',
+        net_st_realized_usd: '-1.00',
+        net_lt_realized_usd: '0.00',
+        selected: true,
+        group_ids: ['group-1'],
+        sequence: 1,
+        dependencies: [],
+        selected_lots: [
+          {
+            broker_lot_id: 'lot-1',
+            shares: '1',
+            acquired_date: '2024-01-01',
+            adjusted_basis_usd: '11.00',
+            st_lt: 'ST',
+            realized_pl_usd: '-1.00',
+            selected: true,
+          },
+        ],
+        details: {},
+      },
+    ],
+  } as unknown as OptimizerRecommendationsResponse;
+  const failure = new ApiError(
+    'invalid_lot_selection',
+    'The selected lot was rejected',
+    {},
+    'fixture',
+    422,
+  );
+  const pinia = createPinia();
+  const { store } = workspace(
+    {
+      createRun: () => Promise.resolve(run),
+      recalculateSelection: vi.fn<ApiClient['recalculateSelection']>().mockRejectedValue(failure),
+    },
+    pinia,
+  );
+  await store.runOptimizer();
+  await expect(
+    store.recalculateSelection({
+      selected_group_ids: ['group-1'],
+      selected_sell_lots: { 'group-1': ['lot-1'] },
+    }),
+  ).rejects.toBe(failure);
+
+  const app = createSSRApp(RecommendationsPage);
+  const router = createRouter({ history: createMemoryHistory(), routes: [] });
+  app.use(pinia);
+  app.use(router);
+  const html = await renderToString(app);
+  const lotCheckbox = html.match(/<button\b[^>]*aria-label="SELL lot lot-1"[^>]*>/)?.[0];
+  expect(lotCheckbox).toContain('aria-checked="true"');
+  expect(html).toContain('Selection re-solve failed');
+  expect(html).toContain('invalid_lot_selection');
+  expect(html).toContain('The selected lot was rejected');
+});
+
+it('keeps policy initialization available when wash-sale data fails', async () => {
+  const failure = new ApiError(
+    'wash_sales_unavailable',
+    'Wash-sale data unavailable',
+    {},
+    'fixture',
+    503,
+  );
+  const { store } = workspace({
+    getHealth: () => Promise.resolve(health),
+    getPortfolio: () => Promise.resolve(portfolio),
+    getPolicy: () => Promise.resolve({ policy: defaults, defaults, policyToken: 'policy-1' }),
+    getWashSales: vi.fn<ApiClient['getWashSales']>().mockRejectedValue(failure),
+  });
+
+  await store.ensureInitialWorkspace();
+  await expect(store.loadWashSales()).rejects.toBe(failure);
+
+  expect(store.policy?.policy).toEqual(defaults);
+  expect(store.resourceFreshness.policy.status).toBe('fresh');
+  expect(store.resourceFreshness.washSales.status).toBe('error');
 });

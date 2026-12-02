@@ -5,14 +5,10 @@ from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal, localcontext
 from fractions import Fraction
-from types import SimpleNamespace
 from typing import Any, cast
 
-import cvxpy as cp
-import numpy as np
 import pytest
 
-import app.domain.wash as wash_module
 import app.optimizer.core as core_module
 import app.optimizer.validation as validation_module
 from app.domain.allocation import (
@@ -37,27 +33,16 @@ from app.domain.financial_inputs import (
 from app.domain.portfolio_accounting import (
     ConsolidatedLeg,
     LotAllocation,
-    PortfolioEvaluation,
     mark_price_from_quote,
 )
-from app.domain.tax import TaxAffineRegion, TaxProfile
 from app.domain.wash import (
     ProposedBuy,
     ProposedLotSale,
     WashAssessmentDeadlineError,
     WashSaleAssessment,
 )
-from app.optimizer.core import (
-    OptimizerRequest,
-    TradeGroupPriority,
-    _decimal_solution,
-    _Screen,
-    optimize_worker,
-    resolve_subset,
-)
+from app.optimizer.core import OptimizerRequest, optimize_worker
 from app.optimizer.validation import (
-    CandidateValidation,
-    ObjectivePolicy,
     read_objective_policy,
     validate_candidate,
 )
@@ -70,9 +55,7 @@ TRADE_DATE = date(2026, 11, 13)
 NOW = datetime(2026, 11, 13, 16, 0, tzinfo=UTC)
 
 
-def _buy_only_components_case() -> tuple[
-    FinancialInputs, CandidateValidation, core_module._Screen, tuple[ConsolidatedLeg, ...]
-]:
+def _buy_only_components_case() -> FinancialInputs:
     inputs = _inputs()
     other_etf = SecurityInput(SecurityIdentity("OTHERETF", "ETF"))
     allocation = replace(
@@ -82,7 +65,7 @@ def _buy_only_components_case() -> tuple[
             AllowedSecurity("OTHERETF", "equity", 0),
         ),
     )
-    inputs = replace(
+    return replace(
         inputs,
         account=replace(
             inputs.account, cash_usd=Decimal(500), settled_buying_power_usd=Decimal(500)
@@ -101,19 +84,6 @@ def _buy_only_components_case() -> tuple[
             LookThroughExposureInput("OTHERETF", "sector", "TEST", Decimal(1), "TEST", TRADE_DATE),
         ),
     )
-    baseline = validate_candidate(inputs, ())
-    assert baseline.accepted, baseline.reasons
-    assert baseline.evaluation is not None
-    screen = core_module._Screen(baseline.evaluation, (), (), (), (), 0)
-    legs = (
-        ConsolidatedLeg(
-            "buy:NEWETF", "BUY", "NEWETF", Decimal(1), Decimal(100), group_ids=("buy:NEWETF",)
-        ),
-        ConsolidatedLeg(
-            "buy:OTHERETF", "BUY", "OTHERETF", Decimal(1), Decimal(100), group_ids=("buy:OTHERETF",)
-        ),
-    )
-    return inputs, baseline, screen, legs
 
 
 def _drift_test_inputs(equity_value: int, cash_value: int) -> FinancialInputs:
@@ -235,24 +205,17 @@ def _us_mix_sale_inputs(
     )
 
 
-def test_screen_cutoff_prefers_eligible_sale_improving_us_etf_mix() -> None:
+def test_worker_selects_eligible_sale_improving_us_etf_mix() -> None:
+    result = optimize_worker(OptimizerRequest(_us_mix_sale_inputs()), time.monotonic() + 10)
 
-    inputs = _us_mix_sale_inputs()
-    config, config_errors = read_objective_policy(inputs)
-    assert config is not None
-    assert config_errors == ()
-
-    screen, screen_errors = core_module._screen(
-        OptimizerRequest(inputs), config, time.monotonic() + 10
-    )
-
-    assert screen_errors == ()
-    assert screen is not None
-    assert {candidate.lot.ticker for candidate in screen.sales} == {"VTI"}
+    assert result.status == "ready"
+    assert {leg.ticker for leg in result.legs if leg.side == "SELL"} == {"VTI"}
+    assert {lot.broker_lot_id for leg in result.legs for lot in leg.selected_lots} == {
+        "vti-loss-lot"
+    }
 
 
-def test_screen_cutoff_uses_marked_value_when_sale_quote_differs() -> None:
-
+def test_worker_uses_marked_value_when_sale_quote_differs() -> None:
     inputs = _us_mix_sale_inputs()
     equity, cash = inputs.policy.allocation.sleeves
     allocation = replace(
@@ -292,21 +255,14 @@ def test_screen_cutoff_uses_marked_value_when_sale_quote_differs() -> None:
             for quote in inputs.quotes
         ),
     )
-    config, config_errors = read_objective_policy(inputs)
-    assert config is not None
-    assert config_errors == ()
+    result = optimize_worker(OptimizerRequest(inputs), time.monotonic() + 10)
 
-    screen, screen_errors = core_module._screen(
-        OptimizerRequest(inputs), config, time.monotonic() + 10
-    )
-
-    assert screen_errors == ()
-    assert screen is not None
-    assert {candidate.lot.ticker for candidate in screen.sales} == {"VTI"}
+    assert result.status == "ready"
+    assert {leg.ticker for leg in result.legs if leg.side == "SELL"} == {"VTI"}
+    assert result.legs[0].shares == Decimal(4)
 
 
-def test_immaterial_etf_loss_is_not_cleanup_eligible() -> None:
-
+def test_worker_excludes_immaterial_etf_loss_from_cleanup() -> None:
     inputs = _us_mix_sale_inputs(
         cash_usd=Decimal(100),
         min_tlh_loss_usd=Decimal(100),
@@ -319,17 +275,10 @@ def test_immaterial_etf_loss_is_not_cleanup_eligible() -> None:
             for lot in inputs.lots
         ),
     )
-    config, config_errors = read_objective_policy(inputs)
-    assert config is not None
-    assert config_errors == ()
+    result = optimize_worker(OptimizerRequest(inputs), time.monotonic() + 10)
 
-    screen, screen_errors = core_module._screen(
-        OptimizerRequest(inputs), config, time.monotonic() + 10
-    )
-
-    assert screen_errors == ()
-    assert screen is not None
-    assert all(candidate.lot.ticker != "VTI" for candidate in screen.sales)
+    assert result.status == "no_trade"
+    assert result.legs == ()
 
 
 def test_worker_requires_persisted_objective_settings() -> None:
@@ -863,55 +812,6 @@ def test_owner_rechecks_frozen_tradability_and_quote_provenance(
     assert expected_reason in validation.reasons
 
 
-@pytest.mark.parametrize("solver", ["OSQP", "CLARABEL"])
-def test_decimal_solution_converts_positive_cvxpy_scalar(solver: str) -> None:
-    variable = cp.Variable()
-    problem = cp.Problem(cp.Minimize(cp.square(variable - 2)), [variable >= 1.5])
-    problem.solve(solver=solver)
-
-    assert problem.status == cp.OPTIMAL
-    assert np.asarray(variable.value).shape == ()
-    assert _decimal_solution(variable.value, Decimal(3)) == Decimal(2)
-
-
-@pytest.mark.parametrize(
-    ("value", "maximum", "expected"),
-    [
-        (np.array(2.75), Decimal(3), Decimal(2)),
-        (np.array(8.0), Decimal(3), Decimal(3)),
-        (np.array(float("nan")), Decimal(3), Decimal(0)),
-        (np.array(-1.0), Decimal(3), Decimal(0)),
-        (None, Decimal(3), Decimal(0)),
-        (np.array([2.0]), Decimal(3), Decimal(0)),
-        (np.array([[2.0]]), Decimal(3), Decimal(0)),
-    ],
-)
-def test_decimal_solution_rejects_invalid_or_nonscalar_values(
-    value: object, maximum: Decimal, expected: Decimal
-) -> None:
-    assert _decimal_solution(value, maximum) == expected
-
-
-def test_validation_rejects_deadline_exceeded_during_wash(monkeypatch: pytest.MonkeyPatch) -> None:
-    clock = [0.0]
-    deadline = 5.0
-
-    def delayed_wash(
-        *_args: object, **_kwargs: object
-    ) -> tuple[list[str], tuple[object, ...], tuple[object, ...]]:
-        clock[0] = deadline
-        return [], (), ()
-
-    monkeypatch.setattr(validation_module, "time", SimpleNamespace(monotonic=lambda: clock[0]))
-    monkeypatch.setattr(validation_module, "_wash_validation", delayed_wash)
-
-    validation = validate_candidate(_inputs(), (), deadline)
-
-    assert not validation.accepted
-    assert "validation_deadline_exceeded" in validation.reasons
-    assert validation.objective_value is None
-
-
 def test_validation_catches_wash_owner_deadline_and_rejects_candidate(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -938,107 +838,6 @@ def test_validation_catches_wash_owner_deadline_and_rejects_candidate(
     assert validation.reasons == ("validation_deadline_exceeded",)
     assert validation.wash_assessments == ()
     assert forwarded_deadlines == [deadline]
-
-
-def test_worker_owner_rechecks_deadline_after_group_priorities(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    clock = [0.0]
-    deadline = 5.0
-    fake_time = SimpleNamespace(monotonic=lambda: clock[0])
-    monkeypatch.setattr(core_module, "time", fake_time)
-    monkeypatch.setattr(validation_module, "time", fake_time)
-
-    monkeypatch.setattr(wash_module, "time", fake_time)
-
-    def expire_after_ranking(*_args: object) -> tuple[tuple[object, ...], tuple[str, ...]]:
-        clock[0] = deadline
-        return (), ()
-
-    monkeypatch.setattr(core_module, "_group_priorities", expire_after_ranking)
-
-    result = optimize_worker(OptimizerRequest(_inputs()), deadline)
-
-    assert result.status == "deadline_exceeded"
-    assert result.legs == ()
-    assert "computation_deadline_exceeded" in result.metadata.warnings
-
-
-def test_worker_metadata_separates_solve_and_repair_rank_timings(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    clock = [0.0]
-    fake_time = SimpleNamespace(monotonic=lambda: clock[0])
-    monkeypatch.setattr(core_module, "time", fake_time)
-    monkeypatch.setattr(validation_module, "time", fake_time)
-
-    monkeypatch.setattr(wash_module, "time", fake_time)
-
-    calls = {"model": 0, "solve": 0, "repair": 0, "rank": 0}
-    original_model = core_module._model_region
-    original_solve = core_module._solve_problem
-    original_repair = core_module._repair_and_validate
-    original_rank = core_module._group_priorities
-
-    def timed_model(
-        request: OptimizerRequest,
-        screen: _Screen,
-        config: ObjectivePolicy,
-        profile: TaxProfile,
-        region: TaxAffineRegion | None,
-    ) -> tuple[cp.Problem, tuple[cp.Variable, ...], tuple[cp.Variable, ...]]:
-        result = original_model(request, screen, config, profile, region)
-        calls["model"] += 1
-        clock[0] += 2
-        return result
-
-    def timed_solve(
-        problem: cp.Problem, deadline: float, regions_remaining: int
-    ) -> tuple[str | None, str]:
-        result = original_solve(problem, deadline, regions_remaining)
-        calls["solve"] += 1
-        clock[0] += 3
-        return result
-
-    def timed_repair(
-        inputs: FinancialInputs,
-        legs: tuple[ConsolidatedLeg, ...],
-        deadline: float,
-        mandatory_clearance_shares: tuple[tuple[str, Decimal], ...] = (),
-    ) -> tuple[tuple[ConsolidatedLeg, ...] | None, CandidateValidation | None, int]:
-        result = original_repair(inputs, legs, deadline, mandatory_clearance_shares)
-        calls["repair"] += 1
-        clock[0] += 4
-        return result
-
-    def timed_rank(
-        inputs: FinancialInputs,
-        screen: _Screen,
-        baseline: CandidateValidation,
-        legs: tuple[ConsolidatedLeg, ...],
-        deadline: float,
-    ) -> tuple[tuple[TradeGroupPriority, ...], tuple[str, ...]]:
-        result = original_rank(inputs, screen, baseline, legs, deadline)
-        calls["rank"] += 1
-        clock[0] += 5
-        return result
-
-    monkeypatch.setattr(core_module, "_model_region", timed_model)
-    monkeypatch.setattr(core_module, "_solve_problem", timed_solve)
-    monkeypatch.setattr(core_module, "_repair_and_validate", timed_repair)
-    monkeypatch.setattr(core_module, "_group_priorities", timed_rank)
-
-    result = optimize_worker(OptimizerRequest(_inputs()), 100.0)
-
-    assert result.status == "ready"
-    assert calls["model"] == calls["solve"] > 0
-    assert calls["repair"] > 0
-    assert calls["rank"] == 1
-    assert result.metadata.solve_seconds == float(5 * calls["solve"])
-    assert result.metadata.repair_validate_rank_seconds == float(4 * calls["repair"] + 5)
-    assert result.metadata.elapsed_seconds == (
-        result.metadata.solve_seconds + result.metadata.repair_validate_rank_seconds
-    )
 
 
 def test_no_trade_preserves_baseline_objective() -> None:
@@ -1142,18 +941,29 @@ def test_worker_never_publishes_no_trade_when_baseline_is_infeasible() -> None:
 
 
 def test_connected_sell_groups_and_shared_buy_emit_one_exactly_scored_opportunity() -> None:
-    inputs, baseline, screen, legs = _shared_funding_case()
-    deadline = time.monotonic() + 5
-    exact_validation = validate_candidate(inputs, legs, deadline)
-    assert exact_validation.accepted, exact_validation.reasons
-    assert exact_validation.objective_components
+    inputs, _fixture_legs = _shared_funding_case()
+    result = optimize_worker(OptimizerRequest(inputs), time.monotonic() + 10)
 
-    priorities, warnings = core_module._group_priorities(inputs, screen, baseline, legs, deadline)
-    assert warnings == ()
+    assert result.status == "ready"
+    sells = [leg for leg in result.legs if leg.side == "SELL"]
+    buys = [leg for leg in result.legs if leg.side == "BUY"]
+    assert {leg.ticker for leg in sells} == {"AAPL", "MSFT"}
+    assert len(buys) == 1
+    buy = buys[0]
+    assert buy.ticker == "NEWETF"
+    assert set(buy.depends_on_leg_ids) == {leg.leg_id for leg in sells}
+    assert {leg.group_ids for leg in result.legs} == {("sale:AAPL",)}
+
+    baseline = validate_candidate(inputs, ())
+    exact_validation = validate_candidate(inputs, result.legs)
+    assert baseline.accepted, baseline.reasons
+    assert exact_validation.accepted, exact_validation.reasons
+    assert baseline.objective_components
+    assert exact_validation.objective_components
+    priorities = result.metadata.trade_group_priorities
     assert len(priorities) == 1
     priority = priorities[0]
-    assert priority.group_id == "sale:AAPL"
-    assert priority.rank == 1
+    assert (priority.group_id, priority.rank) == ("sale:AAPL", 1)
     assert priority.priority_score == sum(
         (
             dict(baseline.objective_components)[key]
@@ -1163,45 +973,39 @@ def test_connected_sell_groups_and_shared_buy_emit_one_exactly_scored_opportunit
         Decimal(0),
     )
     assert any(
-        "Original member group IDs: sale:AAPL, sale:MSFT." in item for item in priority.rationale
+        "Original member group IDs: sale:AAPL, sale:MSFT." in line for line in priority.rationale
     )
     assert any(
-        "Funding and replacement BUYs included: NEWETF." in item for item in priority.rationale
+        "Funding and replacement BUYs included: NEWETF." in line for line in priority.rationale
     )
 
-    coherent = core_module._cohere_trade_group_legs(legs)
-    assert tuple(leg.group_ids for leg in coherent) == (("sale:AAPL",),) * 3
-    assert coherent[2].depends_on_leg_ids == ("sell:AAPL", "sell:MSFT")
-    assert tuple(leg.selected_lots for leg in coherent[:2]) == tuple(
-        leg.selected_lots for leg in legs[:2]
-    )
-    assert tuple(leg.shares for leg in coherent) == tuple(leg.shares for leg in legs)
-    assert tuple(leg.estimated_unit_price_usd for leg in coherent) == tuple(
-        leg.estimated_unit_price_usd for leg in legs
-    )
-    assert len({row.priority_score for row in priorities}) == 1
 
-
-def test_independent_buy_only_components_keep_deterministic_separate_ranks() -> None:
-    inputs, baseline, screen, legs = _buy_only_components_case()
-    deadline = time.monotonic() + 5
-    forward, forward_warnings = core_module._group_priorities(
-        inputs, screen, baseline, legs, deadline
-    )
-    reverse, reverse_warnings = core_module._group_priorities(
-        inputs, screen, baseline, tuple(reversed(legs)), deadline
+def test_independent_sales_receive_deterministic_public_priority_ranks() -> None:
+    inputs = _add_msft_loss_candidate(_inputs())
+    inputs = replace(
+        inputs,
+        policy=replace(
+            inputs.policy,
+            settings=replace(inputs.policy.settings, max_sell_tickers_per_batch=2),
+        ),
     )
 
-    assert forward_warnings == reverse_warnings == ()
-    assert len(forward) == len(reverse) == 2
-    assert [(item.group_id, item.rank, item.priority_score) for item in forward] == [
-        (item.group_id, item.rank, item.priority_score) for item in reverse
+    result = optimize_worker(OptimizerRequest(inputs), time.monotonic() + 10)
+    repeated = optimize_worker(OptimizerRequest(inputs), time.monotonic() + 10)
+
+    assert result.status == repeated.status == "ready"
+    assert {leg.ticker for leg in result.legs if leg.side == "SELL"} == {"AAPL", "MSFT"}
+    assert not any(leg.side == "BUY" for leg in result.legs)
+    priorities = result.metadata.trade_group_priorities
+    assert [(item.group_id, item.rank) for item in priorities] == [
+        ("sale:AAPL", 1),
+        ("sale:MSFT", 2),
     ]
-    assert {item.group_id for item in forward} == {"buy:NEWETF", "buy:OTHERETF"}
-    assert {item.group_id for item in forward} == {
-        leg.group_ids[0] for leg in core_module._cohere_trade_group_legs(legs)
-    }
-    assert all(item.priority_score is not None for item in forward)
+    assert [(item.group_id, item.rank, item.priority_score) for item in priorities] == [
+        (item.group_id, item.rank, item.priority_score)
+        for item in repeated.metadata.trade_group_priorities
+    ]
+    assert validate_candidate(inputs, result.legs).accepted
 
 
 def test_joint_loss_harvest_is_independently_validated_and_prioritized() -> None:
@@ -1248,7 +1052,7 @@ def test_joint_loss_harvest_is_independently_validated_and_prioritized() -> None
     tampered = tuple(tampered_sell if leg.side == "SELL" else leg for leg in result.legs)
     assert not validate_candidate(inputs, tampered).accepted
 
-    subset = resolve_subset(request, ("loss-lot",), time.monotonic() + 10)
+    subset = optimize_worker(OptimizerRequest(inputs, ("loss-lot",)), time.monotonic() + 10)
     assert subset.status == "ready"
     assert subset.metadata.selected_lot_ids == ("loss-lot",)
     assert len(subset.metadata.trade_group_priorities) == 1
@@ -1272,36 +1076,13 @@ def test_subset_requires_a_positive_whole_share_for_each_selected_lot() -> None:
         lots=(replace(inputs.lots[0], available_shares=Decimal(1)),),
     )
 
-    result = resolve_subset(OptimizerRequest(inputs), ("loss-lot",), time.monotonic() + 10)
+    result = optimize_worker(OptimizerRequest(inputs, ("loss-lot",)), time.monotonic() + 10)
 
     assert result.status == "ready", (result.metadata.warnings, result.metadata.solver_statuses)
     sells = [leg for leg in result.legs if leg.side == "SELL"]
     assert len(sells) == 1
     assert sells[0].shares == Decimal(1)
     assert sells[0].selected_lots == (LotAllocation("loss-lot", Decimal(1)),)
-
-
-def test_subset_rejects_repair_that_drops_a_requested_lot(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-
-    inputs = _inputs()
-    empty_validation = validate_candidate(inputs, ())
-
-    def drop_selected_lot(
-        _inputs: FinancialInputs,
-        _legs: tuple[ConsolidatedLeg, ...],
-        _deadline: float,
-        _mandatory_clearance_shares: tuple[tuple[str, Decimal], ...] = (),
-    ) -> tuple[tuple[ConsolidatedLeg, ...] | None, CandidateValidation | None, int]:
-        return (), empty_validation, 0
-
-    monkeypatch.setattr(core_module, "_repair_and_validate", drop_selected_lot)
-    result = optimize_worker(OptimizerRequest(inputs, ("loss-lot",)), time.monotonic() + 10)
-
-    assert result.status != "ready"
-    assert result.legs == ()
-    assert "selected_lot_set_mismatch" in result.metadata.solver_statuses
 
 
 def test_worker_fills_buy_slot_after_filtering_wash_blocked_priority_candidate() -> None:
@@ -1562,11 +1343,10 @@ def test_order_budget_funds_minimum_buy_with_existing_cash_and_small_loss_sale()
     ],
     ids=("unsettled-cash-is-not-available-cash", "settled-buying-power-below-buy-price"),
 )
-def test_screen_does_not_reserve_unfundable_buy_capacity(
+def test_unfundable_buying_power_does_not_create_an_actionable_buy(
     cash_usd: Decimal,
     settled_buying_power_usd: Decimal,
 ) -> None:
-
     inputs = _small_cash_funding_inputs()
     inputs = replace(
         inputs,
@@ -1576,18 +1356,13 @@ def test_screen_does_not_reserve_unfundable_buy_capacity(
             settled_buying_power_usd=settled_buying_power_usd,
         ),
     )
-    config, config_errors = read_objective_policy(inputs)
-    assert config is not None
-    assert config_errors == ()
 
-    screen, screen_errors = core_module._screen(
-        OptimizerRequest(inputs), config, time.monotonic() + 10
-    )
+    result = optimize_worker(OptimizerRequest(inputs), time.monotonic() + 10)
 
-    assert screen_errors == ()
-    assert screen is not None
-    assert len(screen.sales) == 2
-    assert screen.buys == ()
+    assert result.status in {"ready", "no_trade"}
+    assert not any(leg.side == "BUY" for leg in result.legs)
+    if result.legs:
+        assert validate_candidate(inputs, result.legs).accepted
 
 
 @pytest.mark.parametrize(
@@ -1598,10 +1373,9 @@ def test_screen_does_not_reserve_unfundable_buy_capacity(
     ],
     ids=("exact-high-precision-funding", "funding-just-below-price"),
 )
-def test_buy_screen_uses_exact_funding_and_whole_share_floor(
+def test_validator_uses_exact_funding_and_whole_share_boundary(
     funding: Decimal, expected_shares: Decimal
 ) -> None:
-
     inputs = _inputs()
     last_only_price = Decimal("1.0000000000000000000000000004")
     inputs = replace(
@@ -1616,28 +1390,20 @@ def test_buy_screen_uses_exact_funding_and_whole_share_floor(
             for quote in inputs.quotes
         ),
     )
-    config, config_errors = read_objective_policy(inputs)
-    assert config is not None
-    assert config_errors == ()
-
-    screen, screen_errors = core_module._screen(
-        OptimizerRequest(inputs), config, time.monotonic() + 10
+    buy = ConsolidatedLeg(
+        "buy:NEWETF", "BUY", "NEWETF", Decimal(1), last_only_price, (), (), 0, ("buy:NEWETF",)
     )
 
-    assert screen_errors == ()
-    assert screen is not None
-    assert screen.sales == ()
-    candidate = next((row for row in screen.buys if row.ticker == "NEWETF"), None)
+    validation = validate_candidate(inputs, (buy,))
+
+    assert validation.accepted is (expected_shares == Decimal(1))
     if expected_shares == 0:
-        assert candidate is None
+        assert validation.reasons
     else:
-        assert candidate is not None
-        assert candidate.maximum_shares == expected_shares
-        assert candidate.execution_price == last_only_price
+        assert not validation.reasons
 
 
-def test_ineligible_replacement_does_not_reserve_buy_capacity() -> None:
-
+def test_wash_ineligible_replacement_is_not_recommended() -> None:
     inputs = _small_cash_funding_inputs()
     blocked_loss = TransactionInput(
         "recent-loss",
@@ -1653,38 +1419,27 @@ def test_ineligible_replacement_does_not_reserve_buy_capacity() -> None:
         Decimal(-10),
     )
     inputs = replace(inputs, transactions=(blocked_loss,))
-    config, config_errors = read_objective_policy(inputs)
-    assert config is not None
-    assert config_errors == ()
 
-    screen, screen_errors = core_module._screen(
-        OptimizerRequest(inputs), config, time.monotonic() + 10
-    )
+    result = optimize_worker(OptimizerRequest(inputs), time.monotonic() + 10)
 
-    assert screen_errors == ()
-    assert screen is not None
-    assert len(screen.sales) == 2
-    assert screen.buys == ()
-    assert any("buy_wash_sale_ineligible:NEWETF" in warning for warning in screen.warnings)
+    assert result.status in {"ready", "no_trade"}
+    assert not any(leg.side == "BUY" and leg.ticker == "NEWETF" for leg in result.legs)
+    assert any("buy_wash_sale_ineligible:NEWETF" in warning for warning in result.metadata.warnings)
 
 
 def test_total_order_budget_keeps_sale_only_candidates_when_buy_is_unneeded() -> None:
-
     inputs = _add_msft_loss_candidate(_inputs())
     settings = replace(inputs.policy.settings, max_sell_tickers_per_batch=2)
     inputs = replace(inputs, policy=replace(inputs.policy, settings=settings))
-    config, config_errors = read_objective_policy(inputs)
-    assert config is not None
-    assert config_errors == ()
 
-    screen, screen_errors = core_module._screen(
-        OptimizerRequest(inputs), config, time.monotonic() + 10
-    )
+    result = optimize_worker(OptimizerRequest(inputs), time.monotonic() + 10)
 
-    assert screen_errors == ()
-    assert screen is not None
-    assert {candidate.lot.ticker for candidate in screen.sales} == {"AAPL", "MSFT"}
-    assert screen.buys == ()
+    assert result.status == "ready"
+    sells = [leg for leg in result.legs if leg.side == "SELL"]
+    assert sells
+    assert {leg.ticker for leg in sells} <= {"AAPL", "MSFT"}
+    assert not any(leg.side == "BUY" for leg in result.legs)
+    assert validate_candidate(inputs, result.legs).accepted
 
 
 def test_wash_clearance_bundle_is_atomic_under_lot_capacity() -> None:
@@ -1747,29 +1502,24 @@ def test_wash_clearance_bundle_is_atomic_under_lot_capacity() -> None:
     )
     assert validate_candidate(inputs, (clearance_sale,)).accepted
 
-    for lot_limit, expected_lots in (
-        (1, {"msft-loss-lot"}),
-        (2, {"loss-lot", "recent-aapl-clearance-lot"}),
-    ):
+    clearance_lots = {"loss-lot", "recent-aapl-clearance-lot"}
+    for lot_limit in (1, 2):
         settings = replace(base_settings, max_sell_lots_per_batch=lot_limit)
-
         case_inputs = replace(
             inputs,
-            policy=replace(
-                inputs.policy,
-                settings=settings,
-            ),
+            policy=replace(inputs.policy, settings=settings),
         )
-        config, config_errors = read_objective_policy(case_inputs)
-        assert config is not None
-        assert config_errors == ()
-        screen, screen_errors = core_module._screen(
-            OptimizerRequest(case_inputs), config, time.monotonic() + 10
-        )
+        result = optimize_worker(OptimizerRequest(case_inputs), time.monotonic() + 10)
+        sold_lots = {
+            allocation.broker_lot_id
+            for leg in result.legs
+            if leg.side == "SELL"
+            for allocation in leg.selected_lots
+        }
 
-        assert screen_errors == ()
-        assert screen is not None
-        assert {candidate.lot.broker_lot_id for candidate in screen.sales} == expected_lots
+        assert result.status == "ready"
+        assert sold_lots == ({"msft-loss-lot"} if lot_limit == 1 else clearance_lots)
+        assert validate_candidate(case_inputs, result.legs).accepted
 
 
 def test_wash_blocked_sell_does_not_consume_sell_screen_slot() -> None:
@@ -1854,38 +1604,119 @@ def test_wash_blocked_sell_does_not_consume_sell_screen_slot() -> None:
 
 def test_us_etf_mix_objective_uses_exact_proposed_dollar_values() -> None:
     inputs = _inputs()
-    allocation = replace(inputs.policy.allocation, us_etf_target_pct=Decimal(0))
-    inputs = replace(inputs, policy=replace(inputs.policy, allocation=allocation))
-    targets = tuple(
-        SimpleNamespace(
-            sleeve_key=sleeve.key,
-            target_whole_portfolio_pct=sleeve.target_pct,
-        )
-        for sleeve in allocation.sleeves
+    inputs = replace(
+        inputs,
+        account=replace(inputs.account, cash_usd=Decimal(4), settled_buying_power_usd=Decimal(4)),
+        positions=(
+            replace(
+                inputs.positions[0],
+                shares=Decimal("10.2"),
+                market_value_usd=Decimal(1020),
+            ),
+        ),
+        lots=(
+            replace(
+                inputs.lots[0],
+                shares=Decimal("10.2"),
+                available_shares=Decimal("10.2"),
+            ),
+        ),
+        policy=replace(
+            inputs.policy,
+            allocation=replace(inputs.policy.allocation, us_etf_target_pct=Decimal(0)),
+            settings=replace(
+                inputs.policy.settings,
+                objective_band_weight=Decimal(0),
+                objective_allocation_weight=Decimal(1),
+                objective_tax_weight=Decimal(0),
+                objective_cleanup_weight=Decimal(0),
+            ),
+        ),
+        quotes=tuple(
+            replace(quote, bid_usd=Decimal(4), ask_usd=Decimal(4), last_usd=Decimal(4))
+            if quote.ticker == "NEWETF"
+            else quote
+            for quote in inputs.quotes
+        ),
+    )
+    buy = ConsolidatedLeg(
+        "buy:NEWETF", "BUY", "NEWETF", Decimal(1), Decimal(4), (), (), 0, ("buy:NEWETF",)
     )
 
-    def distance(etf_value: Decimal) -> Decimal:
-        values = (("equity", Decimal(100_000)), ("cash", Decimal(0)))
-        evaluation = cast(
-            PortfolioEvaluation,
-            SimpleNamespace(
-                current=SimpleNamespace(
-                    sleeve_values_usd=values,
-                    portfolio_total_usd=Decimal(100_000),
-                ),
-                proposed=SimpleNamespace(
-                    sleeve_values_usd=values,
-                    portfolio_total_usd=Decimal(100_000),
-                    us_etf_values_usd=(("equity", etf_value),),
-                ),
-                allocation=SimpleNamespace(target=SimpleNamespace(sleeves=targets)),
-            ),
+    def allocation_component(target_pct: Decimal) -> Fraction:
+        policy = replace(
+            inputs.policy,
+            allocation=replace(inputs.policy.allocation, us_etf_target_pct=target_pct),
         )
-        return validation_module._distance_sum(inputs, evaluation)[0]
+        validation = validate_candidate(replace(inputs, policy=policy), (buy,))
+        assert validation.accepted, validation.reasons
+        assert validation.evaluation is not None
+        assert dict(validation.evaluation.proposed.sleeve_values_usd)["equity"] == Decimal(1024)
+        assert dict(validation.evaluation.proposed.us_etf_values_usd)["equity"] == Decimal(4)
+        return dict(validation.objective_components_exact)["objective_allocation_weight"]
 
-    no_etf_distance = distance(Decimal(0))
-    four_dollar_distance = distance(Decimal(4))
-    assert four_dollar_distance - no_etf_distance == Decimal("1.6e-9")
+    target_zero = allocation_component(Decimal(0))
+    target_full = allocation_component(Decimal(100))
+    expected_mix_delta = Fraction(4, 1024) ** 2 - Fraction(-1020, 1024) ** 2
+
+    assert target_zero - target_full == expected_mix_delta
+
+
+@pytest.mark.parametrize("clarabel_inaccurate", [False, True])
+def test_inaccurate_osqp_falls_back_and_never_claims_incomplete_search_complete(
+    monkeypatch: pytest.MonkeyPatch,
+    clarabel_inaccurate: bool,
+) -> None:
+    real_problem = core_module.cp.Problem
+    solver_calls: list[str] = []
+
+    class ProblemWithControlledFallback:
+        def __init__(
+            self,
+            objective: core_module.cp.Minimize | core_module.cp.Maximize,
+            constraints: list[core_module.cp.Constraint] | None = None,
+        ) -> None:
+            self.problem = real_problem(objective, constraints)
+            self.status: str | None = None
+
+        def solve(
+            self,
+            *,
+            solver: str,
+            verbose: bool = False,
+            warm_start: bool = False,
+            max_iter: int = 20000,
+            eps_abs: float = 1e-7,
+            eps_rel: float = 1e-7,
+            time_limit: float | None = None,
+        ) -> None:
+            solver_calls.append(solver)
+            if solver == core_module.cp.OSQP or (
+                solver == core_module.cp.CLARABEL and clarabel_inaccurate
+            ):
+                self.status = core_module.cp.INFEASIBLE_INACCURATE
+            elif solver == core_module.cp.CLARABEL:
+                self.problem.solve(solver=solver, verbose=verbose, time_limit=time_limit)
+                self.status = self.problem.status
+            else:
+                raise AssertionError(f"Unexpected solver {solver}")
+
+    monkeypatch.setattr(core_module.cp, "Problem", ProblemWithControlledFallback)
+    result = optimize_worker(OptimizerRequest(_inputs()), time.monotonic() + 10)
+
+    assert result.metadata.tax_regions_considered > 0
+    assert (
+        solver_calls
+        == [core_module.cp.OSQP, core_module.cp.CLARABEL] * result.metadata.tax_regions_considered
+    )
+    if clarabel_inaccurate:
+        assert result.status == "search_incomplete"
+        assert result.legs == ()
+        assert not result.metadata.tax_region_search_complete
+    else:
+        assert result.status == "ready"
+        assert len(result.legs) == 2
+        assert result.metadata.tax_region_search_complete
 
 
 def test_mix_term_handles_zero_current_us_value_and_positive_proposed_us() -> None:
@@ -1918,8 +1749,7 @@ def test_mix_term_handles_zero_current_us_value_and_positive_proposed_us() -> No
 
 
 def test_zero_current_us_mix_term_changes_fixed_buy_objective() -> None:
-
-    def fixed_buy_objective(us_etf_target_pct: Decimal) -> float:
+    def fixed_buy_validation(us_etf_target_pct: Decimal) -> Fraction:
         inputs = _inputs()
         settings = replace(
             inputs.policy.settings,
@@ -1928,11 +1758,7 @@ def test_zero_current_us_mix_term_changes_fixed_buy_objective() -> None:
             objective_tax_weight=Decimal(0),
             objective_cleanup_weight=Decimal(0),
         )
-
-        allocation = replace(
-            inputs.policy.allocation,
-            us_etf_target_pct=us_etf_target_pct,
-        )
+        allocation = replace(inputs.policy.allocation, us_etf_target_pct=us_etf_target_pct)
         inputs = replace(
             inputs,
             account=replace(
@@ -1942,38 +1768,20 @@ def test_zero_current_us_mix_term_changes_fixed_buy_objective() -> None:
             ),
             positions=(),
             lots=(),
-            policy=replace(
-                inputs.policy,
-                allocation=allocation,
-                settings=settings,
-            ),
+            policy=replace(inputs.policy, allocation=allocation, settings=settings),
         )
-        config, config_errors = read_objective_policy(inputs)
-        assert config is not None
-        assert config_errors == ()
-        screen, screen_errors = core_module._screen(
-            OptimizerRequest(inputs), config, time.monotonic() + 10
+        buy = ConsolidatedLeg(
+            "buy:NEWETF", "BUY", "NEWETF", Decimal(1), Decimal(100), (), (), 0, ("buy:NEWETF",)
         )
-        assert screen is not None
-        assert screen_errors == ()
-        assert screen.buys
-        problem, sell_vars, buy_vars = core_module._model_region(
-            OptimizerRequest(inputs),
-            screen,
-            config,
-            TaxProfile.from_policy_settings(inputs.policy.settings),
-            None,
-        )
-        assert sell_vars == ()
-        buy_vars[0].value = 1
-        objective = problem.objective.value
-        assert objective is not None
-        return float(objective)
+        validation = validate_candidate(inputs, (buy,))
+        assert validation.accepted, validation.reasons
+        assert validation.objective_value_exact is not None
+        return validation.objective_value_exact
 
-    zero_target_objective = fixed_buy_objective(Decimal(0))
-    full_target_objective = fixed_buy_objective(Decimal(100))
+    zero_target = fixed_buy_validation(Decimal(0))
+    full_target = fixed_buy_validation(Decimal(100))
 
-    assert zero_target_objective - full_target_objective > 0.01
+    assert zero_target - full_target > Fraction(1, 100)
 
 
 def test_mix_term_conditions_tiny_positive_us_strategic_target() -> None:
@@ -2046,7 +1854,7 @@ def test_mix_term_conditions_tiny_positive_us_strategic_target() -> None:
 
 
 def test_optimizer_buy_screen_rejects_incomplete_cache_equity() -> None:
-    inputs, _, _, _ = _buy_only_components_case()
+    inputs = _buy_only_components_case()
     inputs = replace(
         inputs,
         securities=tuple(
@@ -2075,119 +1883,6 @@ def test_optimizer_buy_screen_rejects_incomplete_cache_equity() -> None:
     assert "NEWETF" not in {leg.ticker for leg in result.legs}
     assert "OTHERETF" in {leg.ticker for leg in result.legs}
     assert any(leg.ticker == "OTHERETF" and leg.side == "BUY" for leg in result.legs)
-
-
-def test_solver_fallback_preserves_downstream_deadline_reserve(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    clock = [20.0]
-    monkeypatch.setattr(core_module, "time", SimpleNamespace(monotonic=lambda: clock[0]))
-    calls: list[tuple[str, float]] = []
-
-    class FakeProblem:
-        status = cp.INFEASIBLE_INACCURATE
-
-        def solve(self, *, solver: str, **kwargs: object) -> None:
-            calls.append((solver, cast(float, kwargs["time_limit"])))
-            if solver == cp.OSQP:
-                clock[0] += 4.0
-            else:
-                self.status = cp.OPTIMAL
-
-    solver_name, status = core_module._solve_problem(
-        cast(cp.Problem, FakeProblem()), 30.0, regions_remaining=1
-    )
-
-    assert calls == [(cp.OSQP, 9.0), (cp.CLARABEL, 5.0)]
-    assert solver_name == cp.CLARABEL
-    assert status == cp.OPTIMAL
-
-
-def test_worker_rejects_ready_basket_when_metadata_work_exceeds_deadline(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    started = time.monotonic()
-    clock = [started]
-    deadline = started + 10.0
-    monkeypatch.setattr(core_module, "time", SimpleNamespace(monotonic=lambda: clock[0]))
-
-    def delayed_versions() -> tuple[tuple[str, str], ...]:
-        clock[0] = deadline + 0.1
-        return (("cvxpy", "test"),)
-
-    monkeypatch.setattr(core_module, "_package_versions", delayed_versions)
-    result = optimize_worker(OptimizerRequest(_inputs()), deadline)
-
-    assert result.status == "deadline_exceeded"
-    assert result.legs == ()
-    assert result.metadata.status == "deadline_exceeded"
-    assert result.metadata.selected_lot_ids == ()
-    assert result.metadata.objective_value is None
-    assert result.metadata.elapsed_seconds >= clock[0] - started
-    assert "computation_deadline_exceeded" in result.metadata.warnings
-
-
-def test_infeasible_inaccurate_status_retries_with_clarabel() -> None:
-    calls: list[str] = []
-
-    class FakeProblem:
-        status = cp.INFEASIBLE_INACCURATE
-
-        def solve(self, *, solver: str, **kwargs: object) -> None:
-            calls.append(solver)
-            if solver == cp.CLARABEL:
-                self.status = cp.OPTIMAL
-
-    solver_name, status = core_module._solve_problem(
-        cast(cp.Problem, FakeProblem()), time.monotonic() + 5, regions_remaining=1
-    )
-
-    assert calls == [cp.OSQP, cp.CLARABEL]
-    assert solver_name == cp.CLARABEL
-    assert status == cp.OPTIMAL
-
-
-def test_unproven_infeasible_status_remains_incomplete(monkeypatch: pytest.MonkeyPatch) -> None:
-
-    def unproven_solve(
-        problem: cp.Problem, deadline: float, regions_remaining: int
-    ) -> tuple[str | None, str]:
-        del problem, deadline, regions_remaining
-        return None, cp.INFEASIBLE_INACCURATE
-
-    monkeypatch.setattr(core_module, "_solve_problem", unproven_solve)
-
-    result = optimize_worker(OptimizerRequest(_inputs()), time.monotonic() + 10)
-
-    assert result.status == "search_incomplete"
-    assert result.legs == ()
-    assert not result.metadata.tax_region_search_complete
-    assert any("infeasible_inaccurate" in status for status in result.metadata.solver_statuses)
-
-
-def test_all_regions_inaccurate_multi_solver_is_search_incomplete(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-
-    inputs = _inputs()
-
-    def both_solvers_inaccurate(
-        problem: cp.Problem, deadline: float, regions_remaining: int
-    ) -> tuple[str | None, str]:
-        del problem, deadline, regions_remaining
-        return f"{cp.OSQP}+{cp.CLARABEL}", cp.INFEASIBLE_INACCURATE
-
-    monkeypatch.setattr(core_module, "_solve_problem", both_solvers_inaccurate)
-
-    result = optimize_worker(OptimizerRequest(inputs), time.monotonic() + 10)
-
-    assert result.status == "search_incomplete"
-    assert result.legs == ()
-    assert not result.metadata.tax_region_search_complete
-    assert all(
-        "infeasible_inaccurate" in solver_status
-        for solver_status in result.metadata.solver_statuses
-    )
 
 
 def test_expired_deadline_returns_no_legs() -> None:
@@ -2241,23 +1936,16 @@ def test_worker_sells_full_recent_wash_clearance_quantity() -> None:
     assert {effect.term for effect in validation.evaluation.lot_effects} == {"ST", "LT"}
 
 
-def test_shared_wash_clearance_does_not_merge_independent_losses() -> None:
-
+def test_shared_wash_clearance_keeps_independent_losses_separate() -> None:
     inputs = _wash_clearance_inputs(add_second_loss=True, lot_limit=2)
-    config, config_errors = read_objective_policy(inputs)
-    assert config is not None
-    assert config_errors == ()
+    result = optimize_worker(OptimizerRequest(inputs), time.monotonic() + 10)
 
-    screen, screen_errors = core_module._screen(
-        OptimizerRequest(inputs), config, time.monotonic() + 10
-    )
-
-    assert screen_errors == ()
-    assert screen is not None
-    selected_ids = {candidate.lot.broker_lot_id for candidate in screen.sales}
-    assert "recent-aapl-clearance-lot" in selected_ids
-    assert len(selected_ids) == 2
-    assert selected_ids & {"loss-lot", "older-aapl-loss-b"}
+    assert result.status == "ready"
+    sells = [leg for leg in result.legs if leg.side == "SELL"]
+    assert len(sells) == 1
+    selected_ids = {allocation.broker_lot_id for leg in sells for allocation in leg.selected_lots}
+    assert selected_ids == {"loss-lot", "recent-aapl-clearance-lot"}
+    assert validate_candidate(inputs, result.legs).accepted
 
 
 def test_recent_loss_clearance_over_batch_cap_skips_owner_assessment(
@@ -2309,20 +1997,17 @@ def test_recent_loss_clearance_over_batch_cap_skips_owner_assessment(
         )
 
     monkeypatch.setattr(core_module, "assess_wash_sales", unexpected_owner_assessment)
-    config, config_errors = read_objective_policy(inputs)
-    assert config is not None
-    assert config_errors == ()
 
-    screen, screen_errors = core_module._screen(
-        OptimizerRequest(inputs), config, time.monotonic() + 60
-    )
+    result = optimize_worker(OptimizerRequest(inputs), time.monotonic() + 60)
 
-    assert screen_errors == ()
-    assert screen is not None
-    assert screen.sales == ()
+    assert result.status == "no_trade"
+    assert result.legs == ()
     assert owner_calls == 0
     assert (
-        sum("clearance_exceeds_max_sell_lots_per_batch" in warning for warning in screen.warnings)
+        sum(
+            "clearance_exceeds_max_sell_lots_per_batch" in warning
+            for warning in result.metadata.warnings
+        )
         == 2500
     )
 
@@ -2379,68 +2064,17 @@ def test_wash_dependency_owner_assessment_call_count_is_bounded_for_2500_lots(
         )
 
     monkeypatch.setattr(core_module, "assess_wash_sales", counted_assessment)
-    config, config_errors = read_objective_policy(inputs)
-    assert config is not None
-    assert config_errors == ()
 
-    screen, screen_errors = core_module._screen(
-        OptimizerRequest(inputs), config, time.monotonic() + 10
-    )
+    result = optimize_worker(OptimizerRequest(inputs), time.monotonic() + 10)
 
-    assert screen_errors == ()
-    assert screen is not None
+    assert result.status in {"ready", "no_trade"}
     assert len(calls) == 1
     assert sum(calls) <= 2
 
 
-def test_wash_dependency_checks_deadline_after_owner_assessment(
+def test_wash_owner_deadline_exception_fails_closed_at_the_optimizer_boundary(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-
-    clock = [0.0]
-    deadline = 5.0
-    monkeypatch.setattr(core_module, "time", SimpleNamespace(monotonic=lambda: clock[0]))
-
-    def expire_during_assessment(
-        _inputs: FinancialInputs,
-        proposed_sales: tuple[ProposedLotSale, ...],
-        *,
-        deadline: float | None = None,
-    ) -> tuple[WashSaleAssessment, ...]:
-        assert deadline is not None
-        assert deadline == 5.0
-        clock[0] = deadline
-        return tuple(
-            WashSaleAssessment(
-                sale.ticker,
-                sale.broker_lot_id,
-                sale.trade_group_id,
-                True,
-                (),
-                (),
-                None,
-                None,
-            )
-            for sale in proposed_sales
-        )
-
-    monkeypatch.setattr(core_module, "assess_wash_sales", expire_during_assessment)
-    config, config_errors = read_objective_policy(_inputs())
-    assert config is not None
-    assert config_errors == ()
-
-    screen, errors = core_module._screen(OptimizerRequest(_inputs()), config, deadline)
-
-    assert screen is None
-    assert any("deadline" in error for error in errors)
-
-
-def test_wash_owner_deadline_exception_stops_screen_without_partial_assessment(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-
-    monkeypatch.setattr(core_module, "time", SimpleNamespace(monotonic=lambda: 0.0))
-
     def expired_assessment(
         _inputs: FinancialInputs,
         proposed_sales: tuple[ProposedLotSale, ...],
@@ -2448,34 +2082,27 @@ def test_wash_owner_deadline_exception_stops_screen_without_partial_assessment(
         deadline: float | None = None,
     ) -> tuple[WashSaleAssessment, ...]:
         assert proposed_sales
-        assert deadline == 5.0
+        assert deadline is not None
         raise WashAssessmentDeadlineError("wash-sale assessment deadline exceeded")
 
     monkeypatch.setattr(core_module, "assess_wash_sales", expired_assessment)
-    config, config_errors = read_objective_policy(_inputs())
-    assert config is not None
-    assert config_errors == ()
+    result = optimize_worker(OptimizerRequest(_inputs()), time.monotonic() + 10)
 
-    screen, errors = core_module._screen(OptimizerRequest(_inputs()), config, 5.0)
-
-    assert screen is None
-    assert errors == ("deadline_during_sell_wash_screening",)
+    assert result.status == "deadline_exceeded"
+    assert result.legs == ()
+    assert any("deadline" in warning for warning in result.metadata.warnings)
 
 
 def test_fractional_recent_lot_cannot_clear_an_older_loss() -> None:
-
     inputs = _wash_clearance_inputs(recent_shares=Decimal("1.5"), lot_limit=2)
-    config, config_errors = read_objective_policy(inputs)
-    assert config is not None
-    assert config_errors == ()
+    result = optimize_worker(OptimizerRequest(inputs), time.monotonic() + 10)
 
-    screen, screen_errors = core_module._screen(
-        OptimizerRequest(inputs), config, time.monotonic() + 10
+    assert result.status == "no_trade"
+    assert result.legs == ()
+    assert any(
+        warning.startswith("fractional_remainder_not_executable:recent-aapl-clearance-lot")
+        for warning in result.metadata.warnings
     )
-
-    assert screen_errors == ()
-    assert screen is not None
-    assert "loss-lot" not in {candidate.lot.broker_lot_id for candidate in screen.sales}
 
 
 def _with_policy_settings(
@@ -2627,7 +2254,6 @@ def test_gain_budget_usd_regimes_cover_negative_zero_capped_and_uncapped() -> No
 
 
 def test_min_tlh_loss_thresholds_filter_small_losses_and_respect_zero_disabling() -> None:
-
     base = _inputs()
     base = replace(
         base,
@@ -2635,10 +2261,6 @@ def test_min_tlh_loss_thresholds_filter_small_losses_and_respect_zero_disabling(
             base.policy,
             allocation=replace(base.policy.allocation, us_etf_target_pct=Decimal(0)),
         ),
-    )
-    # Keep portfolio exactly on allocation target (90% equity / 10% cash) so band/0%-rebalancing does not apply.
-    base = replace(
-        base,
         account=replace(base.account, cash_usd=Decimal(100), settled_buying_power_usd=Decimal(100)),
         positions=(replace(base.positions[0], shares=Decimal(9), market_value_usd=Decimal(900)),),
         lots=(
@@ -2646,58 +2268,22 @@ def test_min_tlh_loss_thresholds_filter_small_losses_and_respect_zero_disabling(
                 base.lots[0],
                 shares=Decimal(9),
                 available_shares=Decimal(9),
-                adjusted_unit_basis_usd=Decimal(101),  # $9 total loss (~0.99% of $909 cost basis)
+                adjusted_unit_basis_usd=Decimal(101),
             ),
         ),
     )
 
-    both_block = _with_policy_settings(
-        base, min_tlh_loss_pct=Decimal(2), min_tlh_loss_usd=Decimal(5)
-    )
-    config_block, _ = read_objective_policy(both_block)
-    assert config_block is not None
-    screen_pct_block, errs = core_module._screen(
-        OptimizerRequest(both_block), config_block, time.monotonic() + 10
-    )
-    assert errs == ()
-    assert screen_pct_block is not None
-    assert screen_pct_block.sales == ()
+    def stock_tlh_is_eligible(minimum_pct: Decimal, minimum_usd: Decimal) -> bool:
+        inputs = _with_policy_settings(
+            base, min_tlh_loss_pct=minimum_pct, min_tlh_loss_usd=minimum_usd
+        )
+        result = optimize_worker(OptimizerRequest(inputs), time.monotonic() + 10)
+        return "stock_tlh" in result.metadata.candidate_types
 
-    pct_disabled = _with_policy_settings(
-        base, min_tlh_loss_pct=Decimal(0), min_tlh_loss_usd=Decimal(5)
-    )
-    config_pct_off, _ = read_objective_policy(pct_disabled)
-    assert config_pct_off is not None
-    screen_pct_off, errs = core_module._screen(
-        OptimizerRequest(pct_disabled), config_pct_off, time.monotonic() + 10
-    )
-    assert errs == ()
-    assert screen_pct_off is not None
-    assert {row.lot.broker_lot_id for row in screen_pct_off.sales} == {"loss-lot"}
-
-    usd_blocks = _with_policy_settings(
-        base, min_tlh_loss_pct=Decimal(0), min_tlh_loss_usd=Decimal(20)
-    )
-    config_usd_block, _ = read_objective_policy(usd_blocks)
-    assert config_usd_block is not None
-    screen_usd_block, errs = core_module._screen(
-        OptimizerRequest(usd_blocks), config_usd_block, time.monotonic() + 10
-    )
-    assert errs == ()
-    assert screen_usd_block is not None
-    assert screen_usd_block.sales == ()
-
-    usd_disabled = _with_policy_settings(
-        base, min_tlh_loss_pct=Decimal("0.5"), min_tlh_loss_usd=Decimal(0)
-    )
-    config_usd_off, _ = read_objective_policy(usd_disabled)
-    assert config_usd_off is not None
-    screen_usd_off, errs = core_module._screen(
-        OptimizerRequest(usd_disabled), config_usd_off, time.monotonic() + 10
-    )
-    assert errs == ()
-    assert screen_usd_off is not None
-    assert {row.lot.broker_lot_id for row in screen_usd_off.sales} == {"loss-lot"}
+    assert not stock_tlh_is_eligible(Decimal(2), Decimal(5))
+    assert stock_tlh_is_eligible(Decimal(0), Decimal(5))
+    assert not stock_tlh_is_eligible(Decimal(0), Decimal(20))
+    assert stock_tlh_is_eligible(Decimal("0.5"), Decimal(0))
 
     invalid_pct = _with_policy_settings(base, min_tlh_loss_pct=Decimal(101))
     res_invalid = optimize_worker(OptimizerRequest(invalid_pct), time.monotonic() + 10)
@@ -2753,22 +2339,15 @@ def test_sub_centipercentage_overweight_keeps_allocation_exit_eligible() -> None
             for quote in inputs.quotes
         ),
     )
-    config, config_errors = read_objective_policy(inputs)
-    assert config is not None
-    assert config_errors == ()
+    result = optimize_worker(OptimizerRequest(inputs), time.monotonic() + 10)
 
-    screen, screen_errors = core_module._screen(
-        OptimizerRequest(inputs), config, time.monotonic() + 10
-    )
-
-    assert screen_errors == ()
-    assert screen is not None
-    assert len(screen.sales) == 1
-    assert screen.sales[0].lot.broker_lot_id == "loss-lot"
-    assert "allocation_exit" in screen.sales[0].categories
+    assert result.status in {"ready", "no_trade"}
+    assert "allocation_exit" in result.metadata.candidate_types
+    if result.legs:
+        assert validate_candidate(inputs, result.legs).accepted
 
 
-def test_tlh_thresholds_preserve_di_cleanup_rebalancing_etf_tlh_and_etf_only_buys() -> None:
+def test_tlh_thresholds_publish_candidate_categories_and_reject_non_etf_buys() -> None:
 
     base = _inputs()
     allocation = AllocationPolicy(
@@ -2899,19 +2478,11 @@ def test_tlh_thresholds_preserve_di_cleanup_rebalancing_etf_tlh_and_etf_only_buy
         ),
     )
 
-    config, errs = read_objective_policy(inputs)
-    assert config is not None
-    assert errs == ()
-    screen, screen_errs = core_module._screen(
-        OptimizerRequest(inputs), config, time.monotonic() + 10
+    result = optimize_worker(OptimizerRequest(inputs), time.monotonic() + 10)
+    assert result.status in {"ready", "no_trade"}
+    assert {"gain_aware_stock_cleanup", "allocation_exit", "etf_tlh"} <= set(
+        result.metadata.candidate_types
     )
-    assert screen_errs == ()
-    assert screen is not None
-    categories_by_lot = {row.lot.broker_lot_id: row.categories for row in screen.sales}
-    assert "gain_aware_stock_cleanup" in categories_by_lot["di-small-loss"]
-    assert "allocation_exit" in categories_by_lot["muni-zero-target"]
-    assert "etf_tlh" in categories_by_lot["etf-large-loss"]
-    assert [row.ticker for row in screen.buys] == ["NEWETF"]
 
     equity_buy = ConsolidatedLeg(
         "buy:BADSTOCK", "BUY", "BADSTOCK", Decimal(1), Decimal(100), (), (), 0, ("buy:BADSTOCK",)

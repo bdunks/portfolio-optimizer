@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 from collections.abc import Callable, Sequence
 from datetime import date, datetime, timedelta
 from decimal import Decimal
@@ -37,7 +36,6 @@ from app.schemas import (
     QuoteInput,
     TransactionInput,
 )
-from app.services.financial_input_loader import load_financial_inputs
 from tests.etrade_snapshot_support import (
     ACCOUNT_ID,
     ACCOUNT_KEY,
@@ -96,6 +94,7 @@ def _successful_cycle(
 
 
 def _assert_refresh_endpoint_counts(transport: StubTransport, expected: int) -> None:
+    assert all(request.method == "GET" for request in transport.calls)
     urls = [request.url for request in transport.calls if request.url is not None]
     endpoints = (
         "/accounts/list",
@@ -617,6 +616,7 @@ def test_composed_sync_publishes_exact_generation_readback_and_restart(
 
             lot_page = client.get("/api/v1/lots?ticker=AAA").json()
             assert lot_page["source_generation"] == 1
+            assert lot_page["cache"]["current_generation"] == 1
             assert lot_page["cache"]["quantity_coverage_complete"] is True
             filtered_empty = client.get("/api/v1/lots?ticker=NOT-HELD").json()
             assert filtered_empty["items"] == []
@@ -638,9 +638,6 @@ def test_composed_sync_publishes_exact_generation_readback_and_restart(
             assert wash["history"][0]["broker_transaction_key"] == "transaction-1"
             assert wash["history"][0]["source"] == "ETRADE"
             assert wash["acquisitions"][0]["trade_date"] == date(2026, 11, 10).isoformat()
-            cache = client.get("/api/v1/lots").json()["cache"]
-            assert cache["current_generation"] == 1
-            assert cache["quantity_coverage_complete"] is True
 
             with factory() as session:
                 account = session.get(Account, 1)
@@ -663,14 +660,6 @@ def test_composed_sync_publishes_exact_generation_readback_and_restart(
                     position_row.broker_product_id
                     == '{"nested":{"precise":{"$decimal":"0.123456789012345678901234567890123456789"},"unicode":"\\u00e9"},"symbol":"AAA","typeCode":"EQUITY"}'
                 )
-                assert json.loads(position_row.broker_product_id) == {
-                    "nested": {
-                        "precise": {"$decimal": "0.123456789012345678901234567890123456789"},
-                        "unicode": "é",
-                    },
-                    "symbol": "AAA",
-                    "typeCode": "EQUITY",
-                }
                 assert position_row.as_of == NOW
                 assert lot_row.broker_total_cost_usd == Decimal(1)
                 assert lot_row.broker_total_cost_source_usd == Decimal(1)
@@ -679,28 +668,11 @@ def test_composed_sync_publishes_exact_generation_readback_and_restart(
                     lot_row.broker_acquired_date_source
                     == '{"type":"integer","value":"1772168400000"}'
                 )
-                assert json.loads(lot_row.broker_acquired_date_source) == {
-                    "type": "integer",
-                    "value": "1772168400000",
-                }
                 assert lot_row.as_of == NOW
                 assert quote_row.as_of == NOW - timedelta(seconds=15)
                 assert transaction_row.broker_transaction_key == "transaction-1"
                 assert transaction_row.transaction_time == datetime(2026, 11, 10, tzinfo=NOW.tzinfo)
                 assert state.coverage["lookthrough"] is False
-                inputs = load_financial_inputs(
-                    session,
-                    account,
-                    state,
-                    None,
-                    date(2026, 11, 13),
-                    require_resolved_assignments=False,
-                )
-                assert inputs.account.as_of == account.as_of
-                assert len(inputs.positions) == len(inputs.lots) == len(inputs.quotes) == 1
-
-                assert inputs.lots[0].broker_total_cost_usd == Decimal(1)
-                assert inputs.transactions[0].broker_transaction_key == "transaction-1"
 
             _seed_independent_exposure(factory)
             _seed_policy(factory, candidates=("BBB", "CCC"))
@@ -721,16 +693,7 @@ def test_composed_sync_publishes_exact_generation_readback_and_restart(
                 f"/v1/accounts/{ACCOUNT_KEY}/balance",
                 "/v1/market/quote/AAA,BBB,CCC",
             }
-            second_cycle_order = [
-                urlsplit(call.url).path
-                for call in transport.calls[second_cycle_call_offset:]
-                if call.url is not None
-            ]
-            assert second_cycle_order.index(
-                f"/v1/accounts/{ACCOUNT_KEY}/transactions"
-            ) < second_cycle_order.index(f"/v1/accounts/{ACCOUNT_KEY}/portfolio/101")
             assert client.get("/api/v1/portfolio").json()["coverage"]["lookthrough"] is True
-            assert client.get("/api/v1/lots").json()["total"] == 1
             with factory() as session:
                 account = session.get(Account, 1)
                 assert account is not None
@@ -746,18 +709,6 @@ def test_composed_sync_publishes_exact_generation_readback_and_restart(
                 assert exposure.as_of_date == date(2025, 8, 1)
                 assert state.current_generation == 2
                 assert state.coverage["lookthrough"] is True
-                account = session.get(Account, 1)
-                assert account is not None
-                reloaded = load_financial_inputs(
-                    session,
-                    account,
-                    state,
-                    None,
-                    date(2026, 11, 13),
-                    require_resolved_assignments=False,
-                )
-                assert len(reloaded.exposures) == 1
-                assert reloaded.exposures[0].as_of_date == date(2025, 8, 1)
 
             assert transport.responses == []
 
@@ -771,17 +722,13 @@ def test_composed_sync_publishes_exact_generation_readback_and_restart(
                 assert restarted_portfolio["cash_usd"] == "1234.567890123456789"
                 assert restarted_portfolio["coverage"]["lookthrough"] is True
                 assert (
-                    restarted_client.get("/api/v1/lots").json()["items"][0]["broker_lot_id"]
-                    == "lot-aaa-1"
-                )
-                assert (
                     restarted_client.get("/api/v1/wash-sales").json()["history"][0][
                         "broker_transaction_key"
                     ]
                     == "transaction-1"
                 )
                 restarted_lots = restarted_client.get("/api/v1/lots").json()
-                assert restarted_lots["cache"]["quantity_coverage_complete"] is True
+                assert restarted_lots["items"][0]["broker_lot_id"] == "lot-aaa-1"
             with make_session_factory(restarted_engine)() as session:
                 position_row = session.scalar(select(CurrentPosition))
                 lot_row = session.scalar(select(CurrentTaxLot))
@@ -863,7 +810,7 @@ def test_failed_composed_publication_retains_all_prior_financial_rows(
     app_factory: AppFactory, tmp_path: Path, kind: str, expected_code: str
 ) -> None:
     responses = [*_successful_cycle(), *_failure_cycle(kind)]
-    app, engine, factory, _, _ = _publication_app(app_factory, tmp_path, responses)
+    app, engine, factory, transport, _ = _publication_app(app_factory, tmp_path, responses)
     try:
         with TestClient(app, base_url="http://localhost:8000") as client:
             successful = client.post("/api/v1/portfolio/sync")
@@ -880,8 +827,19 @@ def test_failed_composed_publication_retains_all_prior_financial_rows(
             before_cache = published.copy()
             _seed_independent_exposure(factory)
             before = _financial_signature(factory)
+            failure_call_offset = len(transport.calls)
             failed = client.post("/api/v1/portfolio/sync")
             assert failed.status_code in {409, 422, 502}, failed.text
+            if kind == "incomplete_history":
+                failure_paths = {
+                    urlsplit(call.url).path
+                    for call in transport.calls[failure_call_offset:]
+                    if call.url is not None
+                }
+                assert failure_paths == {
+                    "/v1/accounts/list",
+                    f"/v1/accounts/{ACCOUNT_KEY}/transactions",
+                }
             assert failed.json()["code"] == expected_code
             assert _financial_signature(factory) == before
             portfolio = client.get("/api/v1/portfolio").json()

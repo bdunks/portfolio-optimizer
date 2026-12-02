@@ -16,6 +16,7 @@ import {
   extractNoTradeReason,
   hasValidRunLinkage,
   optimizerOutcomeMessage,
+  unlinkedLegs,
 } from './recommendations-state';
 
 const frozenDisplayContext = {
@@ -423,6 +424,14 @@ describe('recommendations selection state', () => {
       ).toBe(false);
     }
     expect(hasValidRunLinkage({ ...run, groups: otherGroups })).toBe(false);
+    const contradictoryLinks = {
+      ...run,
+      consolidated_legs: run.consolidated_legs.map((leg) =>
+        leg.leg_id === 'sell-a' ? { ...leg, group_ids: ['group-b'] } : leg,
+      ),
+    };
+    expect(unlinkedLegs(contradictoryLinks).map((leg) => leg.leg_id)).toEqual(['sell-a']);
+    expect(hasValidRunLinkage(contradictoryLinks)).toBe(false);
     expect(
       hasValidRunLinkage({ ...run, groups: null } as unknown as OptimizerRecommendationsResponse),
     ).toBe(false);

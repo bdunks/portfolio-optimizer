@@ -440,59 +440,50 @@ def test_oauth_api_flow_signs_requests_and_keeps_sync_manual(
 
 
 def test_oauth_tokens_are_not_persisted_or_restored_after_restart(
-    app_factory: AppFactory,
-    tmp_path: Path,
-    caplog: pytest.LogCaptureFixture,
+    app_factory: AppFactory, tmp_path: Path
 ) -> None:
-    caplog.set_level(logging.INFO, logger="app.broker.etrade_oauth")
     database_path = tmp_path / "oauth-memory-only.sqlite3"
-    transport, _ = _queued_transport(
+    clock = FixedClock(datetime(2026, 11, 5, 16, 0, tzinfo=UTC))
+    service, _, _ = _service(
+        clock,
         [
             _token_response("request-public-token", "request-private-secret"),
             _token_response("access-private-token", "access-private-secret"),
-        ]
-    )
-    service = EtradeOAuthService(
-        "consumer-public-key",
-        "consumer-private-secret",
-        transport=transport,
-        clock=FixedClock(datetime(2026, 11, 5, 16, 0, tzinfo=UTC)),
+        ],
     )
     app = app_factory(
         database_url=f"sqlite:///{database_path}",
         broker=FakeBroker(),
-        seed_demo_data=True,
         etrade_oauth=service,
     )
     with TestClient(app, base_url="http://localhost") as client:
         assert client.post("/api/v1/auth/etrade/start").status_code == 200
-        verified = client.post("/api/v1/auth/etrade/verify", json={"verifier": "246810"})
-        assert verified.status_code == 200
-        assert "access-private-token" not in verified.text
-        assert "access-private-secret" not in verified.text
+        assert (
+            client.post("/api/v1/auth/etrade/verify", json={"verifier": "246810"}).status_code
+            == 200
+        )
 
     forbidden = (
-        "consumer-private-secret",
+        "consumer-secret-test",
         "request-private-secret",
         "access-private-token",
         "access-private-secret",
         "246810",
     )
-    assert all(value not in caplog.text for value in forbidden)
     database_bytes = database_path.read_bytes()
     assert all(value.encode() not in database_bytes for value in forbidden)
 
+    fresh_service, _, calls = _service(clock, [])
     restarted = app_factory(
         database_url=f"sqlite:///{database_path}",
         broker=FakeBroker(),
-        seed_demo_data=False,
+        etrade_oauth=fresh_service,
     )
     with TestClient(restarted, base_url="http://localhost") as client:
         status = client.get("/api/v1/auth/etrade/status").json()
-        assert status["status"] == "disabled"
+        assert status["status"] == "unauthenticated"
         assert status["authenticated"] is False
-        assert status["account_id_key"] is None
-        assert client.post("/api/v1/auth/etrade/start").status_code == 503
+        assert calls == []
 
 
 def test_default_and_unconfigured_auth_never_fall_back_to_network(

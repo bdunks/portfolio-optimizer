@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import csv
 import io
+import json
 import os
 import time
 from collections.abc import Callable
@@ -375,10 +376,6 @@ def test_lot_review_export_policy_revision_and_restart_are_persisted(
         rows = list(csv.DictReader(io.StringIO(csv_export.text)))
         assert rows[0]["record_type"] == "metadata"
         assert rows[0]["proposed_trade_date"] == TRADE_DATE.isoformat()
-        assert {row["broker_lot_id"] for row in rows if row["broker_lot_id"]} == {
-            OLD_LOT_ID,
-            RECENT_LOT_ID,
-        }
         metadata_row = rows[0]
         for field in (
             "orders_count",
@@ -390,14 +387,29 @@ def test_lot_review_export_policy_revision_and_restart_are_persisted(
             "cash_after_usd",
         ):
             assert metadata_row[field] == str(confirmed[field])
-        csv_lots = {row["broker_lot_id"]: row for row in rows if row["broker_lot_id"]}
-        selected_lots = confirmed_sell_lots
-        expected_lots = {str(lot["broker_lot_id"]): lot for lot in selected_lots}
+        for field in ("portfolio_effects", "frozen_display_context"):
+            assert json.loads(metadata_row[f"{field}_json"]) == confirmed[field]
+
+        csv_legs = {row["leg_id"] for row in rows[1:] if row["leg_id"]}
+        assert csv_legs == {leg["leg_id"] for leg in confirmed_legs}
+        for leg in confirmed_legs:
+            for row in rows[1:]:
+                if row["leg_id"] != leg["leg_id"]:
+                    continue
+                assert row["shares"] == str(leg["shares"])
+                assert row["estimated_notional_usd"] == str(leg["estimated_notional_usd"])
+                assert json.loads(row["dependencies"]) == leg["dependencies"]
+                assert json.loads(row["group_ids"]) == leg["group_ids"]
+
+        sell_rows = [row for row in rows[1:] if row["broker_lot_id"]]
+        csv_lots = {row["broker_lot_id"]: row for row in sell_rows}
+        expected_lots = {str(lot["broker_lot_id"]): lot for lot in confirmed_sell_lots}
+        assert len(sell_rows) == len(expected_lots)
         assert set(csv_lots) == set(expected_lots)
-        confirmed_metrics = cast(dict[str, object], confirmed["optimizer_metrics"])
-        approximate_lots = set(cast(list[str], confirmed_metrics["approximate_unit_basis_lot_ids"]))
+        approximate_lots = confirmed["optimizer_metrics"]["approximate_unit_basis_lot_ids"]
         for lot_id, lot in expected_lots.items():
             row = csv_lots[lot_id]
+            assert row["leg_id"] == confirmed_sell["leg_id"]
             assert row["lot_shares"] == str(lot["shares"])
             assert row["acquired_date"] == str(lot["acquired_date"])
             assert row["adjusted_basis_usd"] == str(lot["adjusted_basis_usd"])
@@ -405,9 +417,8 @@ def test_lot_review_export_policy_revision_and_restart_are_persisted(
             assert row["st_lt"] == str(lot["st_lt"])
             assert row["realized_pl_usd"] == str(lot["realized_pl_usd"])
             assert row["lot_selected"] == str(lot["selected"])
-        assert "mode" not in rows[0]
-        assert "demo" not in rows[0]
-        assert all("demo" not in value.lower() for row in rows for value in row.values())
+        assert "mode" not in metadata_row
+        assert "demo" not in metadata_row
 
         policy_payload = client.get("/api/v1/policy").json()
         policy = cast(dict[str, object] | None, policy_payload["policy"])

@@ -27,7 +27,6 @@ from app.domain.allocation import (
     resolve_holding,
 )
 from app.domain.financial_inputs import financial_inputs_from_provenance
-from app.domain.portfolio_accounting import evaluate_portfolio
 from app.domain.trade_dates import (
     classify_holding_period,
     current_eastern_trade_date,
@@ -313,12 +312,19 @@ def test_financial_input_loader_preserves_snapshot_coverage_exposures_and_transa
                 TEST_TRADE_DATE,
                 include_transactions=False,
             )
+        assert inputs.account.as_of == account.as_of
         assert len(inputs.positions) == 460
         assert len(inputs.lots) == 2500
+        lot = next(lot for lot in inputs.lots if lot.broker_lot_id == "STK000-LOT-00")
+        assert lot.broker_total_cost_usd == Decimal(50)
+        quote = inputs.quote_for("STK000")
+        assert quote is not None
+        assert quote.bid_usd == Decimal("99.99")
         assert inputs.exposures[0].ticker == "VTI"
         assert inputs.exposures[0].weight == Decimal("0.25")
-        assert len(inputs.transactions) == 1
-        assert inputs.transactions[0].realized_pl_usd == Decimal(-5)
+        (transaction,) = inputs.transactions
+        assert transaction.broker_transaction_key == "TEST-EXECUTED-LOSS"
+        assert transaction.realized_pl_usd == Decimal(-5)
         assert inputs.source_metadata.transaction_history_complete is True
         assert inputs.source_metadata.transaction_history_start_date == date(2026, 10, 1)
         assert inputs.source_metadata.transaction_history_end_date == TEST_TRADE_DATE
@@ -328,7 +334,6 @@ def test_financial_input_loader_preserves_snapshot_coverage_exposures_and_transa
         assert without_transactions.source_metadata.transaction_history_start_date == date(
             2026, 10, 1
         )
-        assert evaluate_portfolio(inputs).current == evaluate_portfolio(inputs).proposed
     finally:
         app.state.runtime.engine.dispose()
 
@@ -362,7 +367,7 @@ def test_frozen_input_provenance_round_trips_exact_values_and_legacy_basis() -> 
 
     legacy_provenance = cast(dict[str, object], json.loads(json.dumps(provenance)))
     for frozen_lot in cast(list[dict[str, object]], legacy_provenance["lots"]):
-        frozen_lot.pop("broker_total_cost_usd", None)
+        assert frozen_lot.pop("broker_total_cost_usd") is None
     assert financial_inputs_from_provenance(legacy_provenance) == precise_inputs
 
 

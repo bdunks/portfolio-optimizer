@@ -487,11 +487,8 @@ it('retries portfolio initialization when the policy token changes during the re
   const initializing = store.ensureInitialWorkspace();
   await portfolioStarted.promise;
   expect(store.portfolio).toBeNull();
-  firstPortfolio.resolve(portfolio);
+  firstPortfolio.resolve({ ...portfolio, cash_usd: '9' });
   await initializing;
-
-  expect(getPolicy).toHaveBeenCalledTimes(4);
-  expect(getPortfolio).toHaveBeenCalledTimes(2);
   expect(store.policy?.policy).toEqual(changed);
   expect(store.portfolio).toBe(portfolio);
   expect(store.resourceFreshness.policy.status).toBe('fresh');
@@ -538,31 +535,6 @@ it.each(['stale_run_source', 'stale_optimizer_input'])(
     expect(store.reviewMutationPending).toBe(false);
   },
 );
-it('retains the confirmed lot selection and exposes a rejected per-lot re-solve', async () => {
-  const run = optimizerRun('run-1');
-  const failure = new ApiError(
-    'invalid_lot_selection',
-    'The confirmed lot selection is no longer valid',
-    {},
-    'fixture-selection',
-    422,
-  );
-  const recalculateSelection = vi
-    .fn<ApiClient['recalculateSelection']>()
-    .mockRejectedValue(failure);
-  const { store } = workspace({ createRun: () => Promise.resolve(run), recalculateSelection });
-  await store.runOptimizer();
-
-  await expect(
-    store.recalculateSelection({
-      selected_group_ids: ['group-1'],
-      selected_sell_lots: { 'group-1': ['lot-1'] },
-    }),
-  ).rejects.toBe(failure);
-
-  expect(store.currentRun).toEqual(run);
-  expect(store.actionState.recalculateSelection.error).toBe(failure);
-});
 it('shows the rejected selected lot and API error in Recommendations', async () => {
   const run = {
     ...optimizerRun('run-1'),

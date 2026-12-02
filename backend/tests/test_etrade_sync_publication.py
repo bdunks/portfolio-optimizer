@@ -94,6 +94,7 @@ def _successful_cycle(
 
 
 def _assert_refresh_endpoint_counts(transport: StubTransport, expected: int) -> None:
+    assert all(request.method == "GET" for request in transport.calls)
     urls = [request.url for request in transport.calls if request.url is not None]
     endpoints = (
         "/accounts/list",
@@ -835,13 +836,9 @@ def test_failed_composed_publication_retains_all_prior_financial_rows(
                     for call in transport.calls[failure_call_offset:]
                     if call.url is not None
                 }
-                assert "/v1/accounts/list" in failure_paths
-                assert f"/v1/accounts/{ACCOUNT_KEY}/transactions" in failure_paths
-                assert not failure_paths & {
-                    f"/v1/accounts/{ACCOUNT_KEY}/portfolio",
-                    f"/v1/accounts/{ACCOUNT_KEY}/portfolio/101",
-                    f"/v1/accounts/{ACCOUNT_KEY}/balance",
-                    "/v1/market/quote/AAA",
+                assert failure_paths == {
+                    "/v1/accounts/list",
+                    f"/v1/accounts/{ACCOUNT_KEY}/transactions",
                 }
             assert failed.json()["code"] == expected_code
             assert _financial_signature(factory) == before

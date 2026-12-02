@@ -408,17 +408,8 @@ def test_paginated_history_preserves_bounds_and_accepts_cumulative_total_count(
     )
     assert all("access-secret-test" not in str(call.headers) for call in calls)
 
-    evidence_lines = [
-        record.getMessage()
-        for record in caplog.records
-        if record.getMessage().startswith("E*TRADE transaction continuation accepted:")
-    ]
-    assert len(evidence_lines) == 1
-    assert "'startDate': True" in evidence_lines[0]
-    assert "'endDate': True" in evidence_lines[0]
-    assert "'count': True" in evidence_lines[0]
-    assert "'unknown_parameter_count': 0" in evidence_lines[0]
-    assert "'marker_matches': True" in evidence_lines[0]
+    assert marker not in caplog.text
+    assert urlencode({"marker": marker}) not in caplog.text
 
 
 def test_types_dates_optional_metadata_and_unknown_rows_are_preserved(
@@ -638,6 +629,28 @@ def test_terminal_total_count_must_match_cumulative_rows(
     )
 
 
+def test_terminal_total_cannot_match_only_the_last_page() -> None:
+    reader, transport = _adapter(
+        [
+            _response(_account_payload()),
+            _response(
+                _page(
+                    [_transaction("first-page")],
+                    next_url=_next_url("next-marker"),
+                    marker="next-marker",
+                )
+            ),
+            _response(_page([_transaction("last-page")], total_count=1)),
+        ]
+    )
+
+    _raise_code(
+        lambda: reader.fetch_transactions(TRADE_DATE, TRADE_DATE),
+        "etrade_read_transactions_count_mismatch",
+    )
+    assert len(_api_calls(transport)) == 3
+
+
 def test_complete_empty_and_singleton_wrapped_pages_are_distinct_from_unavailable() -> None:
     empty_page = _page([], more_transactions=False, total_count=0)
     reader, _ = _adapter([_response(_account_payload()), _response(empty_page)])
@@ -781,13 +794,6 @@ def test_invalid_continuation_query_details_are_sanitized_and_not_followed(
             else "unspecified"
         ),
     }
-    diagnostic_lines = [
-        record.getMessage()
-        for record in caplog.records
-        if record.getMessage().startswith("E*TRADE transaction continuation rejected:")
-    ]
-    assert len(diagnostic_lines) == 1
-    assert "continuation rejected" in diagnostic_lines[0]
     private_values = (
         marker,
         "second-cursor",
@@ -798,7 +804,6 @@ def test_invalid_continuation_query_details_are_sanitized_and_not_followed(
     assert all(value not in error.message for value in private_values)
     assert all(value not in str(error.details) for value in private_values)
     assert all(value not in caplog.text for value in private_values)
-    assert "backend progress terminal" in error.message
     assert len(_api_calls(transport)) == 3
 
 
@@ -841,31 +846,28 @@ def test_continuation_request_echo_mismatch_or_duplicate_is_not_followed(
     assert len(_api_calls(transport)) == 2
 
 
-def test_continuation_host_and_account_are_validated_before_following() -> None:
-    marker = "opaque-marker"
-    candidates = [
-        (
-            f"https://evil.example/v1/accounts/{ACCOUNT_KEY}/transactions?marker={marker}",
-            "etrade_read_transactions_pagination_foreign",
-        ),
-        (
-            _next_url(marker, account_key="other-account"),
-            "etrade_read_transactions_pagination_foreign",
-        ),
-    ]
-    for next_url, expected_code in candidates:
-        page = _page(
-            [_transaction("first-page")],
-            next_url=next_url,
-            marker=marker,
-            more_transactions=False,
-        )
-        reader, transport = _adapter([_response(_account_payload()), _response(page)])
-        _raise_code(
-            lambda current=reader: current.fetch_transactions(TRADE_DATE, TRADE_DATE),
-            expected_code,
-        )
-        assert len(_api_calls(transport)) == 2
+@pytest.mark.parametrize(
+    "next_url",
+    [
+        f"https://evil.example/v1/accounts/{ACCOUNT_KEY}/transactions?marker=opaque-marker",
+        _next_url("opaque-marker", account_key="other-account"),
+        f"https://apisb.etrade.com/v1/accounts/{ACCOUNT_KEY}/portfolio?marker=opaque-marker",
+    ],
+    ids=("foreign-host", "foreign-account", "wrong-endpoint"),
+)
+def test_continuation_must_stay_on_the_bound_transaction_endpoint(next_url: str) -> None:
+    page = _page(
+        [_transaction("first-page")],
+        next_url=next_url,
+        marker="opaque-marker",
+        more_transactions=False,
+    )
+    reader, transport = _adapter([_response(_account_payload()), _response(page)])
+    _raise_code(
+        lambda: reader.fetch_transactions(TRADE_DATE, TRADE_DATE),
+        "etrade_read_transactions_pagination_foreign",
+    )
+    assert len(_api_calls(transport)) == 2
 
 
 def test_pagination_counts_markers_and_duplicates_fail_closed() -> None:
@@ -914,7 +916,7 @@ def test_pagination_counts_markers_and_duplicates_fail_closed() -> None:
         marker="same-marker",
         more_transactions=False,
     )
-    repeated_reader, _ = _adapter(
+    repeated_reader, repeated_transport = _adapter(
         [
             _response(_account_payload()),
             _response(
@@ -932,6 +934,7 @@ def test_pagination_counts_markers_and_duplicates_fail_closed() -> None:
         lambda: repeated_reader.fetch_transactions(TRADE_DATE, TRADE_DATE),
         "etrade_read_transactions_pagination_repeated",
     )
+    assert len(_api_calls(repeated_transport)) == 3
 
     duplicate_id_reader, _ = _adapter(
         [

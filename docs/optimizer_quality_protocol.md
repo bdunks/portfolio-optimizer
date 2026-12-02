@@ -1,6 +1,6 @@
 # Offline optimizer quality-reference protocol
 
-This protocol describes a future comparison, not a present production-quality result. The focused tiny fixtures in `backend/tests/test_optimizer_quality_reference.py` check the reference enumerator's mechanics only; they are synthetic and say nothing about production missed-basket rates.
+This protocol defines how offline optimizer quality comparisons are recorded and measured. The small fixtures in `backend/tests/test_optimizer_quality_reference.py` verify the reference enumerator's mechanics; representative comparisons run via `backend/tests/optimizer_representative_reference.py` and `backend/tests/test_optimizer_quality_comparison.py`. Synthetic case results remain distinct from live user portfolio distributions.
 
 ## Reference boundary
 

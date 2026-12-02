@@ -55,7 +55,7 @@ Advance only when the current gate passes. States reflect active phase (use `BLO
 ## Design, briefs and validation
 
 - Define concrete exit invariants beyond lint/tests (e.g. removed patterns, caller wiring, fixture adoption).
-- Verify external contracts from authoritative docs, schemas or sanitized real captures; never invent wire schemas or make unauthorized live requests. Require faithful offline mocks and report offline vs. live verification separately. If contract evidence is missing or conflicts, pause the affected work; continue safe offline work.
+- Verify external contracts from authoritative docs, schemas, or real captures; never invent wire schemas or make unauthorized live requests. Flag real external connections for human testing and report automated vs. live verification separately. If contract evidence is missing or conflicts, pause the affected work; continue safe local work.
 - **Worker brief:** scope/exclusions, starting paths, binding decisions, exit invariants, focused checks and whether to commit. Require changed paths, actual commands/results, commit SHA (if applicable) and first unfinished step. Workers implement rather than return a plan, and never weaken checks to pass.
 - Parent ensures required integrated checks are covered, including affected callers, compatibility and persistence. Reuse verified worker results from an unchanged serial worktree and environment and rerun only checks a fix could invalidate, subject to repository requirements.
 

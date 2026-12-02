@@ -2,29 +2,29 @@
 
 ## Product & safety boundaries
 
-Local, single-user, **single-account** tax-aware decision-support app for a single managed E*TRADE brokerage account. It produces ranked, explainable, small-batch tax-lot-level SELL and whole-share BUY recommendations.
+Local, single-user, **single-account** tax-aware decision-support app for a single managed E\*TRADE brokerage account. It produces ranked, explainable, small-batch tax-lot-level SELL and whole-share BUY recommendations.
 
 - Never implement unattended trading, multi-account routing, or multi-year projection workflows.
-- Live broker writes/order placement remain disabled without explicit owner release authorization (Backlog `d-0004`, legacy `D1`).
-- Keep credentials backend-only and bind locally (`127.0.0.1`). Deterministic fake broker fixtures are maintained for automated tests only; there is no user-facing DEMO mode.
-- Never commit or include `backend/.env`, `backend/data/`, real E*TRADE tokens, account IDs, or live account payloads in source, fixtures, or reports.
+- Live broker writes/order placement remain disabled without explicit owner release authorization (Backlog `d-0004`).
+- Keep credentials backend-only and bind locally (`127.0.0.1`). There is no user-facing DEMO mode.
+- Never commit or include `backend/.env`, `backend/data/`, real E\*TRADE tokens, account IDs, or live account payloads in Git, source, fixtures, or reports. **Local backend runtime logs are unrestricted**—this is a single-user app and backend logs may contain full E\*TRADE payloads for debugging.
 
 ## Repo layout & verification
 
-- `backend/`: Python 3.14 (`uv`), FastAPI, SQLite + SQLAlchemy/Alembic, CVXPY/OSQP/CLARABEL.
+- `backend/`: Python 3.14 (`uv`), FastAPI, SQLite + SQLAlchemy/Alembic, CVXPY/OSQP/CLARABEL/HiGHS.
 - `frontend/`: Node 24, Vue 3, Vite, TypeScript, Pinia, Vue Router, Tailwind/shadcn-vue.
 - Toolchain is managed via `mise.toml`. Do not introduce Docker, PostgreSQL, or React.
 - **Typecheck (strict):** `mise run typecheck` (`pyrefly` strict mode on backend + `vue-tsc` on frontend). Ruff also enforces `ANN` type annotations in tests.
-- **Format / lint:** `mise run format` -- run `mise run --output summary format` before consideration an implementation task complete.  
+- **Format / lint:** `mise run format` — run `mise run --output summary format` before considering an implementation task complete.
 - **Tests:** `cd backend && uv run pytest`; `cd frontend && npm test`, `npm run test:e2e`.
 - **Migrations:** Schema changes go through Alembic (`backend/migrations/`, `cd backend && uv run alembic upgrade head`).
 - **API contracts:** When FastAPI routes or schemas change, regenerate `backend/openapi.json` and `frontend/src/types/api.ts` via `cd backend && uv run python scripts/generate_api_contract.py` (verify with `--check`).
 
 ## Source precedence & decisions
 
-1. `docs/01_functional_specification.md` — financial semantics, UX, and acceptance criteria.
+1. `docs/01_functional_specification.md` — financial semantics, UX, and acceptance rules.
 2. `docs/02_technical_specification.md` — architecture, data model, tax netting equations, APIs, and solver design.
-3. `docs/portfolio_tax_optimizer_reference.html` — appearance/interaction reference **only**; its demo numbers and comments never override specs.
+3. `docs/portfolio_tax_optimizer_reference.html` — visual/layout reference **only**; its illustrative numbers never override specs.
 
 - All sleeves, target percentages, ETF candidates, wash-sale rules, tax rates, carryforwards, TLH targets, gain budgets, and batch limits are configurable product data, not constants.
 - Backlog is the canonical decision record. Use the [`backlog-decisions` skill](.agents/skills/backlog-decisions/SKILL.md) when starting or resuming Backlog work and before cross-cutting financial, lifecycle, API, or persistence changes. Record new decisions in Backlog and cite their IDs in tasks and briefs.
@@ -34,15 +34,15 @@ Local, single-user, **single-account** tax-aware decision-support app for a sing
 
 ## Core invariants
 
-- Use `Decimal` for money, tax, and cash checks; preserve the normalized current-state SQLite schema and specific broker lot IDs.
-- Test broker/order flows with deterministic fakes unless the owner explicitly authorizes a live read check.
+- Use `Decimal` and exact rational arithmetic for money, lot basis, tax, and cash checks; preserve the normalized current-state SQLite schema and exact broker lot IDs.
+- Automated tests cover local domain, persistence, optimizer, and API logic. **Real E\*TRADE and external provider connections must be tested by a human.**
 - Report actual test/build/benchmark outcomes; never claim a check or integration was verified without running it.
 
 ## Testing discipline
 
 - Test public outcomes and regressions, not private helpers (`_screen`, `_fingerprint_bundle`, `_oauth`), internal runtime wiring (`importlib.reload`), or monkeypatched belt-and-suspenders guards.
 - Test each invariant once at its owning layer (domain, adapter, or API); do not re-test the same validation error across schema, domain, solver, and HTTP layers.
-- Avoid giant multi-phase "task checklist" integration tests that re-verify flows already covered by focused tests, and avoid mid-test SQLite row mutations to fake legacy states.
+- Avoid giant multi-phase "task checklist" integration tests that re-verify flows already covered by focused tests, and avoid mid-test SQLite row mutations to simulate legacy states.
 - Keep migration tests to one populated upgrade check per migration; do not test unused Alembic modes (`--sql` offline, CLI downgrades, or pre-corrupted DBs).
 - Reserve Playwright E2E (`frontend/e2e/`) for real end-to-end flows; do not add Playwright tests that mock the API with `page.route` just to test UI state transitions (use Vitest instead).
 

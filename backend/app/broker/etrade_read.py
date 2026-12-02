@@ -20,8 +20,9 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.broker.etrade_oauth import EtradeOAuthService
 from app.db.models import Account, Policy, PolicyAllowedSecurity
-from app.domain.decimal_math import exact_sum
+from app.domain.decimal_math import exact_sum, fraction_is_decimal_terminating, fraction_to_decimal
 from app.domain.financial_inputs import QuoteInput
+from app.domain.trade_dates import current_eastern_trade_date
 from app.schemas import (
     BrokerSnapshot,
     CoverageInput,
@@ -243,37 +244,37 @@ class EtradeReadAdapter:
             raise ValueError("quote_max_age must be a nonnegative timedelta")
         self._quote_max_age = quote_max_age
         self._last_position_detail_start: float | None = None
-        config_values = (session_factory, history_start_date, history_end_date)
-        if any(value is not None for value in config_values) and any(
-            value is None for value in config_values
-        ):
-            raise ValueError(
-                "snapshot configuration requires session factory and both history dates"
-            )
-        if history_start_date is not None and (
-            type(history_start_date) is not date
-            or type(history_end_date) is not date
-            or history_start_date > history_end_date
-        ):
-            raise ValueError("transaction history requires explicit ordered dates")
+        if (history_start_date is None) != (history_end_date is None):
+            raise ValueError("transaction history requires both explicit dates")
+        if history_start_date is not None:
+            if session_factory is None:
+                raise ValueError("explicit transaction history requires a session factory")
+            assert history_end_date is not None
+            if (
+                type(history_start_date) is not date
+                or type(history_end_date) is not date
+                or history_start_date > history_end_date
+            ):
+                raise ValueError("transaction history requires explicit ordered dates")
         self._session_factory = session_factory
         self._history_start_date = history_start_date
         self._history_end_date = history_end_date
 
     def fetch_snapshot(self) -> BrokerSnapshot:
         """Read durable selection inputs briefly, then fetch one complete snapshot."""
-        if (
-            self._session_factory is None
-            or self._history_start_date is None
-            or self._history_end_date is None
-        ):
-            raise ValueError("fetch_snapshot requires complete snapshot configuration")
+        if self._session_factory is None:
+            raise ValueError("fetch_snapshot requires a session factory")
+        if self._history_start_date is None:
+            history_end_date = current_eastern_trade_date(self._clock())
+            history_start_date = history_end_date - timedelta(days=30)
+        else:
+            history_start_date = self._history_start_date
+            assert self._history_end_date is not None
+            history_end_date = self._history_end_date
         bound_key, candidates = self._read_binding_and_candidates()
         account = self._resolve_account(self.list_accounts(), bound_key)
         portfolio = self._fetch_portfolio_with_lots(account)
-        history = self._fetch_transactions(
-            account, self._history_start_date, self._history_end_date
-        )
+        history = self._fetch_transactions(account, history_start_date, history_end_date)
         balance = self._fetch_balances(account)
         quotes = self.get_quotes(portfolio.positions, candidates)
         if not history.coverage.transactions:
@@ -309,8 +310,8 @@ class EtradeReadAdapter:
                 balances=True,
                 quotes=quotes.complete,
                 lookthrough=False,
-                transaction_history_start_date=self._history_start_date,
-                transaction_history_end_date=self._history_end_date,
+                transaction_history_start_date=history_start_date,
+                transaction_history_end_date=history_end_date,
             ),
             positions=list(portfolio.positions),
             lots=list(portfolio.lots),
@@ -373,9 +374,10 @@ class EtradeReadAdapter:
             if account_key in seen_keys:
                 _fail("etrade_read_duplicate_account", "E*TRADE returned duplicate account IDs.")
             seen_keys.add(account_key)
-            display_name = _required_text(row, "accountName", "account")
-            account_type = _required_text(row, "accountType", "account")
-            institution_type = _required_text(row, "institutionType", "institution type")
+            nickname = row.get("accountName")
+            display_name = nickname.strip() if isinstance(nickname, str) else ""
+            account_type = _required_text(row, "accountType")
+            institution_type = _required_text(row, "institutionType")
             tax_treatment = _optional_text(row.get("taxTreatment"), "account tax treatment")
             account_id = (
                 _identifier(row["accountId"], "user account ID", maximum=128)
@@ -385,7 +387,7 @@ class EtradeReadAdapter:
             parsed.append(
                 EtradeAccountCandidate(
                     account_id_key=account_key,
-                    display_name=display_name,
+                    display_name=display_name or "E*TRADE account",
                     account_type=account_type,
                     institution_type=institution_type,
                     tax_treatment=tax_treatment,
@@ -909,13 +911,22 @@ class EtradeReadAdapter:
                 timeout=10,
                 allow_redirects=False,
             )
-        except requests.RequestException:
-            logger.warning("E*TRADE read %s request failed (transport error)", operation)
-            _fail(
-                "etrade_read_transport_error",
-                "E*TRADE could not complete the read request.",
-                502,
+        except requests.RequestException as exc:
+            if isinstance(exc, requests.Timeout):
+                category = "timeout"
+            elif isinstance(exc, requests.ConnectionError):
+                category = "connection"
+            else:
+                category = "other"
+            logger.warning(
+                "E*TRADE read %s request failed (transport error: %s)", operation, category
             )
+            raise AppError(
+                "etrade_read_transport_error",
+                f"E*TRADE {operation} read failed (transport error: {category}).",
+                status_code=502,
+                details={"operation": operation, "transport_category": category},
+            ) from None
         finally:
             session.close()
 
@@ -1060,7 +1071,7 @@ class EtradeReadAdapter:
         if not isinstance(symbol_values[0], str) or not symbol_values[0].strip():
             _fail("etrade_read_field_missing", "E*TRADE position symbol is missing or invalid.")
         ticker = symbol_values[0].strip().upper()
-        asset_type = _asset_type(product)
+        asset_type = _position_asset_type(product)
         cusip = _first_optional_text(row, product, ("cusip",), "CUSIP")
         isin = _first_optional_text(row, product, ("isin",), "ISIN")
         product_id = _encode_product_id(_product_id(product))
@@ -1099,6 +1110,9 @@ class EtradeReadAdapter:
         if remaining <= 0 or available < 0 or available > remaining or total_cost < 0:
             _fail("etrade_read_lot_invalid", "E*TRADE returned an invalid lot quantity or cost.")
         unit_basis = _exact_unit_basis(total_cost, remaining)
+        basis_approximate = not fraction_is_decimal_terminating(
+            Fraction(total_cost) / Fraction(remaining)
+        )
         reserved = exact_sum((remaining, available.copy_negate()))
         try:
             return LotInput(
@@ -1112,6 +1126,7 @@ class EtradeReadAdapter:
                 source="ETRADE",
                 as_of=as_of,
                 broker_total_cost_usd=total_cost,
+                quality_flags=["lot_unit_basis_approximate"] if basis_approximate else [],
                 reserved_shares=reserved,
                 broker_acquired_date_source=_encode_acquired_date_source(acquired_source),
             )
@@ -1543,10 +1558,10 @@ def _optional_mapping(value: object) -> Mapping[str, object]:
     return cast(Mapping[str, object], value)
 
 
-def _required_text(row: Mapping[str, object], key: str, field: str) -> str:
+def _required_text(row: Mapping[str, object], key: str) -> str:
     value = row.get(key)
     if not isinstance(value, str) or not value.strip():
-        _fail("etrade_read_field_missing", f"E*TRADE {field} field is missing or invalid.")
+        _fail("etrade_read_field_missing", f"E*TRADE {key} field is missing or invalid.")
     return value.strip()
 
 
@@ -1654,19 +1669,27 @@ def _optional_quote_price(value: object, field: str) -> Decimal | None:
 def _asset_type(product: Mapping[str, object]) -> Literal["EQUITY", "ETF"]:
     security_type = product.get("securityType")
     if not isinstance(security_type, str) or security_type.strip().upper() != "EQ":
-        _fail(
-            "etrade_read_security_type_unsupported",
-            "E*TRADE position security type is unsupported.",
-        )
-    if "securitySubType" not in product:
+        field = "securityType"
+    elif "securitySubType" not in product:
         return "EQUITY"
-    security_subtype = product["securitySubType"]
-    if not isinstance(security_subtype, str) or security_subtype.strip().upper() != "ETF":
-        _fail(
-            "etrade_read_security_type_unsupported",
-            "E*TRADE position security type is unsupported.",
-        )
-    return "ETF"
+    else:
+        security_subtype = product["securitySubType"]
+        if isinstance(security_subtype, str) and security_subtype.strip().upper() == "ETF":
+            return "ETF"
+        field = "securitySubType"
+    raise AppError(
+        "etrade_read_security_type_unsupported",
+        f"E*TRADE position {field} is missing or unsupported.",
+        status_code=422,
+        details={"field": field},
+    )
+
+
+def _position_asset_type(product: Mapping[str, object]) -> Literal["EQUITY", "ETF", "UNCLASSIFIED"]:
+    try:
+        return _asset_type(product)
+    except AppError:
+        return "UNCLASSIFIED"
 
 
 def _product_id(product: Mapping[str, object]) -> BrokerProductId | None:
@@ -1727,26 +1750,7 @@ def _acquired_date(row: Mapping[str, object]) -> tuple[date, Decimal | int | str
 
 
 def _exact_unit_basis(total_cost: Decimal, remaining: Decimal) -> Decimal:
-    ratio = Fraction(total_cost) / Fraction(remaining)
-    denominator = ratio.denominator
-    twos = 0
-    fives = 0
-    while denominator % 2 == 0:
-        denominator //= 2
-        twos += 1
-    while denominator % 5 == 0:
-        denominator //= 5
-        fives += 1
-    if denominator != 1:
-        _fail(
-            "etrade_read_basis_unrepresentable",
-            "E*TRADE total cost cannot be represented as an exact decimal unit basis.",
-        )
-    scale = max(twos, fives)
-    coefficient = ratio.numerator * (10**scale // ratio.denominator)
-    sign = 1 if coefficient < 0 else 0
-    digits = tuple(int(digit) for digit in str(abs(coefficient)))
-    return Decimal((sign, digits, -scale))
+    return fraction_to_decimal(Fraction(total_cost) / Fraction(remaining))
 
 
 def _page_markers(row: Mapping[str, object], current_page: int) -> _PageMarkers:

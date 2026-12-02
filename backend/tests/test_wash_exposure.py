@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
+from fractions import Fraction
 
 import pytest
 
@@ -278,6 +279,14 @@ def test_wash_action_dates_must_match_frozen_trade_date_and_proposed_losses_gate
     assert assessment.reasons == ("proposed_loss_sale_restriction",)
     assert assessment.no_buy_through == TRADE_DATE + timedelta(days=30)
     assert assessment.next_eligible_purchase_date == TRADE_DATE + timedelta(days=31)
+
+    rounded_loss = replace(
+        _loss_sale(realized_pl="0"),
+        realized_pl_exact_usd=Fraction(-1, 6_000_000_000_000),
+    )
+    rounded_loss_assessment = assess_proposed_buys(inputs, (buy,), (rounded_loss,))[0]
+    assert not rounded_loss_assessment.eligible
+    assert rounded_loss_assessment.reasons == ("proposed_loss_sale_restriction",)
 
 
 def test_recent_acquisition_is_excepted_only_by_full_available_same_group_disposal() -> None:

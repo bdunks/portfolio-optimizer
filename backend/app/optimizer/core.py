@@ -12,6 +12,7 @@ from collections import defaultdict
 from dataclasses import dataclass, replace
 from datetime import timedelta
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
+from fractions import Fraction
 from importlib.metadata import PackageNotFoundError, version
 from typing import Any
 
@@ -19,15 +20,23 @@ import cvxpy as cp
 
 from app.domain.allocation import resolve_cash, resolve_holding
 from app.domain.decimal_math import (
+    decimal_or_fraction,
     exact_difference,
     exact_percent_product,
     exact_product,
     exact_sum,
+    fraction_to_decimal,
     percentage,
     whole_share_floor,
 )
 from app.domain.exposure import aggregate_lookthrough_exposure, requires_lookthrough
-from app.domain.financial_inputs import FinancialInputs, LotInput, PositionInput, QuoteInput
+from app.domain.financial_inputs import (
+    FinancialInputs,
+    LotInput,
+    PositionInput,
+    QuoteInput,
+    lot_realized_pl_fraction,
+)
 from app.domain.portfolio_accounting import (
     BasketValidationError,
     ConsolidatedLeg,
@@ -130,12 +139,13 @@ class _SaleCandidate:
     gain_per_share: Decimal
     term: str
     categories: tuple[str, ...]
-    rank: Decimal
+    rank: Fraction
+    gain_total_exact: Fraction = Fraction(0)
 
 
 @dataclass(frozen=True, slots=True)
 class _SaleUnit:
-    priority: Decimal
+    priority: Fraction
     tie_ticker: str
     tie_lot_id: str
     trigger: _SaleCandidate
@@ -512,7 +522,9 @@ def _screen(
         sell_price = _mark_price(quote)
         if sell_price is None or sell_price <= 0:
             continue
-        gain_per_share = sell_price - lot.adjusted_unit_basis_usd
+        gain_total_exact = lot_realized_pl_fraction(lot, whole_available, sell_price, Decimal(0))
+        gain_per_share_exact = gain_total_exact / Fraction(whole_available)
+        gain_per_share = fraction_to_decimal(gain_per_share_exact)
         is_equity, is_etf, _is_muni = _asset_flags(security.identity.asset_type)
         sale_notional = sell_price * whole_available
         band_bonus, allocation_bonus = _current_overweight_rank(
@@ -522,54 +534,67 @@ def _screen(
             inputs, baseline, position
         )
         meets_tlh_thresholds = False
-        if gain_per_share < _ZERO:
-            unrealized_loss_usd = (-gain_per_share) * whole_available
-            unrealized_loss_pct = (-gain_per_share) * _HUNDRED / sell_price
+        if gain_total_exact < 0:
+            unrealized_loss_exact = -gain_total_exact
+            unrealized_loss_pct_exact = (
+                unrealized_loss_exact * 100 / (Fraction(sell_price) * Fraction(whole_available))
+            )
             meets_tlh_thresholds = (
-                min_tlh_loss_usd == _ZERO or unrealized_loss_usd >= min_tlh_loss_usd
-            ) and (min_tlh_loss_pct == _ZERO or unrealized_loss_pct >= min_tlh_loss_pct)
+                min_tlh_loss_usd == _ZERO or unrealized_loss_exact >= Fraction(min_tlh_loss_usd)
+            ) and (
+                min_tlh_loss_pct == _ZERO or unrealized_loss_pct_exact >= Fraction(min_tlh_loss_pct)
+            )
 
         categories: list[str] = []
-        if gain_per_share < _ZERO and meets_tlh_thresholds:
+        if gain_total_exact < 0 and meets_tlh_thresholds:
             if is_equity:
                 categories.append("stock_tlh")
             elif is_etf:
                 categories.append("etf_tlh")
-        if di_cleanup_active and (gain_per_share <= _ZERO or gain_sales_allowed):
+        if di_cleanup_active and (gain_total_exact <= 0 or gain_sales_allowed):
             categories.append("gain_aware_stock_cleanup")
-        if gain_sales_allowed and gain_per_share > _ZERO:
+        if gain_sales_allowed and gain_total_exact > 0:
             if is_equity and "gain_aware_stock_cleanup" not in categories:
                 categories.append("gain_aware_stock_cleanup")
             elif is_etf:
                 categories.append("allowed_etf_swap_exit")
         if (band_bonus > _ZERO or has_zero_target_sleeve) and (
-            gain_per_share <= _ZERO or gain_sales_allowed
+            gain_total_exact <= 0 or gain_sales_allowed
         ):
             categories.append("allocation_exit")
         if not categories:
             continue
 
-        if gain_per_share > _ZERO and not inputs_profile.tax_rates_complete:
+        if gain_total_exact > 0 and not inputs_profile.tax_rates_complete:
             warnings.append(f"gain_candidate_blocked_incomplete_tax_rates:{lot.broker_lot_id}")
             continue
         if lot.fractional_cleanup_unsupported and lot.available_shares < 1:
             continue
-        quantity_gain = gain_per_share * whole_available
+        quantity_gain = decimal_or_fraction(gain_total_exact)
         term = classify_holding_period(lot.acquired_date, inputs.proposed_trade_date)
         st_gain = quantity_gain if term == "ST" else _ZERO
         lt_gain = quantity_gain if term == "LT" else _ZERO
         tax_eval = evaluate_tax(inputs_profile, st_gain, lt_gain)
-        tax_benefit = tax_eval.estimated_tax_benefit_usd or _ZERO
+        tax_benefit_exact = (
+            -tax_eval.incremental_tax_cost_exact_usd
+            if tax_eval.incremental_tax_cost_exact_usd is not None
+            else Fraction(0)
+        )
         mix_improvement = _us_mix_improvement_rank(inputs, baseline, position, whole_available)
-        cleanup_fraction = Decimal(1) / Decimal(max(1, len(inputs.lots)))
-        rank = exact_sum(
+        rank = sum(
             (
-                config.weight("objective_tax_weight") * tax_benefit / total if total else _ZERO,
-                config.weight("objective_band_weight") * band_bonus,
-                config.weight("objective_allocation_weight") * allocation_bonus,
-                config.weight("objective_allocation_weight") * mix_improvement,
-                config.weight("objective_cleanup_weight") * cleanup_fraction,
-            )
+                Fraction(config.weight("objective_tax_weight"))
+                * tax_benefit_exact
+                / Fraction(total)
+                if total
+                else Fraction(0),
+                Fraction(config.weight("objective_band_weight")) * Fraction(band_bonus),
+                Fraction(config.weight("objective_allocation_weight")) * Fraction(allocation_bonus),
+                Fraction(config.weight("objective_allocation_weight")) * Fraction(mix_improvement),
+                Fraction(config.weight("objective_cleanup_weight"))
+                * Fraction(1, max(1, len(inputs.lots))),
+            ),
+            Fraction(0),
         )
         candidates.append(
             _SaleCandidate(
@@ -581,6 +606,7 @@ def _screen(
                 term,
                 tuple(categories),
                 rank,
+                gain_total_exact=gain_total_exact,
             )
         )
         candidate_types.update(categories)
@@ -599,13 +625,21 @@ def _screen(
 
     def proposed_sale(candidate: _SaleCandidate) -> ProposedLotSale:
         ticker = candidate.lot.ticker.upper()
+
+        gain_exact = lot_realized_pl_fraction(
+            candidate.lot,
+            candidate.maximum_shares,
+            candidate.execution_price,
+            Decimal(0),
+        )
         return ProposedLotSale(
             ticker,
             candidate.lot.broker_lot_id,
             candidate.maximum_shares,
-            candidate.gain_per_share * candidate.maximum_shares,
+            fraction_to_decimal(gain_exact),
             f"sale:{ticker}",
             inputs.proposed_trade_date,
+            realized_pl_exact_usd=gain_exact,
         )
 
     recent_acquisition_ids: dict[str, set[str]] = defaultdict(set)
@@ -635,7 +669,7 @@ def _screen(
                 return None, ("deadline_during_sell_wash_screening",)
             if requested_lots is None or candidate.lot.broker_lot_id in requested_lots:
                 eligible_rows.append(candidate)
-                if candidate.gain_per_share * candidate.maximum_shares < _ZERO:
+                if candidate.gain_total_exact < 0:
                     loss_rows.append(candidate)
         eligible_group = tuple(eligible_rows)
         loss_candidates = tuple(loss_rows)
@@ -756,7 +790,7 @@ def _screen(
             return None, ("deadline_during_sell_wash_screening",)
         candidate_by_id[candidate.lot.broker_lot_id] = candidate
 
-    def candidate_order_key(candidate: _SaleCandidate) -> tuple[Decimal, str, str]:
+    def candidate_order_key(candidate: _SaleCandidate) -> tuple[Fraction, str, str]:
         return (-candidate.rank, candidate.lot.ticker.upper(), candidate.lot.broker_lot_id)
 
     bundled_ids: set[str] = set()
@@ -889,7 +923,12 @@ def _screen(
             break
         security = security_by_ticker.get(ticker)
         quote = quote_by_ticker.get(ticker)
-        if security is None or not security.tradable or not _quote_is_current(inputs, quote):
+        if (
+            security is None
+            or security.identity.asset_type.upper() == "UNCLASSIFIED"
+            or not security.tradable
+            or not _quote_is_current(inputs, quote)
+        ):
             continue
         assert quote is not None
         if not (
@@ -1638,11 +1677,15 @@ def _group_priorities(
     legs: tuple[ConsolidatedLeg, ...],
     deadline: float,
 ) -> tuple[tuple[TradeGroupPriority, ...], tuple[str, ...]]:
-    baseline_components = dict(baseline.objective_components)
-    if not baseline_components:
+    baseline_components_exact = dict(baseline.objective_components_exact)
+    if not baseline_components_exact:
+        baseline_components_exact = {
+            key: Fraction(value) for key, value in baseline.objective_components
+        }
+    if not baseline_components_exact:
         return (), ("trade_group_priority_components_unavailable",)
     candidates_by_lot = {row.lot.broker_lot_id: row for row in screen.sales}
-    ranked: list[TradeGroupPriority] = []
+    ranked: list[tuple[Fraction | None, TradeGroupPriority]] = []
     warnings: list[str] = []
     components = _trade_group_components(legs)
     for group_ids, component_legs in components:
@@ -1650,12 +1693,13 @@ def _group_priorities(
         if time.monotonic() >= deadline:
             warnings.append("trade_group_priority_deadline_incomplete")
             score = None
+            score_exact = None
             component_deltas: tuple[tuple[str, Decimal], ...] = ()
-            rationale = ("Independent Decimal recomputation skipped at the shared deadline.",)
+            rationale = ("Exact objective recomputation skipped at the shared deadline.",)
         else:
             validation = validate_candidate(inputs, component_legs, deadline)
             rationale_parts = [
-                "Score is the independently Decimal-recomputed no-trade objective minus the connected trade group's objective.",
+                "Score is the exact no-trade objective minus the connected trade group's objective, recomputed from owner-validated inputs.",
                 f"Connected legs: {', '.join(leg.leg_id for leg in component_legs)}.",
                 f"Original member group IDs: {', '.join(group_ids)}.",
             ]
@@ -1683,29 +1727,47 @@ def _group_priorities(
                     + ", ".join(validation.reasons)
                     + "."
                 )
-            if validation.objective_components:
-                group_components = dict(validation.objective_components)
-                component_deltas = tuple(
-                    (key, baseline_value - group_components.get(key, baseline_value))
-                    for key, baseline_value in baseline.objective_components
+            if validation.objective_components_exact or validation.objective_components:
+                group_components_exact = dict(validation.objective_components_exact)
+                if not group_components_exact:
+                    group_components_exact = {
+                        key: Fraction(value) for key, value in validation.objective_components
+                    }
+                component_deltas_exact = tuple(
+                    (key, baseline_value - group_components_exact.get(key, baseline_value))
+                    for key, baseline_value in baseline_components_exact.items()
                 )
-                score = exact_sum(value for _, value in component_deltas)
+                component_deltas = tuple(
+                    (key, fraction_to_decimal(value)) for key, value in component_deltas_exact
+                )
+                score_exact = sum((value for _, value in component_deltas_exact), Fraction(0))
+                score = fraction_to_decimal(score_exact)
             else:
                 component_deltas = ()
                 score = None
+                score_exact = None
                 rationale_parts.extend(
                     f"Connected group validation: {reason}." for reason in validation.reasons
                 )
             rationale = tuple(rationale_parts)
-        ranked.append(TradeGroupPriority(canonical_group_id, 0, score, component_deltas, rationale))
+        ranked.append(
+            (
+                score_exact,
+                TradeGroupPriority(canonical_group_id, 0, score, component_deltas, rationale),
+            )
+        )
     ranked.sort(
-        key=lambda row: (row.priority_score is None, -(row.priority_score or _ZERO), row.group_id)
+        key=lambda item: (
+            item[0] is None,
+            -(item[0] or Fraction(0)),
+            item[1].group_id,
+        )
     )
     priorities = tuple(
         TradeGroupPriority(
             row.group_id, rank, row.priority_score, row.objective_components, row.rationale
         )
-        for rank, row in enumerate(ranked, start=1)
+        for rank, (_score_exact, row) in enumerate(ranked, start=1)
     )
     return priorities, tuple(warnings)
 
@@ -1882,7 +1944,11 @@ def optimize_worker(request: OptimizerRequest, computation_deadline: float) -> O
     baseline_validation_started = time.monotonic()
     baseline_result = validate_candidate(inputs, (), computation_deadline)
     repair_validate_rank_seconds = max(0.0, time.monotonic() - baseline_validation_started)
-    if not baseline_result.accepted or baseline_result.objective_value is None:
+    if (
+        not baseline_result.accepted
+        or baseline_result.objective_value is None
+        or baseline_result.objective_value_exact is None
+    ):
         meta = _metadata(
             inputs,
             "configuration_required"
@@ -1913,6 +1979,7 @@ def optimize_worker(request: OptimizerRequest, computation_deadline: float) -> O
         )
         return OptimizerResult(meta.status, (), meta)
     baseline_objective = baseline_result.objective_value
+    baseline_objective_exact = baseline_result.objective_value_exact
     profile = TaxProfile.from_policy_settings(inputs.policy.settings)
     if profile.tax_rates_complete:
         tax_regions = enumerate_tax_regions(profile) or ()
@@ -1927,7 +1994,7 @@ def optimize_worker(request: OptimizerRequest, computation_deadline: float) -> O
     region_complete = True
     best_legs: tuple[ConsolidatedLeg, ...] = ()
     best_validation = baseline_result
-    best_score = baseline_objective if baseline_result.accepted else None
+    best_score = baseline_objective_exact if baseline_result.accepted else None
     best_selected: tuple[str, ...] = ()
     rounding_attempts = 0
     solve_seconds = 0.0
@@ -2027,11 +2094,11 @@ def optimize_worker(request: OptimizerRequest, computation_deadline: float) -> O
                 repaired_try is not None
                 and validation_try is not None
                 and validation_try.accepted
-                and validation_try.objective_value is not None
+                and validation_try.objective_value_exact is not None
                 and (
                     validation is None
-                    or validation.objective_value is None
-                    or validation_try.objective_value < validation.objective_value
+                    or validation.objective_value_exact is None
+                    or validation_try.objective_value_exact < validation.objective_value_exact
                 )
             ):
                 repaired = repaired_try
@@ -2043,13 +2110,15 @@ def optimize_worker(request: OptimizerRequest, computation_deadline: float) -> O
             repaired is None
             or validation is None
             or not validation.accepted
-            or validation.objective_value is None
+            or validation.objective_value_exact is None
         ):
             continue
-        if best_score is None or validation.objective_value < best_score - Decimal("0.0000000001"):
+        if best_score is None or validation.objective_value_exact < best_score - Fraction(
+            1, 10_000_000_000
+        ):
             best_legs = repaired
             best_validation = validation
-            best_score = validation.objective_value
+            best_score = validation.objective_value_exact
             best_selected = tuple(
                 sorted(
                     allocation.broker_lot_id

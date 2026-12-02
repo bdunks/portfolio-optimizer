@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from decimal import Decimal, localcontext
+from fractions import Fraction
 
 
 def _required_precision(values: tuple[Decimal, ...]) -> int:
@@ -33,6 +34,52 @@ def exact_product(left: Decimal, right: Decimal) -> Decimal:
 
 def exact_difference(left: Decimal, right: Decimal) -> Decimal:
     return exact_sum((left, right.copy_negate()))
+
+
+def fraction_is_decimal_terminating(value: Fraction) -> bool:
+    denominator = value.denominator
+    while denominator % 2 == 0:
+        denominator //= 2
+    while denominator % 5 == 0:
+        denominator //= 5
+    return denominator == 1
+
+
+def decimal_or_fraction(value: Fraction) -> Decimal | Fraction:
+    return fraction_to_decimal(value) if fraction_is_decimal_terminating(value) else value
+
+
+def fraction_to_decimal(value: Fraction, *, places: int = 12) -> Decimal:
+    """Convert exact ratios losslessly when terminating, else half-even at fixed places."""
+    if places < 0:
+        raise ValueError("places must be nonnegative")
+    numerator = value.numerator
+    denominator = value.denominator
+    sign = 1 if numerator < 0 else 0
+    if fraction_is_decimal_terminating(value):
+        scale = 0
+        while denominator % 2 == 0:
+            denominator //= 2
+            scale += 1
+        fives = 0
+        while denominator % 5 == 0:
+            denominator //= 5
+            fives += 1
+        scale = max(scale, fives)
+        coefficient = abs(numerator) * (10**scale // value.denominator)
+        exponent = -scale
+    else:
+        scaled_numerator = abs(numerator) * 10**places
+        coefficient, remainder = divmod(scaled_numerator, value.denominator)
+        if remainder * 2 > value.denominator or (
+            remainder * 2 == value.denominator and coefficient % 2
+        ):
+            coefficient += 1
+        exponent = -places
+    if coefficient == 0:
+        return Decimal(0)
+    digits = tuple(int(digit) for digit in str(coefficient))
+    return Decimal((sign, digits, exponent))
 
 
 def percentage(value: Decimal, denominator: Decimal, *, places: int = 2) -> Decimal:

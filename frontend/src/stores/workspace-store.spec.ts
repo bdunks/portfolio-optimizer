@@ -2,6 +2,8 @@ import { createPinia } from 'pinia';
 import { afterEach, expect, it, vi } from 'vitest';
 import { ApiError, createApiClient, type ApiClient, type LotQuery } from '../services/api';
 import type {
+  EtradeAuthStartResponse,
+  EtradeAuthStatusResponse,
   HealthResponse,
   LotPageResponse,
   PolicyDocument,
@@ -242,4 +244,76 @@ it('publishes the Overview count only for matching, still-demanded generation wi
   expect(store.lotFilters).toEqual({});
   expect(store.lots).toBeNull();
   expect(store.observedSourceGeneration).toBe(1);
+});
+
+it('routes E*TRADE OAuth through store actions without syncing the portfolio', async () => {
+  const unauthenticated: EtradeAuthStatusResponse = {
+    status: 'unauthenticated',
+    available: true,
+    authenticated: false,
+    account_id_key: null,
+    phase: 3,
+    message: 'Authorization required.',
+  };
+  const authenticated: EtradeAuthStatusResponse = {
+    ...unauthenticated,
+    status: 'authenticated',
+    authenticated: true,
+    message: 'Connected.',
+  };
+  const authorization: EtradeAuthStartResponse = {
+    authorize_url: 'https://us.etrade.com/e/t/etws/authorize?oauth_token=temporary',
+  };
+  const getEtradeAuthStatus = vi
+    .fn<ApiClient['getEtradeAuthStatus']>()
+    .mockResolvedValue(unauthenticated);
+  const startEtradeAuth = vi.fn<ApiClient['startEtradeAuth']>().mockResolvedValue(authorization);
+  const verifyEtradeAuth = vi.fn<ApiClient['verifyEtradeAuth']>().mockResolvedValue(authenticated);
+  const syncPortfolio = vi.fn<ApiClient['syncPortfolio']>();
+  const { store } = workspace({
+    getEtradeAuthStatus,
+    startEtradeAuth,
+    verifyEtradeAuth,
+    syncPortfolio,
+  });
+
+  expect(store.etradeAuthStatus).toBeNull();
+  await store.loadEtradeAuthStatus();
+  expect(store.etradeAuthStatus).toEqual(unauthenticated);
+  await expect(store.startEtradeAuth()).resolves.toEqual(authorization);
+  await expect(store.verifyEtradeAuth('12345')).resolves.toEqual(authenticated);
+
+  expect(getEtradeAuthStatus).toHaveBeenCalledOnce();
+  expect(startEtradeAuth).toHaveBeenCalledOnce();
+  expect(verifyEtradeAuth).toHaveBeenCalledWith('12345');
+  expect(store.etradeAuthStatus).toEqual(authenticated);
+  expect(syncPortfolio).not.toHaveBeenCalled();
+});
+
+it('keeps the last E*TRADE status and records verifier exchange failures', async () => {
+  const unauthenticated: EtradeAuthStatusResponse = {
+    status: 'unauthenticated',
+    available: true,
+    authenticated: false,
+    account_id_key: null,
+    phase: 3,
+    message: 'Authorization required.',
+  };
+  const failure = new ApiError(
+    'oauth_exchange_failed',
+    'Verifier exchange failed',
+    {},
+    'fixture',
+    502,
+  );
+  const verifyEtradeAuth = vi.fn<ApiClient['verifyEtradeAuth']>().mockRejectedValue(failure);
+  const { store } = workspace({
+    getEtradeAuthStatus: () => Promise.resolve(unauthenticated),
+    verifyEtradeAuth,
+  });
+  await store.loadEtradeAuthStatus();
+
+  await expect(store.verifyEtradeAuth('12345')).rejects.toBe(failure);
+  expect(store.etradeAuthStatus).toEqual(unauthenticated);
+  expect(store.actionState.verifyEtradeAuth.error).toBe(failure);
 });

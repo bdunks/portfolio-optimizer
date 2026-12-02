@@ -104,7 +104,9 @@ class Account(Base):
 class Security(Base):
     __tablename__ = "security"
     __table_args__ = (
-        CheckConstraint("asset_type IN ('EQUITY', 'ETF')", name="ck_security_asset_type"),
+        CheckConstraint(
+            "asset_type IN ('EQUITY', 'ETF', 'UNCLASSIFIED')", name="ck_security_asset_type"
+        ),
         Index("ix_security_ticker", "ticker"),
     )
 

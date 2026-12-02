@@ -3,7 +3,8 @@ from __future__ import annotations
 import time
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
-from decimal import Decimal
+from decimal import Decimal, localcontext
+from fractions import Fraction
 from types import SimpleNamespace
 from typing import Any, cast
 
@@ -473,6 +474,79 @@ def test_worker_blocks_positive_gain_lots_under_zero_gain_budget() -> None:
     assert validation.evaluation is not None
     assert validation.evaluation.realized_st_usd == Decimal(-1)
     assert "stock_tlh" in result.metadata.candidate_types
+
+
+def test_nonterminating_lot_gain_validation_uses_exact_sign_and_tax() -> None:
+    inputs = _inputs()
+    allocation = replace(
+        inputs.policy.allocation,
+        sleeves=(
+            replace(
+                inputs.policy.allocation.sleeves[0],
+                target_pct=Decimal(0),
+                drift_band_pp=Decimal(100),
+            ),
+            replace(
+                inputs.policy.allocation.sleeves[1],
+                target_pct=Decimal(100),
+                drift_band_pp=Decimal(100),
+            ),
+        ),
+    )
+    base_inputs = replace(
+        inputs,
+        positions=(replace(inputs.positions[0], shares=Decimal(3), market_value_usd=Decimal(1)),),
+        lots=(
+            replace(
+                inputs.lots[0],
+                shares=Decimal(3),
+                available_shares=Decimal(3),
+                adjusted_unit_basis_usd=Decimal("0.333333333333"),
+                broker_total_cost_usd=Decimal(1),
+            ),
+        ),
+        policy=replace(
+            inputs.policy,
+            allocation=allocation,
+            settings=replace(inputs.policy.settings, short_term_tax_rate=Decimal("0.29")),
+        ),
+    )
+
+    def at_price(price: Decimal) -> FinancialInputs:
+        return replace(
+            base_inputs,
+            quotes=tuple(
+                replace(quote, bid_usd=price, ask_usd=price) if quote.ticker == "AAPL" else quote
+                for quote in base_inputs.quotes
+            ),
+        )
+
+    positive_price = Decimal("0.3333333333335")
+    sale = ConsolidatedLeg(
+        "tiny-positive-sale",
+        "SELL",
+        "AAPL",
+        Decimal(1),
+        positive_price,
+        selected_lots=(LotAllocation("loss-lot", Decimal(1)),),
+    )
+    rejected = validate_candidate(at_price(positive_price), (sale,))
+    assert not rejected.accepted
+    assert "gain_budget_usd_exceeded" in rejected.reasons
+    assert "max_incremental_tax_cost_exceeded" in rejected.reasons
+    assert rejected.evaluation is not None
+    assert rejected.evaluation.realized_st_exact_usd == Fraction(1, 6_000_000_000_000)
+    assert "nonterminating_lot_realized_pl_reported_to_12_decimal_places" in rejected.warnings
+
+    negative_price = Decimal("0.3333333333332")
+    loss_sale = replace(sale, leg_id="tiny-negative-sale", estimated_unit_price_usd=negative_price)
+    validation = validate_candidate(at_price(negative_price), (loss_sale,))
+    assert validation.accepted, validation.reasons
+    assert validation.evaluation is not None
+    assert validation.evaluation.realized_st_exact_usd == Fraction(negative_price) - Fraction(1, 3)
+    assert validation.objective_value_exact is not None
+    assert validation.objective_value_exact < 0
+    assert "nonterminating_lot_realized_pl_reported_to_12_decimal_places" in validation.warnings
 
 
 def test_consolidated_multi_lot_sell_preserves_exact_gross_and_zero_fee() -> None:
@@ -2417,6 +2491,13 @@ def test_market_value_pricing_uses_bid_ask_midpoint_last_and_single_sided_fallba
         "AAPL", Decimal("99.50"), Decimal("100.50"), Decimal(98), "TEST", NOW, "good", 1
     )
     assert mark_price_from_quote(midpoint_quote) == Decimal("100.00")
+
+    constrained_context_quote = QuoteInput(
+        "AAPL", Decimal("1.234567"), Decimal("1.234569"), None, "TEST", NOW, "good", 1
+    )
+    with localcontext() as context:
+        context.prec = 2
+        assert mark_price_from_quote(constrained_context_quote) == Decimal("1.234568")
 
     last_fallback_quote = QuoteInput("NEWETF", None, None, Decimal("50.25"), "TEST", NOW, "good", 1)
     assert mark_price_from_quote(last_fallback_quote) == Decimal("50.25")

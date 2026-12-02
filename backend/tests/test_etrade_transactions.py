@@ -892,3 +892,14 @@ def test_unknown_history_coverage_blocks_wash_clearance_but_retains_raw_fields()
         "incomplete_executed_loss_history"
         in assess_proposed_buys(inputs, (proposed_buy,))[0].reasons
     )
+
+
+def test_unsupported_transaction_security_type_keeps_history_incomplete() -> None:
+    start = TRADE_DATE - timedelta(days=30)
+    row = _transaction("synthetic-unsupported-security", security_type="synthetic-private-type")
+    reader, _ = _adapter([_response(_account_payload()), _response(_page([row]))])
+
+    history = reader.fetch_transactions(start, TRADE_DATE)
+
+    assert history.coverage.transactions is False
+    assert "wash_transaction_unrepresentable" in history.diagnostics

@@ -53,7 +53,7 @@ class CoverageInput(StrictModel):
 
 class PositionInput(StrictModel):
     ticker: str = Field(min_length=1, max_length=32)
-    asset_type: Literal["EQUITY", "ETF"]
+    asset_type: Literal["EQUITY", "ETF", "UNCLASSIFIED"]
     shares: ExactDecimal
     market_value_usd: ExactDecimal
     cusip: str | None = None
@@ -313,7 +313,7 @@ class SyncResponseDTO(StrictModel):
 
 class PositionResponse(StrictModel):
     ticker: str
-    asset_type: Literal["EQUITY", "ETF"]
+    asset_type: Literal["EQUITY", "ETF", "UNCLASSIFIED"]
     shares: str
     market_value_usd: str
     last_price_usd: str | None
@@ -407,7 +407,7 @@ PortfolioResponse = PortfolioNotSyncedResponse | PortfolioReadyResponse
 class LotResponse(StrictModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=False)
     ticker: str
-    asset_type: Literal["EQUITY", "ETF"]
+    asset_type: Literal["EQUITY", "ETF", "UNCLASSIFIED"]
     broker_lot_id: str
     acquired_date: date
     remaining_shares: str

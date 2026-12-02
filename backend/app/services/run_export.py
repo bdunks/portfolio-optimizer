@@ -81,6 +81,7 @@ def export_run(session: Session, run: OptimizerRun, file_format: str) -> tuple[s
         "lot_selected",
         "acquired_date",
         "adjusted_basis_usd",
+        "unit_basis_approximate",
         "st_lt",
         "realized_pl_usd",
         "net_st_realized_usd",
@@ -122,6 +123,13 @@ def export_run(session: Session, run: OptimizerRun, file_format: str) -> tuple[s
     )
     export_groups = cast(list[dict[str, object]], response["groups"])
     export_legs = cast(list[dict[str, object]], response["consolidated_legs"])
+    optimizer_metrics = cast(dict[str, object], response["optimizer_metrics"])
+    raw_approximate_basis_ids = optimizer_metrics.get("approximate_unit_basis_lot_ids")
+    approximate_basis_ids = (
+        set(cast(list[str], raw_approximate_basis_ids))
+        if isinstance(raw_approximate_basis_ids, list)
+        else set()
+    )
     groups_by_id = {group["group_id"]: group for group in export_groups}
     for leg in export_legs:
         group_ids = cast(list[str], leg["group_ids"])
@@ -151,6 +159,9 @@ def export_run(session: Session, run: OptimizerRun, file_format: str) -> tuple[s
                     "lot_selected": lot["selected"] if lot else "",
                     "acquired_date": lot["acquired_date"] if lot else "",
                     "adjusted_basis_usd": lot["adjusted_basis_usd"] if lot else "",
+                    "unit_basis_approximate": (
+                        lot["broker_lot_id"] in approximate_basis_ids if lot else ""
+                    ),
                     "st_lt": lot["st_lt"] if lot else "",
                     "realized_pl_usd": lot["realized_pl_usd"] if lot else "",
                     "net_st_realized_usd": leg["net_st_realized_usd"],

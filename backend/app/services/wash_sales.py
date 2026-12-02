@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import date, timedelta
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -83,8 +83,14 @@ def wash_sales(session: Session) -> dict[str, object]:
         if latest_run is not None:
             loss_date = latest_run.proposed_trade_date
             if loss_date is not None:
+                metrics = latest_run.metrics if isinstance(latest_run.metrics, dict) else {}
+                owner_assessments = metrics.get("sale_wash_assessments")
                 selected_losses = session.execute(
-                    select(Security.ticker, RecommendationSelectedLot.realized_pl_usd)
+                    select(
+                        Security.ticker,
+                        RecommendationSelectedLot.broker_lot_id,
+                        RecommendationSelectedLot.realized_pl_usd,
+                    )
                     .select_from(RecommendationGroup)
                     .join(
                         RecommendationGroupLeg,
@@ -103,9 +109,43 @@ def wash_sales(session: Session) -> dict[str, object]:
                         RecommendationSelectedLot.selected.is_(True),
                     )
                 ).all()
-                selected_loss_tickers = {
-                    ticker for ticker, realized_pl in selected_losses if realized_pl < 0
-                }
+                selected_loss_tickers: dict[str, str] = {}
+                if isinstance(owner_assessments, list):
+                    assessments_by_lot: dict[tuple[str, str], dict[str, object]] = {}
+                    for assessment in owner_assessments:
+                        if not isinstance(assessment, dict):
+                            continue
+                        ticker = assessment.get("ticker")
+                        broker_lot_id = assessment.get("broker_lot_id")
+                        if isinstance(ticker, str) and isinstance(broker_lot_id, str):
+                            assessments_by_lot[(ticker.upper(), broker_lot_id)] = assessment
+                    for ticker, broker_lot_id, _realized_pl in selected_losses:
+                        assessment = assessments_by_lot.get((ticker.upper(), broker_lot_id))
+                        if assessment is None:
+                            continue
+                        no_buy_through_value = assessment.get("no_buy_through")
+                        next_eligible_value = assessment.get("next_eligible_purchase_date")
+                        if not isinstance(no_buy_through_value, str) or not isinstance(
+                            next_eligible_value, str
+                        ):
+                            continue
+                        try:
+                            no_buy_through = date.fromisoformat(no_buy_through_value)
+                            next_eligible = date.fromisoformat(next_eligible_value)
+                        except ValueError:
+                            continue
+                        if no_buy_through != loss_date + timedelta(
+                            days=30
+                        ) or next_eligible != no_buy_through + timedelta(days=1):
+                            continue
+                        selected_loss_tickers[ticker] = next_eligible.isoformat()
+                elif "sale_wash_assessments" not in metrics:
+                    # Legacy runs predate persisted owner-side exact wash assessments.
+                    selected_loss_tickers = {
+                        ticker: (loss_date + timedelta(days=31)).isoformat()
+                        for ticker, _broker_lot_id, realized_pl in selected_losses
+                        if realized_pl < 0
+                    }
                 proposed = [
                     {
                         "run_id": latest_run.id,
@@ -113,7 +153,7 @@ def wash_sales(session: Session) -> dict[str, object]:
                         "trigger": "proposed_loss_sale",
                         "loss_sale_date": loss_date.isoformat(),
                         "source": "Optimizer recommendation; not an executed trade",
-                        "next_eligible_purchase_date": (loss_date + timedelta(days=31)).isoformat(),
+                        "next_eligible_purchase_date": selected_loss_tickers[ticker],
                         "validation": "not_live_validated",
                     }
                     for ticker in sorted(selected_loss_tickers)

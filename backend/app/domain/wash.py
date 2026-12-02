@@ -6,6 +6,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import Decimal
+from fractions import Fraction
 
 from app.domain.financial_inputs import FinancialInputs, LotInput, TransactionInput
 
@@ -27,6 +28,8 @@ class ProposedLotSale:
     realized_pl_usd: Decimal
     trade_group_id: str
     sale_date: date
+
+    realized_pl_exact_usd: Fraction | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -190,7 +193,11 @@ def assess_wash_sales(
     for sale_index, sale in enumerate(proposed_sales):
         _check_deadline(deadline, sale_index)
         ticker = sale.ticker.upper()
-        if sale.realized_pl_usd >= 0:
+        if (
+            sale.realized_pl_exact_usd
+            if sale.realized_pl_exact_usd is not None
+            else Fraction(sale.realized_pl_usd)
+        ) >= 0:
             assessments.append(
                 WashSaleAssessment(
                     ticker,
@@ -303,7 +310,13 @@ def assess_proposed_buys(
         proposed_loss_sales = tuple(
             sale
             for sale in proposed_sales
-            if sale.ticker.upper() == ticker and sale.realized_pl_usd < 0
+            if sale.ticker.upper() == ticker
+            and (
+                sale.realized_pl_exact_usd
+                if sale.realized_pl_exact_usd is not None
+                else Fraction(sale.realized_pl_usd)
+            )
+            < 0
         )
         if proposed_loss_sales:
             reasons.add("proposed_loss_sale_restriction")

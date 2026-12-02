@@ -4,11 +4,13 @@ import json
 from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
+from fractions import Fraction
 from functools import lru_cache
 from typing import Annotated, ClassVar, Literal, cast
 
 from pydantic import (
     ConfigDict,
+    Field,
     PlainSerializer,
     StrictBool,
     StrictInt,
@@ -16,6 +18,7 @@ from pydantic import (
 )
 
 from app.domain.allocation import AllocationPolicy, SecurityIdentity, SleeveAssignment
+from app.domain.decimal_math import fraction_is_decimal_terminating, fraction_to_decimal
 
 ProvenanceDateTime = Annotated[
     datetime,
@@ -106,6 +109,54 @@ class LotInput:
     fractional_cleanup_unsupported: bool
     quality_flags: tuple[str, ...]
     sync_generation: int
+    broker_total_cost_usd: Annotated[Decimal, Field(ge=0, allow_inf_nan=False)] | None = None
+
+
+def valid_authoritative_lot_total(value: Decimal | None) -> bool:
+    return value is None or (value.is_finite() and value >= 0)
+
+
+def lot_basis_ratio(
+    broker_total_cost_usd: Decimal | None,
+    shares: Decimal,
+    adjusted_unit_basis_usd: Decimal,
+) -> Fraction:
+    if broker_total_cost_usd is not None:
+        return Fraction(broker_total_cost_usd) / Fraction(shares)
+    return Fraction(adjusted_unit_basis_usd)
+
+
+def lot_unit_basis_report(
+    broker_total_cost_usd: Decimal | None,
+    shares: Decimal,
+    adjusted_unit_basis_usd: Decimal,
+) -> tuple[Decimal, bool]:
+    ratio = lot_basis_ratio(broker_total_cost_usd, shares, adjusted_unit_basis_usd)
+    approximate = broker_total_cost_usd is not None and not fraction_is_decimal_terminating(ratio)
+    return fraction_to_decimal(ratio), approximate
+
+
+def lot_basis_per_share_fraction(lot: LotInput) -> Fraction:
+    return lot_basis_ratio(lot.broker_total_cost_usd, lot.shares, lot.adjusted_unit_basis_usd)
+
+
+def lot_basis_ratio_is_approximate(lot: LotInput) -> bool:
+    return lot_unit_basis_report(
+        lot.broker_total_cost_usd, lot.shares, lot.adjusted_unit_basis_usd
+    )[1]
+
+
+def lot_realized_pl_fraction(
+    lot: LotInput, shares_sold: Decimal, sale_price_usd: Decimal, fee_usd: Decimal = Decimal(0)
+) -> Fraction:
+    sold = Fraction(shares_sold)
+    if lot.broker_total_cost_usd is None:
+        allocated_basis = Fraction(lot.adjusted_unit_basis_usd) * sold
+    elif shares_sold == lot.shares:
+        allocated_basis = Fraction(lot.broker_total_cost_usd)
+    else:
+        allocated_basis = Fraction(lot.broker_total_cost_usd) * sold / Fraction(lot.shares)
+    return Fraction(sale_price_usd) * sold - allocated_basis - Fraction(fee_usd)
 
 
 @dataclass(frozen=True, slots=True)

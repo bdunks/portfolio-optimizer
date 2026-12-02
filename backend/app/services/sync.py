@@ -167,6 +167,20 @@ def validate_snapshot(snapshot: BrokerSnapshot) -> None:
             raise AppError(
                 "invalid_lot_basis", "Adjusted lot basis cannot be negative", status_code=422
             )
+
+        total_cost = lot.broker_total_cost_usd
+        if lot.source.upper() == "ETRADE" and total_cost is None:
+            raise AppError(
+                "invalid_lot_basis",
+                "E*TRADE lots require an authoritative total cost",
+                status_code=422,
+            )
+        if total_cost is not None and (not total_cost.is_finite() or total_cost < 0):
+            raise AppError(
+                "invalid_lot_basis",
+                "Broker lot total cost must be finite and nonnegative",
+                status_code=422,
+            )
         lots_by_ticker[lot.ticker].append(lot.shares)
 
     for ticker, position in positions.items():
@@ -245,6 +259,7 @@ def _security_for_ticker(
     ticker: str,
     asset_type: str,
     *,
+    from_current_position: bool = False,
     is_completion_etf: bool = False,
     cusip: str | None = None,
     isin: str | None = None,
@@ -261,12 +276,16 @@ def _security_for_ticker(
         session.add(security)
         session.flush()
     else:
-        if security.asset_type != asset_type and ticker in {"VB", "VXF"}:
-            raise AppError(
-                "security_type_mismatch",
-                "Broker security metadata conflicts with stored type",
-                status_code=422,
-            )
+        if security.asset_type != asset_type:
+            if "UNCLASSIFIED" in {security.asset_type, asset_type}:
+                if from_current_position:
+                    security.asset_type = asset_type
+            elif ticker in {"VB", "VXF"}:
+                raise AppError(
+                    "security_type_mismatch",
+                    "Broker security metadata conflicts with stored type",
+                    status_code=422,
+                )
         security.is_completion_etf = (
             security.is_completion_etf or is_completion_etf or ticker in {"VB", "VXF"}
         )
@@ -418,6 +437,7 @@ def sync_portfolio(
                     session,
                     position.ticker,
                     position.asset_type,
+                    from_current_position=True,
                     is_completion_etf=position.is_completion_etf,
                     cusip=position.cusip,
                     isin=position.isin,

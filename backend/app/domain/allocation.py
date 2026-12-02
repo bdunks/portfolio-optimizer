@@ -69,6 +69,8 @@ def _validated_assignment(
 
 def resolve_holding(policy: AllocationPolicy, security: SecurityIdentity) -> AssignmentResolution:
     """Resolve approved ETF candidates first, then US direct-index holdings."""
+    if security.asset_type == "UNCLASSIFIED":
+        return AssignmentResolution(None, None, "unclassified_holding")
     allowed = [row for row in policy.allowed_securities if row.ticker == security.ticker]
     if allowed:
         best_priority = min(row.priority for row in allowed)

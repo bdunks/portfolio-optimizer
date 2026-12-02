@@ -14,6 +14,7 @@ import type {
   HealthResponse,
   LotPageResponse,
   OptimizerRecommendationsResponse,
+  EtradeAuthStatusResponse,
   PolicyUpdateInput,
   SyncResponseDTO,
   WashSalesResponse,
@@ -37,6 +38,9 @@ import { selectWorkspaceReadiness } from './workspace-selectors';
 
 const actionNames = [
   'loadHealth',
+  'loadEtradeAuthStatus',
+  'startEtradeAuth',
+  'verifyEtradeAuth',
   'loadPortfolio',
   'loadLots',
   'loadWashSales',
@@ -106,6 +110,7 @@ export function createWorkspaceStore(client: ApiClient = api) {
     const activityFilters = ref<ActivityQuery>({});
     const currentRun = shallowRef<OptimizerRecommendationsResponse | null>(null);
     const lastSync = shallowRef<SyncResponseDTO | null>(null);
+    const etradeAuthStatus = shallowRef<EtradeAuthStatusResponse | null>(null);
     const reviewState = reactive<WorkspaceReviewState>({
       currentRunView: null,
       reviewMutationCount: 0,
@@ -154,6 +159,7 @@ export function createWorkspaceStore(client: ApiClient = api) {
     let initialLoad: Promise<void> | null = null;
     let portfolioSequence = 0;
 
+    let etradeAuthRevision = 0;
     async function perform<T>(
       action: WorkspaceAction,
       operation: (isCurrent: () => boolean) => Promise<T>,
@@ -290,6 +296,29 @@ export function createWorkspaceStore(client: ApiClient = api) {
 
     function loadHealth() {
       return load('loadHealth', healthResource, () => client.getHealth());
+    }
+
+    function loadEtradeAuthStatus() {
+      const revision = ++etradeAuthRevision;
+      return perform('loadEtradeAuthStatus', async () => {
+        const result = await client.getEtradeAuthStatus();
+        if (revision === etradeAuthRevision) etradeAuthStatus.value = result;
+        return result;
+      });
+    }
+
+    function startEtradeAuth() {
+      etradeAuthRevision += 1;
+      return perform('startEtradeAuth', () => client.startEtradeAuth());
+    }
+
+    function verifyEtradeAuth(verifier: string) {
+      const revision = ++etradeAuthRevision;
+      return perform('verifyEtradeAuth', async () => {
+        const result = await client.verifyEtradeAuth(verifier);
+        if (revision === etradeAuthRevision) etradeAuthStatus.value = result;
+        return result;
+      });
     }
 
     function loadLots(query?: LotQuery) {
@@ -434,6 +463,7 @@ export function createWorkspaceStore(client: ApiClient = api) {
       workspaceResourceLoadPending,
       health,
       portfolio,
+      etradeAuthStatus,
       policy,
       activePolicy,
       lots,
@@ -445,6 +475,9 @@ export function createWorkspaceStore(client: ApiClient = api) {
       overviewLotCount,
       overviewLotCountGeneration,
       loadHealth,
+      loadEtradeAuthStatus,
+      startEtradeAuth,
+      verifyEtradeAuth,
       loadLots,
       loadWashSales,
       loadActivity,

@@ -5,20 +5,29 @@ import stat
 import subprocess
 import sys
 from datetime import UTC, datetime
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
+from alembic import command
+from alembic.config import Config
 from sqlalchemy import Engine, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.db.migrate import upgrade_database
 from app.db.models import (
+    Account,
     Base,
+    BrokerTransaction,
+    CurrentPosition,
+    CurrentQuote,
+    CurrentTaxLot,
     Policy,
     PolicyAllowedSecurity,
     PolicySleeve,
     Security,
+    SecurityExposure,
 )
 from app.db.session import create_database_engine
 
@@ -35,6 +44,15 @@ def _schema_sql(engine: Engine) -> dict[tuple[str, str], str]:
         return {(row.type, row.name): row.sql for row in rows}
 
 
+def _upgrade_to_initial_schema(engine: Engine) -> None:
+    backend_root = Path(__file__).resolve().parents[1]
+    config = Config(str(backend_root / "alembic.ini"))
+    config.set_main_option("script_location", str(backend_root / "migrations"))
+    with engine.begin() as connection:
+        config.attributes["connection"] = connection
+        command.upgrade(config, "0001_initial_schema")
+
+
 def test_fresh_migration_schema_matches_current_sqlalchemy_metadata(tmp_path: Path) -> None:
     migrated = create_database_engine(f"sqlite:///{tmp_path / 'fresh.sqlite3'}")
     reference = create_database_engine("sqlite:///:memory:")
@@ -46,7 +64,7 @@ def test_fresh_migration_schema_matches_current_sqlalchemy_metadata(tmp_path: Pa
         with migrated.connect() as connection:
             assert (
                 connection.scalar(text("SELECT version_num FROM alembic_version"))
-                == "0001_initial_schema"
+                == "0002_unclassified_asset_type"
             )
             connection.execute(
                 text(
@@ -108,6 +126,138 @@ def test_fresh_migration_schema_matches_current_sqlalchemy_metadata(tmp_path: Pa
     finally:
         migrated.dispose()
         reference.dispose()
+
+
+def test_unclassified_asset_type_migration_preserves_security_dependents(tmp_path: Path) -> None:
+    engine = create_database_engine(f"sqlite:///{tmp_path / 'unclassified-migration.sqlite3'}")
+    timestamp = datetime(2026, 1, 1, tzinfo=UTC)
+    try:
+        _upgrade_to_initial_schema(engine)
+        with Session(engine) as session, session.begin():
+            account = Account(
+                id=1,
+                broker_account_id_key="synthetic-account-key",
+                display_name="Synthetic account",
+                account_type="INDIVIDUAL",
+                cash_usd=Decimal("5.00"),
+                settled_buying_power_usd=Decimal("5.00"),
+                source="ETRADE",
+                as_of=timestamp,
+            )
+            security = Security(
+                ticker="SYN",
+                cusip="123456789",
+                isin="US1234567890",
+                asset_type="ETF",
+            )
+            session.add_all(
+                [
+                    account,
+                    security,
+                    Policy(id=1, saved_at=timestamp),
+                    PolicySleeve(
+                        policy_id=1,
+                        sleeve_key="us",
+                        display_name="US",
+                        sort_order=0,
+                        target_pct=Decimal(100),
+                        drift_band_pp=Decimal(0),
+                        is_direct_index_container=True,
+                    ),
+                ]
+            )
+            session.flush()
+            assert security.id is not None
+            session.add_all(
+                [
+                    CurrentPosition(
+                        account_id=1,
+                        security_id=security.id,
+                        shares=Decimal(2),
+                        market_value_usd=Decimal("25.50"),
+                        sync_generation=1,
+                        as_of=timestamp,
+                        broker_position_id="synthetic-position-id",
+                        broker_product_id='{"symbol":"SYN"}',
+                    ),
+                    CurrentTaxLot(
+                        account_id=1,
+                        broker_lot_id="synthetic-lot-id",
+                        security_id=security.id,
+                        acquired_date=timestamp.date(),
+                        shares=Decimal(2),
+                        available_shares=Decimal(2),
+                        adjusted_unit_basis_usd=Decimal("10.25"),
+                        source="ETRADE",
+                        as_of=timestamp,
+                        sync_generation=1,
+                    ),
+                    CurrentQuote(
+                        security_id=security.id,
+                        bid_usd=Decimal(12),
+                        ask_usd=Decimal(13),
+                        last_usd=Decimal("12.50"),
+                        source="ETRADE",
+                        as_of=timestamp,
+                        quality="good",
+                        sync_generation=1,
+                    ),
+                    BrokerTransaction(
+                        broker_transaction_key="synthetic-transaction-id",
+                        account_id=1,
+                        security_id=security.id,
+                        transaction_kind="BUY",
+                        transaction_time=timestamp,
+                        trade_date=timestamp.date(),
+                        shares=Decimal(2),
+                        amount_usd=Decimal("20.50"),
+                        is_acquisition=True,
+                        source="ETRADE",
+                    ),
+                    SecurityExposure(
+                        security_id=security.id,
+                        dimension="sector",
+                        exposure_key="synthetic-sector",
+                        weight=Decimal(1),
+                        provider="manual_csv",
+                        as_of_date=timestamp.date(),
+                    ),
+                    PolicyAllowedSecurity(
+                        policy_id=1,
+                        sleeve_key="us",
+                        ticker="SYN",
+                        priority=0,
+                    ),
+                ]
+            )
+
+        upgrade_database(engine)
+        with engine.connect() as connection:
+            for table in (
+                "current_position",
+                "current_tax_lot",
+                "current_quote",
+                "broker_transaction",
+                "security_exposure",
+                "policy_allowed_security",
+            ):
+                assert connection.scalar(text(f"SELECT count(*) FROM {table}")) == 1
+            assert (
+                connection.scalar(text("SELECT asset_type FROM security WHERE ticker = 'SYN'"))
+                == "ETF"
+            )
+            assert connection.execute(
+                text("SELECT broker_position_id, broker_product_id FROM current_position")
+            ).one() == ("synthetic-position-id", '{"symbol":"SYN"}')
+            assert connection.execute(
+                text("SELECT broker_lot_id, adjusted_unit_basis_usd FROM current_tax_lot")
+            ).one() == ("synthetic-lot-id", "10.25")
+            assert connection.execute(text("PRAGMA foreign_key_check")).all() == []
+
+        with Session(engine) as session, session.begin():
+            session.add(Security(ticker="UNCLASSIFIED", asset_type="UNCLASSIFIED"))
+    finally:
+        engine.dispose()
 
 
 def test_allowed_security_constraints_match_migration_and_metadata(tmp_path: Path) -> None:
@@ -262,7 +412,7 @@ def test_alembic_cli_uses_private_protected_engine_and_environment_url(tmp_path:
             assert connection.scalar(text("PRAGMA busy_timeout")) == 5000
             assert (
                 connection.scalar(text("SELECT version_num FROM alembic_version"))
-                == "0001_initial_schema"
+                == "0002_unclassified_asset_type"
             )
     finally:
         engine.dispose()

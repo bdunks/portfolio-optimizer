@@ -38,6 +38,14 @@ Local, single-user, **single-account** tax-aware decision-support app for a sing
 - Test broker/order flows with deterministic fakes unless the owner explicitly authorizes a live read check.
 - Report actual test/build/benchmark outcomes; never claim a check or integration was verified without running it.
 
+## Testing discipline
+
+- Test public outcomes and regressions, not private helpers (`_screen`, `_fingerprint_bundle`, `_oauth`), internal runtime wiring (`importlib.reload`), or monkeypatched belt-and-suspenders guards.
+- Test each invariant once at its owning layer (domain, adapter, or API); do not re-test the same validation error across schema, domain, solver, and HTTP layers.
+- Avoid giant multi-phase "task checklist" integration tests that re-verify flows already covered by focused tests, and avoid mid-test SQLite row mutations to fake legacy states.
+- Keep migration tests to one populated upgrade check per migration; do not test unused Alembic modes (`--sql` offline, CLI downgrades, or pre-corrupted DBs).
+- Reserve Playwright E2E (`frontend/e2e/`) for real end-to-end flows; do not add Playwright tests that mock the API with `page.route` just to test UI state transitions (use Vitest instead).
+
 ## Backlog
 
 - Use `backlog` for substantial or multi-step work, or when asked; skip it for small fixes.

@@ -1917,3 +1917,104 @@ test('sync explicitly, run recommendations, and review seeded records', async ({
     ).toBeVisible();
   }
 });
+
+test('Overview completes the explicit in-memory E*TRADE OAuth flow without syncing automatically', async ({
+  seededApp,
+  page,
+}) => {
+  let authStatus: {
+    status: string;
+    available: boolean;
+    authenticated: boolean;
+    pending_expires_at: string | null;
+    account_id_key: string | null;
+    phase: number;
+    message: string;
+  } = {
+    status: 'unauthenticated',
+    available: true,
+    authenticated: false,
+    pending_expires_at: null,
+    account_id_key: null,
+    phase: 3,
+    message: 'Ready for authorization',
+  };
+  let statusReads = 0;
+  let startRequests = 0;
+  let syncRequests = 0;
+  let verifyBody: unknown;
+  await page.route('**/api/v1/auth/etrade/status', async (route) => {
+    statusReads += 1;
+    await route.fulfill({ json: authStatus });
+  });
+  await page.route('**/api/v1/auth/etrade/start', async (route) => {
+    startRequests += 1;
+    authStatus = {
+      ...authStatus,
+      status: 'pending',
+      pending_expires_at: '2026-11-13T16:05:00Z',
+      message: 'Authorization pending',
+    };
+    await route.fulfill({
+      json: {
+        authorize_url:
+          'https://us.etrade.com/e/t/etws/authorize?key=synthetic-key&token=request-token',
+      },
+    });
+  });
+  await page.route('**/api/v1/auth/etrade/verify', async (route) => {
+    verifyBody = route.request().postDataJSON();
+    authStatus = {
+      ...authStatus,
+      status: 'authenticated',
+      authenticated: true,
+      pending_expires_at: null,
+    };
+    await route.fulfill({ json: authStatus });
+  });
+  await page.route('**/api/v1/portfolio/sync', async (route) => {
+    syncRequests += 1;
+    await route.continue();
+  });
+
+  await page.goto(new URL('/', seededApp.baseUrl).toString());
+  await expect(page.getByRole('heading', { name: 'E*TRADE connection' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Start authorization' })).toBeVisible();
+  const savedSnapshot = page.getByText(/^Saved portfolio snapshot:/);
+  await expect(savedSnapshot).not.toContainText('Loading');
+  const snapshotBeforeAuthorization = await savedSnapshot.textContent();
+  expect(statusReads).toBe(1);
+  expect(startRequests).toBe(0);
+  expect(syncRequests).toBe(0);
+
+  await page.getByRole('button', { name: 'Start authorization' }).click();
+  const authorizeLink = page.getByRole('link', { name: 'Open E*TRADE authorization' });
+  await expect(authorizeLink).toHaveAttribute(
+    'href',
+    'https://us.etrade.com/e/t/etws/authorize?key=synthetic-key&token=request-token',
+  );
+  await expect(authorizeLink).toHaveAttribute('target', '_blank');
+  await expect(authorizeLink).toHaveAttribute('rel', 'noopener noreferrer');
+  await page.getByRole('textbox', { name: 'E*TRADE verifier' }).fill('12345');
+  await page.getByRole('button', { name: 'Verify authorization' }).click();
+  await expect(
+    page.getByText('Connected to E*TRADE. Portfolio sync remains a separate manual action.', {
+      exact: true,
+    }),
+  ).toBeVisible();
+  expect(verifyBody).toEqual({ verifier: '12345' });
+  expect(await savedSnapshot.textContent()).toBe(snapshotBeforeAuthorization);
+  expect(statusReads).toBe(2);
+  expect(startRequests).toBe(1);
+  expect(syncRequests).toBe(0);
+
+  const syncResponsePromise = page.waitForResponse(
+    (response) =>
+      response.request().method() === 'POST' && response.url().includes('/api/v1/portfolio/sync'),
+  );
+  await page.getByRole('button', { name: 'Sync Portfolio' }).click();
+  const syncResponse = await syncResponsePromise;
+  expect(syncResponse.ok()).toBeTruthy();
+  await expect(page.getByRole('button', { name: 'Sync Portfolio' })).toBeEnabled();
+  expect(syncRequests).toBe(1);
+});

@@ -390,6 +390,7 @@ position = _position
 quote = _quote
 quote_response = _quote_response
 response = _response
+token_response = _token_response
 
 seed_policy = _seed_policy
 transaction = _transaction

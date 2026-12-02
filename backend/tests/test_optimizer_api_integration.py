@@ -19,6 +19,7 @@ from app.broker.fake import FakeBroker
 from app.db.models import (
     Account,
     CurrentPosition,
+    CurrentTaxLot,
     OptimizerRun,
     Policy,
     RecommendationGroup,
@@ -490,6 +491,9 @@ def test_real_optimizer_http_pipeline_persists_fee_adjusted_reviewed_lots_and_re
                     assert csv_lots[lot_id]["lot_shares"] == lot["shares"]
                     assert csv_lots[lot_id]["acquired_date"] == lot["acquired_date"]
                     assert csv_lots[lot_id]["adjusted_basis_usd"] == lot["adjusted_basis_usd"]
+                    assert csv_lots[lot_id]["unit_basis_approximate"] == str(
+                        lot_id in confirmed["optimizer_metrics"]["approximate_unit_basis_lot_ids"]
+                    )
                     assert csv_lots[lot_id]["st_lt"] == lot["st_lt"]
                     assert csv_lots[lot_id]["realized_pl_usd"] == lot["realized_pl_usd"]
                     assert csv_lots[lot_id]["lot_selected"] == str(lot["selected"])
@@ -826,4 +830,60 @@ def test_persisted_lot_quantity_mismatch_fails_optimizer_closed(
         rejected = client.post("/api/v1/optimizer/runs", json={})
         assert rejected.status_code == 422, rejected.text
         assert rejected.json()["code"] == "incomplete_lots"
+    app.state.runtime.engine.dispose()
+
+
+def test_lot_api_reports_authoritative_unit_total_and_approximation(
+    app_factory: AppFactory, tmp_path: Path
+) -> None:
+    app = app_factory(
+        database_url=f"sqlite:///{tmp_path / 'lot-basis-report.sqlite3'}",
+        broker=FakeBroker(fee_adjusted_snapshot()),
+        seed_demo_data=True,
+    )
+    with TestClient(app, base_url="http://localhost") as client:
+        activate_test_policy(client)
+        with app.state.runtime.session_factory.begin() as session:
+            lot = session.scalar(
+                select(CurrentTaxLot).where(CurrentTaxLot.broker_lot_id == OLD_LOT_ID)
+            )
+            assert lot is not None
+            lot.adjusted_unit_basis_usd = Decimal(120)
+            lot.broker_total_cost_usd = Decimal(500)
+            lot.broker_total_cost_source_usd = Decimal(500)
+
+        row = next(
+            item
+            for item in client.get("/api/v1/lots?ticker=AAPL").json()["items"]
+            if item["broker_lot_id"] == OLD_LOT_ID
+        )
+        assert row["adjusted_unit_basis_usd"] == "50"
+        assert row["adjusted_total_basis_usd"] == "500"
+        assert row["unrealized_pl_usd"] == "500"
+        assert "lot_unit_basis_approximate" not in row["quality_flags"]
+
+        with app.state.runtime.session_factory.begin() as session:
+            lot = session.scalar(
+                select(CurrentTaxLot).where(CurrentTaxLot.broker_lot_id == OLD_LOT_ID)
+            )
+            position = session.scalar(select(CurrentPosition))
+            assert lot is not None
+            assert position is not None
+            lot.shares = Decimal(3)
+            lot.available_shares = Decimal(3)
+            lot.adjusted_unit_basis_usd = Decimal(120)
+            lot.broker_total_cost_usd = Decimal(1)
+            lot.broker_total_cost_source_usd = Decimal(1)
+            position.shares = Decimal(4)
+            position.market_value_usd = Decimal(400)
+
+        row = next(
+            item
+            for item in client.get("/api/v1/lots?ticker=AAPL").json()["items"]
+            if item["broker_lot_id"] == OLD_LOT_ID
+        )
+        assert row["adjusted_unit_basis_usd"] == "0.333333333333"
+        assert row["adjusted_total_basis_usd"] == "1"
+        assert row["unrealized_pl_usd"] == "299"
+        assert "lot_unit_basis_approximate" in row["quality_flags"]
     app.state.runtime.engine.dispose()

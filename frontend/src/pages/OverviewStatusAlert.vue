@@ -21,6 +21,12 @@
       <ul v-if="warnings.length">
         <li v-for="warning in warnings" :key="warning">{{ warning }}</li>
       </ul>
+      <ul v-if="unclassifiedPositions.length" class="grid gap-1" aria-label="Unclassified holdings">
+        <li v-for="position in unclassifiedPositions" :key="position.ticker">
+          {{ position.ticker }} — Unclassified — broker-reported value:
+          {{ formatUsd(position.market_value_usd) }}
+        </li>
+      </ul>
     </AlertDescription>
   </Alert>
 </template>
@@ -28,8 +34,15 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import { Alert, AlertDescription } from '@/components/ui/alert';
+import { formatUsd } from '@/utils/display-values';
 import { useWorkspaceStore } from '@/stores/workspace-store';
 import { selectResourceFreshnessNotices } from '@/stores/workspace-selectors';
+const unclassifiedPositions = computed(() => {
+  const portfolio = store.portfolio;
+  return portfolio?.status === 'ready'
+    ? portfolio.positions.filter((position) => position.asset_type === 'UNCLASSIFIED')
+    : [];
+});
 
 defineProps<{ dataReady: boolean }>();
 const store = useWorkspaceStore();
@@ -66,6 +79,11 @@ const warnings = computed(() => {
     if (portfolio.sync.last_error_code || portfolio.sync.last_error_summary) {
       result.push(
         `Sync error: ${portfolio.sync.last_error_code ?? ''} ${portfolio.sync.last_error_summary ?? ''}`.trim(),
+      );
+    }
+    if (portfolio.status === 'ready' && unclassifiedPositions.value.length > 0) {
+      result.push(
+        'Unclassified holdings remain included in account value, but are not assigned to a sleeve or treated as equity, ETF, or cash. Review the broker classification and sync again; recommendations and re-solves are blocked until classification is supported.',
       );
     }
     const coverage = portfolio.coverage;

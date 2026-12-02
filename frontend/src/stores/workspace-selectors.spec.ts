@@ -69,6 +69,18 @@ describe('shared workspace lifecycle selectors', () => {
         resourceFreshness: freshResources,
       }).canRunOptimizer,
     ).toBe(true);
+    const unclassifiedPortfolio = {
+      ...portfolio,
+      positions: [{ ticker: 'SYNTHETIC', asset_type: 'UNCLASSIFIED' }],
+    } as unknown as typeof portfolio;
+    expect(
+      selectWorkspaceReadiness({
+        health,
+        portfolio: unclassifiedPortfolio,
+        activePolicy,
+        resourceFreshness: freshResources,
+      }),
+    ).toMatchObject({ dataReady: true, unclassifiedHoldings: true, canRunOptimizer: false });
     expect(
       selectWorkspaceReadiness({
         health,

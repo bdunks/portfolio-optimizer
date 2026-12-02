@@ -40,6 +40,7 @@ from app.domain.trade_dates import (
 )
 from app.schemas import BrokerSnapshot
 from app.services.financial_input_loader import load_financial_inputs
+from tests.optimizer_test_support import inputs as _optimizer_inputs
 from tests.test_support import AppFactory
 
 TEST_TRADE_DATE = date(2026, 11, 5)
@@ -374,6 +375,12 @@ def test_large_portfolio_loads_and_round_trips_immutable_inputs(
             json.loads(json.dumps(provenance)), proposed_trade_date=TEST_TRADE_DATE
         )
         assert restored == precise_inputs
+
+        legacy_provenance = cast(dict[str, object], json.loads(json.dumps(provenance)))
+        legacy_lots = cast(list[dict[str, object]], legacy_provenance["lots"])
+        for frozen_lot in legacy_lots:
+            frozen_lot.pop("broker_total_cost_usd", None)
+        assert financial_inputs_from_provenance(legacy_provenance) == precise_inputs
         assert restored.account.cash_usd.as_tuple() == long_cash.as_tuple()
         assert restored.account.as_of.isoformat() == offset_as_of.isoformat()
         assert restored.proposed_trade_date == TEST_TRADE_DATE
@@ -395,3 +402,21 @@ def test_large_portfolio_loads_and_round_trips_immutable_inputs(
         frozen_settings["unrecognized_optimizer_setting"] = "reject"
         with pytest.raises(ValidationError):
             financial_inputs_from_provenance(unknown_setting)
+
+
+@pytest.mark.parametrize("total", ["-1", "NaN", "Infinity"])
+def test_frozen_inputs_reject_invalid_authoritative_lot_totals(total: str) -> None:
+    bundle = _optimizer_inputs().to_provenance()
+    lots = cast(list[dict[str, object]], bundle["lots"])
+    lots[0]["broker_total_cost_usd"] = total
+
+    with pytest.raises(ValidationError):
+        financial_inputs_from_provenance(bundle)
+
+
+def test_frozen_inputs_accept_zero_authoritative_lot_total() -> None:
+    bundle = _optimizer_inputs().to_provenance()
+    lots = cast(list[dict[str, object]], bundle["lots"])
+    lots[0]["broker_total_cost_usd"] = "0"
+
+    assert financial_inputs_from_provenance(bundle).lots[0].broker_total_cost_usd == Decimal(0)

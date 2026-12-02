@@ -20,6 +20,8 @@ from app.broker.etrade_factory import build_etrade_services_from_env
 from app.broker.etrade_oauth import EtradeOAuthService
 from app.broker.etrade_read import EtradeReadAdapter
 from app.broker.fake import FakeBroker
+from app.dependencies import AppOverrides
+from app.main import create_app
 from app.services.errors import AppError
 from tests.test_support import AppFactory
 
@@ -368,6 +370,7 @@ def test_auth_api_flow_signing_status_demo_and_memory_only(
         "246810",
     )
     assert all(value not in caplog.text for value in forbidden)
+
     database_bytes = database_path.read_bytes()
     assert all(value.encode() not in database_bytes for value in forbidden)
 
@@ -589,6 +592,29 @@ def test_replaced_and_expired_pending_states_cannot_be_reused(
         assert expired.status_code == 409
         assert client.get("/api/v1/auth/etrade/status").json()["status"] == "unauthenticated"
         assert len(calls) == 4
+
+
+def test_reauthorization_status_keeps_active_session_and_reports_pending_expiry() -> None:
+    clock = FixedClock(datetime(2026, 11, 5, 16, 0, tzinfo=UTC))
+    service, _, calls = _service(
+        clock,
+        [
+            _token_response("request-one", "request-secret-one"),
+            _token_response("access-token", "access-secret"),
+            _token_response("request-two", "request-secret-two"),
+        ],
+    )
+    try:
+        service.start()
+        service.verify("123456")
+        service.start()
+        status = service.status()
+        assert status["status"] == "authenticated"
+        assert status["authenticated"] is True
+        assert status["pending_expires_at"] == datetime(2026, 11, 5, 16, 5, tzinfo=UTC)
+        assert len(calls) == 3
+    finally:
+        service.close()
 
 
 def test_renewal_idle_boundaries_activity_and_hard_expiry() -> None:
@@ -826,3 +852,31 @@ def test_expiry_uses_next_eastern_midnight_across_dst(
     assert error.value.status_code == 401
     assert len(calls) == 2
     service.close()
+
+
+def test_create_app_composes_etrade_from_env_without_network_calls(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    consumer_key = "synthetic-default-key"
+    consumer_secret = "synthetic-default-secret"
+    monkeypatch.setenv("ETRADE_CONSUMER_KEY", consumer_key)
+    monkeypatch.setenv("ETRADE_CONSUMER_SECRET", consumer_secret)
+    monkeypatch.setenv("ETRADE_ACCOUNT_ID_KEY", " \t ")
+    monkeypatch.setenv("PORTFOLIO_DATABASE_URL", f"sqlite:///{tmp_path / 'default-app.sqlite3'}")
+    monkeypatch.delenv("PORTFOLIO_ENABLE_ITOT_REFRESH", raising=False)
+    tripwire = StubAdapter([])
+    monkeypatch.setattr(HTTPAdapter, "send", tripwire.send)
+
+    with TestClient(create_app(), base_url="http://localhost:8000") as client:
+        status = client.get("/api/v1/auth/etrade/status")
+        assert status.status_code == 200
+        assert status.json()["available"] is True
+        assert status.json()["account_id_key"] is None
+        assert consumer_key not in status.text
+        assert consumer_secret not in status.text
+        assert tripwire.calls == []
+
+    with TestClient(create_app(AppOverrides()), base_url="http://localhost:8000") as client:
+        assert client.get("/api/v1/auth/etrade/status").json()["status"] == "disabled"
+        assert client.post("/api/v1/auth/etrade/start").status_code == 503
+    assert tripwire.calls == []

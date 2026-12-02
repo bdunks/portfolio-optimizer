@@ -28,6 +28,15 @@ from app.db.models import (
     SyncState,
 )
 from app.db.session import create_database_engine, make_session_factory
+from app.schemas import (
+    BrokerSnapshot,
+    CoverageInput,
+    ExposureInput,
+    LotInput,
+    PositionInput,
+    QuoteInput,
+    TransactionInput,
+)
 from app.services.financial_input_loader import load_financial_inputs
 from tests.etrade_snapshot_support import (
     ACCOUNT_ID,
@@ -46,6 +55,7 @@ from tests.etrade_snapshot_support import position as _position
 from tests.etrade_snapshot_support import quote as _quote
 from tests.etrade_snapshot_support import seed_policy as _seed_policy
 from tests.etrade_snapshot_support import transaction as _transaction
+from tests.optimizer_fixture import activate_test_policy
 from tests.test_support import AppFactory
 
 
@@ -327,10 +337,249 @@ def _arm_post_flush_failure(engine: Engine) -> tuple[Callable[..., None], set[st
     return fail_after_tax_lot_insert, observed
 
 
+def test_nonposition_snapshot_rows_do_not_promote_absent_unclassified_securities(
+    app_factory: AppFactory,
+    tmp_path: Path,
+) -> None:
+    coverage = CoverageInput(
+        positions=True,
+        lots=True,
+        transactions=True,
+        balances=True,
+        quotes=True,
+        lookthrough=True,
+        transaction_history_start_date=HISTORY_START,
+        transaction_history_end_date=HISTORY_END,
+    )
+
+    def snapshot(
+        *,
+        positions: list[PositionInput] | None = None,
+        lots: list[LotInput] | None = None,
+        quotes: list[QuoteInput] | None = None,
+        transactions: list[TransactionInput] | None = None,
+        exposures: list[ExposureInput] | None = None,
+    ) -> BrokerSnapshot:
+        if exposures is None:
+            exposures = []
+        if transactions is None:
+            transactions = []
+        if quotes is None:
+            quotes = []
+        if lots is None:
+            lots = []
+        if positions is None:
+            positions = []
+        return BrokerSnapshot(
+            account_id_key=ACCOUNT_KEY,
+            display_name="Synthetic managed account",
+            account_type="INDIVIDUAL",
+            tax_treatment="TAXABLE",
+            source="ETRADE",
+            as_of=NOW,
+            cash_usd=Decimal(1000),
+            settled_buying_power_usd=Decimal(1000),
+            coverage=coverage,
+            positions=positions,
+            lots=lots,
+            quotes=quotes,
+            transactions=transactions,
+            exposures=exposures,
+        )
+
+    tickers = ("VTI", "EXPO", "TXNQ")
+    initial = snapshot(
+        positions=[
+            PositionInput(
+                ticker=t,
+                asset_type="UNCLASSIFIED",
+                shares=Decimal(1),
+                market_value_usd=Decimal("100.25"),
+                broker_position_id=f"pos-{t}",
+            )
+            for t in tickers
+        ],
+        lots=[
+            LotInput(
+                ticker=t,
+                broker_lot_id=f"lot-{t}",
+                acquired_date=HISTORY_START,
+                shares=Decimal(1),
+                available_shares=Decimal(1),
+                adjusted_unit_basis_usd=Decimal("10.25"),
+                broker_total_cost_usd=Decimal("10.25"),
+                source="ETRADE",
+                as_of=NOW,
+            )
+            for t in tickers
+        ],
+        quotes=[
+            QuoteInput(
+                ticker=t,
+                bid_usd=Decimal("10.01"),
+                ask_usd=Decimal("10.03"),
+                last_usd=Decimal("10.02"),
+                source="ETRADE",
+                as_of=NOW,
+            )
+            for t in tickers
+        ],
+    )
+    absent = snapshot(
+        quotes=[
+            QuoteInput(
+                ticker=t,
+                bid_usd=Decimal("10.01"),
+                ask_usd=Decimal("10.03"),
+                last_usd=Decimal("10.02"),
+                source="ETRADE",
+                as_of=NOW,
+            )
+            for t in ("VTI", "FRESH")
+        ],
+        transactions=[
+            TransactionInput(
+                broker_transaction_key="tx-TXNQ",
+                ticker="TXNQ",
+                transaction_kind="BUY",
+                transaction_time=NOW,
+                trade_date=HISTORY_END,
+                shares=Decimal(1),
+                amount_usd=Decimal("10.02"),
+                is_acquisition=True,
+                source="ETRADE",
+            )
+        ],
+        exposures=[
+            ExposureInput(
+                ticker="EXPO",
+                dimension="sector",
+                exposure_key="Synthetic",
+                weight=Decimal(1),
+                provider="manual_csv",
+                as_of_date=HISTORY_END,
+            )
+        ],
+    )
+
+    snapshots = [initial, absent]
+
+    class SnapshotSequence:
+        def fetch_snapshot(self) -> BrokerSnapshot:
+            return snapshots.pop(0)
+
+    engine = create_database_engine(f"sqlite:///{tmp_path / 'unclassified-fallbacks.sqlite3'}")
+    factory = make_session_factory(engine)
+    app = app_factory(engine=engine, broker=SnapshotSequence())
+    try:
+        with TestClient(app, base_url="http://localhost:8000") as client:
+            activate_test_policy(client)
+            assert client.post("/api/v1/portfolio/sync").status_code == 200
+            assert client.post("/api/v1/portfolio/sync").status_code == 200
+            with factory() as session:
+                by_ticker = {
+                    row.ticker: row.asset_type
+                    for row in session.scalars(
+                        select(Security).where(Security.ticker.in_((*tickers, "FRESH")))
+                    ).all()
+                }
+                assert by_ticker == {
+                    "VTI": "UNCLASSIFIED",
+                    "EXPO": "UNCLASSIFIED",
+                    "TXNQ": "UNCLASSIFIED",
+                    "FRESH": "ETF",
+                }
+    finally:
+        engine.dispose()
+
+
+def test_unclassified_position_is_published_but_blocks_recommendations_and_recovers(
+    app_factory: AppFactory,
+    tmp_path: Path,
+) -> None:
+    unclassified_position = _position("VTI", position_id="102")
+    unclassified_product = unclassified_position["Product"]
+    assert isinstance(unclassified_product, dict)
+    unclassified_product["cusip"] = "987654321"
+    unclassified_product["securityType"] = "synthetic-unsupported-classification"
+
+    known_etf_position = _position("VTI", position_id="102")
+    known_etf_product = known_etf_position["Product"]
+    assert isinstance(known_etf_product, dict)
+    known_etf_product["cusip"] = "987654321"
+    known_etf_product["securitySubType"] = "ETF"
+
+    app, engine, _, _, _ = _publication_app(
+        app_factory,
+        tmp_path,
+        [
+            *_successful_cycle(quote_symbols=("AAA", "VTI")),
+            *_successful_cycle(position_rows=(unclassified_position,), quote_symbols=("VTI",)),
+            *_successful_cycle(position_rows=(known_etf_position,), quote_symbols=("VTI",)),
+        ],
+    )
+    try:
+        with TestClient(app, base_url="http://localhost:8000") as client:
+            activate_test_policy(client)
+            assert client.post("/api/v1/portfolio/sync").status_code == 200
+            created = client.post(
+                "/api/v1/optimizer/runs", json={"proposed_trade_date": "2026-11-13"}
+            )
+            assert created.status_code == 201, created.text
+            run_id = created.json()["run_id"]
+
+            unclassified_sync = client.post("/api/v1/portfolio/sync")
+            assert unclassified_sync.status_code == 200, unclassified_sync.text
+            portfolio = client.get("/api/v1/portfolio").json()
+            assert portfolio["positions"][0]["asset_type"] == "UNCLASSIFIED"
+            assert Decimal(portfolio["portfolio_total_usd"]) == Decimal(
+                "1234.567890123456789"
+            ) + Decimal("100.25")
+            assert portfolio["unassigned_tickers"] == ["VTI"]
+            assert client.get("/api/v1/lots?ticker=VTI").json()["items"][0]["asset_type"] == (
+                "UNCLASSIFIED"
+            )
+
+            blocked_run = client.post(
+                "/api/v1/optimizer/runs", json={"proposed_trade_date": "2026-11-13"}
+            )
+            assert blocked_run.status_code == 422
+            assert blocked_run.json()["code"] == "unclassified_holdings_present"
+            blocked_selection = client.post(
+                f"/api/v1/optimizer/runs/{run_id}/selection",
+                json={"selected_group_ids": [], "selected_sell_lots": {}},
+            )
+            assert blocked_selection.status_code == 422
+            assert blocked_selection.json()["code"] == "unclassified_holdings_present"
+
+            recovered_sync = client.post("/api/v1/portfolio/sync")
+            assert recovered_sync.status_code == 200, recovered_sync.text
+            recovered = client.get("/api/v1/portfolio").json()
+            assert recovered["positions"][0]["asset_type"] == "ETF"
+            assert recovered["unassigned_tickers"] == []
+    finally:
+        engine.dispose()
+
+
 def test_composed_sync_publishes_exact_generation_readback_and_restart(
     app_factory: AppFactory, tmp_path: Path
 ) -> None:
-    first_cycle = _successful_cycle()
+    first_cycle = _successful_cycle(
+        position_rows=(
+            _position(
+                shares=Decimal(3),
+                product_id={
+                    "symbol": "AAA",
+                    "typeCode": "EQUITY",
+                    "nested": {
+                        "precise": Decimal("0.123456789012345678901234567890123456789"),
+                        "unicode": "é",
+                    },
+                },
+            ),
+        ),
+        lot_rows=(_lot(shares=Decimal(3), available=Decimal("2.75"), total_cost=Decimal(1)),),
+    )
     second_cycle = _successful_cycle(
         account_rows=(_account("other-account", ACCOUNT_ID + 1), _account()),
         quote_symbols=("AAA", "BBB", "CCC"),
@@ -378,9 +627,11 @@ def test_composed_sync_publishes_exact_generation_readback_and_restart(
             assert "broker_total_cost_usd" not in lot
             assert "broker_acquired_date_source" not in lot
             assert "reserved_shares" not in lot
-            assert lot["remaining_shares"] == "1"
-            assert lot["available_shares"] == "0.75"
-            assert lot["adjusted_unit_basis_usd"] == "255.87"
+            assert lot["remaining_shares"] == "3"
+            assert lot["available_shares"] == "2.75"
+            assert lot["adjusted_unit_basis_usd"] == "0.333333333333"
+            assert lot["adjusted_total_basis_usd"] == "1"
+            assert lot["quality_flags"] == ["lot_unit_basis_approximate"]
             assert datetime.fromisoformat(lot["as_of"]) == NOW
 
             wash = client.get("/api/v1/wash-sales").json()
@@ -421,8 +672,8 @@ def test_composed_sync_publishes_exact_generation_readback_and_restart(
                     "typeCode": "EQUITY",
                 }
                 assert position_row.as_of == NOW
-                assert lot_row.broker_total_cost_usd == Decimal("255.87")
-                assert lot_row.broker_total_cost_source_usd == Decimal("255.87")
+                assert lot_row.broker_total_cost_usd == Decimal(1)
+                assert lot_row.broker_total_cost_source_usd == Decimal(1)
                 assert lot_row.reserved_shares == Decimal("0.25")
                 assert (
                     lot_row.broker_acquired_date_source
@@ -447,6 +698,8 @@ def test_composed_sync_publishes_exact_generation_readback_and_restart(
                 )
                 assert inputs.account.as_of == account.as_of
                 assert len(inputs.positions) == len(inputs.lots) == len(inputs.quotes) == 1
+
+                assert inputs.lots[0].broker_total_cost_usd == Decimal(1)
                 assert inputs.transactions[0].broker_transaction_key == "transaction-1"
 
             _seed_independent_exposure(factory)

@@ -55,6 +55,7 @@
         </ReviewTradesModal>
       </template>
     </WorkspacePageHeader>
+    <EtradeOAuthPanel />
 
     <OverviewStatusAlert :data-ready="workspaceReadiness.dataReady" />
     <section
@@ -306,6 +307,7 @@ import {
 } from '@/stores/workspace-selectors';
 import OverviewStatusAlert from './OverviewStatusAlert.vue';
 import OverviewSyncStatus from './OverviewSyncStatus.vue';
+import EtradeOAuthPanel from '@/components/EtradeOAuthPanel.vue';
 
 const store = useWorkspaceStore();
 const exposureCache = ref<Awaited<ReturnType<typeof api.getExposureCache>> | null>(null);

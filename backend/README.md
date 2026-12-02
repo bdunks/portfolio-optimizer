@@ -27,6 +27,12 @@ When both nonblank E*TRADE consumer credentials are loaded, the standard app com
 uv run uvicorn app.main:app --host 127.0.0.1 --port 8000 --env-file .env
 ```
 
+For a one-off local sync with sanitized adapter progress visible in the backend terminal, run from `backend/` with this opt-in configuration (it enables only `app.broker.etrade_read` INFO logs and does not enable HTTP debug):
+
+```bash
+uv run uvicorn app.main:app --host 127.0.0.1 --port 8000 --env-file .env --log-level info --log-config etrade-logging.json
+```
+
 The application does not read `.env` itself. Uvicorn loads it only when started with `--env-file .env`; the default local command above remains disconnected unless credentials are already in the process environment. With both consumer credentials set, the app enables interactive OAuth and the existing user-directed `POST /api/v1/portfolio/sync`; app creation, startup, and local status GETs do not contact E*TRADE. `ETRADE_ACCOUNT_ID_KEY` is an optional single-account selector. The first durable account binding is published only with a successful complete sync. The E*TRADE authorization URL contains only the consumer identifier and temporary request token; the consumer secret, request-token secret, and access credentials stay backend-only. Token material is never logged or stored in SQLite, and OAuth state is held only in process memory and discarded on shutdown, so a restart requires new authorization.
 The policy draft endpoint accepts `settings`, `sleeves`, and `allowed_securities`. Targets are exact decimal strings; top-level targets and each enabled nested allocation must total exactly `100`. Drafts are saved even when target sums are invalid, but activation rejects invalid sums and unassigned holdings. Posting a new draft creates a new immutable revision; an activated revision cannot be edited or reactivated.
 

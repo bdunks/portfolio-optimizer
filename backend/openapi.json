@@ -1067,7 +1067,8 @@
           "asset_type": {
             "enum": [
               "EQUITY",
-              "ETF"
+              "ETF",
+              "UNCLASSIFIED"
             ],
             "title": "Asset Type",
             "type": "string"
@@ -2305,7 +2306,8 @@
           "asset_type": {
             "enum": [
               "EQUITY",
-              "ETF"
+              "ETF",
+              "UNCLASSIFIED"
             ],
             "title": "Asset Type",
             "type": "string"

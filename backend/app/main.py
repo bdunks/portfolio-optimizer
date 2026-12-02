@@ -16,6 +16,7 @@ from fastapi.responses import JSONResponse
 from starlette.middleware.base import RequestResponseEndpoint
 from starlette.responses import Response
 
+from app.broker.etrade_factory import build_etrade_services_from_env
 from app.db.migrate import upgrade_database
 from app.db.session import create_database_engine, make_session_factory
 from app.dependencies import AppOverrides, AppRuntime
@@ -130,8 +131,9 @@ class _PortfolioOptimizerFastAPI(FastAPI):
 
 
 def create_app(overrides: AppOverrides | None = None) -> FastAPI:
-    """Create an isolated app with optional test OAuth service and explicit transport injection."""
+    """Create an app; environment E*TRADE composition is opt-in except for bare defaults."""
     configuration = overrides or AppOverrides()
+    use_environment_etrade = overrides is None or configuration.use_environment_etrade
     db_url = configuration.database_url or os.getenv(
         "PORTFOLIO_DATABASE_URL", "sqlite:///data/portfolio.sqlite3"
     )
@@ -180,8 +182,21 @@ def create_app(overrides: AppOverrides | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(application: FastAPI) -> AsyncGenerator[None]:
+        nonlocal broker, etrade_oauth
         try:
             upgrade_database(db_engine)
+            if use_environment_etrade and broker is None and etrade_oauth is None:
+                etrade_services = build_etrade_services_from_env(
+                    session_factory=sessions,
+                    transport=configuration.etrade_transport,
+                    clock=configuration.etrade_clock,
+                    oauth_clock=configuration.etrade_oauth_clock,
+                )
+                if etrade_services is not None:
+                    etrade_oauth, broker = etrade_services
+                    runtime.broker = broker
+                    runtime.broker_mode = getattr(broker, "mode", "unavailable")
+                    runtime.etrade_oauth = etrade_oauth
             yield
         finally:
             await validation_executor.aclose()
@@ -353,6 +368,7 @@ def _standard_app(*, exposure_clock: Callable[[], datetime] | None = None) -> Fa
         AppOverrides(
             exposure_clock=exposure_clock,
             enable_itot_refresh=os.getenv("PORTFOLIO_ENABLE_ITOT_REFRESH") == "1",
+            use_environment_etrade=True,
         )
     )
 

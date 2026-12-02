@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import replace
 from datetime import UTC, date, datetime
 from decimal import Decimal, localcontext
+from fractions import Fraction
 
 import pytest
 
@@ -754,3 +755,104 @@ def test_invalid_estimated_order_fees_are_rejected(fee: Decimal) -> None:
     with pytest.raises(BasketValidationError) as error:
         evaluate_portfolio(_inputs(), estimated_fee_per_order_usd=fee)
     assert error.value.code == "invalid_estimated_fee"
+
+
+def test_authoritative_total_basis_allocates_exact_full_and_partial_sale_amounts() -> None:
+    inputs = _inputs()
+    authoritative_lot = replace(
+        inputs.lots[1],
+        adjusted_unit_basis_usd=Decimal("0.166666666667"),
+        broker_total_cost_usd=Decimal(1),
+    )
+    inputs = replace(inputs, lots=(inputs.lots[0], authoritative_lot))
+
+    full_sale = ConsolidatedLeg(
+        "full-sale",
+        "SELL",
+        "AAPL",
+        Decimal(6),
+        Decimal(1),
+        selected_lots=(LotAllocation("AAPL-long", Decimal(6)),),
+    )
+    full = evaluate_portfolio(inputs, (full_sale,))
+    full_effect = full.lot_effects[0]
+    assert full_effect.lot_closed
+    assert full_effect.realized_pl_usd == Decimal(5)
+    assert full_effect.realized_pl_exact_usd == Fraction(5)
+
+    partial_sale = ConsolidatedLeg(
+        "partial-sale",
+        "SELL",
+        "AAPL",
+        Decimal(1),
+        Decimal(1),
+        selected_lots=(LotAllocation("AAPL-long", Decimal(1)),),
+    )
+    partial = evaluate_portfolio(inputs, (partial_sale,))
+    partial_effect = partial.lot_effects[0]
+    assert partial_effect.shares_after == Decimal(5)
+    assert partial_effect.realized_pl_usd == Decimal("0.833333333333")
+    assert partial_effect.realized_pl_exact_usd == Fraction(5, 6)
+    assert partial.realized_lt_exact_usd == Fraction(5, 6)
+
+    terminating_lot = replace(
+        authoritative_lot,
+        adjusted_unit_basis_usd=Decimal("0.9"),
+        broker_total_cost_usd=Decimal(6),
+    )
+    terminating_inputs = replace(inputs, lots=(inputs.lots[0], terminating_lot))
+    terminating_full = evaluate_portfolio(terminating_inputs, (full_sale,)).lot_effects[0]
+    terminating_partial = evaluate_portfolio(terminating_inputs, (partial_sale,)).lot_effects[0]
+    assert terminating_full.realized_pl_exact_usd == Fraction(0)
+    assert terminating_partial.realized_pl_exact_usd == Fraction(0)
+
+
+def test_terminating_total_overrides_disagreeing_unit_basis_for_gain() -> None:
+    inputs = _inputs()
+    lot = replace(
+        inputs.lots[0],
+        broker_lot_id="AAPL-total",
+        shares=Decimal(10),
+        available_shares=Decimal(10),
+        adjusted_unit_basis_usd=Decimal(120),
+        broker_total_cost_usd=Decimal(500),
+    )
+    inputs = replace(inputs, lots=(lot,))
+    sale = ConsolidatedLeg(
+        "sell-authoritative-total",
+        "SELL",
+        "AAPL",
+        Decimal(10),
+        Decimal(100),
+        selected_lots=(LotAllocation("AAPL-total", Decimal(10)),),
+    )
+
+    effect = evaluate_portfolio(inputs, (sale,)).lot_effects[0]
+    assert effect.realized_pl_usd == Decimal(500)
+    assert effect.realized_pl_exact_usd == Fraction(500)
+
+
+@pytest.mark.parametrize("total", [Decimal(-1), Decimal("NaN"), Decimal("Infinity")])
+def test_invalid_authoritative_total_fails_closed_before_gain_calculation(total: Decimal) -> None:
+    inputs = _inputs()
+    invalid_lot = replace(inputs.lots[0], broker_total_cost_usd=total)
+    invalid_inputs = replace(inputs, lots=(invalid_lot, inputs.lots[1]))
+
+    with pytest.raises(BasketValidationError) as error:
+        evaluate_portfolio(invalid_inputs, (_sell(),))
+
+    assert error.value.code == "invalid_lot_basis"
+
+
+def test_zero_authoritative_total_and_omitted_legacy_total_are_valid() -> None:
+    inputs = _inputs()
+    zero_lot = replace(inputs.lots[0], broker_total_cost_usd=Decimal(0))
+    zero_inputs = replace(inputs, lots=(zero_lot, inputs.lots[1]))
+
+    zero = evaluate_portfolio(zero_inputs, (_sell(),))
+    legacy = evaluate_portfolio(inputs, (_sell(),))
+
+    zero_effects = {effect.broker_lot_id: effect for effect in zero.lot_effects}
+    legacy_effects = {effect.broker_lot_id: effect for effect in legacy.lot_effects}
+    assert zero_effects["AAPL-short"].realized_pl_exact_usd == Fraction(220)
+    assert legacy_effects["AAPL-short"].realized_pl_exact_usd == Fraction(120)

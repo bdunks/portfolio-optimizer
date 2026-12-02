@@ -136,11 +136,12 @@ function changeLotIntent(lot: LotResponse, requested: boolean | 'indeterminate')
             {{ financialReviewLabel(lot.unrealized_pl_usd) }}
           </span>
         </TableCell>
-        <TableCell
-          ><Badge :variant="lot.term === 'ST' ? 'info' : 'outline'">{{
-            lot.term
-          }}</Badge></TableCell
-        >
+        <TableCell class="whitespace-normal">
+          <div class="flex flex-wrap gap-1">
+            <Badge v-if="lot.asset_type === 'UNCLASSIFIED'" variant="secondary">Unclassified</Badge>
+            <Badge :variant="lot.term === 'ST' ? 'info' : 'outline'">{{ lot.term }}</Badge>
+          </div>
+        </TableCell>
         <TableCell class="whitespace-normal">
           <span class="block">{{ lot.sleeve_key ?? 'Unassigned' }}</span>
           <span class="mt-1! block text-xs text-muted-foreground">
@@ -153,7 +154,7 @@ function changeLotIntent(lot: LotResponse, requested: boolean | 'indeterminate')
               v-for="(flag, index) in lot.quality_flags"
               :key="`${flag}-${index}`"
               variant="secondary"
-              >{{ flag }}</Badge
+              >{{ flag === 'lot_unit_basis_approximate' ? 'Unit basis approximate' : flag }}</Badge
             >
           </div>
           <ul

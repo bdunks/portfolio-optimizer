@@ -7,6 +7,7 @@ from itertools import pairwise
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
+import requests
 
 from tests.etrade_read_support import (
     FakePacingClock,
@@ -191,16 +192,19 @@ def test_previous_binding_selects_one_account_and_accepts_documented_key_casing(
 @pytest.mark.parametrize(
     "classification",
     [
-        {"securityType": "BOND"},
-        {"securityType": "EQ", "securitySubType": "BOND"},
+        {"securityType": "synthetic-private-type"},
+        {"securityType": "EQ", "securitySubType": "synthetic-private-type"},
         {"securityType": "EQ", "securitySubType": None},
+        {"securityType": "EQ", "securitySubType": ""},
+        {"securityType": "EQ", "securitySubType": " "},
+        {"securityType": 1},
         {"securityType": "ETF"},
         {"SecurityType": "EQ"},
         {"assetType": "EQUITY", "securityTypeDisplay": "Equity"},
         {},
     ],
 )
-def test_unsupported_product_classification_fails_closed(
+def test_unsupported_position_classification_is_retained_as_unclassified(
     classification: dict[str, object],
 ) -> None:
     position = _position("AAA", "123", Decimal(1))
@@ -213,10 +217,49 @@ def test_unsupported_product_classification_fails_closed(
         [
             _response(_accounts(_account("one"))),
             _response(_portfolio(position)),
+            _response(
+                _detail(_lot("synthetic-unclassified-lot", Decimal(1), total_cost=Decimal(10)))
+            ),
         ]
     )
 
-    _raise_code(lambda: reader.fetch_portfolio_with_lots(), "etrade_read_security_type_unsupported")
+    snapshot = reader.fetch_portfolio_with_lots()
+
+    assert snapshot.positions[0].asset_type == "UNCLASSIFIED"
+    assert snapshot.positions[0].broker_position_id == "123"
+    assert [lot.broker_lot_id for lot in snapshot.lots] == ["synthetic-unclassified-lot"]
+
+
+@pytest.mark.parametrize(
+    ("exception_type", "category"),
+    [
+        (requests.Timeout, "timeout"),
+        (requests.ConnectionError, "connection"),
+        (requests.RequestException, "other"),
+    ],
+)
+def test_position_detail_transport_diagnostic_is_sanitized(
+    exception_type: type[requests.RequestException], category: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    reader, _, transport, _ = _adapter(
+        [
+            _response(_accounts(_account("one"))),
+            _response(_portfolio(_position("AAA", "123", Decimal(1)))),
+            exception_type("synthetic-private-url-and-response"),
+        ]
+    )
+
+    error = _raise_code(lambda: reader.fetch_portfolio_with_lots(), "etrade_read_transport_error")
+
+    assert error.status_code == 502
+    assert error.details == {"operation": "position-lots", "transport_category": category}
+    assert error.message == f"E*TRADE position-lots read failed (transport error: {category})."
+    assert (
+        f"E*TRADE read position-lots request failed (transport error: {category})"
+        in caplog.messages
+    )
+    assert "synthetic-private-url-and-response" not in caplog.text
+    assert len(_api_calls(transport)) == 3
 
 
 def test_product_identity_remains_optional_and_undocumented_casing_is_ignored() -> None:
@@ -274,16 +317,44 @@ def test_account_resolution_fails_closed(
     assert str(_api_calls(transport)[0].url).endswith("/accounts/list")
 
 
-@pytest.mark.parametrize("institution_type", [None, ""])
-def test_missing_or_blank_institution_type_is_malformed(
-    institution_type: str | None,
-) -> None:
-    account = _account("one", institution_type=institution_type)
-    if institution_type is None:
-        del account["institutionType"]
+@pytest.mark.parametrize(
+    ("nickname", "expected"),
+    [
+        (None, "E*TRADE account"),
+        ("  ", "E*TRADE account"),
+        ({"private": "synthetic-broker-value"}, "E*TRADE account"),
+        (" My nickname ", "My nickname"),
+    ],
+)
+def test_account_nickname_is_only_a_display_label(nickname: object, expected: str) -> None:
+    account = _account("one")
+    account["accountName"] = nickname
     reader, _, _, _ = _adapter([_response(_accounts(account))])
 
-    _raise_code(lambda: reader.list_accounts(), "etrade_read_field_missing")
+    (candidate,) = reader.list_accounts()
+
+    assert candidate.display_name == expected
+    assert candidate.account_id_key == "one"
+    assert candidate.account_type == "INDIVIDUAL"
+
+
+@pytest.mark.parametrize("field", ["accountType", "institutionType"])
+@pytest.mark.parametrize("invalid_value", [None, "", {"private": "synthetic-broker-value"}])
+def test_invalid_account_text_reports_only_the_field_name(
+    field: str, invalid_value: object
+) -> None:
+    account = _account("one")
+    if invalid_value is None:
+        del account[field]
+    else:
+        account[field] = invalid_value
+    reader, _, transport, _ = _adapter([_response(_accounts(account))], configured="one")
+
+    error = _raise_code(lambda: reader.fetch_portfolio_with_lots(), "etrade_read_field_missing")
+
+    assert error.status_code == 422
+    assert error.message == f"E*TRADE {field} field is missing or invalid."
+    assert len(_api_calls(transport)) == 1
 
 
 def test_missing_configured_account_does_not_select_another_eligible_account() -> None:
@@ -407,7 +478,7 @@ def test_reserved_quantity_subtraction_preserves_high_precision() -> None:
     assert result.lots[0].reserved_shares == Decimal("1E-40")
 
 
-def test_unrepresentable_basis_conversion_fails_without_rounding() -> None:
+def test_nonterminating_basis_conversion_preserves_authoritative_total_and_marks_report() -> None:
     position = _position("AAA", "101", Decimal(3), inline_lots=[])
     reader, _, _, _ = _adapter(
         [
@@ -417,7 +488,11 @@ def test_unrepresentable_basis_conversion_fails_without_rounding() -> None:
         ]
     )
 
-    _raise_code(lambda: reader.fetch_portfolio_with_lots(), "etrade_read_basis_unrepresentable")
+    lot = reader.fetch_portfolio_with_lots().lots[0]
+
+    assert lot.broker_total_cost_usd == Decimal(1)
+    assert lot.adjusted_unit_basis_usd == Decimal("0.333333333333")
+    assert lot.quality_flags == ["lot_unit_basis_approximate"]
 
 
 def test_missing_lot_fields_or_empty_detail_fail_closed() -> None:
@@ -433,6 +508,17 @@ def test_missing_lot_fields_or_empty_detail_fail_closed() -> None:
     )
 
     _raise_code(lambda: reader.fetch_portfolio_with_lots(), "etrade_read_field_missing")
+
+    missing_total_cost = _lot("missing-total-cost", Decimal(1))
+    del missing_total_cost["totalCost"]
+    total_cost_reader, _, _, _ = _adapter(
+        [
+            _response(_accounts(_account("one"))),
+            _response(_portfolio(position)),
+            _response(_detail(missing_total_cost)),
+        ]
+    )
+    _raise_code(lambda: total_cost_reader.fetch_portfolio_with_lots(), "etrade_read_field_missing")
 
     empty_reader, _, _, _ = _adapter(
         [

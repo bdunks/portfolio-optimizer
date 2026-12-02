@@ -1,6 +1,9 @@
 import type {
   ActivityPageResponse,
   ExposureCacheTickerResponse,
+  EtradeAuthStartResponse,
+  EtradeAuthStatusResponse,
+  EtradeAuthVerifyInput,
   ApiOperationName,
   ApiQuery,
   ApiRequest,
@@ -207,6 +210,32 @@ export function createApiClient(fetchOverride?: typeof fetch) {
     return jsonRequest({ operation: 'GET /health', path: '/health', method: 'GET' });
   }
 
+  async function getEtradeAuthStatus(): Promise<EtradeAuthStatusResponse> {
+    return jsonRequest({
+      operation: 'GET /api/v1/auth/etrade/status',
+      path: '/api/v1/auth/etrade/status',
+      method: 'GET',
+    });
+  }
+
+  async function startEtradeAuth(): Promise<EtradeAuthStartResponse> {
+    return jsonRequest({
+      operation: 'POST /api/v1/auth/etrade/start',
+      path: '/api/v1/auth/etrade/start',
+      method: 'POST',
+    });
+  }
+
+  async function verifyEtradeAuth(verifier: string): Promise<EtradeAuthStatusResponse> {
+    const body: EtradeAuthVerifyInput = { verifier };
+    return jsonRequest({
+      operation: 'POST /api/v1/auth/etrade/verify',
+      path: '/api/v1/auth/etrade/verify',
+      method: 'POST',
+      body,
+    });
+  }
+
   async function syncPortfolio(): Promise<SyncResponseDTO> {
     return jsonRequest({
       operation: 'POST /api/v1/portfolio/sync',
@@ -398,6 +427,9 @@ export function createApiClient(fetchOverride?: typeof fetch) {
 
   return {
     getHealth,
+    getEtradeAuthStatus,
+    startEtradeAuth,
+    verifyEtradeAuth,
     getExposureCache,
     refreshExposureCache,
     syncPortfolio,

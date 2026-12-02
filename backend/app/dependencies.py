@@ -7,6 +7,7 @@ from typing import cast
 
 import httpx
 from fastapi import Request
+from requests.adapters import BaseAdapter
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -28,6 +29,10 @@ class AppOverrides:
     exposure_client: httpx.Client | None = None
     exposure_clock: Callable[[], datetime] | None = None
     enable_itot_refresh: bool = False
+    use_environment_etrade: bool = False
+    etrade_transport: BaseAdapter | None = None
+    etrade_clock: Callable[[], datetime] | None = None
+    etrade_oauth_clock: Callable[[], datetime] | None = None
 
 
 @dataclass

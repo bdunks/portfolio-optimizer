@@ -9,6 +9,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from decimal import Decimal, localcontext
+from fractions import Fraction
 from typing import Literal, cast
 
 from app.domain.allocation import AllocationPolicy, SleeveAssignment, resolve_cash, resolve_holding
@@ -16,9 +17,17 @@ from app.domain.decimal_math import (
     exact_difference,
     exact_product,
     exact_sum,
+    fraction_to_decimal,
     percentage,
 )
-from app.domain.financial_inputs import FinancialInputs, LotInput, PositionInput, QuoteInput
+from app.domain.financial_inputs import (
+    FinancialInputs,
+    LotInput,
+    PositionInput,
+    QuoteInput,
+    lot_realized_pl_fraction,
+    valid_authoritative_lot_total,
+)
 from app.domain.trade_dates import classify_holding_period
 
 LegSide = Literal["BUY", "SELL"]
@@ -96,6 +105,8 @@ class LotEffect:
     term: Literal["ST", "LT"]
     lot_closed: bool
 
+    realized_pl_exact_usd: Fraction | None = None
+
 
 @dataclass(frozen=True, slots=True)
 class SleeveTarget:
@@ -162,6 +173,9 @@ class PortfolioEvaluation:
     sell_proceeds_usd: Decimal
     realized_st_usd: Decimal
     realized_lt_usd: Decimal
+
+    realized_st_exact_usd: Fraction | None = None
+    realized_lt_exact_usd: Fraction | None = None
 
 
 class BasketValidationError(ValueError):
@@ -415,7 +429,7 @@ def mark_price_from_quote(quote: QuoteInput) -> Decimal | None:
     """Return market-value price from a quote: bid/ask midpoint, else last, else single-sided."""
     if quote.bid_usd is not None and quote.ask_usd is not None:
         if quote.bid_usd > 0 and quote.ask_usd > 0 and quote.bid_usd <= quote.ask_usd:
-            return (quote.bid_usd + quote.ask_usd) / Decimal(2)
+            return exact_product(exact_sum((quote.bid_usd, quote.ask_usd)), Decimal("0.5"))
         return None
     if quote.last_usd is not None and quote.last_usd > 0:
         return quote.last_usd
@@ -524,7 +538,11 @@ def evaluate_portfolio(
             raise _invalid(
                 "orphan_lot", f"Broker lot {lot.broker_lot_id} has no current {ticker} position"
             )
-        if not lot.adjusted_unit_basis_usd.is_finite() or lot.adjusted_unit_basis_usd < 0:
+        if (
+            not lot.adjusted_unit_basis_usd.is_finite()
+            or lot.adjusted_unit_basis_usd < 0
+            or not valid_authoritative_lot_total(lot.broker_total_cost_usd)
+        ):
             raise _invalid(
                 "invalid_lot_basis", f"Broker lot {lot.broker_lot_id} has an invalid basis"
             )
@@ -662,6 +680,8 @@ def evaluate_portfolio(
     lot_effects: list[LotEffect] = []
     realized_st: list[Decimal] = []
     realized_lt: list[Decimal] = []
+    realized_st_exact: list[Fraction] = []
+    realized_lt_exact: list[Fraction] = []
 
     for ticker, shares_sold in sold_by_ticker.items():
         before = current_positions[ticker]
@@ -719,15 +739,17 @@ def evaluate_portfolio(
         lot = lots_by_id[lot_id]
         shares_after = exact_difference(lot.shares, allocation.shares)
         available_after = exact_difference(lot.available_shares, allocation.shares)
-        price_gain = exact_difference(leg.estimated_unit_price_usd, lot.adjusted_unit_basis_usd)
-        realized = exact_difference(
-            exact_product(price_gain, allocation.shares), sell_fee_by_lot_id[lot_id]
+        realized_exact = lot_realized_pl_fraction(
+            lot, allocation.shares, leg.estimated_unit_price_usd, sell_fee_by_lot_id[lot_id]
         )
+        realized = fraction_to_decimal(realized_exact)
         term = cast(
             Literal["ST", "LT"],
             classify_holding_period(lot.acquired_date, inputs.proposed_trade_date),
         )
         (realized_st if term == "ST" else realized_lt).append(realized)
+
+        (realized_st_exact if term == "ST" else realized_lt_exact).append(realized_exact)
         if shares_after == 0:
             proposed_lots.pop(lot_id, None)
         else:
@@ -744,6 +766,7 @@ def evaluate_portfolio(
                 realized,
                 term,
                 shares_after == 0,
+                realized_pl_exact_usd=realized_exact,
             )
         )
 
@@ -776,6 +799,14 @@ def evaluate_portfolio(
     proposed = _snapshot(policy, proposed_positions, proposed_lots, cash)
     target = _allocation_target(policy)
     transition = _transition_evaluation(policy, current, proposed, target, legs)
+    realized_st_exact_usd = sum(realized_st_exact, Fraction(0))
+    realized_lt_exact_usd = sum(realized_lt_exact, Fraction(0))
+    realized_st_usd = exact_sum(realized_st)
+    realized_lt_usd = exact_sum(realized_lt)
+    if Fraction(realized_st_usd) != realized_st_exact_usd:
+        realized_st_usd = fraction_to_decimal(realized_st_exact_usd)
+    if Fraction(realized_lt_usd) != realized_lt_exact_usd:
+        realized_lt_usd = fraction_to_decimal(realized_lt_exact_usd)
     return PortfolioEvaluation(
         current=current,
         proposed=proposed,
@@ -793,6 +824,8 @@ def evaluate_portfolio(
             for leg in legs
             if leg.side == "SELL"
         ),
-        realized_st_usd=exact_sum(realized_st),
-        realized_lt_usd=exact_sum(realized_lt),
+        realized_st_usd=realized_st_usd,
+        realized_lt_usd=realized_lt_usd,
+        realized_st_exact_usd=realized_st_exact_usd,
+        realized_lt_exact_usd=realized_lt_exact_usd,
     )

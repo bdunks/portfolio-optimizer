@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
+from fractions import Fraction
 
 import app.optimizer.core as core_module
 from app.domain.allocation import (
@@ -202,7 +203,7 @@ def _shared_funding_case() -> tuple[
             Decimal(-10),
             "LT",
             ("stock_tlh",),
-            Decimal(1),
+            Fraction(1),
         )
         for lot in inputs.lots
     )

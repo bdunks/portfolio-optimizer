@@ -31,7 +31,16 @@
       class="mt-4 grid min-w-0 gap-3"
       aria-label="Recommendation controls"
     >
-      <p class="m-0 text-sm text-muted-foreground" role="status">
+      <p
+        v-if="workspaceReadiness.unclassifiedHoldings"
+        class="m-0 text-sm text-muted-foreground"
+        role="status"
+      >
+        Unclassified holdings remain included in account value, but are not assigned to a sleeve or
+        treated as equity, ETF, or cash. Review the broker classification and sync again; new runs
+        and re-solves are blocked until classification is supported.
+      </p>
+      <p v-else class="m-0 text-sm text-muted-foreground" role="status">
         A new run requires a ready synchronized portfolio, healthy local API, and valid active
         policy.
       </p>
@@ -420,6 +429,7 @@ const canChangeSelection = computed(
     Boolean(currentRun.value) &&
     runPresentation.value.currentRunMatches &&
     store.currentRunView === 'current' &&
+    !workspaceReadiness.value.unclassifiedHoldings &&
     !store.actionState.syncPortfolio.pending &&
     !runPresentation.value.reviewMutationPending &&
     linkageValid.value,

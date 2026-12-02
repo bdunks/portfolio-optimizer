@@ -3,6 +3,13 @@ from __future__ import annotations
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from app.domain.allocation import (
+    AllocationPolicy,
+    AllocationSleeve,
+    AllowedSecurity,
+    SecurityIdentity,
+    resolve_holding,
+)
 from tests.test_support import PolicyPayloadBuilder
 
 
@@ -51,3 +58,18 @@ def test_candidate_validation_normalizes_duplicates_and_rejects_ambiguous_sleeve
         error["code"] == "ambiguous_allowed_security" and error["field"] == "etfs"
         for error in rejected.json()["details"]["errors"]
     )
+
+
+def test_unclassified_ticker_never_resolves_as_candidate_or_completion_etf() -> None:
+    policy = AllocationPolicy(
+        sleeves=(AllocationSleeve(key="us", direct_index_container=True),),
+        allowed_securities=(AllowedSecurity(ticker="VB", sleeve_key="us", priority=0),),
+    )
+
+    resolution = resolve_holding(
+        policy,
+        SecurityIdentity(ticker="VB", asset_type="UNCLASSIFIED", is_completion_etf=True),
+    )
+
+    assert resolution.assignment is None
+    assert resolution.reason == "unclassified_holding"

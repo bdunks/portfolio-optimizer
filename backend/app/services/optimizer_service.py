@@ -14,6 +14,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import date, datetime
 from decimal import Decimal
+from fractions import Fraction
 from typing import Any, Literal, TypeGuard, cast
 from uuid import UUID, uuid4, uuid5
 
@@ -24,6 +25,7 @@ from sqlalchemy.orm import Session
 from app.db.models import (
     Account,
     ActivityEvent,
+    CurrentPosition,
     OptimizerRun,
     Policy,
     RecommendationGroup,
@@ -34,8 +36,13 @@ from app.db.models import (
     SyncState,
 )
 from app.domain.allocation import resolve_holding
-from app.domain.decimal_math import exact_product, exact_sum
-from app.domain.financial_inputs import FinancialInputs, LotInput
+from app.domain.decimal_math import exact_product, exact_sum, fraction_to_decimal
+from app.domain.financial_inputs import (
+    FinancialInputs,
+    LotInput,
+    lot_basis_ratio_is_approximate,
+    lot_unit_basis_report,
+)
 from app.domain.portfolio_accounting import (
     ConsolidatedLeg,
     LotAllocation,
@@ -71,6 +78,22 @@ from app.services.portfolio_presentation import present_portfolio_evaluation
 from app.services.sync import get_lot_cache_status
 
 
+def _assert_no_unclassified_current_holding(session: Session) -> None:
+    current_position_id = session.scalar(
+        select(CurrentPosition.id)
+        .join(Security, Security.id == CurrentPosition.security_id)
+        .where(CurrentPosition.account_id == 1, Security.asset_type == "UNCLASSIFIED")
+        .limit(1)
+    )
+    if current_position_id is not None:
+        raise AppError(
+            "unclassified_holdings_present",
+            "Recommendations are blocked while an unclassified noncash holding is present",
+            status_code=422,
+            details={"reason": "unclassified_non_cash_holdings"},
+        )
+
+
 def _active_policy(session: Session) -> Policy:
     policy = session.scalar(select(Policy).where(Policy.id == 1))
     if policy is None:
@@ -79,6 +102,7 @@ def _active_policy(session: Session) -> Policy:
             "An active policy is required to create optimizer recommendations",
             status_code=409,
         )
+    _assert_no_unclassified_current_holding(session)
     errors = validate_saved_policy(session, policy)
     if errors:
         raise AppError(
@@ -221,6 +245,7 @@ class PreparedOptimizerRun:
     source_generation: int
     as_of: datetime
     proposed_trade_date: date
+    legacy_source_checksum: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -239,6 +264,77 @@ def _fingerprint_bundle(value: object) -> str:
         value, sort_keys=True, separators=(",", ":"), ensure_ascii=True, default=str
     )
     return hashlib.sha256(encoded.encode()).hexdigest()
+
+
+def _legacy_lot_basis_matches(lot: LotInput) -> bool:
+    if (
+        not lot.shares.is_finite()
+        or lot.shares <= 0
+        or not lot.adjusted_unit_basis_usd.is_finite()
+        or lot.adjusted_unit_basis_usd < 0
+    ):
+        return False
+    total = lot.broker_total_cost_usd
+    return total is None or (
+        total.is_finite()
+        and total >= 0
+        and exact_product(lot.adjusted_unit_basis_usd, lot.shares) == total
+    )
+
+
+def _legacy_source_checksum(inputs: FinancialInputs) -> str | None:
+    bundle = inputs.to_provenance()
+    raw_lots = bundle.get("lots")
+    if not isinstance(raw_lots, list) or len(raw_lots) != len(inputs.lots):
+        return None
+    for raw_lot, lot in zip(raw_lots, inputs.lots, strict=True):
+        if not isinstance(raw_lot, dict) or not _legacy_lot_basis_matches(lot):
+            return None
+        cast(dict[str, object], raw_lot).pop("broker_total_cost_usd", None)
+    bundle.pop("source_checksum", None)
+    return _fingerprint_bundle(bundle)
+
+
+def _legacy_frozen_input_bundle(prepared: PreparedOptimizerRun) -> dict[str, object] | None:
+    if prepared.legacy_source_checksum is None:
+        return None
+    bundle = prepared.inputs.to_provenance()
+    raw_lots = bundle.get("lots")
+    if not isinstance(raw_lots, list) or len(raw_lots) != len(prepared.inputs.lots):
+        return None
+    for raw_lot, lot in zip(raw_lots, prepared.inputs.lots, strict=True):
+        if not isinstance(raw_lot, dict) or not _legacy_lot_basis_matches(lot):
+            return None
+        cast(dict[str, object], raw_lot).pop("broker_total_cost_usd", None)
+    bundle["source_checksum"] = prepared.legacy_source_checksum
+    bundle["batch_settings"] = prepared.batch_settings
+    return bundle
+
+
+def _run_inputs_match(run: OptimizerRun, prepared: PreparedOptimizerRun) -> bool:
+    if (
+        run.source_generation != prepared.source_generation
+        or run.policy_revision_id != prepared.policy_revision_id
+        or run.proposed_trade_date != prepared.proposed_trade_date
+    ):
+        return False
+    if run.input_fingerprint == prepared.input_fingerprint:
+        return True
+    legacy_bundle = _legacy_frozen_input_bundle(prepared)
+    if legacy_bundle is None or run.input_fingerprint != _fingerprint_bundle(legacy_bundle):
+        return False
+    if not isinstance(run.frozen_input_bundle, dict):
+        return False
+    saved_bundle = dict(run.frozen_input_bundle)
+    saved_fingerprint = saved_bundle.pop("input_fingerprint", None)
+    if saved_fingerprint != run.input_fingerprint:
+        return False
+    saved_lots = saved_bundle.get("lots")
+    if not isinstance(saved_lots, list) or any(
+        not isinstance(lot, dict) or "broker_total_cost_usd" in lot for lot in saved_lots
+    ):
+        return False
+    return _fingerprint_bundle(saved_bundle) == run.input_fingerprint
 
 
 def apply_run_batch_limits(
@@ -325,6 +421,7 @@ def prepare_optimizer_run(
     policy = _active_policy(session)
     trade_date = proposed_trade_date or resolve_proposed_trade_date(request.proposed_trade_date)
     source_inputs = _frozen_input(session, account, sync_state, policy, trade_date)
+    legacy_source_checksum = _legacy_source_checksum(source_inputs)
     optimizer_inputs, effective_batch = apply_run_batch_limits(
         source_inputs, batch_limits if batch_limits is not None else request
     )
@@ -342,6 +439,7 @@ def prepare_optimizer_run(
         source_generation=sync_state.current_generation,
         as_of=optimizer_inputs.account.as_of,
         proposed_trade_date=trade_date,
+        legacy_source_checksum=legacy_source_checksum,
     )
 
 
@@ -609,6 +707,17 @@ def _search_evidence(metadata: OptimizerMetadata) -> dict[str, object]:
     }
 
 
+def _approximate_unit_basis_lot_ids(
+    inputs: FinancialInputs, selected_lot_ids: Sequence[str]
+) -> list[str]:
+    selected = set(selected_lot_ids)
+    return [
+        lot.broker_lot_id
+        for lot in inputs.lots
+        if lot.broker_lot_id in selected and lot_basis_ratio_is_approximate(lot)
+    ]
+
+
 def _optimizer_metrics(
     prepared: PreparedOptimizerRun, result: ValidatedOptimizerCandidate
 ) -> dict[str, object]:
@@ -620,6 +729,12 @@ def _optimizer_metrics(
     portfolio = _portfolio_effects_payload(evaluation, prepared.inputs)
     tax = _tax_assessment_payload(validation)
     warnings = list(metadata.warnings)
+    validated_lot_ids = (
+        tuple(effect.broker_lot_id for effect in evaluation.lot_effects)
+        if evaluation is not None
+        else ()
+    )
+    approximate_lot_ids = _approximate_unit_basis_lot_ids(prepared.inputs, validated_lot_ids)
     if result.status == "search_incomplete":
         warnings.append("search_incomplete_no_feasibility_claim")
     priorities: list[dict[str, object]] = []
@@ -649,6 +764,7 @@ def _optimizer_metrics(
         "screened_lot_count": metadata.screened_lot_count,
         "selected_lot_ids": list(metadata.selected_lot_ids),
         "candidate_types": list(metadata.candidate_types),
+        "approximate_unit_basis_lot_ids": approximate_lot_ids,
         "objective_value": _decimal_string(validation.objective_value if validation else None),
         "baseline_objective_value": None,
         "estimated_tax_benefit_usd": _decimal_string(
@@ -929,6 +1045,8 @@ def _update_persisted_run(
     run.batch_settings = prepared.batch_settings
     run.metrics = metrics
     run_warnings = list(metadata.warnings)
+    if outcome.validation is not None:
+        run_warnings.extend(outcome.validation.warnings)
     if outcome.status == "search_incomplete":
         run_warnings.append("search_incomplete_no_feasibility_claim")
     run.warnings = list(dict.fromkeys(run_warnings))
@@ -1369,6 +1487,8 @@ def _persist_legs(
             )
         st_realized_values: list[Decimal] = []
         lt_realized_values: list[Decimal] = []
+        st_realized_exact_values: list[Fraction] = []
+        lt_realized_exact_values: list[Fraction] = []
         lot_rows: list[tuple[LotAllocation, LotInput, Decimal, Literal["ST", "LT"]]] = []
         for allocation in leg.selected_lots:
             lot = lots_by_id.get(allocation.broker_lot_id)
@@ -1381,10 +1501,24 @@ def _persist_legs(
                 )
             term = effect.term
             realized = effect.realized_pl_usd
+            exact_realized = (
+                effect.realized_pl_exact_usd
+                if effect.realized_pl_exact_usd is not None
+                else Fraction(realized)
+            )
             (st_realized_values if term == "ST" else lt_realized_values).append(realized)
+            (st_realized_exact_values if term == "ST" else lt_realized_exact_values).append(
+                exact_realized
+            )
             lot_rows.append((allocation, lot, realized, term))
+        st_realized_exact = sum(st_realized_exact_values, Fraction(0))
+        lt_realized_exact = sum(lt_realized_exact_values, Fraction(0))
         st_realized = exact_sum(st_realized_values)
         lt_realized = exact_sum(lt_realized_values)
+        if Fraction(st_realized) != st_realized_exact:
+            st_realized = fraction_to_decimal(st_realized_exact)
+        if Fraction(lt_realized) != lt_realized_exact:
+            lt_realized = fraction_to_decimal(lt_realized_exact)
         primary_group = min(core_groups, key=lambda group_id: rank_for_group[group_id])
         persisted_leg = RecommendationLeg(
             id=persistent_id,
@@ -1418,7 +1552,9 @@ def _persist_legs(
                     broker_lot_id=allocation.broker_lot_id,
                     shares=allocation.shares,
                     acquired_date=lot.acquired_date,
-                    adjusted_basis_usd=lot.adjusted_unit_basis_usd,
+                    adjusted_basis_usd=lot_unit_basis_report(
+                        lot.broker_total_cost_usd, lot.shares, lot.adjusted_unit_basis_usd
+                    )[0],
                     st_lt_term=term,
                     realized_pl_usd=realized,
                     selected=True,
@@ -1477,8 +1613,8 @@ def _persist_groups(
         proceeds = exact_sum(
             exact_product(leg.estimated_unit_price_usd, leg.shares) for leg in group_sells
         )
-        realized_st_values: list[Decimal] = []
-        realized_lt_values: list[Decimal] = []
+        realized_st_values: list[Fraction] = []
+        realized_lt_values: list[Fraction] = []
         for _allocation, lot, effect in selected_lots:
             if lot is None or effect is None:
                 raise AppError(
@@ -1487,10 +1623,12 @@ def _persist_groups(
                     status_code=502,
                 )
             (realized_st_values if effect.term == "ST" else realized_lt_values).append(
-                effect.realized_pl_usd
+                effect.realized_pl_exact_usd
+                if effect.realized_pl_exact_usd is not None
+                else Fraction(effect.realized_pl_usd)
             )
-        realized_st = exact_sum(realized_st_values)
-        realized_lt = exact_sum(realized_lt_values)
+        realized_st = fraction_to_decimal(sum(realized_st_values, Fraction(0)))
+        realized_lt = fraction_to_decimal(sum(realized_lt_values, Fraction(0)))
         exclusive_buys = [leg for leg in group_buys if len(leg.group_ids) == 1]
         buy_is_fully_attributed = len(exclusive_buys) == len(group_buys)
         rationale = priority.rationale if priority is not None else ()
@@ -1625,6 +1763,8 @@ async def create_production_run(
 ) -> OptimizerRun:
     with session.begin():
         prepared = prepare_optimizer_run(session, request)
+    with session.begin():
+        _assert_no_unclassified_current_holding(session)
     try:
         outcome = await run_validated_candidate(
             prepared.inputs,
@@ -1692,10 +1832,7 @@ def _run_state(session: Session, run_id: str) -> tuple[OptimizerRun, _RunState]:
                 details={"basket_unchanged": True},
             ) from error
         raise
-    if (
-        prepared.input_fingerprint != run.input_fingerprint
-        or prepared.source_generation != run.source_generation
-    ):
+    if not _run_inputs_match(run, prepared):
         raise AppError(
             "stale_optimizer_input",
             "The saved optimizer run no longer matches current account or policy inputs",
@@ -1981,6 +2118,8 @@ async def _recompute_real_basket(
     event_details: dict[str, object],
     expected_universe: Mapping[str, list[str]] | None = None,
 ) -> OptimizerRun:
+    with session.begin():
+        assert_optimizer_run_current(session, state.prepared)
     try:
         outcome = await run_validated_candidate(
             state.prepared.inputs,

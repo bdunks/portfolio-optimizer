@@ -12,9 +12,11 @@ from app.db.models import CurrentQuote, CurrentTaxLot, Policy, Security, SyncSta
 from app.dependencies import get_session
 from app.domain.allocation import SecurityIdentity, resolve_holding
 from app.domain.decimal_math import exact_difference, exact_product, percentage
+from app.domain.financial_inputs import lot_unit_basis_report, valid_authoritative_lot_total
 from app.domain.trade_dates import classify_holding_period, resolve_proposed_trade_date
 from app.routers.responses import API_ERROR_RESPONSES
 from app.schemas import LotPageResponse
+from app.services.errors import AppError
 from app.services.financial_input_loader import load_allocation_policy
 from app.services.sync import get_lot_cache_status
 
@@ -97,12 +99,28 @@ def lots(
     position_lot_counts: Counter[int] = Counter(lot.security_id for lot in rows)
     filtered: list[dict[str, Any]] = []
     for lot in rows:
+        if not valid_authoritative_lot_total(lot.broker_total_cost_usd):
+            raise AppError(
+                "invalid_lot_basis",
+                f"Broker lot {lot.broker_lot_id} has an invalid basis",
+                status_code=409,
+            )
         security = securities[lot.security_id]
         quote = quotes.get(security.id)
         price = quote.last_usd if quote else None
-        basis_total = exact_product(lot.adjusted_unit_basis_usd, lot.shares)
+        basis_total = (
+            lot.broker_total_cost_usd
+            if lot.broker_total_cost_usd is not None
+            else exact_product(lot.adjusted_unit_basis_usd, lot.shares)
+        )
+        unit_basis, basis_approximate = lot_unit_basis_report(
+            lot.broker_total_cost_usd, lot.shares, lot.adjusted_unit_basis_usd
+        )
+        quality_flags = [flag for flag in lot.quality_flags if flag != "lot_unit_basis_approximate"]
+        if basis_approximate:
+            quality_flags.append("lot_unit_basis_approximate")
         unrealized = (
-            exact_product(exact_difference(price, lot.adjusted_unit_basis_usd), lot.shares)
+            exact_difference(exact_product(price, lot.shares), basis_total)
             if price is not None
             else None
         )
@@ -117,7 +135,7 @@ def lots(
             "acquired_date": lot.acquired_date,
             "remaining_shares": str(shares),
             "available_shares": str(available),
-            "adjusted_unit_basis_usd": str(lot.adjusted_unit_basis_usd),
+            "adjusted_unit_basis_usd": str(unit_basis),
             "adjusted_total_basis_usd": str(basis_total),
             "current_price_usd": str(price) if price is not None else None,
             "unrealized_pl_usd": str(unrealized) if unrealized is not None else None,
@@ -129,7 +147,7 @@ def lots(
             "term": lot_term,
             "sleeve_key": sleeve.sleeve_key if sleeve else None,
             "sub_sleeve_key": None,
-            "quality_flags": lot.quality_flags,
+            "quality_flags": quality_flags,
             "small_lot_cleanup_candidate": shares < 1,
             "position_cleanup_candidate": position_lot_counts[security.id] == 1,
             **_whole_share_fields(available),

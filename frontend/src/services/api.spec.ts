@@ -205,4 +205,43 @@ describe('typed local API transport', () => {
     expect(saveFetcher.mock.calls[0]?.[1]?.method).toBe('PUT');
     expect(bodyJson(saveFetcher.mock.calls[0]?.[1])).toEqual(payload);
   });
+  it('uses only local E*TRADE OAuth endpoints and submits the one-time verifier', async () => {
+    const unauthenticated = {
+      status: 'unauthenticated',
+      available: true,
+      authenticated: false,
+      account_id_key: null,
+      phase: 3,
+      message: 'Ready for authorization',
+    };
+    const pending = { ...unauthenticated, status: 'pending', message: 'Authorization pending' };
+    const authenticated = { ...unauthenticated, status: 'authenticated', authenticated: true };
+    const authorizeUrl =
+      'https://us.etrade.com/e/t/etws/authorize?key=synthetic-key&token=request-token';
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse(unauthenticated))
+      .mockResolvedValueOnce(jsonResponse({ authorize_url: authorizeUrl }))
+      .mockResolvedValueOnce(jsonResponse(pending))
+      .mockResolvedValueOnce(jsonResponse(authenticated));
+    const client = createApiClient(fetcher);
+
+    await client.getEtradeAuthStatus();
+    expect(await client.startEtradeAuth()).toEqual({ authorize_url: authorizeUrl });
+    await client.getEtradeAuthStatus();
+    await client.verifyEtradeAuth('123456');
+
+    expect(fetcher.mock.calls.map(([url, init]) => [url, init?.method])).toEqual([
+      ['/api/v1/auth/etrade/status', 'GET'],
+      ['/api/v1/auth/etrade/start', 'POST'],
+      ['/api/v1/auth/etrade/status', 'GET'],
+      ['/api/v1/auth/etrade/verify', 'POST'],
+    ]);
+    expect(bodyJson(fetcher.mock.calls[3]?.[1])).toEqual({ verifier: '123456' });
+    expect(fetcher.mock.calls[3]?.[1]).toMatchObject({
+      credentials: 'omit',
+      mode: 'same-origin',
+      redirect: 'error',
+    });
+  });
 });

@@ -10,12 +10,14 @@ import time
 from collections.abc import Sequence
 from dataclasses import dataclass
 from decimal import Decimal
+from fractions import Fraction
 
 from app.domain.decimal_math import (
     exact_difference,
     exact_percent_product,
     exact_product,
     exact_sum,
+    fraction_to_decimal,
     percentage,
 )
 from app.domain.exposure import (
@@ -72,6 +74,8 @@ class CandidateValidation:
     estimated_trading_cost_usd: Decimal | None
     buy_wash_assessments: tuple[object, ...] = ()
     objective_components: tuple[tuple[str, Decimal], ...] = ()
+    objective_value_exact: Fraction | None = None
+    objective_components_exact: tuple[tuple[str, Fraction], ...] = ()
 
 
 def read_objective_policy(
@@ -120,6 +124,8 @@ def _frozen_leg_input_errors(
         security = inputs.security_for(leg.ticker)
         if security is None:
             errors.append(f"frozen_security_unavailable:{ticker}")
+        elif leg.side == "BUY" and security.identity.asset_type.upper() == "UNCLASSIFIED":
+            errors.append(f"unclassified_buy_candidate:{ticker}")
         elif security.tradable is not True:
             errors.append(f"security_not_tradable:{ticker}")
         quote = inputs.quote_for(leg.ticker)
@@ -229,6 +235,7 @@ def _cash_and_limits(
     inputs: FinancialInputs,
     legs: Sequence[ConsolidatedLeg],
     evaluation: PortfolioEvaluation,
+    tax: TaxEvaluation,
 ) -> list[str]:
     reasons: list[str] = []
     sells = tuple(leg for leg in legs if leg.side == "SELL")
@@ -278,18 +285,25 @@ def _cash_and_limits(
             reasons.append(f"buy_not_etf:{leg.ticker}")
 
     positive_gains = [
-        effect.realized_pl_usd for effect in evaluation.lot_effects if effect.realized_pl_usd > 0
+        effect.realized_pl_exact_usd
+        if effect.realized_pl_exact_usd is not None
+        else Fraction(effect.realized_pl_usd)
+        for effect in evaluation.lot_effects
+        if (
+            effect.realized_pl_exact_usd
+            if effect.realized_pl_exact_usd is not None
+            else Fraction(effect.realized_pl_usd)
+        )
+        > 0
     ]
-    gross_gain = exact_sum(positive_gains)
+    gross_gain = sum(positive_gains, Fraction(0))
 
     gain_budget = settings.gain_budget_usd
     if gain_budget is not None:
         if not gain_budget.is_finite() or gain_budget < 0:
             reasons.append("invalid_configuration:gain_budget_usd")
-        elif gross_gain > gain_budget:
+        elif gross_gain > Fraction(gain_budget):
             reasons.append("gain_budget_usd_exceeded")
-    tax_profile = TaxProfile.from_policy_settings(inputs.policy.settings)
-    tax = evaluate_tax(tax_profile, evaluation.realized_st_usd, evaluation.realized_lt_usd)
     max_tax = settings.max_incremental_tax_cost_usd
     if max_tax is not None and not max_tax.is_finite():
         reasons.append("invalid_configuration:max_incremental_tax_cost_usd")
@@ -299,7 +313,11 @@ def _cash_and_limits(
             reasons.append("tax_cost_unverifiable_with_incomplete_rates")
         if gross_gain > 0:
             reasons.append("positive_gain_unverifiable_with_incomplete_rates")
-    elif max_tax is not None and tax.incremental_tax_cost_usd > max_tax:
+    elif max_tax is not None and (
+        tax.incremental_tax_cost_exact_usd
+        if tax.incremental_tax_cost_exact_usd is not None
+        else Fraction(tax.incremental_tax_cost_usd)
+    ) > Fraction(max_tax):
         reasons.append("max_incremental_tax_cost_exceeded")
     return reasons
 
@@ -327,6 +345,7 @@ def _wash_validation(
                 realized_pl_usd=effect.realized_pl_usd,
                 trade_group_id=(leg.group_ids[0] if leg.group_ids else f"sale:{effect.ticker}"),
                 sale_date=inputs.proposed_trade_date,
+                realized_pl_exact_usd=effect.realized_pl_exact_usd,
             )
         )
     buys = tuple(
@@ -418,12 +437,22 @@ def _objective(
     evaluation: PortfolioEvaluation,
     tax: TaxEvaluation,
     config: ObjectivePolicy,
-) -> tuple[Decimal, tuple[str, ...], tuple[tuple[str, Decimal], ...]]:
+) -> tuple[
+    Fraction,
+    Decimal,
+    tuple[str, ...],
+    tuple[tuple[str, Decimal], ...],
+    tuple[tuple[str, Fraction], ...],
+]:
     allocation_drift, band_slack, drift_reasons = _distance_sum(inputs, evaluation)
     portfolio_value = evaluation.current.portfolio_total_usd
     if portfolio_value <= 0:
-        return _ZERO, ("invalid_portfolio_total",), ()
-    tax_cost = tax.incremental_tax_cost_usd or _ZERO
+        return Fraction(0), _ZERO, ("invalid_portfolio_total",), (), ()
+    tax_cost_exact = (
+        tax.incremental_tax_cost_exact_usd
+        if tax.incremental_tax_cost_exact_usd is not None
+        else Fraction(tax.incremental_tax_cost_usd or _ZERO)
+    )
     cleanup_count = (
         evaluation.position_count_before
         - evaluation.position_count_after
@@ -431,26 +460,38 @@ def _objective(
         - evaluation.lot_count_after
     )
     cleanup_denominator = max(1, evaluation.position_count_before + evaluation.lot_count_before)
-    cleanup_reward = Decimal(cleanup_count) / Decimal(cleanup_denominator)
-    components = (
+    components_exact = (
         (
             "objective_band_weight",
-            exact_product(config.weight("objective_band_weight"), band_slack),
+            Fraction(config.weight("objective_band_weight")) * Fraction(band_slack),
         ),
         (
             "objective_allocation_weight",
-            exact_product(config.weight("objective_allocation_weight"), allocation_drift),
+            Fraction(config.weight("objective_allocation_weight")) * Fraction(allocation_drift),
         ),
         (
             "objective_tax_weight",
-            exact_product(config.weight("objective_tax_weight"), tax_cost / portfolio_value),
+            Fraction(config.weight("objective_tax_weight"))
+            * tax_cost_exact
+            / Fraction(portfolio_value),
         ),
         (
             "objective_cleanup_weight",
-            exact_product(config.weight("objective_cleanup_weight"), cleanup_reward.copy_negate()),
+            -Fraction(config.weight("objective_cleanup_weight"))
+            * Fraction(cleanup_count, cleanup_denominator),
         ),
     )
-    return exact_sum(value for _, value in components), drift_reasons, components
+    objective_exact = sum((value for _, value in components_exact), Fraction(0))
+    reported_components = tuple(
+        (key, fraction_to_decimal(value)) for key, value in components_exact
+    )
+    return (
+        objective_exact,
+        fraction_to_decimal(objective_exact),
+        drift_reasons,
+        reported_components,
+        components_exact,
+    )
 
 
 def validate_candidate(
@@ -499,6 +540,12 @@ def validate_candidate(
             None,
         )
 
+    if any(
+        effect.realized_pl_exact_usd is not None
+        and Fraction(effect.realized_pl_usd) != effect.realized_pl_exact_usd
+        for effect in evaluation.lot_effects
+    ):
+        warnings.append("nonterminating_lot_realized_pl_reported_to_12_decimal_places")
     if deadline is not None and time.monotonic() >= deadline:
         return CandidateValidation(
             False,
@@ -512,27 +559,22 @@ def validate_candidate(
             None,
             None,
         )
-    limit_errors = _cash_and_limits(inputs, normalized_legs, evaluation)
-    errors.extend(limit_errors)
-    if deadline is not None and time.monotonic() >= deadline:
-        errors.append("validation_deadline_exceeded")
-        return CandidateValidation(
-            accepted=False,
-            reasons=tuple(dict.fromkeys(errors)),
-            warnings=tuple(dict.fromkeys(warnings)),
-            evaluation=evaluation,
-            tax=None,
-            wash_assessments=(),
-            exposure_coverage=None,
-            objective_value=None,
-            estimated_tax_benefit_usd=None,
-            estimated_trading_cost_usd=None,
-        )
-    tax = evaluate_tax(
-        TaxProfile.from_policy_settings(inputs.policy.settings),
-        evaluation.realized_st_usd,
-        evaluation.realized_lt_usd,
+    validation_tax_profile = TaxProfile.from_policy_settings(inputs.policy.settings)
+    realized_st_exact = evaluation.realized_st_exact_usd
+    realized_lt_exact = evaluation.realized_lt_exact_usd
+    realized_st_for_tax: Decimal | Fraction = (
+        evaluation.realized_st_usd
+        if realized_st_exact is None or Fraction(evaluation.realized_st_usd) == realized_st_exact
+        else realized_st_exact
     )
+    realized_lt_for_tax: Decimal | Fraction = (
+        evaluation.realized_lt_usd
+        if realized_lt_exact is None or Fraction(evaluation.realized_lt_usd) == realized_lt_exact
+        else realized_lt_exact
+    )
+    tax = evaluate_tax(validation_tax_profile, realized_st_for_tax, realized_lt_for_tax)
+    limit_errors = _cash_and_limits(inputs, normalized_legs, evaluation, tax)
+    errors.extend(limit_errors)
     if deadline is not None and time.monotonic() >= deadline:
         errors.append("validation_deadline_exceeded")
         return CandidateValidation(
@@ -599,9 +641,13 @@ def validate_candidate(
             estimated_trading_cost_usd=None,
             buy_wash_assessments=buy_wash_assessments,
         )
-    objective_value, drift_errors, objective_components = _objective(
-        inputs, evaluation, tax, config
-    )
+    (
+        objective_value_exact,
+        objective_value,
+        drift_errors,
+        objective_components,
+        objective_components_exact,
+    ) = _objective(inputs, evaluation, tax, config)
     errors.extend(drift_errors)
     if deadline is not None and time.monotonic() >= deadline:
         errors.append("validation_deadline_exceeded")
@@ -622,4 +668,6 @@ def validate_candidate(
         estimated_trading_cost_usd=_ZERO,
         buy_wash_assessments=buy_wash_assessments,
         objective_components=objective_components,
+        objective_value_exact=objective_value_exact,
+        objective_components_exact=objective_components_exact,
     )

@@ -157,7 +157,7 @@ export type LotPageResponse = {
 
 export type LotResponse = {
   "ticker": string;
-  "asset_type": "EQUITY" | "ETF";
+  "asset_type": "EQUITY" | "ETF" | "UNCLASSIFIED";
   "broker_lot_id": string;
   "acquired_date": string;
   "remaining_shares": string;
@@ -367,7 +367,7 @@ export type PortfolioReadyResponse = {
 
 export type PositionResponse = {
   "ticker": string;
-  "asset_type": "EQUITY" | "ETF";
+  "asset_type": "EQUITY" | "ETF" | "UNCLASSIFIED";
   "shares": string;
   "market_value_usd": string;
   "last_price_usd": string | null;

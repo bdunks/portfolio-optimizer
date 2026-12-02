@@ -183,7 +183,13 @@
                       }}</span>
                     </p>
                     <p
-                      v-if="isNegativeExactUsd(lot.realized_pl_usd) === true"
+                      v-if="isApproximateUnitBasis(lot.broker_lot_id)"
+                      class="mb-0! mt-1 text-warning"
+                    >
+                      Unit basis is rounded for display; broker total cost is authoritative.
+                    </p>
+                    <p
+                      v-if="saleWashRestriction(leg, lot) !== null"
                       class="mb-0! mt-1 text-warning"
                     >
                       Proposed-sale conditional wash restriction (not executed/live):
@@ -394,28 +400,37 @@ function dependencyLabel(dependencyId: string): string {
 
 function saleWashRestriction(
   leg: RecommendationLegResponse,
-  lot: { broker_lot_id: string },
-): string {
+  lot: { broker_lot_id: string; realized_pl_usd: string },
+): string | null {
   const metrics = metricRecord(props.run?.optimizer_metrics);
-  const assessments = metrics?.sale_wash_assessments;
-  if (!Array.isArray(assessments)) return 'Unavailable';
-  const assessment = assessments
-    .map(metricRecord)
-    .find(
-      (row) =>
-        row?.broker_lot_id === lot.broker_lot_id &&
-        typeof row.ticker === 'string' &&
-        row.ticker.toUpperCase() === leg.ticker?.toUpperCase(),
-    );
-  if (!assessment) return 'Unavailable';
-  const dates = [assessment.no_buy_through, assessment.next_eligible_purchase_date];
-  const labels = ['no-buy-through', 'next eligible purchase'];
-  const available = dates.flatMap((date, index) =>
-    typeof date === 'string' && date.length > 0 ? [`${labels[index]} ${date}`] : [],
-  );
-  return available.length === dates.length
-    ? available.join(' · ')
-    : `${available.join(' · ')}${available.length ? ' · ' : ''}restriction date unavailable`;
+  if (metrics && 'sale_wash_assessments' in metrics) {
+    const assessments = metrics.sale_wash_assessments;
+    if (!Array.isArray(assessments)) return null;
+    const assessment = assessments
+      .map(metricRecord)
+      .find(
+        (row) =>
+          row?.broker_lot_id === lot.broker_lot_id &&
+          typeof row.ticker === 'string' &&
+          row.ticker.toUpperCase() === leg.ticker?.toUpperCase(),
+      );
+    if (
+      !assessment ||
+      typeof assessment.no_buy_through !== 'string' ||
+      typeof assessment.next_eligible_purchase_date !== 'string'
+    ) {
+      return null;
+    }
+    return `no-buy-through ${assessment.no_buy_through} · next eligible purchase ${assessment.next_eligible_purchase_date}`;
+  }
+  return isNegativeExactUsd(lot.realized_pl_usd) === true
+    ? 'Legacy run; restriction dates unavailable from its saved exact wash assessment'
+    : null;
+}
+
+function isApproximateUnitBasis(brokerLotId: string): boolean {
+  const ids = metricRecord(props.run?.optimizer_metrics)?.approximate_unit_basis_lot_ids;
+  return Array.isArray(ids) && ids.includes(brokerLotId);
 }
 function selectedLots(leg: RecommendationLegResponse) {
   return Array.isArray(leg.selected_lots) ? leg.selected_lots.filter((lot) => lot.selected) : [];

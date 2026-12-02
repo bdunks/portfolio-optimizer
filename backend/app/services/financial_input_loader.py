@@ -274,6 +274,18 @@ def load_financial_inputs(
         )
         for ticker, (provider, as_of_date) in sorted(successful_cache_states.items())
     )
+    unclassified_security_ids = {
+        security.id for security in securities if security.asset_type == "UNCLASSIFIED"
+    }
+    if require_resolved_assignments and any(
+        position.security_id in unclassified_security_ids for position in positions
+    ):
+        raise AppError(
+            "unclassified_holdings_present",
+            "Recommendations are blocked while an unclassified noncash holding is present",
+            status_code=422,
+            details={"reason": "unclassified_non_cash_holdings"},
+        )
     policy = (
         load_policy_input(session, revision)
         if revision is not None
@@ -346,6 +358,7 @@ def load_financial_inputs(
             shares=row.shares,
             available_shares=row.available_shares,
             adjusted_unit_basis_usd=row.adjusted_unit_basis_usd,
+            broker_total_cost_usd=row.broker_total_cost_usd,
             broker_wash_adjustment_usd=row.broker_wash_adjustment_usd,
             source=row.source,
             as_of=row.as_of,

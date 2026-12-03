@@ -15,7 +15,6 @@ from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.broker.etrade_read import EtradeReadAdapter
-from app.broker.fake import FakeBroker
 from app.db.models import (
     Account,
     BrokerTransaction,
@@ -53,7 +52,7 @@ from tests.etrade_snapshot_support import position as _position
 from tests.etrade_snapshot_support import quote as _quote
 from tests.etrade_snapshot_support import seed_policy as _seed_policy
 from tests.etrade_snapshot_support import transaction as _transaction
-from tests.optimizer_fixture import activate_test_policy
+from tests.policy_fixture import activate_test_policy
 from tests.test_support import AppFactory
 
 
@@ -714,7 +713,7 @@ def test_composed_sync_publishes_exact_generation_readback_and_restart(
 
         engine.dispose()
         restarted_engine = create_database_engine(database_url)
-        restarted_app = app_factory(engine=restarted_engine, broker=FakeBroker())
+        restarted_app = app_factory(engine=restarted_engine)
         try:
             with TestClient(restarted_app, base_url="http://localhost:8000") as restarted_client:
                 restarted_portfolio = restarted_client.get("/api/v1/portfolio").json()

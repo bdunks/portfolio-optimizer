@@ -14,7 +14,6 @@ from sqlalchemy import inspect, select, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.broker.fake import FakeBroker
 from app.db.migrate import upgrade_database
 from app.db.models import (
     Account,
@@ -27,7 +26,7 @@ from app.db.models import (
 from app.db.session import create_database_engine, make_session_factory
 from app.domain.exposure import DimensionCoverage, aggregate_lookthrough_exposure
 from app.domain.financial_inputs import financial_inputs_from_provenance
-from app.schemas import ExposureInput
+from app.schemas import BrokerSnapshot, CoverageInput, ExposureInput
 from app.services.errors import AppError
 from app.services.exposure_cache import (
     ExposureCacheTickerStatus,
@@ -935,85 +934,107 @@ def test_itot_cache_evidence_loads_and_freezes_after_restart(tmp_path: Path) -> 
     finally:
         restarted_engine.dispose()
 
+    engine.dispose()
 
-def test_broker_sync_preserves_successful_cache_and_updates_legacy_exposures(
+
+def test_sync_preserves_cached_exposures_and_falls_back_for_legacy_or_failed_cache(
     tmp_path: Path,
 ) -> None:
     engine, factory = _database(tmp_path, "cache-sync-preservation.sqlite3")
-    source = IsharesFundConfig("ITOT", ITOT_URL)
-    itot_body = (FIXTURE_DIR / "ishares" / "itot_excerpt.csv").read_bytes()
-    with _client(itot_body, ITOT_URL) as client:
-        refresh_exposure_cache(factory, [source], client=client, clock=lambda: FETCHED_AT)
+    try:
+        source = IsharesFundConfig("ITOT", ITOT_URL)
+        itot_body = (FIXTURE_DIR / "ishares" / "itot_excerpt.csv").read_bytes()
+        with _client(itot_body, ITOT_URL) as client:
+            refresh_exposure_cache(factory, [source], client=client, clock=lambda: FETCHED_AT)
 
-    failed_path = tmp_path / "failed-first.csv"
-    failed_path.write_text("ticker,as_of_date,dimension,exposure_key,weight\n", encoding="utf-8")
-    failed_first = LocalCsvExposureConfig("FIRST", failed_path)
-    with pytest.raises(AppError):
-        refresh_exposure_cache(factory, [failed_first], clock=lambda: FETCHED_AT)
+        failed_path = tmp_path / "failed-first.csv"
+        failed_path.write_text(
+            "ticker,as_of_date,dimension,exposure_key,weight\n", encoding="utf-8"
+        )
+        failed_first = LocalCsvExposureConfig("FIRST", failed_path)
+        with pytest.raises(AppError):
+            refresh_exposure_cache(factory, [failed_first], clock=lambda: FETCHED_AT)
 
-    with factory.begin() as session:
-        for ticker in ("LEGACY", "FIRST"):
-            security = Security(ticker=ticker, asset_type="ETF")
-            session.add(security)
-            session.flush()
-            session.add(
-                SecurityExposure(
-                    security_id=security.id,
-                    dimension="security",
-                    exposure_key=f"OLD-{ticker}",
-                    weight=Decimal(1),
-                    provider="manual_csv",
-                    as_of_date=date(2026, 11, 18),
+        with factory.begin() as session:
+            for ticker in ("LEGACY", "FIRST"):
+                security = Security(ticker=ticker, asset_type="ETF")
+                session.add(security)
+                session.flush()
+                session.add(
+                    SecurityExposure(
+                        security_id=security.id,
+                        dimension="security",
+                        exposure_key=f"OLD-{ticker}",
+                        weight=Decimal(1),
+                        provider="manual_csv",
+                        as_of_date=date(2026, 11, 18),
+                    )
                 )
-            )
-        cached_before = [
-            (row.dimension, row.exposure_key, row.weight, row.provider, row.as_of_date)
-            for row in _rows_for_ticker(session, "ITOT")
-        ]
-        assert cached_before
-
-    snapshot = FakeBroker.demo_snapshot().model_copy(
-        update={
-            "exposures": [
-                ExposureInput(
-                    ticker="ITOT",
-                    dimension="security",
-                    exposure_key="CONFLICTING-BROKER-ROW",
-                    weight=Decimal(1),
-                    provider="manual_csv",
-                    as_of_date=date(2026, 11, 19),
-                ),
-                ExposureInput(
-                    ticker="LEGACY",
-                    dimension="security",
-                    exposure_key="NEW-LEGACY",
-                    weight=Decimal(1),
-                    provider="manual_csv",
-                    as_of_date=date(2026, 11, 19),
-                ),
-                ExposureInput(
-                    ticker="FIRST",
-                    dimension="security",
-                    exposure_key="NEW-FIRST",
-                    weight=Decimal(1),
-                    provider="manual_csv",
-                    as_of_date=date(2026, 11, 19),
-                ),
+            cached_before = [
+                (row.dimension, row.exposure_key, row.weight, row.provider, row.as_of_date)
+                for row in _rows_for_ticker(session, "ITOT")
             ]
-        }
-    )
-    sync_portfolio(factory, FakeBroker(snapshot), correlation_id="cache-protection")
+            assert cached_before
 
-    with factory() as session:
-        cached_after = [
-            (row.dimension, row.exposure_key, row.weight, row.provider, row.as_of_date)
-            for row in _rows_for_ticker(session, "ITOT")
-        ]
-        assert cached_after == cached_before
-        assert [row.exposure_key for row in _rows_for_ticker(session, "LEGACY")] == ["NEW-LEGACY"]
-        assert [row.exposure_key for row in _rows_for_ticker(session, "FIRST")] == ["NEW-FIRST"]
-        failed_state = session.get(ExposureCacheState, "FIRST")
-        assert failed_state is not None
-        assert failed_state.publication_revision == 0
-        assert failed_state.last_attempt_status == "failure"
-    engine.dispose()
+        as_of = FETCHED_AT
+        snapshot = BrokerSnapshot(
+            account_id_key="synthetic-account",
+            display_name="Synthetic account",
+            source="ETRADE",
+            as_of=as_of,
+            cash_usd=Decimal(1000),
+            settled_buying_power_usd=Decimal(1000),
+            coverage=CoverageInput(
+                positions=True,
+                lots=True,
+                transactions=True,
+                balances=True,
+                quotes=True,
+                transaction_history_start_date=date(2026, 10, 1),
+                transaction_history_end_date=date(2026, 11, 19),
+            ),
+            positions=[],
+            lots=[],
+            quotes=[],
+            transactions=[],
+            exposures=[
+                ExposureInput(
+                    ticker=ticker,
+                    dimension="security",
+                    exposure_key=key,
+                    weight=Decimal(1),
+                    provider="manual_csv",
+                    as_of_date=date(2026, 11, 19),
+                )
+                for ticker, key in (
+                    ("ITOT", "CONFLICTING-CACHE-ROW"),
+                    ("LEGACY", "NEW-LEGACY"),
+                    ("FIRST", "NEW-FIRST"),
+                )
+            ],
+        )
+
+        class SnapshotBroker:
+            mode = "ETRADE"
+
+            def fetch_snapshot(self) -> BrokerSnapshot:
+                return snapshot
+
+        sync_portfolio(factory, SnapshotBroker(), correlation_id="cache-protection")
+
+        with factory() as session:
+            cached_after = [
+                (row.dimension, row.exposure_key, row.weight, row.provider, row.as_of_date)
+                for row in _rows_for_ticker(session, "ITOT")
+            ]
+            assert cached_after == cached_before
+            assert [row.exposure_key for row in _rows_for_ticker(session, "LEGACY")] == [
+                "NEW-LEGACY"
+            ]
+            assert [row.exposure_key for row in _rows_for_ticker(session, "FIRST")] == ["NEW-FIRST"]
+            failed_state = session.get(ExposureCacheState, "FIRST")
+            assert failed_state is not None
+            assert failed_state.publication_revision == 0
+            assert failed_state.last_attempt_status == "failure"
+    finally:
+        engine.dispose()

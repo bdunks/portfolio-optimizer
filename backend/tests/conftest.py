@@ -7,7 +7,6 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from app.broker.fake import FakeBroker
 from tests.test_support import AppFactory, PolicyPayloadBuilder, create_app, policy_payload
 
 
@@ -31,8 +30,7 @@ def client(app: FastAPI) -> Iterator[TestClient]:
 def seeded_client(app_factory: AppFactory, tmp_path: Path) -> Iterator[tuple[FastAPI, TestClient]]:
     application = app_factory(
         database_url=f"sqlite:///{tmp_path / 'seeded.sqlite3'}",
-        broker=FakeBroker(),
-        seed_demo_data=True,
+        seed_policy=True,
     )
     with TestClient(application, base_url="http://localhost") as test_client:
         yield application, test_client

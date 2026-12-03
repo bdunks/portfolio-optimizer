@@ -20,7 +20,6 @@ from requests.adapters import BaseAdapter, HTTPAdapter
 from app.broker.etrade_factory import build_etrade_services_from_env
 from app.broker.etrade_oauth import EtradeOAuthService
 from app.broker.etrade_read import EtradeReadAdapter
-from app.broker.fake import FakeBroker
 from app.dependencies import AppOverrides
 from app.main import create_app
 from app.services.errors import AppError
@@ -341,11 +340,9 @@ def test_oauth_api_flow_signs_requests_and_keeps_sync_manual(
         transport=transport,
         clock=clock,
     )
-    broker = FakeBroker()
+
     application = app_factory(
         database_url=f"sqlite:///{tmp_path / 'oauth-flow.sqlite3'}",
-        broker=broker,
-        seed_demo_data=True,
         etrade_oauth=service,
     )
 
@@ -353,7 +350,6 @@ def test_oauth_api_flow_signs_requests_and_keeps_sync_manual(
         initial = client.get("/api/v1/auth/etrade/status").json()
         assert initial["status"] == "unauthenticated"
         assert initial["available"] is True
-        fetch_count = broker.fetch_count
 
         started = client.post("/api/v1/auth/etrade/start")
         assert started.status_code == 200, started.text
@@ -427,7 +423,6 @@ def test_oauth_api_flow_signs_requests_and_keeps_sync_manual(
             consumer_secret="consumer-private-secret",
             token_secret="request-private-secret",
         )
-        assert broker.fetch_count == fetch_count
 
     forbidden = (
         "consumer-private-secret",
@@ -453,7 +448,6 @@ def test_oauth_tokens_are_not_persisted_or_restored_after_restart(
     )
     app = app_factory(
         database_url=f"sqlite:///{database_path}",
-        broker=FakeBroker(),
         etrade_oauth=service,
     )
     with TestClient(app, base_url="http://localhost") as client:
@@ -476,7 +470,6 @@ def test_oauth_tokens_are_not_persisted_or_restored_after_restart(
     fresh_service, _, calls = _service(clock, [])
     restarted = app_factory(
         database_url=f"sqlite:///{database_path}",
-        broker=FakeBroker(),
         etrade_oauth=fresh_service,
     )
     with TestClient(restarted, base_url="http://localhost") as client:
@@ -495,7 +488,6 @@ def test_default_and_unconfigured_auth_never_fall_back_to_network(
     monkeypatch.setenv("ETRADE_CONSUMER_SECRET", "environment-secret")
     default_app = app_factory(
         database_url=f"sqlite:///{tmp_path / 'default.sqlite3'}",
-        broker=FakeBroker(),
     )
     with TestClient(default_app, base_url="http://localhost") as client:
         assert client.get("/api/v1/auth/etrade/status").json()["status"] == "disabled"
@@ -517,7 +509,6 @@ def test_default_and_unconfigured_auth_never_fall_back_to_network(
     )
     application = app_factory(
         database_url=f"sqlite:///{tmp_path / 'unconfigured.sqlite3'}",
-        broker=FakeBroker(),
         etrade_oauth=unconfigured,
     )
     with TestClient(application, base_url="http://localhost") as client:
@@ -541,7 +532,6 @@ def test_invalid_verifier_shapes_do_not_consume_pending_state(
         )
         application = app_factory(
             database_url=f"sqlite:///{tmp_path / f'invalid-{verifier_body}.sqlite3'}",
-            broker=FakeBroker(),
             etrade_oauth=service,
         )
         with TestClient(application, base_url="http://localhost") as client:
@@ -584,7 +574,6 @@ def test_start_rejects_invalid_or_failed_broker_responses_without_leaking(
     )
     application = app_factory(
         database_url=f"sqlite:///{tmp_path / 'bad-start.sqlite3'}",
-        broker=FakeBroker(),
         etrade_oauth=service,
     )
     with TestClient(application, base_url="http://localhost") as client:
@@ -630,7 +619,6 @@ def test_access_exchange_errors_are_sanitized_and_pending_is_one_use(
     )
     application = app_factory(
         database_url=f"sqlite:///{tmp_path / 'bad-access.sqlite3'}",
-        broker=FakeBroker(),
         etrade_oauth=service,
     )
     with TestClient(application, base_url="http://localhost") as client:
@@ -663,7 +651,6 @@ def test_replaced_and_expired_pending_states_cannot_be_reused(
     service, _, calls = _service(clock, responses)
     application = app_factory(
         database_url=f"sqlite:///{tmp_path / 'pending.sqlite3'}",
-        broker=FakeBroker(),
         etrade_oauth=service,
     )
     with TestClient(application, base_url="http://localhost") as client:

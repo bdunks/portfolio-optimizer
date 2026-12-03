@@ -14,9 +14,7 @@ def test_browser_database_url_is_normalized_to_checked_temp_path(
     database_path = tmp_path / "browser.sqlite3"
     monkeypatch.setenv("TMPDIR", str(tmp_path))
     monkeypatch.setenv("PORTFOLIO_DATABASE_URL", f"sqlite:///{database_path}")
-
     checked_url = _required_disposable_database_url()
-
     assert make_url(checked_url).database == str(database_path.resolve())
 
 
@@ -36,6 +34,5 @@ def test_browser_database_url_rejects_non_disposable_sqlite_urls(
 ) -> None:
     monkeypatch.setenv("TMPDIR", str(tmp_path))
     monkeypatch.setenv("PORTFOLIO_DATABASE_URL", database_url)
-
     with pytest.raises(RuntimeError):
         _required_disposable_database_url()

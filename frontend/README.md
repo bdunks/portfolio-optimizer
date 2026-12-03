@@ -32,4 +32,4 @@ npm run test:e2e:install
 npm run test:e2e
 ```
 
-Playwright launches Vite and a local FastAPI backend against a temporary SQLite database on ephemeral loopback ports and cleans them up on exit. **Real E\*TRADE OAuth and live broker sync must be tested manually by a human.**
+The suite launches Vite and a local FastAPI backend against a temporary SQLite database on ephemeral loopback ports. It uses policy-only fixtures and mock OAuth transport; real E\*TRADE and live broker sync must be tested manually by a human.

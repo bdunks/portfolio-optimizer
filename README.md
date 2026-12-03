@@ -24,6 +24,8 @@ npm install
 npm run dev
 ```
 
+For local E\*TRADE read debugging, start the backend with `uv run uvicorn app.main:app --reload --host 127.0.0.1 --port 8000 --env-file .env --log-level debug` from `backend/`. DEBUG logs include complete raw E\*TRADE response bodies and may contain sensitive account data; keep them local and do not share or commit them.
+
 Keep `backend/.env` and `backend/data/` out of Git. Without E\*TRADE credentials in the environment, the backend starts disconnected until configured.
 
 ## Format, typecheck, and test

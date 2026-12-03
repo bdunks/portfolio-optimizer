@@ -231,15 +231,11 @@ def test_unsupported_position_classification_is_retained_as_unclassified(
 
 
 @pytest.mark.parametrize(
-    ("exception_type", "category"),
-    [
-        (requests.Timeout, "timeout"),
-        (requests.ConnectionError, "connection"),
-        (requests.RequestException, "other"),
-    ],
+    "exception_type",
+    [requests.Timeout, requests.ConnectionError, requests.RequestException],
 )
-def test_position_detail_transport_diagnostic_is_sanitized(
-    exception_type: type[requests.RequestException], category: str, caplog: pytest.LogCaptureFixture
+def test_position_detail_transport_error_is_sanitized(
+    exception_type: type[requests.RequestException],
 ) -> None:
     reader, _, transport, _ = _adapter(
         [
@@ -252,14 +248,41 @@ def test_position_detail_transport_diagnostic_is_sanitized(
     error = _raise_code(lambda: reader.fetch_portfolio_with_lots(), "etrade_read_transport_error")
 
     assert error.status_code == 502
-    assert error.details == {"operation": "position-lots", "transport_category": category}
-    assert error.message == f"E*TRADE position-lots read failed (transport error: {category})."
-    assert (
-        f"E*TRADE read position-lots request failed (transport error: {category})"
-        in caplog.messages
-    )
-    assert "synthetic-private-url-and-response" not in caplog.text
+    assert error.message == "E*TRADE position-lots read failed."
+    assert error.details == {}
+    assert "synthetic-private-url-and-response" not in str(error)
     assert len(_api_calls(transport)) == 3
+
+
+def test_response_body_is_logged_once_at_debug_before_validation(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    success_body = b'{"AccountListResponse":{"Accounts":{"Account":'
+    success_body += b'{"accountIdKey":"one","accountName":"Synthetic",'
+    success_body += b'"accountType":"INDIVIDUAL","institutionType":"BROKERAGE"}}}}'
+    success = _response(raw_body=success_body.decode())
+    failure = _response(status=503)
+    failure._content = b"\xff\x00 private-error-body"
+
+    reader, _, _, _ = _adapter([success])
+    caplog.set_level(logging.INFO, logger="uvicorn.error.etrade_read")
+    assert reader.list_accounts()[0].account_id_key == "one"
+    assert "Synthetic" not in caplog.text
+
+    reader, _, _, _ = _adapter([_response(raw_body=success_body.decode())])
+    caplog.clear()
+    caplog.set_level(logging.DEBUG, logger="uvicorn.error.etrade_read")
+    assert reader.list_accounts()[0].account_id_key == "one"
+    assert caplog.text.count(repr(success_body)) == 1
+
+    reader, _, _, _ = _adapter([failure])
+    caplog.clear()
+    caplog.set_level(logging.DEBUG, logger="uvicorn.error.etrade_read")
+    error = _raise_code(lambda: reader.list_accounts(), "etrade_read_http_error")
+
+    assert error.status_code == 502
+    assert caplog.text.count(repr(failure.content)) == 1
+    assert "E*TRADE read accounts HTTP 503 response body" in caplog.text
 
 
 def test_product_identity_remains_optional_and_undocumented_casing_is_ignored() -> None:
@@ -580,7 +603,7 @@ def test_malformed_and_nonfinite_numeric_responses_are_sanitized(
             nonfinite,
         ]
     )
-    caplog.set_level(logging.WARNING, logger="app.broker.etrade_read")
+    caplog.set_level(logging.WARNING, logger="uvicorn.error.etrade_read")
 
     error = _raise_code(lambda: reader.fetch_portfolio_with_lots(), "etrade_read_invalid_json")
 

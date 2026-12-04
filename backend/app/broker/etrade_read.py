@@ -1172,14 +1172,8 @@ def _reject_json_constant(value: str) -> None:
     raise ValueError(f"Invalid JSON numeric constant: {value}")
 
 
-def _fail(
-    code: str,
-    message: str,
-    status_code: int = 422,
-    *,
-    details: object | None = None,
-) -> NoReturn:
-    raise AppError(code, message, status_code=status_code, details=details)
+def _fail(code: str, message: str, status_code: int = 422) -> NoReturn:
+    raise AppError(code, message, status_code=status_code)
 
 
 def _as_mapping(value: object, field: str) -> dict[str, object]:
@@ -1508,8 +1502,11 @@ def _decode_transaction_record(
     elif transaction_kind == "DIVIDEND":
         quantity = _optional_transaction_decimal(quantity_source, "transaction quantity")
         amount = _optional_transaction_decimal(amount_source, "transaction amount")
+        if amount is not None and amount < 0:
+            coverage_issue = coverage_issue or "dividend amount must be nonnegative"
         if (
-            ticker is not None
+            coverage_issue is None
+            and ticker is not None
             and quantity is not None
             and amount is not None
             and _transaction_currency_is_usd(brokerage)

@@ -45,7 +45,6 @@ from app.domain.portfolio_accounting import (
     _proportional_amount,
     evaluate_portfolio,
     mark_price_from_quote,
-    planning_mark_fraction_from_inputs,
 )
 from app.domain.tax import (
     TaxAffineRegion,
@@ -290,14 +289,15 @@ def _quote_is_current(inputs: FinancialInputs, quote: QuoteInput | None) -> bool
     )
 
 
-def _planning_mark(inputs: FinancialInputs, ticker: str) -> Decimal | None:
-    if inputs.account.source.upper() == "ETRADE" and not inputs.quotes:
-        mark = planning_mark_fraction_from_inputs(inputs, ticker)
-        return fraction_to_decimal_preserving_sign(mark) if mark is not None else None
+def _planning_mark(inputs: FinancialInputs, ticker: str) -> tuple[Decimal, Fraction] | None:
+    if inputs.uses_implied_position_marks:
+        exact = inputs.implied_position_mark_for(ticker)
+        return (fraction_to_decimal_preserving_sign(exact), exact) if exact is not None else None
     quote = inputs.quote_for(ticker)
     if quote is None or not _quote_is_current(inputs, quote):
         return None
-    return _mark_price(quote)
+    price = _mark_price(quote)
+    return (price, Fraction(price)) if price is not None else None
 
 
 def _asset_flags(asset_type: str) -> tuple[bool, bool, bool]:
@@ -513,10 +513,10 @@ def _screen(
         ticker = lot.ticker.upper()
         position = position_by_ticker.get(ticker)
         security = security_by_ticker.get(ticker)
-        sell_price = _planning_mark(inputs, ticker)
-        sell_price_exact = planning_mark_fraction_from_inputs(inputs, ticker)
-        if position is None or security is None or sell_price is None or sell_price_exact is None:
+        planning_mark = _planning_mark(inputs, ticker)
+        if position is None or security is None or planning_mark is None:
             continue
+        sell_price, sell_price_exact = planning_mark
         if not security.tradable:
             continue
         if (
@@ -944,16 +944,16 @@ def _screen(
             warnings.append("deadline_during_buy_screening")
             break
         security = security_by_ticker.get(ticker)
-        buy_price = _planning_mark(inputs, ticker)
-        buy_price_exact = planning_mark_fraction_from_inputs(inputs, ticker)
         if (
             security is None
             or security.identity.asset_type.upper() == "UNCLASSIFIED"
             or not security.tradable
-            or buy_price is None
-            or buy_price_exact is None
         ):
             continue
+        planning_mark = _planning_mark(inputs, ticker)
+        if planning_mark is None:
+            continue
+        buy_price, buy_price_exact = planning_mark
         if not (
             security.identity.asset_type.upper() in {"ETF", "MUTUAL_FUND"}
             or security.identity.is_completion_etf

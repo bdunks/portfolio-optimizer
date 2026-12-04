@@ -244,8 +244,12 @@ class FinancialInputs:
     def quote_for(self, ticker: str) -> QuoteInput | None:
         return next((row for row in self.quotes if row.ticker == ticker), None)
 
+    @property
+    def uses_implied_position_marks(self) -> bool:
+        return self.account.source.upper() == "ETRADE" and not self.quotes
+
     def implied_position_mark_for(self, ticker: str) -> Fraction | None:
-        if self.account.source.upper() != "ETRADE" or self.quotes:
+        if not self.uses_implied_position_marks:
             return None
         position = next(
             (row for row in self.positions if row.ticker.upper() == ticker.upper()), None

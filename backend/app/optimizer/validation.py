@@ -126,7 +126,7 @@ def _frozen_leg_input_errors(
             errors.append(f"unclassified_buy_candidate:{ticker}")
         elif security.tradable is not True:
             errors.append(f"security_not_tradable:{ticker}")
-        position_mark_source = inputs.account.source.upper() == "ETRADE" and not inputs.quotes
+        position_mark_source = inputs.uses_implied_position_marks
         if position_mark_source:
             mark_exact = planning_mark_fraction_from_inputs(inputs, leg.ticker)
             mark = (

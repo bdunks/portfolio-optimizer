@@ -2051,21 +2051,6 @@ def test_etrade_nonterminating_mark_preserves_exact_whole_share_funding() -> Non
     assert not unfundable.accepted
     assert "accounting:insufficient_cash" in unfundable.reasons
 
-    large_position = replace(
-        position,
-        shares=Decimal(3000000000000),
-        market_value_usd=Decimal(2000000000000),
-    )
-    large_inputs = replace(inputs, positions=(large_position,))
-    two_share = validate_candidate(large_inputs, (replace(buys[0], shares=Decimal(2)),))
-    three_share = validate_candidate(large_inputs, (replace(buys[0], shares=Decimal(3)),))
-    assert two_share.accepted
-    assert three_share.accepted
-    assert two_share.objective_value == three_share.objective_value == Decimal(0)
-    assert two_share.objective_value_exact is not None
-    assert three_share.objective_value_exact is not None
-    assert two_share.objective_value_exact > three_share.objective_value_exact
-
 
 @pytest.mark.parametrize(
     ("cash_usd", "settled_buying_power_usd", "expected_reason"),

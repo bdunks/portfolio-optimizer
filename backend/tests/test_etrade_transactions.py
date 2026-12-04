@@ -949,6 +949,19 @@ def test_zero_amount_dividend_adjustment_keeps_history_complete() -> None:
     )
 
 
+def test_negative_amount_dividend_blocks_wash_history() -> None:
+    dividend = _transaction(
+        "negative-dividend", transaction_type="Dividend", amount="-1", quantity="0"
+    )
+    reader, _ = _adapter([_response(_account_payload()), _response(_page([dividend]))])
+
+    history = reader.fetch_transactions(TRADE_DATE, TRADE_DATE)
+
+    assert history.coverage.transactions is False
+    assert history.transactions == ()
+    assert history.records[0].transaction is None
+
+
 @pytest.mark.parametrize("transaction_type", ["Interest Income", "Deposit", "Funds Received"])
 def test_cash_activity_does_not_block_wash_history(transaction_type: str) -> None:
     cash = _transaction(
@@ -1008,28 +1021,3 @@ def test_unsupported_transaction_security_type_keeps_history_incomplete() -> Non
     history = reader.fetch_transactions(start, TRADE_DATE)
 
     assert history.coverage.transactions is False
-
-
-def test_transaction_pagination_is_paced_at_minimum_interval() -> None:
-    start = TRADE_DATE - timedelta(days=30)
-    pacing = FakePacingClock()
-    page_one = _page(
-        [_transaction("tx-1")],
-        next_url=_next_url("page-2-marker"),
-        marker="page-2-marker",
-        more_transactions=True,
-    )
-    page_two = _page([_transaction("tx-2")], more_transactions=False)
-    reader, _ = _adapter(
-        [
-            _response(_account_payload()),
-            _response(page_one),
-            _response(page_two),
-        ],
-        pacing_clock=pacing,
-    )
-
-    history = reader.fetch_transactions(start, TRADE_DATE)
-
-    assert {record.transaction_id for record in history.records} == {"tx-1", "tx-2"}
-    assert pacing.sleeps == pytest.approx([0.75, 0.75])

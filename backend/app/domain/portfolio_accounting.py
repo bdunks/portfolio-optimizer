@@ -485,16 +485,11 @@ def mark_price_from_quote(quote: QuoteInput) -> Decimal | None:
 
 
 def planning_mark_fraction_from_inputs(inputs: FinancialInputs, ticker: str) -> Fraction | None:
-    if inputs.account.source.upper() == "ETRADE" and not inputs.quotes:
+    if inputs.uses_implied_position_marks:
         return inputs.implied_position_mark_for(ticker)
     quote = inputs.quote_for(ticker)
     mark = mark_price_from_quote(quote) if quote is not None else None
     return Fraction(mark) if mark is not None else None
-
-
-def planning_mark_from_inputs(inputs: FinancialInputs, ticker: str) -> Decimal | None:
-    mark = planning_mark_fraction_from_inputs(inputs, ticker)
-    return fraction_to_decimal(mark) if mark is not None else None
 
 
 def evaluate_portfolio(
@@ -526,7 +521,7 @@ def evaluate_portfolio(
         )
     policy = inputs.policy.allocation
     legs = _normalized_legs(proposed_legs)
-    position_mark_source = inputs.account.source.upper() == "ETRADE" and not inputs.quotes
+    position_mark_source = inputs.uses_implied_position_marks
     leg_prices_exact: dict[str, Fraction] = {}
     for leg in legs:
         if position_mark_source:

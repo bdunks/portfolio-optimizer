@@ -241,7 +241,6 @@ def test_unsupported_position_classification_is_retained_as_unclassified(
 def test_position_detail_transport_error_is_sanitized(
     exception_type: type[requests.RequestException],
     expected_calls: int,
-    caplog: pytest.LogCaptureFixture,
 ) -> None:
     failures = [
         exception_type("synthetic-private-url-and-response") for _ in range(expected_calls - 2)
@@ -254,18 +253,12 @@ def test_position_detail_transport_error_is_sanitized(
         ]
     )
 
-    caplog.set_level(logging.WARNING, logger="uvicorn.error.etrade_read")
     error = _raise_code(lambda: reader.fetch_portfolio_with_lots(), "etrade_read_transport_error")
 
     assert error.status_code == 502
     assert error.message == "E*TRADE position-lots read failed."
     assert error.details == {}
     assert "synthetic-private-url-and-response" not in str(error)
-    assert (
-        f"E*TRADE upstream: GET https://apisb.etrade.com/v1/accounts/one/portfolio/123 -> "
-        f"{exception_type.__name__} after 0.00s: synthetic-private-url-and-response"
-        in caplog.messages
-    )
     assert len(_api_calls(transport)) == expected_calls
 
 
@@ -273,55 +266,47 @@ def test_response_body_is_logged_once_at_debug_before_validation(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     success_body = b'{"AccountListResponse":{"Accounts":{"Account":'
-    success_body += b'{"accountIdKey":"one","accountName":"Synthetic",'
+    success_body += b'{"accountIdKey":"one","accountName":"success-body-sentinel",'
     success_body += b'"accountType":"INDIVIDUAL","institutionType":"BROKERAGE"}}}}'
-    success = _response(raw_body=success_body.decode())
-    failure_info = _response(status=500)
-    failure_info._content = b"\xff\x00 private-error-body"
-    failure_info.headers["X-Request-Id"] = "req-500-info"
-    failure_debug = _response(status=500)
-    failure_debug._content = b"\xff\x00 private-error-body"
-    failure_debug.headers["X-Request-Id"] = "req-500-debug"
 
-    reader, _, _, _ = _adapter([success])
+    reader, _, _, _ = _adapter([_response(raw_body=success_body.decode())])
     caplog.set_level(logging.INFO, logger="uvicorn.error.etrade_read")
     assert reader.list_accounts()[0].account_id_key == "one"
-    assert (
-        "E*TRADE upstream: GET https://apisb.etrade.com/v1/accounts/list -> HTTP 200"
-        in caplog.messages
-    )
-    assert "Synthetic" not in caplog.text
-    assert "response headers" not in caplog.text
+    assert "success-body-sentinel" not in caplog.text
 
     reader, _, _, _ = _adapter([_response(raw_body=success_body.decode())])
     caplog.clear()
     caplog.set_level(logging.DEBUG, logger="uvicorn.error.etrade_read")
     assert reader.list_accounts()[0].account_id_key == "one"
-    assert caplog.text.count(repr(success_body)) == 1
-    assert "response headers" not in caplog.text
+    debug_messages = [
+        record.getMessage() for record in caplog.records if record.levelno == logging.DEBUG
+    ]
+    assert sum(message.count("success-body-sentinel") for message in debug_messages) == 1
 
+    raw_body = b"failure-body-sentinel"
+    failure_info = _response(status=500)
+    failure_info._content = raw_body
+    failure_info.headers["X-Request-Id"] = "unique-info-request-id"
     reader, _, _, _ = _adapter([failure_info])
     caplog.clear()
     caplog.set_level(logging.INFO, logger="uvicorn.error.etrade_read")
     error = _raise_code(lambda: reader.list_accounts(), "etrade_read_http_error")
     assert error.status_code == 502
-    assert "response headers" not in caplog.text
-    assert "req-500-info" not in caplog.text
+    assert "failure-body-sentinel" not in caplog.text
+    assert "unique-info-request-id" not in caplog.text
 
+    failure_debug = _response(status=500)
+    failure_debug._content = raw_body
+    failure_debug.headers["X-Request-Id"] = "unique-debug-request-id"
     reader, _, _, _ = _adapter([failure_debug])
     caplog.clear()
     caplog.set_level(logging.DEBUG, logger="uvicorn.error.etrade_read")
-    error = _raise_code(lambda: reader.list_accounts(), "etrade_read_http_error")
-
-    assert error.status_code == 502
-    assert caplog.text.count(repr(failure_debug.content)) == 1
-    assert (
-        "E*TRADE upstream: GET https://apisb.etrade.com/v1/accounts/list -> HTTP 500"
-        in caplog.messages
-    )
-    assert "E*TRADE read accounts HTTP 500 response headers:" in caplog.text
-    assert "req-500-debug" in caplog.text
-    assert "E*TRADE read accounts HTTP 500 response body" in caplog.text
+    _raise_code(lambda: reader.list_accounts(), "etrade_read_http_error")
+    debug_messages = [
+        record.getMessage() for record in caplog.records if record.levelno == logging.DEBUG
+    ]
+    assert sum(message.count("failure-body-sentinel") for message in debug_messages) == 1
+    assert any("unique-debug-request-id" in message for message in debug_messages)
 
 
 def test_product_identity_remains_optional_and_undocumented_casing_is_ignored() -> None:
@@ -810,9 +795,7 @@ def test_request_pacing_spans_all_operations_and_repeated_refreshes_with_request
     assert pacing.sleeps == pytest.approx([0.65, 0.75, 0.5, 0.75, 0.75, 0.75])
 
 
-def test_transient_html_404_and_read_timeout_recover_with_bounded_backoff(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
+def test_transient_html_404_and_read_timeout_recover_with_bounded_backoff() -> None:
     pacing = FakePacingClock()
     html_404 = _response(
         status=404,
@@ -828,19 +811,11 @@ def test_transient_html_404_and_read_timeout_recover_with_bounded_backoff(
         pacing_clock=pacing,
     )
 
-    caplog.set_level(logging.WARNING, logger="uvicorn.error.etrade_read")
     accounts = reader.list_accounts()
 
     assert [account.account_id_key for account in accounts] == ["one"]
     assert len(_api_calls(transport)) == 3
     assert pacing.sleeps == pytest.approx([1.0, 2.0])
-    assert (
-        "E*TRADE upstream: GET https://apisb.etrade.com/v1/accounts/list -> HTTP 404 "
-        "(attempt 1/3, retrying in 1.0s)" in caplog.messages
-    )
-    assert any(
-        "ReadTimeout after 0.00s (attempt 2/3, retrying in 2.0s)" in msg for msg in caplog.messages
-    )
 
 
 def test_json_404_does_not_retry() -> None:

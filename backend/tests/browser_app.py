@@ -97,6 +97,6 @@ def create_browser_app() -> FastAPI:
         "browser-test-key", "browser-test-secret", transport=_BrowserOAuthTransport()
     )
     app = create_test_app(database_url=database_url, seed_policy=True, etrade_oauth=oauth)
-    with TestClient(app, base_url="http://127.0.0.1") as client:
-        activate_test_policy(client)
+    client = TestClient(app, base_url="http://127.0.0.1")
+    activate_test_policy(client)
     return app

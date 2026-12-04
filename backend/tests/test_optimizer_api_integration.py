@@ -193,6 +193,33 @@ def test_optimizer_http_capacity_rejection_and_validation_timeout_persist_truthf
     app.state.runtime.engine.dispose()
 
 
+def test_optimizer_http_selection_search_incomplete_preserves_recommendations(
+    app_factory: AppFactory, tmp_path: Path
+) -> None:
+    app, client = _app(app_factory, tmp_path, "optimizer-selection-incomplete.sqlite3")
+    with client:
+        app.state.runtime.optimizer_supervisor = _InjectedOptimizerSupervisor(
+            lambda request: _candidate_result(request, "no_trade")
+        )
+        initial = client.post("/api/v1/optimizer/runs", json={})
+        assert initial.status_code == 201
+        run_id = initial.json()["run_id"]
+        before = client.get(f"/api/v1/optimizer/runs/{run_id}/recommendations").json()
+
+        app.state.runtime.optimizer_supervisor = _InjectedOptimizerSupervisor(
+            lambda request: _candidate_result(request, "search_incomplete")
+        )
+        selection = client.post(
+            f"/api/v1/optimizer/runs/{run_id}/selection",
+            json={"selected_group_ids": [], "selected_sell_lots": {}},
+        )
+        assert selection.status_code == 422, selection.text
+        assert selection.json()["code"] == "optimizer_subset_rejected"
+        assert selection.json()["details"]["basket_unchanged"] is True
+        assert client.get(f"/api/v1/optimizer/runs/{run_id}/recommendations").json() == before
+    app.state.runtime.engine.dispose()
+
+
 def test_optimizer_http_stale_initial_run_is_not_published(
     app_factory: AppFactory, tmp_path: Path
 ) -> None:
@@ -208,6 +235,8 @@ def test_optimizer_http_stale_initial_run_is_not_published(
         assert saved["status"] == "failed"
         assert saved["groups"] == []
         assert saved["consolidated_legs"] == []
+        assert saved["optimizer_metrics"]["tax_region_search_complete"] is False
+        assert saved["optimizer_metrics"]["integer_search_complete"] is False
 
         def change_policy_revision(_request: OptimizerRequest) -> None:
             with app.state.runtime.session_factory.begin() as session:

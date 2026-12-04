@@ -23,6 +23,7 @@ test('policy saves exact percentages and retained loss through the API', async (
   await page.reload();
   await expect(etfTarget).toHaveValue('65.00000000000000000001');
   await expect(retainedLoss).toHaveValue('2345.670000000000001');
+  await expect(page.getByText('Require individual manual order approval: Always on')).toBeVisible();
   await page.setViewportSize({ width: 390, height: 844 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
     true,
@@ -180,13 +181,19 @@ test('activity filters apply only on request and preserve trimmed query values',
   const eventType = page.getByLabel('Event type', { exact: true });
   await eventType.fill(' custom.Event / v2 ');
   await page.getByLabel('Status', { exact: true }).fill(' pending-or-unlisted ');
+  await page.getByLabel('Correlation ID', { exact: true }).fill(' id/with spaces ');
+  await page.getByLabel('Since (UTC)', { exact: true }).fill('2025-02-01T12:30');
+  await page.getByLabel('Until (UTC)', { exact: true }).fill('2025-02-02T13:45:10.123');
   expect(requests).toHaveLength(initialCount);
   const applied = page.waitForResponse((response) => activityUrl(response.url()));
   await apply.click();
   expect((await applied).ok()).toBe(true);
-  expect(Object.fromEntries(requests.at(-1)!.searchParams)).toMatchObject({
+  expect(Object.fromEntries(requests.at(-1)!.searchParams)).toEqual({
     event_type: 'custom.Event / v2',
     status: 'pending-or-unlisted',
+    correlation_id: 'id/with spaces',
+    since: '2025-02-01T12:30:00Z',
+    until: '2025-02-02T13:45:10.123Z',
     offset: '0',
     limit: '25',
   });

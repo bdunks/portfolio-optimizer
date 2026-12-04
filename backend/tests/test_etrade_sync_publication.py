@@ -925,7 +925,9 @@ def test_post_flush_failure_rolls_back_complete_generation_and_reports_failure(
         position_rows=(changed_position,),
         lot_rows=(_lot(total_cost=Decimal("255.87")),),
     )
-    app, engine, factory, _, _ = _publication_app(app_factory, tmp_path, [*initial, *update])
+    app, engine, factory, _, _ = _publication_app(
+        app_factory, tmp_path, [*initial, *update, *initial]
+    )
     try:
         with TestClient(app, base_url="http://localhost:8000") as client:
             first = client.post("/api/v1/portfolio/sync")
@@ -954,6 +956,9 @@ def test_post_flush_failure_rolls_back_complete_generation_and_reports_failure(
             assert portfolio["coverage"]["lookthrough"] is True
             failures = client.get("/api/v1/activity?event_type=sync&status=failed").json()
             assert failures["total"] == 1
+            recovered = client.post("/api/v1/portfolio/sync")
+            assert recovered.status_code == 200, recovered.text
+            assert recovered.json()["generation"] == 2
             assert failures["items"][0]["details"]["code"] == "sync_publish_failed"
     finally:
         engine.dispose()

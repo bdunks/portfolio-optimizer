@@ -277,8 +277,11 @@ def test_lot_paging_keeps_exact_ties_and_loader_includes_transactions(
         assert [transaction.broker_transaction_key for transaction in inputs.transactions] == [
             "sale-1"
         ]
+        assert inputs.transactions[0].realized_pl_usd == Decimal(50)
         assert without_transactions.transactions == ()
         assert inputs.source_metadata.transaction_history_complete is True
+        assert inputs.source_metadata.transaction_history_start_date == date(2026, 10, 1)
+        assert inputs.source_metadata.transaction_history_end_date == TEST_TRADE_DATE
         assert without_transactions.source_metadata.transaction_history_complete is False
 
 

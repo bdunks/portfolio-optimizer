@@ -26,7 +26,7 @@ from app.domain.decimal_math import (
     exact_product,
     exact_sum,
     fraction_to_decimal,
-    percentage,
+    fraction_to_decimal_preserving_sign,
     whole_share_floor,
 )
 from app.domain.exposure import aggregate_lookthrough_exposure, requires_lookthrough
@@ -136,6 +136,7 @@ class _SaleCandidate:
     maximum_shares: Decimal
     mark_price: Decimal
     execution_price: Decimal
+    mark_price_exact: Fraction
     gain_per_share: Decimal
     term: str
     categories: tuple[str, ...]
@@ -159,6 +160,7 @@ class _BuyCandidate:
     maximum_shares: Decimal
     mark_price: Decimal
     execution_price: Decimal
+    mark_price_exact: Fraction
     sleeve_key: tuple[str, ...]
     priority: int
     us_bucket: str | None = None
@@ -186,11 +188,13 @@ class _RegionSolve:
     status: str
 
 
-def _whole_floor(value: Decimal) -> Decimal:
+def _whole_floor(value: Decimal | Fraction) -> Decimal:
+    if isinstance(value, Fraction):
+        return Decimal(value.numerator // value.denominator)
     return value.to_integral_value(rounding=ROUND_FLOOR)
 
 
-def _whole_ceil(value: Decimal) -> Decimal:
+def _whole_ceil(value: Decimal | Fraction) -> Decimal:
     floor = _whole_floor(value)
     return floor if floor == value else floor + _ONE
 
@@ -210,8 +214,8 @@ def _replacement_witness_shares(
 
     sleeve_policy = {row.key: row for row in inputs.policy.allocation.sleeves}
     target_rows = {row.sleeve_key: row for row in evaluation.allocation.target.sleeves}
-    current_values = dict(evaluation.current.sleeve_values_usd)
-    proposed_values = dict(evaluation.proposed.sleeve_values_usd)
+    current_values = dict(evaluation.current_exact.sleeve_values_usd)
+    proposed_values = dict(evaluation.proposed_exact.sleeve_values_usd)
     buy_path = set(buy.sleeve_key)
     cash_resolution = resolve_cash(inputs.policy.allocation)
     cash_path = (
@@ -222,9 +226,11 @@ def _replacement_witness_shares(
         for key, sleeve in sleeve_policy.items()
         if key in violated_sleeves or key in buy_path or key in cash_path
     }
-    minimum = minimum_shares
-    maximum = maximum_shares
-    buy_price = buy.execution_price
+    minimum = Fraction(minimum_shares)
+    maximum = Fraction(maximum_shares)
+    buy_price = buy.mark_price_exact
+    hundred = Fraction(100)
+    zero = Fraction(0)
 
     for index, key in enumerate(affected_sleeves):
         if index % 64 == 0 and time.monotonic() >= deadline:
@@ -233,36 +239,36 @@ def _replacement_witness_shares(
         target_row = target_rows.get(key)
         if sleeve is None or target_row is None:
             return None
-        target = target_row.target_whole_portfolio_pct
-        band = sleeve.drift_band_pp or _ZERO
-        current_parent = evaluation.current.portfolio_total_usd
+        target = Fraction(target_row.target_whole_portfolio_pct)
+        band = Fraction(sleeve.drift_band_pp or _ZERO)
+        current_parent = evaluation.current_exact.portfolio_total_usd
         current_pct = (
-            percentage(current_values.get(key, _ZERO), current_parent)
-            if current_parent > _ZERO
-            else _ZERO
+            hundred * current_values.get(key, zero) / current_parent
+            if current_parent > zero
+            else zero
         )
         lower_bound = min(current_pct, target - band)
         upper_bound = max(current_pct, target + band)
-        denominator = evaluation.proposed.portfolio_total_usd
-        numerator = proposed_values.get(key, _ZERO) * _HUNDRED
-        key_delta = buy_price * _HUNDRED * (int(key in buy_path) - int(key in cash_path))
-        parent_delta = _ZERO
+        denominator = evaluation.proposed_exact.portfolio_total_usd
+        numerator = proposed_values.get(key, zero) * hundred
+        key_delta = buy_price * hundred * (int(key in buy_path) - int(key in cash_path))
+        parent_delta = zero
         lower_coefficient = key_delta - lower_bound * parent_delta
         lower_required = lower_bound * denominator - numerator
-        if lower_coefficient > _ZERO:
+        if lower_coefficient > zero:
             minimum = max(minimum, lower_required / lower_coefficient)
-        elif lower_coefficient < _ZERO:
+        elif lower_coefficient < zero:
             maximum = min(maximum, lower_required / lower_coefficient)
-        elif lower_required > _ZERO:
+        elif lower_required > zero:
             return None
 
         upper_coefficient = key_delta - upper_bound * parent_delta
         upper_allowed = upper_bound * denominator - numerator
-        if upper_coefficient > _ZERO:
+        if upper_coefficient > zero:
             maximum = min(maximum, upper_allowed / upper_coefficient)
-        elif upper_coefficient < _ZERO:
+        elif upper_coefficient < zero:
             minimum = max(minimum, upper_allowed / upper_coefficient)
-        elif upper_allowed < _ZERO:
+        elif upper_allowed < zero:
             return None
 
     whole_minimum = _whole_ceil(minimum)
@@ -281,6 +287,17 @@ def _quote_is_current(inputs: FinancialInputs, quote: QuoteInput | None) -> bool
         and quote.as_of <= inputs.account.as_of
         and _mark_price(quote) is not None
     )
+
+
+def _planning_mark(inputs: FinancialInputs, ticker: str) -> tuple[Decimal, Fraction] | None:
+    if inputs.uses_implied_position_marks:
+        exact = inputs.implied_position_mark_for(ticker)
+        return (fraction_to_decimal_preserving_sign(exact), exact) if exact is not None else None
+    quote = inputs.quote_for(ticker)
+    if quote is None or not _quote_is_current(inputs, quote):
+        return None
+    price = _mark_price(quote)
+    return (price, Fraction(price)) if price is not None else None
 
 
 def _asset_flags(asset_type: str) -> tuple[bool, bool, bool]:
@@ -473,7 +490,6 @@ def _screen(
     warnings: list[str] = []
     position_by_ticker = {row.ticker.upper(): row for row in inputs.positions}
     security_by_ticker = {row.identity.ticker.upper(): row for row in inputs.securities}
-    quote_by_ticker = {row.ticker.upper(): row for row in inputs.quotes}
     inputs_profile = TaxProfile.from_policy_settings(inputs.policy.settings)
     gain_budget, min_tlh_loss_pct, min_tlh_loss_usd, screening_errors = _read_screening_policy(
         inputs
@@ -497,10 +513,11 @@ def _screen(
         ticker = lot.ticker.upper()
         position = position_by_ticker.get(ticker)
         security = security_by_ticker.get(ticker)
-        quote = quote_by_ticker.get(ticker)
-        if position is None or security is None or quote is None:
+        planning_mark = _planning_mark(inputs, ticker)
+        if position is None or security is None or planning_mark is None:
             continue
-        if not _quote_is_current(inputs, quote) or not security.tradable:
+        sell_price, sell_price_exact = planning_mark
+        if not security.tradable:
             continue
         if (
             position.sync_generation != inputs.source_generation
@@ -519,14 +536,15 @@ def _screen(
             warnings.append(f"fractional_remainder_not_executable:{lot.broker_lot_id}")
             if lot.fractional_cleanup_unsupported:
                 warnings.append(f"fractional_cleanup_unsupported:{lot.broker_lot_id}")
-        sell_price = _mark_price(quote)
-        if sell_price is None or sell_price <= 0:
+        if sell_price_exact <= 0:
             continue
-        gain_total_exact = lot_realized_pl_fraction(lot, whole_available, sell_price, Decimal(0))
+        gain_total_exact = lot_realized_pl_fraction(
+            lot, whole_available, sell_price_exact, Decimal(0)
+        )
         gain_per_share_exact = gain_total_exact / Fraction(whole_available)
         gain_per_share = fraction_to_decimal(gain_per_share_exact)
         is_equity, is_etf, _is_muni = _asset_flags(security.identity.asset_type)
-        sale_notional = sell_price * whole_available
+        sale_notional = fraction_to_decimal(sell_price_exact * Fraction(whole_available))
         band_bonus, allocation_bonus = _current_overweight_rank(
             inputs, baseline, position, sale_notional
         )
@@ -537,7 +555,7 @@ def _screen(
         if gain_total_exact < 0:
             unrealized_loss_exact = -gain_total_exact
             unrealized_loss_pct_exact = (
-                unrealized_loss_exact * 100 / (Fraction(sell_price) * Fraction(whole_available))
+                unrealized_loss_exact * 100 / (sell_price_exact * Fraction(whole_available))
             )
             meets_tlh_thresholds = (
                 min_tlh_loss_usd == _ZERO or unrealized_loss_exact >= Fraction(min_tlh_loss_usd)
@@ -602,6 +620,7 @@ def _screen(
                 whole_available,
                 sell_price,
                 sell_price,
+                sell_price_exact,
                 gain_per_share,
                 term,
                 tuple(categories),
@@ -629,7 +648,7 @@ def _screen(
         gain_exact = lot_realized_pl_fraction(
             candidate.lot,
             candidate.maximum_shares,
-            candidate.execution_price,
+            candidate.mark_price_exact,
             Decimal(0),
         )
         return ProposedLotSale(
@@ -909,28 +928,32 @@ def _screen(
     enabled_allowed = _enabled_allowed(inputs)
     buy_candidates: list[_BuyCandidate] = []
     exposure_buy_cache: dict[str, bool] = {}
-    potential_sale_proceeds = exact_sum(
-        exact_product(candidate.execution_price, _whole_floor(candidate.maximum_shares))
-        for candidate in candidate_by_id.values()
+    potential_sale_proceeds = sum(
+        (
+            candidate.mark_price_exact * Fraction(_whole_floor(candidate.maximum_shares))
+            for candidate in candidate_by_id.values()
+        ),
+        Fraction(0),
     )
     available_buying_power = min(
-        exact_sum((inputs.account.cash_usd, potential_sale_proceeds)),
-        exact_sum((inputs.account.settled_buying_power_usd, potential_sale_proceeds)),
+        Fraction(inputs.account.cash_usd) + potential_sale_proceeds,
+        Fraction(inputs.account.settled_buying_power_usd) + potential_sale_proceeds,
     )
     for ticker, priority in sorted(enabled_allowed.items(), key=lambda item: (item[1], item[0])):
         if time.monotonic() >= deadline:
             warnings.append("deadline_during_buy_screening")
             break
         security = security_by_ticker.get(ticker)
-        quote = quote_by_ticker.get(ticker)
         if (
             security is None
             or security.identity.asset_type.upper() == "UNCLASSIFIED"
             or not security.tradable
-            or not _quote_is_current(inputs, quote)
         ):
             continue
-        assert quote is not None
+        planning_mark = _planning_mark(inputs, ticker)
+        if planning_mark is None:
+            continue
+        buy_price, buy_price_exact = planning_mark
         if not (
             security.identity.asset_type.upper() in {"ETF", "MUTUAL_FUND"}
             or security.identity.is_completion_etf
@@ -940,8 +963,7 @@ def _screen(
         if resolution.assignment is None:
             continue
         sleeve_key = (resolution.assignment.sleeve_key,)
-        buy_price = _mark_price(quote)
-        if buy_price is None or buy_price <= 0:
+        if buy_price_exact <= 0:
             continue
         if requires_lookthrough(inputs, ticker, security.identity.asset_type):
             try:
@@ -957,7 +979,7 @@ def _screen(
                 continue
         if available_buying_power <= 0:
             continue
-        max_shares = whole_share_floor(available_buying_power, buy_price)
+        max_shares = whole_share_floor(available_buying_power, buy_price_exact)
         if max_shares <= 0:
             continue
         buy_wash_assessments = assess_proposed_buys(
@@ -980,6 +1002,7 @@ def _screen(
                 max_shares,
                 buy_price,
                 buy_price,
+                buy_price_exact,
                 sleeve_key,
                 priority,
                 resolution.assignment.us_bucket,
@@ -997,13 +1020,16 @@ def _screen(
         potential_buys = [
             candidate for candidate in buy_candidates if candidate.ticker not in reserve_tickers
         ]
-        whole_sale_proceeds = exact_sum(
-            exact_product(candidate.execution_price, _whole_floor(candidate.maximum_shares))
-            for candidate in reserve_sales
+        whole_sale_proceeds = sum(
+            (
+                candidate.mark_price_exact * Fraction(_whole_floor(candidate.maximum_shares))
+                for candidate in reserve_sales
+            ),
+            Fraction(0),
         )
         fundable_notional = min(
-            exact_sum((inputs.account.cash_usd, whole_sale_proceeds)),
-            exact_sum((inputs.account.settled_buying_power_usd, whole_sale_proceeds)),
+            Fraction(inputs.account.cash_usd) + whole_sale_proceeds,
+            Fraction(inputs.account.settled_buying_power_usd) + whole_sale_proceeds,
         )
 
         for candidate in reserve_sales:
@@ -1040,7 +1066,7 @@ def _screen(
                 if fundable_notional <= 0:
                     continue
                 fundable_shares = min(
-                    buy.maximum_shares, whole_share_floor(fundable_notional, buy.execution_price)
+                    buy.maximum_shares, whole_share_floor(fundable_notional, buy.mark_price_exact)
                 )
                 minimum_shares = _ONE
                 witness_shares = _replacement_witness_shares(

@@ -8,7 +8,6 @@ from uuid import uuid4
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select
-from sqlalchemy.orm import Session, sessionmaker
 
 from app.db.migrate import upgrade_database
 from app.db.models import Account, OptimizerRun, Policy
@@ -22,30 +21,9 @@ from app.optimizer.runtime import (
     WorkerTimeoutError,
 )
 from app.optimizer.validation import CandidateValidation
-from app.schemas import BrokerSnapshot
-from tests.etrade_snapshot_support import HISTORY_END, HISTORY_START, adapter, http_responses
+from tests.etrade_snapshot_support import HISTORY_END, HISTORY_START, adapter, http_responses, position
 from tests.policy_fixture import activate_test_policy
 from tests.test_support import AppFactory
-
-
-def _empty_snapshot(session_factory: sessionmaker[Session]) -> BrokerSnapshot:
-    responses = http_responses(
-        position_rows=(), lot_rows=(), transaction_rows=(), include_quote_response=False
-    )
-    return adapter(
-        responses,
-        session_factory=session_factory,
-        history_start_date=HISTORY_START,
-        history_end_date=HISTORY_END,
-    )[0].fetch_snapshot()
-
-
-class _SnapshotBroker:
-    def __init__(self, snapshot: BrokerSnapshot) -> None:
-        self.snapshot = snapshot
-
-    def fetch_snapshot(self) -> BrokerSnapshot:
-        return self.snapshot
 
 
 class _InjectedOptimizerSupervisor:
@@ -118,7 +96,12 @@ def _candidate_result(request: OptimizerRequest, status: str) -> OptimizerResult
 def _app(app_factory: AppFactory, tmp_path: Path, name: str) -> tuple[FastAPI, TestClient]:
     engine = create_database_engine(f"sqlite:///{tmp_path / name}")
     upgrade_database(engine)
-    broker = _SnapshotBroker(_empty_snapshot(make_session_factory(engine)))
+    broker, _ = adapter(
+        http_responses(position_rows=(position("VTI"),)),
+        session_factory=make_session_factory(engine),
+        history_start_date=HISTORY_START,
+        history_end_date=HISTORY_END,
+    )
     app = app_factory(engine=engine, broker=broker, seed_policy=True)
     client = TestClient(app, base_url="http://localhost")
     sync = client.post("/api/v1/portfolio/sync")
@@ -136,7 +119,7 @@ def test_optimizer_http_capacity_rejection_and_validation_timeout_persist_truthf
             WorkerCapacityError("optimizer worker capacity full")
         )
         capacity = client.post("/api/v1/optimizer/runs", json={})
-        assert capacity.status_code == 503
+        assert capacity.status_code == 503, capacity.text
         assert capacity.json()["code"] == "optimizer_capacity_exceeded"
         with app.state.runtime.session_factory() as session:
             assert session.scalar(select(func.count()).select_from(OptimizerRun)) == 0

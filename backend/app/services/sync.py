@@ -114,13 +114,16 @@ def get_lot_cache_status(session: Session) -> LotCacheStatusResponse:
     )
 
 
-REQUIRED_COVERAGE = ("positions", "lots", "transactions", "balances", "quotes")
+REQUIRED_COVERAGE = ("positions", "lots", "transactions", "balances")
 
 
 def validate_snapshot(snapshot: BrokerSnapshot) -> None:
     """Validate a complete single-account payload before opening a publication transaction."""
-    if not all(getattr(snapshot.coverage, key) for key in REQUIRED_COVERAGE):
-        missing = [key for key in REQUIRED_COVERAGE if not getattr(snapshot.coverage, key)]
+    required_coverage = REQUIRED_COVERAGE + (
+        () if snapshot.source.upper() == "ETRADE" else ("quotes",)
+    )
+    missing = [key for key in required_coverage if not getattr(snapshot.coverage, key)]
+    if missing:
         raise AppError(
             "incomplete_sync",
             "Broker snapshot is incomplete; current state was not changed",
@@ -204,15 +207,16 @@ def validate_snapshot(snapshot: BrokerSnapshot) -> None:
             "duplicate_quote", "Broker snapshot contains duplicate quotes", status_code=422
         )
     quotes = {quote.ticker: quote for quote in snapshot.quotes}
-    for ticker in positions:
-        quote = quotes.get(ticker)
-        if quote is None or quote.last_usd is None or quote.last_usd <= 0:
-            raise AppError(
-                "missing_quote",
-                "Each held position requires a current positive last quote",
-                status_code=422,
-                details={"ticker": ticker},
-            )
+    if snapshot.coverage.quotes:
+        for ticker in positions:
+            quote = quotes.get(ticker)
+            if quote is None or quote.last_usd is None or quote.last_usd <= 0:
+                raise AppError(
+                    "missing_quote",
+                    "Each held position requires a current positive last quote",
+                    status_code=422,
+                    details={"ticker": ticker},
+                )
     for quote in snapshot.quotes:
         if any(
             value is not None and value <= 0

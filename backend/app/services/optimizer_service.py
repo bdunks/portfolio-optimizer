@@ -7,6 +7,7 @@ both pass within the ProcessSupervisor's shared deadline.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import time
@@ -36,10 +37,15 @@ from app.db.models import (
     SyncState,
 )
 from app.domain.allocation import resolve_holding
-from app.domain.decimal_math import exact_product, exact_sum, fraction_to_decimal
+from app.domain.decimal_math import (
+    exact_product,
+    exact_sum,
+    fraction_to_decimal,
+)
 from app.domain.financial_inputs import (
     FinancialInputs,
     LotInput,
+    financial_inputs_from_provenance,
     lot_basis_ratio_is_approximate,
     lot_unit_basis_report,
 )
@@ -48,6 +54,7 @@ from app.domain.portfolio_accounting import (
     LotAllocation,
     LotEffect,
     PortfolioEvaluation,
+    planning_mark_fraction_from_inputs,
 )
 from app.domain.trade_dates import resolve_proposed_trade_date
 from app.domain.wash import BuyWashSaleAssessment
@@ -94,6 +101,29 @@ def _assert_no_unclassified_current_holding(session: Session) -> None:
         )
 
 
+def _unpriced_etrade_marks(inputs: FinancialInputs) -> list[str]:
+    positions = {row.ticker.upper(): row for row in inputs.positions}
+    required = set(positions)
+    securities = {row.identity.ticker.upper(): row for row in inputs.securities}
+    for allowed in inputs.policy.allocation.allowed_securities:
+        ticker = allowed.ticker.upper()
+        security = securities.get(ticker)
+        if security is None or not security.tradable:
+            continue
+        asset_type = security.identity.asset_type.upper()
+        if asset_type == "UNCLASSIFIED" or not (
+            asset_type in {"ETF", "MUTUAL_FUND"} or security.identity.is_completion_etf
+        ):
+            continue
+        if resolve_holding(inputs.policy.allocation, security.identity).assignment is not None:
+            required.add(ticker)
+    return sorted(
+        ticker
+        for ticker in required
+        if (mark := inputs.implied_position_mark_for(ticker)) is None or mark <= 0
+    )
+
+
 def _active_policy(session: Session) -> Policy:
     policy = session.scalar(select(Policy).where(Policy.id == 1))
     if policy is None:
@@ -127,7 +157,9 @@ def _frozen_input(
             "A complete current portfolio sync is required",
             status_code=409,
         )
-    required = ("positions", "lots", "transactions", "balances", "quotes")
+    required = ("positions", "lots", "transactions", "balances")
+    if account.source.upper() != "ETRADE":
+        required += ("quotes",)
     missing = [key for key in required if not sync_state.coverage.get(key, False)]
     if missing:
         raise AppError(
@@ -155,6 +187,16 @@ def _frozen_input(
             status_code=422,
         )
     inputs = load_financial_inputs(session, account, sync_state, policy, proposed_trade_date)
+    if account.source.upper() == "ETRADE":
+        inputs = replace(inputs, quotes=())
+        unpriced_tickers = _unpriced_etrade_marks(inputs)
+        if unpriced_tickers:
+            raise AppError(
+                "etrade_planning_mark_unavailable",
+                f"E*TRADE planning marks are missing or unusable for {', '.join(unpriced_tickers)}; no recommendations were created",
+                status_code=422,
+                details={"tickers": unpriced_tickers},
+            )
     provenance = inputs.to_provenance()
     provenance.pop("source_checksum", None)
     return replace(inputs, source_checksum=_fingerprint_bundle(provenance))
@@ -1595,6 +1637,17 @@ def _persist_groups(
     validated_lot_effects = plan.validated_lot_effects
     metrics = plan.metrics
     persisted_group_ids = plan.persisted_group_ids
+
+    def exact_notional(leg: ConsolidatedLeg) -> Fraction:
+        mark = planning_mark_fraction_from_inputs(prepared.inputs, leg.ticker)
+        if mark is None:
+            raise AppError(
+                "optimizer_core_contract_error",
+                "Optimizer owner-validated planning mark is missing for a recommendation leg",
+                status_code=502,
+            )
+        return Fraction(leg.shares) * mark
+
     groups_by_core: dict[str, RecommendationGroup] = {}
     for core_group_id in group_ids:
         priority = group_priorities.get(core_group_id)
@@ -1610,8 +1663,8 @@ def _persist_groups(
             for leg in group_sells
             for allocation in leg.selected_lots
         ]
-        proceeds = exact_sum(
-            exact_product(leg.estimated_unit_price_usd, leg.shares) for leg in group_sells
+        proceeds = fraction_to_decimal(
+            sum((exact_notional(leg) for leg in group_sells), Fraction(0))
         )
         realized_st_values: list[Fraction] = []
         realized_lt_values: list[Fraction] = []
@@ -1646,9 +1699,8 @@ def _persist_groups(
             else None,
             "replacement_buy_cost_usd": (
                 str(
-                    exact_sum(
-                        exact_product(leg.shares, leg.estimated_unit_price_usd)
-                        for leg in exclusive_buys
+                    fraction_to_decimal(
+                        sum((exact_notional(leg) for leg in exclusive_buys), Fraction(0))
                     )
                 )
                 if buy_is_fully_attributed
@@ -2299,6 +2351,15 @@ def real_run_summary(run: OptimizerRun, session: Session) -> dict[str, object]:
 
 def real_run_recommendations(session: Session, run: OptimizerRun) -> dict[str, object]:
     response = real_run_summary(run, session)
+    frozen_inputs: FinancialInputs | None = None
+    account_provenance = run.frozen_input_bundle.get("account")
+    if (
+        isinstance(account_provenance, Mapping)
+        and str(account_provenance.get("source", "")).upper() == "ETRADE"
+        and not run.frozen_input_bundle.get("quotes")
+    ):
+        with contextlib.suppress(TypeError, ValueError):
+            frozen_inputs = financial_inputs_from_provenance(run.frozen_input_bundle)
     groups = session.scalars(
         select(RecommendationGroup)
         .where(RecommendationGroup.run_id == run.id)
@@ -2362,6 +2423,11 @@ def real_run_recommendations(session: Session, run: OptimizerRun) -> dict[str, o
             .order_by(RecommendationSelectedLot.broker_lot_id)
         ).all()
         security = session.scalars(select(Security).where(Security.id == leg.security_id)).one()
+        estimated_notional = exact_product(leg.shares, leg.estimated_unit_price_usd)
+        if frozen_inputs is not None:
+            exact_mark = planning_mark_fraction_from_inputs(frozen_inputs, security.ticker)
+            if exact_mark is not None:
+                estimated_notional = fraction_to_decimal(exact_mark * Fraction(leg.shares))
         leg_responses.append(
             {
                 "leg_id": leg.id,
@@ -2369,9 +2435,7 @@ def real_run_recommendations(session: Session, run: OptimizerRun) -> dict[str, o
                 "ticker": security.ticker,
                 "shares": str(leg.shares),
                 "estimated_unit_price_usd": str(leg.estimated_unit_price_usd),
-                "estimated_notional_usd": str(
-                    exact_product(leg.shares, leg.estimated_unit_price_usd)
-                ),
+                "estimated_notional_usd": str(estimated_notional),
                 "net_st_realized_usd": str(leg.net_st_realized_usd),
                 "net_lt_realized_usd": str(leg.net_lt_realized_usd),
                 "selected": True,

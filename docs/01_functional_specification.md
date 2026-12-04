@@ -52,7 +52,7 @@ Wide desktop is primary, with usable tablet layouts, keyboard navigation, and cl
 | --- | --- |
 | **Overview** | Header sync popover (as-of, status, coverage); headline KPIs (estimated tax benefit, realized ST/LT, position/lot counts, US transition progress); current, proposed-basket, and target allocations; Run Optimizer / Review Trades actions; compact ETF look-through footer with coverage/source date and manual click-only refresh (never auto-refreshed on sync or page load). |
 | **Recommendations** | Explicit Run Optimizer; priority-ranked open trade-group cards with display-only sleeve filter pills. Group or exact SELL-lot selection (including batch select-all/clear) triggers a backend re-solve; replacement BUY legs are auto-sized inline and cannot be toggled independently. Bottom bar shows confirmed canonical basket totals; review modal shows execution dependencies, details, and CSV/JSON export. No order approval or placement. |
-| **Tax Lots** | Server-driven account-wide search, filter, sort, security → lot grouping, and pagination showing broker lot ID, acquired date, remaining/available shares, total and per-share adjusted basis (flagged when approximate), price, unrealized dollar/% P/L, ST/LT, cleanup, sleeve, and restriction flags. Explicitly submit a complete desired lot-ID set against the current sync generation (an explicit empty set clears it); never merge deltas or implicitly create runs. Keep staged intent, confirmed basket, and approval distinct. |
+| **Tax Lots** | Server-driven account-wide search, filter, sort, security → lot grouping, and pagination showing broker lot ID, acquired date, remaining/available shares, total and per-share adjusted basis (flagged when approximate), quote-backed price and unrealized dollar/% P/L when available, or a visibly flagged same-generation position-value price/P&L estimate for quote-free E*TRADE syncs; ST/LT, cleanup, sleeve, and restriction flags. Explicitly submit a complete desired lot-ID set against the current sync generation (an explicit empty set clears it); never merge deltas or implicitly create runs. Keep staged intent, confirmed basket, and approval distinct.
 | **Allocation Policy** | Flat editable/reorderable/removable sleeves, explicit cash, US ETF/DI target split, compact ETF candidate editor with wash-sale warnings, 12 Tax & Batch fields, collapsed 6-field Advanced Optimizer drawer, and single atomic Save Policy with inline validation errors. |
 | **Wash Sales** | Managed-account acquisition/loss history, active and proposed security-specific restrictions, conflicting transactions, affected lots, and do-not-buy-through dates. |
 | **Activity** | Audit log of sync, policy, optimizer run, selection, and (future) order/reconciliation events with timestamps and errors; reopen saved runs read-only with their frozen assumptions. |
@@ -64,6 +64,9 @@ Groups reflect economic intent: stock loss harvest + ETF replacement, appreciate
 - **Sell leg:** ticker, exact broker lot ID(s) with per-lot share breakdown (multiple lots of one ticker consolidate into one ticker SELL leg with explicit multi-lot attribution), acquired date, whole shares (or full legacy lot cleanup), adjusted basis, estimated price/as-of, ST/LT term, and realized P/L.
 - **Buy leg:** ticker, whole shares, estimated price/notional, policy sleeve, and exposure role.
 - **Group:** priority and concise rationale (separate from execution dependency order), net tax impact, gain-budget usage, cash/drift/exposure effects, position and lot reduction, wash status, and execution dependencies.
+
+
+For new E*TRADE runs, the planning mark for each held SELL or eligible BUY ticker is the exact same-generation position ratio `market_value_usd / shares`, not a live quote. Positive nonterminating ratios remain usable; exact values govern cash, tax, drift, and feasibility checks, while Decimal conversions are limited to solver and reporting inputs. Missing, nonpositive, or stale marks block the run with affected tickers; never fabricate an execution price.
 
 Retain no-trade, infeasible, stale-data, and incomplete-tax-profile states honestly without fabricating figures. Never present an orphaned sell or replacement buy as executable.
 
@@ -77,8 +80,8 @@ Order preview and submission are currently disabled and will only be enabled whe
 
 ## 6. Point-in-time workflow
 
-1. **Sync** managed-account positions, lots, cash, quotes, and 30-day transaction history from E\*TRADE (plus cached ETF look-through data). Validate pagination, freshness, and completeness before publishing.
-2. **Validate** saved policy, holding resolution, quotes, lot availability, wash history, cash, and restrictions.
+1. **Sync** the managed account’s 30-day transaction history, then balances, positions, and exact per-position lots; do not request quotes from E*TRADE or claim quote coverage. If transaction pages overlap, retain the last decoded row per ID and base retained-row coverage/date extrema on the unique rows. Use investable cash (`Computed.cashAvailableForInvestment`) and settled cash (`Computed.settledCashForInvestment`); if the balance has no broker as-of, label the snapshot using the response receipt time. Validate completeness before atomic publication.
+2. **Validate** saved policy, holding resolution, same-generation planning marks, lot availability, wash history, cash, and restrictions.
 3. **Optimize** a small batch jointly within batch caps, IRS tax netting, retained TLH target, non-worsening drift bounds, cash, and wash-sale constraints; integerize to whole shares and independently validate in exact arithmetic.
 4. **Review** ranked groups, adjust group/lot selection (re-solving replacement buys on the backend), and export CSV/JSON without placing orders.
 5. **Execute (when enabled)** individually approved orders one at a time, reconcile fills, re-sync, and run the next batch.
@@ -89,7 +92,8 @@ Order preview and submission are currently disabled and will only be enabled whe
 | --- | --- |
 | Invalid policy or unresolved noncash holding | Reject Save Policy with inline field errors and preserve prior saved policy. Block affected recommendations. |
 | Unclassified broker holding | Retain complete position/lot/value data in account totals (excluded from cash and ETF/DI exposure); block new runs and re-solves while current; keep historical runs readable. |
-| Incomplete/malformed E\*TRADE sync or stale quote | Do not publish partial state; preserve previous complete generation and report coverage/freshness. |
+| Incomplete/malformed E*TRADE sync | Do not publish partial state; preserve the previous complete generation. |
+| Missing/unusable same-generation planning mark | Publish the complete sync generation, but block recommendations and report affected tickers. Positive nonterminating exact ratios are usable. |
 | Missing lot basis, acquired date, or available quantity | Block actionable sale for that lot and report the data-quality reason. |
 | Wash conflict or missing required wash history | Block affected harvest and show the conflicting transaction or coverage gap. |
 | Sync generation changes or invalid lot-intent set | Clear stale staged intent; reject invalid requests without mutating the confirmed basket. |

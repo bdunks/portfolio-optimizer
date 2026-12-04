@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import logging
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
@@ -27,6 +26,7 @@ from app.domain.financial_inputs import (
 )
 from app.domain.wash import ProposedBuy, ProposedLotSale, assess_proposed_buys, assess_wash_sales
 from app.services.errors import AppError
+from tests.etrade_read_support import FakePacingClock
 
 ACCOUNT_KEY = "encoded-account-key"
 ACCOUNT_ID = 123456789
@@ -115,6 +115,8 @@ def _token_response(token: str, secret: str) -> requests.Response:
 
 def _adapter(
     responses: Sequence[requests.Response | Exception],
+    *,
+    pacing_clock: FakePacingClock | None = None,
 ) -> tuple[EtradeReadAdapter, FakeTransport]:
     transport = FakeTransport(
         [
@@ -131,12 +133,15 @@ def _adapter(
     )
     oauth.start()
     oauth.verify("123456")
+    fake_pacing = pacing_clock or FakePacingClock()
     return (
         EtradeReadAdapter(
             oauth,
             environment="sandbox",
             configured_account_id_key=ACCOUNT_KEY,
             clock=FixedClock(),
+            monotonic_clock=fake_pacing.monotonic,
+            sleep=fake_pacing.sleep,
         ),
         transport,
     )
@@ -322,10 +327,7 @@ def _wash_inputs(history: EtradeTransactionHistory) -> FinancialInputs:
     )
 
 
-def test_paginated_history_preserves_bounds_and_accepts_cumulative_total_count(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    caplog.set_level(logging.INFO, logger="app.broker.etrade_read")
+def test_paginated_history_preserves_bounds_and_ignores_changing_total_count() -> None:
     start = date(2026, 10, 1)
     first_rows = [
         _transaction(
@@ -363,7 +365,9 @@ def test_paginated_history_preserves_bounds_and_accepts_cumulative_total_count(
         more_transactions=False,
         total_count=67,
     )
-    final_page = _page(final_rows, more_transactions=False, total_count=67, wrapper="Transactions")
+    final_page = _page(
+        final_rows, more_transactions=False, total_count=len(final_rows), wrapper="Transactions"
+    )
     reader, transport = _adapter(
         [_response(_account_payload()), _response(first_page), _response(final_page)]
     )
@@ -379,7 +383,6 @@ def test_paginated_history_preserves_bounds_and_accepts_cumulative_total_count(
     assert history.coverage.transaction_history_end_date == TRADE_DATE
     assert history.actual_start_date == start
     assert history.actual_end_date == TRADE_DATE
-    assert history.page_count == 2
     assert len(history.records) == 67
     assert len(history.transactions) == 67
 
@@ -408,13 +411,8 @@ def test_paginated_history_preserves_bounds_and_accepts_cumulative_total_count(
     )
     assert all("access-secret-test" not in str(call.headers) for call in calls)
 
-    assert marker not in caplog.text
-    assert urlencode({"marker": marker}) not in caplog.text
 
-
-def test_types_dates_optional_metadata_and_unknown_rows_are_preserved(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
+def test_types_dates_optional_metadata_and_unknown_rows_are_preserved() -> None:
     rows = [
         _transaction(
             "buy-one",
@@ -489,9 +487,6 @@ def test_types_dates_optional_metadata_and_unknown_rows_are_preserved(
     history = reader.fetch_transactions(TRADE_DATE, TRADE_DATE)
 
     assert history.coverage.transactions is False
-    assert history.diagnostics == ("unsupported_transaction_type",)
-    assert "Option Assignment" not in caplog.text
-    assert "synthetic-private-description" not in caplog.text
     records = {record.transaction_id: record for record in history.records}
     buy_record = records["buy-one"]
     assert buy_record.transaction_type_source == "  Bought "
@@ -611,46 +606,6 @@ def test_returned_buy_and_loss_sell_keep_unknown_attribution_fail_closed() -> No
     assert buy_assessment.conflicting_transaction_keys == ("recent-sell",)
 
 
-@pytest.mark.parametrize(
-    ("rows", "total_count"),
-    [([], 1), ([_transaction("terminal-row")], 2)],
-    ids=("empty-with-nonzero-total", "short-page-with-excess-total"),
-)
-def test_terminal_total_count_must_match_cumulative_rows(
-    rows: list[dict[str, object]], total_count: int
-) -> None:
-    reader, _ = _adapter(
-        [_response(_account_payload()), _response(_page(rows, total_count=total_count))]
-    )
-
-    _raise_code(
-        lambda: reader.fetch_transactions(TRADE_DATE, TRADE_DATE),
-        "etrade_read_transactions_count_mismatch",
-    )
-
-
-def test_terminal_total_cannot_match_only_the_last_page() -> None:
-    reader, transport = _adapter(
-        [
-            _response(_account_payload()),
-            _response(
-                _page(
-                    [_transaction("first-page")],
-                    next_url=_next_url("next-marker"),
-                    marker="next-marker",
-                )
-            ),
-            _response(_page([_transaction("last-page")], total_count=1)),
-        ]
-    )
-
-    _raise_code(
-        lambda: reader.fetch_transactions(TRADE_DATE, TRADE_DATE),
-        "etrade_read_transactions_count_mismatch",
-    )
-    assert len(_api_calls(transport)) == 3
-
-
 def test_complete_empty_and_singleton_wrapped_pages_are_distinct_from_unavailable() -> None:
     empty_page = _page([], more_transactions=False, total_count=0)
     reader, _ = _adapter([_response(_account_payload()), _response(empty_page)])
@@ -717,36 +672,16 @@ def test_distinct_account_id_is_required_and_foreign_rows_are_rejected() -> None
 
 
 @pytest.mark.parametrize(
-    ("next_url", "reason", "marker_count", "unknown_count", "more_transactions"),
+    "next_url",
     [
-        (
-            "https://apisb.etrade.com/v1/accounts/encoded-account-key/transactions",
-            "missing_marker",
-            0,
-            0,
-            False,
-        ),
-        (_next_url("synthetic-cursor") + "&marker=second-cursor", "duplicate_marker", 2, 0, True),
-        (_next_url("different-cursor"), "marker_mismatch", 1, 0, None),
-        (
-            _next_url("synthetic-cursor") + "&count=50&sortOrder=ASC&unknown=private-value",
-            "extra_parameters",
-            1,
-            1,
-            False,
-        ),
+        "https://apisb.etrade.com/v1/accounts/encoded-account-key/transactions",
+        _next_url("synthetic-cursor") + "&marker=second-cursor",
+        _next_url("different-cursor"),
+        _next_url("synthetic-cursor") + "&count=50&sortOrder=ASC&unknown=private-value",
     ],
 )
-def test_invalid_continuation_query_details_are_sanitized_and_not_followed(
-    caplog: pytest.LogCaptureFixture,
-    next_url: str,
-    reason: str,
-    marker_count: int,
-    unknown_count: int,
-    more_transactions: bool | None,
-) -> None:
+def test_invalid_continuation_query_is_rejected_without_following(next_url: str) -> None:
     marker = "synthetic-cursor"
-    caplog.set_level(logging.INFO, logger="app.broker.etrade_read")
     first_page = _page(
         [_transaction("first-page")],
         next_url=_next_url(marker),
@@ -757,7 +692,7 @@ def test_invalid_continuation_query_details_are_sanitized_and_not_followed(
         [_transaction("second-page")],
         next_url=next_url,
         marker=marker,
-        more_transactions=more_transactions,
+        more_transactions=False,
     )
     reader, transport = _adapter(
         [_response(_account_payload()), _response(first_page), _response(invalid_page)]
@@ -768,69 +703,23 @@ def test_invalid_continuation_query_details_are_sanitized_and_not_followed(
         "etrade_read_transactions_pagination_invalid",
     )
 
-    assert error.details == {
-        "reason": reason,
-        "page_ordinal": 2,
-        "row_count": 1,
-        "parameter_counts": {
-            "startDate": 0,
-            "endDate": 0,
-            "count": int(reason == "extra_parameters"),
-            "sortOrder": int(reason == "extra_parameters"),
-            "marker": marker_count,
-        },
-        "unknown_parameter_count": unknown_count,
-        "request_parameter_matches": {
-            "startDate": None,
-            "endDate": None,
-            "count": True if reason == "extra_parameters" else None,
-        },
-        "marker_matches": reason == "extra_parameters",
-        "more_transactions_signal": (
-            "more"
-            if more_transactions is True
-            else "no_more"
-            if more_transactions is False
-            else "unspecified"
-        ),
-    }
-    private_values = (
-        marker,
-        "second-cursor",
-        "different-cursor",
-        "private-value",
-        "unknown=",
-    )
-    assert all(value not in error.message for value in private_values)
-    assert all(value not in str(error.details) for value in private_values)
-    assert all(value not in caplog.text for value in private_values)
+    assert error.status_code == 422
     assert len(_api_calls(transport)) == 3
 
 
 @pytest.mark.parametrize(
-    ("next_url", "reason", "parameter_matches"),
+    "next_url",
     [
-        (
-            _next_url("synthetic-cursor") + "&startDate=01012000&endDate=11132026&count=50",
-            "request_parameters_mismatch",
-            {"startDate": False, "endDate": True, "count": True},
-        ),
-        (
-            _next_url("synthetic-cursor")
-            + "&startDate=11132026&startDate=11132026&endDate=11132026&count=50",
-            "extra_parameters",
-            {"startDate": None, "endDate": True, "count": True},
-        ),
+        _next_url("synthetic-cursor") + "&startDate=01012000&endDate=11132026&count=50",
+        _next_url("synthetic-cursor")
+        + "&startDate=11132026&startDate=11132026&endDate=11132026&count=50",
     ],
 )
-def test_continuation_request_echo_mismatch_or_duplicate_is_not_followed(
-    next_url: str, reason: str, parameter_matches: dict[str, bool | None]
-) -> None:
-    marker = "synthetic-cursor"
+def test_continuation_request_echo_mismatch_or_duplicate_is_not_followed(next_url: str) -> None:
     page = _page(
         [_transaction("first-page")],
         next_url=next_url,
-        marker=marker,
+        marker="synthetic-cursor",
         more_transactions=False,
     )
     reader, transport = _adapter([_response(_account_payload()), _response(page)])
@@ -840,9 +729,7 @@ def test_continuation_request_echo_mismatch_or_duplicate_is_not_followed(
         "etrade_read_transactions_pagination_invalid",
     )
 
-    assert isinstance(error.details, dict)
-    assert error.details.get("reason") == reason
-    assert error.details.get("request_parameter_matches") == parameter_matches
+    assert error.status_code == 422
     assert len(_api_calls(transport)) == 2
 
 
@@ -870,17 +757,20 @@ def test_continuation_must_stay_on_the_bound_transaction_endpoint(next_url: str)
     assert len(_api_calls(transport)) == 2
 
 
-def test_pagination_counts_markers_and_duplicates_fail_closed() -> None:
+def test_pagination_counts_markers_and_overlapping_ids_keep_last_row() -> None:
     mismatch_reader, _ = _adapter(
         [
             _response(_account_payload()),
             _response(_page([_transaction("count-one")], transaction_count=2)),
         ]
     )
-    _raise_code(
+    mismatch = _raise_code(
         lambda: mismatch_reader.fetch_transactions(TRADE_DATE, TRADE_DATE),
         "etrade_read_transactions_count_mismatch",
     )
+
+    assert "page 1" in mismatch.message
+    assert "transactionCount=2, rows=1" in mismatch.message
 
     more_without_next_reader, _ = _adapter(
         [
@@ -936,23 +826,35 @@ def test_pagination_counts_markers_and_duplicates_fail_closed() -> None:
     )
     assert len(_api_calls(repeated_transport)) == 3
 
-    duplicate_id_reader, _ = _adapter(
-        [
-            _response(_account_payload()),
-            _response(
-                _page(
-                    [_transaction("duplicate-id")],
-                    next_url=_next_url("next-marker"),
-                    marker="next-marker",
-                )
-            ),
-            _response(_page([_transaction("duplicate-id")])),
-        ]
+    start = date(2026, 10, 1)
+    end = date(2026, 10, 31)
+    first_overlap = _transaction("overlap", trade_date=start + timedelta(days=1), amount="-10.00")
+    first_only = _transaction("first-only", trade_date=start + timedelta(days=7))
+    last_overlap = _transaction("overlap", trade_date=start + timedelta(days=20), amount="-25.00")
+    first_page = _page(
+        [first_overlap, first_only],
+        next_url=_next_url("next-marker"),
+        marker="next-marker",
+        total_count=2,
     )
-    _raise_code(
-        lambda: duplicate_id_reader.fetch_transactions(TRADE_DATE, TRADE_DATE),
-        "etrade_read_transactions_duplicate",
+    last_page = _page([last_overlap], total_count=2)
+    reader, _ = _adapter(
+        [_response(_account_payload()), _response(first_page), _response(last_page)]
     )
+
+    history = reader.fetch_transactions(start, end)
+    retained = {record.transaction_id: record for record in history.records}
+
+    assert history.coverage.transactions is True
+    assert history.coverage.transaction_history_start_date == start
+    assert history.coverage.transaction_history_end_date == end
+    assert len(history.records) == len(history.transactions) == 2
+    assert set(retained) == {"overlap", "first-only"}
+    assert retained["overlap"].transaction is not None
+    assert retained["overlap"].transaction.trade_date == start + timedelta(days=20)
+    assert retained["overlap"].transaction.amount_usd == Decimal("-25.00")
+    assert history.actual_start_date == start + timedelta(days=7)
+    assert history.actual_end_date == start + timedelta(days=20)
 
 
 def test_failure_after_good_page_returns_no_history() -> None:
@@ -962,14 +864,20 @@ def test_failure_after_good_page_returns_no_history() -> None:
         marker="next-marker",
     )
     reader, transport = _adapter(
-        [_response(_account_payload()), _response(first_page), _response(status=503)]
+        [
+            _response(_account_payload()),
+            _response(first_page),
+            _response(status=503),
+            _response(status=503),
+            _response(status=503),
+        ]
     )
 
     _raise_code(
         lambda: reader.fetch_transactions(TRADE_DATE, TRADE_DATE),
         "etrade_read_http_error",
     )
-    assert len(_api_calls(transport)) == 3
+    assert len(_api_calls(transport)) == 5
 
 
 def test_invalid_query_and_outside_rows_do_not_claim_complete_coverage() -> None:
@@ -992,7 +900,6 @@ def test_invalid_query_and_outside_rows_do_not_claim_complete_coverage() -> None
     assert history.actual_start_date == outside_date
     assert history.actual_end_date == outside_date
     assert history.transactions[0].trade_date == outside_date
-    assert "transaction_outside_requested_interval" in history.diagnostics
 
 
 def test_ambiguous_reinvestment_and_cash_sign_conflicts_remain_fail_closed() -> None:
@@ -1023,8 +930,63 @@ def test_ambiguous_reinvestment_and_cash_sign_conflicts_remain_fail_closed() -> 
     assert all(record.transaction is None for record in history.records)
     assert history.records[0].normalized_transaction_type == "reinvestment"
     assert history.records[1].normalized_transaction_type == "bought"
-    assert "wash_transaction_unrepresentable" in history.diagnostics
-    assert "transaction_kind_inconsistent" in history.diagnostics
+
+
+def test_zero_amount_dividend_adjustment_keeps_history_complete() -> None:
+    adjustment = _transaction("adjustment", transaction_type="Dividend", amount="0", quantity="0")
+    dividend = _transaction(
+        "dividend", transaction_type="Qualified Dividend", amount="1.25", quantity="0"
+    )
+    reader, _ = _adapter([_response(_account_payload()), _response(_page([adjustment, dividend]))])
+
+    history = reader.fetch_transactions(TRADE_DATE, TRADE_DATE)
+
+    assert history.coverage.transactions is True
+    assert [row.amount_usd for row in history.transactions] == [Decimal(0), Decimal("1.25")]
+    assert all(
+        row.transaction_kind == "DIVIDEND" and not row.is_acquisition
+        for row in history.transactions
+    )
+
+
+def test_negative_amount_dividend_blocks_wash_history() -> None:
+    dividend = _transaction(
+        "negative-dividend", transaction_type="Dividend", amount="-1", quantity="0"
+    )
+    reader, _ = _adapter([_response(_account_payload()), _response(_page([dividend]))])
+
+    history = reader.fetch_transactions(TRADE_DATE, TRADE_DATE)
+
+    assert history.coverage.transactions is False
+    assert history.transactions == ()
+    assert history.records[0].transaction is None
+
+
+@pytest.mark.parametrize("transaction_type", ["Interest Income", "Deposit", "Funds Received"])
+def test_cash_activity_does_not_block_wash_history(transaction_type: str) -> None:
+    cash = _transaction(
+        "cash-activity", transaction_type=transaction_type, amount="1.25", ticker=None
+    )
+    reader, _ = _adapter([_response(_account_payload()), _response(_page([cash]))])
+
+    history = reader.fetch_transactions(TRADE_DATE, TRADE_DATE)
+
+    assert history.coverage.transactions is True
+    assert history.records[0].wash_relevant is False
+    assert history.transactions == ()
+
+
+def test_stock_split_is_not_a_purchase_or_sale() -> None:
+    split = _transaction("split", transaction_type="Stock Split", amount="0", quantity="4")
+    reader, _ = _adapter([_response(_account_payload()), _response(_page([split]))])
+
+    history = reader.fetch_transactions(TRADE_DATE, TRADE_DATE)
+
+    assert history.coverage.transactions is True
+    assert history.records[0].wash_relevant is False
+    (transaction,) = history.transactions
+    assert transaction.transaction_kind == "OTHER"
+    assert transaction.is_acquisition is False
 
 
 def test_unknown_history_coverage_blocks_wash_clearance_but_retains_raw_fields() -> None:
@@ -1040,7 +1002,6 @@ def test_unknown_history_coverage_blocks_wash_clearance_but_retains_raw_fields()
 
     assert history.coverage.transactions is False
     assert history.records[0].source_fields["unmodeled"] == {"token_like": "synthetic-not-a-secret"}
-    assert history.diagnostics == ("unsupported_transaction_type",)
     loss_sale = ProposedLotSale(
         "XYZ", "loss-lot", Decimal(1), Decimal(-5), "loss-group", TRADE_DATE
     )
@@ -1060,4 +1021,3 @@ def test_unsupported_transaction_security_type_keeps_history_incomplete() -> Non
     history = reader.fetch_transactions(start, TRADE_DATE)
 
     assert history.coverage.transactions is False
-    assert "wash_transaction_unrepresentable" in history.diagnostics

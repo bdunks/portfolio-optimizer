@@ -10,6 +10,7 @@ import type { WorkspaceResourceFreshness } from '../types/workspace-resources';
 import {
   selectPortfolioStructureSummary,
   selectResourceFreshnessNotices,
+  selectRequiredPortfolioCoverage,
   selectRunPresentation,
   selectWorkspaceReadiness,
   selectWorkspaceRunPresentation,
@@ -370,5 +371,20 @@ describe('shared workspace lifecycle selectors', () => {
       allocationWeights: null,
       lotsCurrent: false,
     });
+  });
+  it('does not require quote coverage for E*TRADE portfolios', () => {
+    expect(selectRequiredPortfolioCoverage('ETRADE')).toEqual([
+      'positions',
+      'lots',
+      'transactions',
+      'balances',
+    ]);
+    expect(selectRequiredPortfolioCoverage('synthetic')).toEqual([
+      'positions',
+      'lots',
+      'transactions',
+      'balances',
+      'quotes',
+    ]);
   });
 });

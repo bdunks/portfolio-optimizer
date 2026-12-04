@@ -36,7 +36,8 @@ const emit = defineEmits<{
   ];
 }>();
 
-function financialReviewLabel(value: string | null): string {
+function financialReviewLabel(value: string | null, positionValueMarkEstimated: boolean): string {
+  if (positionValueMarkEstimated) return 'Position-value estimate · not a tax decision';
   const isLoss = isNegativeExactUsd(value);
   if (isLoss === true) return 'Loss opportunity · eligibility unknown';
   if (isLoss === false && isZeroExactUsd(value) === false) {
@@ -46,12 +47,18 @@ function financialReviewLabel(value: string | null): string {
   return 'Financial review unavailable';
 }
 
-function financialReviewTone(value: string | null): string {
+function financialReviewTone(value: string | null, positionValueMarkEstimated: boolean): string {
+  if (positionValueMarkEstimated) return 'text-muted-foreground';
   const isLoss = isNegativeExactUsd(value);
   if (isLoss === true) return 'text-negative';
   return isLoss === false && isZeroExactUsd(value) === false ? 'text-positive' : 'text-foreground';
 }
 
+function qualityFlagLabel(flag: string): string {
+  if (flag === 'lot_unit_basis_approximate') return 'Unit basis approximate';
+  if (flag === 'position_value_mark_estimated') return 'Position-value mark estimate';
+  return flag;
+}
 function changeLotIntent(lot: LotResponse, requested: boolean | 'indeterminate'): void {
   if (
     !props.canChangeIntent ||
@@ -128,12 +135,24 @@ function changeLotIntent(lot: LotResponse, requested: boolean | 'indeterminate')
         </TableCell>
         <TableCell>{{ formatUsd(lot.current_price_usd) }}</TableCell>
         <TableCell class="whitespace-normal">
-          <span class="block font-semibold" :class="financialReviewTone(lot.unrealized_pl_usd)"
+          <span
+            class="block font-semibold"
+            :class="
+              financialReviewTone(
+                lot.unrealized_pl_usd,
+                lot.quality_flags.includes('position_value_mark_estimated'),
+              )
+            "
             >{{ formatUsd(lot.unrealized_pl_usd) }} /
             {{ formatPercent(lot.unrealized_pl_pct) }}</span
           >
           <span class="mt-1! block text-xs text-muted-foreground">
-            {{ financialReviewLabel(lot.unrealized_pl_usd) }}
+            {{
+              financialReviewLabel(
+                lot.unrealized_pl_usd,
+                lot.quality_flags.includes('position_value_mark_estimated'),
+              )
+            }}
           </span>
         </TableCell>
         <TableCell class="whitespace-normal">
@@ -154,7 +173,7 @@ function changeLotIntent(lot: LotResponse, requested: boolean | 'indeterminate')
               v-for="(flag, index) in lot.quality_flags"
               :key="`${flag}-${index}`"
               variant="secondary"
-              >{{ flag === 'lot_unit_basis_approximate' ? 'Unit basis approximate' : flag }}</Badge
+              >{{ qualityFlagLabel(flag) }}</Badge
             >
           </div>
           <ul

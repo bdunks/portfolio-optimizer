@@ -36,7 +36,10 @@ import { computed } from 'vue';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { formatUsd } from '@/utils/display-values';
 import { useWorkspaceStore } from '@/stores/workspace-store';
-import { selectResourceFreshnessNotices } from '@/stores/workspace-selectors';
+import {
+  selectRequiredPortfolioCoverage,
+  selectResourceFreshnessNotices,
+} from '@/stores/workspace-selectors';
 const unclassifiedPositions = computed(() => {
   const portfolio = store.portfolio;
   return portfolio?.status === 'ready'
@@ -87,7 +90,9 @@ const warnings = computed(() => {
       );
     }
     const coverage = portfolio.coverage;
-    for (const key of ['positions', 'lots', 'transactions', 'balances', 'quotes'] as const) {
+    for (const key of selectRequiredPortfolioCoverage(
+      portfolio.status === 'ready' ? portfolio.source : null,
+    )) {
       if (coverage[key] !== true) result.push(`Required portfolio coverage is missing: ${key}.`);
     }
   }

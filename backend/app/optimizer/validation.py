@@ -1,4 +1,4 @@
-"""Independent, Decimal-based owner validation for optimizer worker baskets.
+"""Exact-rational and Decimal owner validation for optimizer worker baskets.
 
 The optimizer never supplies account totals, realized gains, wash-sale results, or objective values
 trusted by this module. Every value is recomputed from the frozen FinancialInputs and canonical legs.
@@ -13,12 +13,9 @@ from decimal import Decimal
 from fractions import Fraction
 
 from app.domain.decimal_math import (
-    exact_difference,
-    exact_percent_product,
-    exact_product,
     exact_sum,
     fraction_to_decimal,
-    percentage,
+    fraction_to_decimal_preserving_sign,
 )
 from app.domain.exposure import (
     ExposureCoverage,
@@ -32,6 +29,7 @@ from app.domain.portfolio_accounting import (
     PortfolioEvaluation,
     evaluate_portfolio,
     mark_price_from_quote,
+    planning_mark_fraction_from_inputs,
 )
 from app.domain.tax import TaxEvaluation, TaxProfile, evaluate_tax
 from app.domain.wash import (
@@ -128,27 +126,39 @@ def _frozen_leg_input_errors(
             errors.append(f"unclassified_buy_candidate:{ticker}")
         elif security.tradable is not True:
             errors.append(f"security_not_tradable:{ticker}")
-        quote = inputs.quote_for(leg.ticker)
-        if quote is None:
-            errors.append(f"frozen_quote_unavailable:{ticker}")
-            continue
-        try:
-            quote_current = (
-                quote.quality.lower() == "good"
-                and quote.sync_generation == inputs.source_generation
-                and quote.as_of <= inputs.account.as_of
+        position_mark_source = inputs.account.source.upper() == "ETRADE" and not inputs.quotes
+        if position_mark_source:
+            mark_exact = planning_mark_fraction_from_inputs(inputs, leg.ticker)
+            mark = (
+                fraction_to_decimal_preserving_sign(mark_exact) if mark_exact is not None else None
             )
-        except AttributeError, TypeError, ValueError:
-            quote_current = False
-        if not quote_current:
-            errors.append(f"frozen_quote_stale_or_unusable:{ticker}")
-            continue
-        mark = mark_price_from_quote(quote)
-        if mark is None:
-            errors.append(f"frozen_quote_price_unusable:{ticker}")
-            continue
-        if leg.estimated_unit_price_usd != mark:
-            errors.append(f"execution_price_not_frozen_quote_derivation:{ticker}")
+            if mark is None:
+                errors.append(f"frozen_position_mark_unavailable:{ticker}")
+                continue
+            if leg.estimated_unit_price_usd != mark:
+                errors.append(f"execution_price_not_frozen_position_mark_derivation:{ticker}")
+        else:
+            quote = inputs.quote_for(leg.ticker)
+            if quote is None:
+                errors.append(f"frozen_quote_unavailable:{ticker}")
+                continue
+            try:
+                quote_current = (
+                    quote.quality.lower() == "good"
+                    and quote.sync_generation == inputs.source_generation
+                    and quote.as_of <= inputs.account.as_of
+                )
+            except AttributeError, TypeError, ValueError:
+                quote_current = False
+            if not quote_current:
+                errors.append(f"frozen_quote_stale_or_unusable:{ticker}")
+                continue
+            mark = mark_price_from_quote(quote)
+            if mark is None:
+                errors.append(f"frozen_quote_price_unusable:{ticker}")
+                continue
+            if leg.estimated_unit_price_usd != mark:
+                errors.append(f"execution_price_not_frozen_quote_derivation:{ticker}")
         if leg.side != "SELL":
             continue
         position = next((row for row in inputs.positions if row.ticker.upper() == ticker), None)
@@ -189,26 +199,28 @@ def _target_rows(
 def _distance_sum(
     inputs: FinancialInputs,
     evaluation: PortfolioEvaluation,
-) -> tuple[Decimal, Decimal, tuple[str, ...]]:
+) -> tuple[Fraction, Fraction, tuple[str, ...]]:
     targets = _target_rows(inputs, evaluation)
-    current_values = dict(evaluation.current.sleeve_values_usd)
-    proposed_values = dict(evaluation.proposed.sleeve_values_usd)
-    total_before = evaluation.current.portfolio_total_usd
-    total_after = evaluation.proposed.portfolio_total_usd
+    current_values = dict(evaluation.current_exact.sleeve_values_usd)
+    proposed_values = dict(evaluation.proposed_exact.sleeve_values_usd)
+    total_before = evaluation.current_exact.portfolio_total_usd
+    total_after = evaluation.proposed_exact.portfolio_total_usd
     if total_before <= 0 or total_after <= 0:
-        return _ZERO, _ZERO, ("invalid_portfolio_total",)
-    allocation_distance: list[Decimal] = []
-    band_distance: list[Decimal] = []
+        return Fraction(0), Fraction(0), ("invalid_portfolio_total",)
+    allocation_distance: list[Fraction] = []
+    band_distance: list[Fraction] = []
     errors: list[str] = []
+    hundred = Fraction(100)
     for key, target, band in targets:
-        current = percentage(current_values.get(key, _ZERO), total_before)
-        proposed = percentage(proposed_values.get(key, _ZERO), total_after)
-        proposed_distance = abs(proposed - target)
-        normalized_distance = proposed_distance / _HUNDRED
-        allocation_distance.append(exact_product(normalized_distance, normalized_distance))
-        band_distance.append(max(_ZERO, proposed_distance - band) / _HUNDRED)
-        lower_bound = min(current, target - band)
-        upper_bound = max(current, target + band)
+        current = hundred * current_values.get(key, Fraction(0)) / total_before
+        proposed = hundred * proposed_values.get(key, Fraction(0)) / total_after
+        target_exact = Fraction(target)
+        band_exact = Fraction(band)
+        proposed_distance = abs(proposed - target_exact)
+        allocation_distance.append((proposed_distance / hundred) ** 2)
+        band_distance.append(max(Fraction(0), proposed_distance - band_exact) / hundred)
+        lower_bound = min(current, target_exact - band_exact)
+        upper_bound = max(current, target_exact + band_exact)
         if proposed < lower_bound or proposed > upper_bound:
             errors.append(f"sleeve_drift_worsened:{key}")
 
@@ -216,19 +228,21 @@ def _distance_sum(
         (row for row in inputs.policy.allocation.sleeves if row.direct_index_container), None
     )
     if us_sleeve is not None:
-        proposed_us_value = proposed_values.get(us_sleeve.key, _ZERO)
-        if proposed_us_value > _ZERO:
-            proposed_etf_value = dict(evaluation.proposed.us_etf_values_usd).get(
-                us_sleeve.key, _ZERO
+        proposed_us_value = proposed_values.get(us_sleeve.key, Fraction(0))
+        if proposed_us_value > 0:
+            proposed_etf_value = dict(evaluation.proposed_exact.us_etf_values_usd).get(
+                us_sleeve.key, Fraction(0)
             )
-            target_etf_value = exact_percent_product(
-                proposed_us_value, inputs.policy.allocation.us_etf_target_pct
+            target_etf_value = (
+                proposed_us_value * Fraction(inputs.policy.allocation.us_etf_target_pct) / hundred
             )
-            mix_residual = (
-                exact_difference(proposed_etf_value, target_etf_value) / proposed_us_value
-            )
-            allocation_distance.append(exact_product(mix_residual, mix_residual))
-    return exact_sum(allocation_distance), exact_sum(band_distance), tuple(errors)
+            mix_residual = (proposed_etf_value - target_etf_value) / proposed_us_value
+            allocation_distance.append(mix_residual**2)
+    return (
+        sum(allocation_distance, Fraction(0)),
+        sum(band_distance, Fraction(0)),
+        tuple(errors),
+    )
 
 
 def _cash_and_limits(
@@ -258,17 +272,21 @@ def _cash_and_limits(
     if max_orders is not None and len(legs) > max_orders:
         reasons.append("max_total_orders_exceeded")
 
-    if evaluation.proposed.cash_usd < 0:
+    if evaluation.proposed_exact.cash_usd < 0:
         reasons.append("insufficient_cash")
 
-    settled_available = inputs.account.settled_buying_power_usd
+    settled_available = Fraction(inputs.account.settled_buying_power_usd)
     order_by_sequence = sorted(legs, key=lambda leg: (leg.sequence, leg.leg_id))
     for leg in order_by_sequence:
-        notional = exact_product(leg.shares, leg.estimated_unit_price_usd)
+        mark = planning_mark_fraction_from_inputs(inputs, leg.ticker)
+        if mark is None:
+            reasons.append(f"frozen_planning_mark_unavailable:{leg.ticker}")
+            break
+        notional = Fraction(leg.shares) * mark
         if leg.side == "SELL":
-            settled_available = exact_sum((settled_available, notional))
+            settled_available += notional
         else:
-            settled_available = exact_difference(settled_available, notional)
+            settled_available -= notional
         if settled_available < 0:
             reasons.append(f"settled_buying_power_exceeded:{leg.ticker}")
             break
@@ -445,7 +463,7 @@ def _objective(
     tuple[tuple[str, Fraction], ...],
 ]:
     allocation_drift, band_slack, drift_reasons = _distance_sum(inputs, evaluation)
-    portfolio_value = evaluation.current.portfolio_total_usd
+    portfolio_value = evaluation.current_exact.portfolio_total_usd
     if portfolio_value <= 0:
         return Fraction(0), _ZERO, ("invalid_portfolio_total",), (), ()
     tax_cost_exact = (

@@ -33,6 +33,7 @@ from app.domain.financial_inputs import (
 from app.domain.portfolio_accounting import (
     ConsolidatedLeg,
     LotAllocation,
+    evaluate_portfolio,
     mark_price_from_quote,
 )
 from app.domain.wash import (
@@ -1312,6 +1313,61 @@ def test_total_order_budget_keeps_fundable_replacement_ahead_of_unrelated_priori
     assert validate_candidate(inputs, result.legs).accepted
 
 
+def test_etrade_reserved_replacement_uses_exact_sale_funding_and_witness_bounds() -> None:
+    inputs = _strict_equity_order_budget_inputs(_add_msft_loss_candidate(_inputs()))
+    positions = (
+        *tuple(
+            replace(position, shares=Decimal(1), market_value_usd=Decimal(2))
+            for position in inputs.positions
+        ),
+        PositionInput(
+            "NEWETF",
+            "ETF",
+            False,
+            Decimal(3),
+            1,
+            NOW,
+            Decimal(2),
+            SleeveAssignment("equity", "etf"),
+        ),
+    )
+    lots = tuple(
+        replace(
+            lot,
+            shares=Decimal(1),
+            available_shares=Decimal(1),
+            adjusted_unit_basis_usd=Decimal(3),
+        )
+        for lot in inputs.lots
+    )
+    inputs = replace(
+        inputs,
+        account=replace(
+            inputs.account,
+            source="ETRADE",
+            cash_usd=Decimal(0),
+            settled_buying_power_usd=Decimal(0),
+        ),
+        positions=positions,
+        lots=lots,
+        quotes=(),
+    )
+    assert inputs.implied_position_mark_for("NEWETF") == Fraction(2, 3)
+
+    result = optimize_worker(OptimizerRequest(inputs), time.monotonic() + 10)
+    sells = [leg for leg in result.legs if leg.side == "SELL"]
+    buys = [leg for leg in result.legs if leg.side == "BUY"]
+
+    assert result.status == "ready", result.metadata.warnings
+    assert len(sells) == len(buys) == 1
+    assert buys[0].ticker == "NEWETF"
+    assert buys[0].shares == Decimal(3)
+    validation = validate_candidate(inputs, result.legs)
+    assert validation.accepted, validation.reasons
+    assert validation.evaluation is not None
+    assert validation.evaluation.proposed_exact.cash_usd == Fraction(0)
+
+
 def test_order_budget_funds_minimum_buy_with_existing_cash_and_small_loss_sale() -> None:
 
     inputs = _small_cash_funding_inputs()
@@ -1851,6 +1907,268 @@ def test_mix_term_conditions_tiny_positive_us_strategic_target() -> None:
         "Funding and replacement BUYs included" in line
         for line in result.metadata.trade_group_priorities[0].rationale
     )
+
+
+def test_etrade_position_value_marks_price_buy_candidates_without_quotes() -> None:
+    inputs = _buy_only_components_case()
+    settings = replace(
+        inputs.policy.settings,
+        objective_band_weight=Decimal(0),
+        objective_allocation_weight=Decimal(1),
+        objective_tax_weight=Decimal(0),
+        objective_cleanup_weight=Decimal(0),
+    )
+    positions = (
+        PositionInput(
+            "NEWETF",
+            "ETF",
+            False,
+            Decimal(3),
+            1,
+            NOW,
+            Decimal(100),
+            SleeveAssignment("equity", "etf"),
+        ),
+        PositionInput(
+            "OTHERETF",
+            "ETF",
+            False,
+            Decimal("1.5"),
+            1,
+            NOW,
+            Decimal(300),
+            SleeveAssignment("equity", "etf"),
+        ),
+    )
+    inputs = replace(
+        inputs,
+        account=replace(
+            inputs.account,
+            source="ETRADE",
+            cash_usd=Decimal(500),
+            settled_buying_power_usd=Decimal(500),
+        ),
+        policy=replace(inputs.policy, settings=settings),
+        positions=positions,
+        lots=(),
+        quotes=(),
+    )
+
+    assert inputs.implied_position_mark_for("NEWETF") == Fraction(100, 3)
+    assert inputs.implied_position_mark_for("OTHERETF") == Fraction(200)
+    result = optimize_worker(OptimizerRequest(inputs), time.monotonic() + 10)
+    buys = [leg for leg in result.legs if leg.side == "BUY"]
+
+    assert result.status == "ready"
+    assert buys
+    assert any(leg.ticker == "NEWETF" for leg in buys)
+    expected_prices = {"NEWETF": Decimal("33.333333333333"), "OTHERETF": Decimal(200)}
+    assert all(leg.estimated_unit_price_usd == expected_prices[leg.ticker] for leg in buys)
+    validation = validate_candidate(inputs, result.legs)
+    assert validation.accepted, validation.reasons
+
+
+def test_etrade_nonterminating_mark_preserves_exact_whole_share_funding() -> None:
+    inputs = _inputs()
+    equity, cash = inputs.policy.allocation.sleeves
+    allocation = replace(
+        inputs.policy.allocation,
+        sleeves=(
+            replace(equity, target_pct=Decimal(100), drift_band_pp=Decimal(0)),
+            replace(cash, target_pct=Decimal(0), drift_band_pp=Decimal(0)),
+        ),
+        us_etf_target_pct=Decimal(100),
+    )
+    settings = replace(
+        inputs.policy.settings,
+        objective_band_weight=Decimal(0),
+        objective_allocation_weight=Decimal(1),
+        objective_tax_weight=Decimal(0),
+        objective_cleanup_weight=Decimal(0),
+    )
+    position = PositionInput(
+        "NEWETF",
+        "ETF",
+        False,
+        Decimal(3),
+        1,
+        NOW,
+        Decimal(2),
+        SleeveAssignment("equity", "etf"),
+    )
+    inputs = replace(
+        inputs,
+        account=replace(
+            inputs.account,
+            source="ETRADE",
+            cash_usd=Decimal(2),
+            settled_buying_power_usd=Decimal(2),
+        ),
+        policy=replace(inputs.policy, allocation=allocation, settings=settings),
+        positions=(position,),
+        lots=(),
+        quotes=(),
+    )
+    assert inputs.implied_position_mark_for("NEWETF") == Fraction(2, 3)
+
+    result = optimize_worker(OptimizerRequest(inputs), time.monotonic() + 10)
+    buys = [leg for leg in result.legs if leg.side == "BUY"]
+
+    assert result.status == "ready"
+    assert len(buys) == 1
+    assert buys[0].ticker == "NEWETF"
+    assert buys[0].shares == Decimal(3)
+    assert buys[0].estimated_unit_price_usd == Decimal("0.666666666667")
+    validation = validate_candidate(inputs, result.legs)
+    assert validation.accepted, validation.reasons
+    assert validation.objective_value_exact == Fraction(0)
+
+    tiny_inputs = replace(
+        inputs,
+        account=replace(
+            inputs.account,
+            cash_usd=Decimal("1e-12"),
+            settled_buying_power_usd=Decimal("1e-12"),
+        ),
+        positions=(replace(position, market_value_usd=Decimal("1e-12")),),
+    )
+    tiny_mark = Fraction(1, 3 * 10**12)
+    assert tiny_inputs.implied_position_mark_for("NEWETF") == tiny_mark
+
+    tiny_result = optimize_worker(OptimizerRequest(tiny_inputs), time.monotonic() + 10)
+    tiny_buys = [leg for leg in tiny_result.legs if leg.side == "BUY"]
+    assert tiny_result.status == "ready", tiny_result.metadata.warnings
+    assert len(tiny_buys) == 1
+    assert tiny_buys[0].shares == Decimal(3)
+    assert tiny_buys[0].estimated_unit_price_usd == Decimal("3.333333333333333333333333333E-13")
+    tiny_validation = validate_candidate(tiny_inputs, tiny_result.legs)
+    assert tiny_validation.accepted, tiny_validation.reasons
+    tiny_unfundable = validate_candidate(tiny_inputs, (replace(tiny_buys[0], shares=Decimal(4)),))
+    assert not tiny_unfundable.accepted
+    assert "accounting:insufficient_cash" in tiny_unfundable.reasons
+
+    unfundable = validate_candidate(inputs, (replace(buys[0], shares=Decimal(4)),))
+    assert not unfundable.accepted
+    assert "accounting:insufficient_cash" in unfundable.reasons
+
+    large_position = replace(
+        position,
+        shares=Decimal(3000000000000),
+        market_value_usd=Decimal(2000000000000),
+    )
+    large_inputs = replace(inputs, positions=(large_position,))
+    two_share = validate_candidate(large_inputs, (replace(buys[0], shares=Decimal(2)),))
+    three_share = validate_candidate(large_inputs, (replace(buys[0], shares=Decimal(3)),))
+    assert two_share.accepted
+    assert three_share.accepted
+    assert two_share.objective_value == three_share.objective_value == Decimal(0)
+    assert two_share.objective_value_exact is not None
+    assert three_share.objective_value_exact is not None
+    assert two_share.objective_value_exact > three_share.objective_value_exact
+
+
+@pytest.mark.parametrize(
+    ("cash_usd", "settled_buying_power_usd", "expected_reason"),
+    [
+        (
+            Decimal("499.999999999995"),
+            Decimal(500),
+            "accounting:insufficient_cash",
+        ),
+        (
+            Decimal(500),
+            Decimal("499.999999999995"),
+            "settled_buying_power_exceeded:NEWETF",
+        ),
+    ],
+)
+def test_etrade_nonterminating_mark_uses_exact_cash_and_settled_buying_power(
+    cash_usd: Decimal,
+    settled_buying_power_usd: Decimal,
+    expected_reason: str,
+) -> None:
+    inputs = _buy_only_components_case()
+    position = PositionInput(
+        "NEWETF",
+        "ETF",
+        False,
+        Decimal(3),
+        1,
+        NOW,
+        Decimal(100),
+        SleeveAssignment("equity", "etf"),
+    )
+    inputs = replace(
+        inputs,
+        account=replace(
+            inputs.account,
+            source="ETRADE",
+            cash_usd=cash_usd,
+            settled_buying_power_usd=settled_buying_power_usd,
+        ),
+        positions=(position,),
+        lots=(),
+        quotes=(),
+    )
+    assert inputs.implied_position_mark_for("NEWETF") == Fraction(100, 3)
+    leg = ConsolidatedLeg(
+        "buy:NEWETF",
+        "BUY",
+        "NEWETF",
+        Decimal(15),
+        Decimal("33.333333333333"),
+        group_ids=("buy:NEWETF",),
+    )
+
+    validation = validate_candidate(inputs, (leg,))
+
+    assert not validation.accepted
+    assert expected_reason in validation.reasons
+
+
+def test_etrade_nonterminating_mark_keeps_realized_pl_and_portfolio_values_exact() -> None:
+    inputs = _inputs()
+    position = PositionInput(
+        "NEWETF",
+        "ETF",
+        False,
+        Decimal(3),
+        1,
+        NOW,
+        Decimal(100),
+        SleeveAssignment("equity", "etf"),
+    )
+    lot = replace(
+        inputs.lots[0],
+        ticker="NEWETF",
+        broker_lot_id="new-lot",
+        shares=Decimal(3),
+        available_shares=Decimal(3),
+        adjusted_unit_basis_usd=Decimal("33.333333333333"),
+        broker_total_cost_usd=Decimal(100),
+    )
+    inputs = replace(
+        inputs,
+        account=replace(inputs.account, source="ETRADE"),
+        positions=(position,),
+        lots=(lot,),
+        quotes=(),
+    )
+    leg = ConsolidatedLeg(
+        "sell:NEWETF",
+        "SELL",
+        "NEWETF",
+        Decimal(1),
+        Decimal("33.333333333333"),
+        selected_lots=(LotAllocation("new-lot", Decimal(1)),),
+        group_ids=("sale:NEWETF",),
+    )
+
+    evaluation = evaluate_portfolio(inputs, (leg,))
+
+    assert evaluation.lot_effects[0].realized_pl_exact_usd == Fraction(0)
+    assert evaluation.proposed_exact.cash_usd == Fraction(100, 3)
+    assert evaluation.proposed_exact.portfolio_total_usd == Fraction(100)
 
 
 def test_optimizer_buy_screen_rejects_incomplete_cache_equity() -> None:

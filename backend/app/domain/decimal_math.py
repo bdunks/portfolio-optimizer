@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
-from decimal import Decimal, localcontext
+from decimal import MAX_EMAX, MIN_EMIN, ROUND_HALF_EVEN, Decimal, localcontext
 from fractions import Fraction
 
 
@@ -82,6 +82,19 @@ def fraction_to_decimal(value: Fraction, *, places: int = 12) -> Decimal:
     return Decimal((sign, digits, exponent))
 
 
+def fraction_to_decimal_preserving_sign(value: Fraction) -> Decimal:
+    """Avoid reporting a nonzero exact ratio as zero after fixed-place rounding."""
+    reported = fraction_to_decimal(value)
+    if value == 0 or reported != 0:
+        return reported
+    with localcontext() as context:
+        context.prec = 28
+        context.rounding = ROUND_HALF_EVEN
+        context.Emin = MIN_EMIN
+        context.Emax = MAX_EMAX
+        return Decimal(value.numerator) / Decimal(value.denominator)
+
+
 def percentage(value: Decimal, denominator: Decimal, *, places: int = 2) -> Decimal:
     if denominator == 0:
         return Decimal(0)
@@ -96,10 +109,18 @@ def exact_percent_product(value: Decimal, percent: Decimal) -> Decimal:
     return exact_product(exact_product(value, percent), Decimal("0.01"))
 
 
-def whole_share_floor(amount: Decimal, unit_price: Decimal) -> Decimal:
+def whole_share_floor(amount: Decimal | Fraction, unit_price: Decimal | Fraction) -> Decimal:
     """Floor a nonnegative funding amount to whole shares using exact integer ratios."""
     if amount < 0 or unit_price <= 0:
         raise ValueError("amount must be nonnegative and unit_price must be positive")
-    amount_numerator, amount_denominator = amount.as_integer_ratio()
-    price_numerator, price_denominator = unit_price.as_integer_ratio()
+    amount_numerator, amount_denominator = (
+        (amount.numerator, amount.denominator)
+        if isinstance(amount, Fraction)
+        else amount.as_integer_ratio()
+    )
+    price_numerator, price_denominator = (
+        (unit_price.numerator, unit_price.denominator)
+        if isinstance(unit_price, Fraction)
+        else unit_price.as_integer_ratio()
+    )
     return Decimal((amount_numerator * price_denominator) // (amount_denominator * price_numerator))

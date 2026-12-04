@@ -83,6 +83,14 @@ class AccountSnapshot:
 
 
 @dataclass(frozen=True, slots=True)
+class ExactAccountSnapshot:
+    cash_usd: Fraction
+    portfolio_total_usd: Fraction
+    sleeve_values_usd: tuple[tuple[str, Fraction], ...]
+    us_etf_values_usd: tuple[tuple[str, Fraction], ...]
+
+
+@dataclass(frozen=True, slots=True)
 class PositionEffect:
     ticker: str
     shares_before: Decimal
@@ -161,6 +169,8 @@ class PortfolioEvaluation:
 
     current: AccountSnapshot
     proposed: AccountSnapshot
+    current_exact: ExactAccountSnapshot
+    proposed_exact: ExactAccountSnapshot
     allocation: AllocationEvaluation
     transition: TransitionEvaluation | None
     position_effects: tuple[PositionEffect, ...]
@@ -359,6 +369,40 @@ def _snapshot(
     )
 
 
+def _exact_snapshot(
+    policy: AllocationPolicy,
+    position_values: Mapping[str, Fraction],
+    assignments: Mapping[str, SleeveAssignment | None],
+    cash_usd: Fraction,
+) -> ExactAccountSnapshot:
+    portfolio_total = cash_usd + sum(position_values.values(), Fraction(0))
+    sleeve_values: dict[str, Fraction] = {}
+    etf_values: dict[str, Fraction] = {}
+    for ticker, value in position_values.items():
+        assignment = assignments.get(ticker)
+        if assignment is None:
+            continue
+        key = _assignment_sleeve_key(policy, assignment, ticker)
+        sleeve_values[key] = sleeve_values.get(key, Fraction(0)) + value
+        if assignment.us_bucket == "etf":
+            etf_values[key] = etf_values.get(key, Fraction(0)) + value
+    cash_resolution = resolve_cash(policy)
+    if cash_resolution.assignment is not None:
+        key = cash_resolution.assignment.sleeve_key
+        sleeve_values[key] = sleeve_values.get(key, Fraction(0)) + cash_usd
+    elif cash_resolution.reason != "cash_sleeve_not_configured":
+        raise _invalid("invalid_cash_assignment", "Configured cash sleeve is ambiguous or invalid")
+    sleeves = sorted(policy.sleeves, key=lambda item: (item.sort_order, item.key))
+    return ExactAccountSnapshot(
+        cash_usd=cash_usd,
+        portfolio_total_usd=portfolio_total,
+        sleeve_values_usd=tuple((s.key, sleeve_values.get(s.key, Fraction(0))) for s in sleeves),
+        us_etf_values_usd=tuple(
+            (s.key, etf_values.get(s.key, Fraction(0))) for s in sleeves if s.direct_index_container
+        ),
+    )
+
+
 def _allocation_target(policy: AllocationPolicy) -> AllocationTarget:
     sleeves = sorted(policy.sleeves, key=lambda item: (item.sort_order, item.key))
     targets = tuple(
@@ -440,6 +484,19 @@ def mark_price_from_quote(quote: QuoteInput) -> Decimal | None:
     return None
 
 
+def planning_mark_fraction_from_inputs(inputs: FinancialInputs, ticker: str) -> Fraction | None:
+    if inputs.account.source.upper() == "ETRADE" and not inputs.quotes:
+        return inputs.implied_position_mark_for(ticker)
+    quote = inputs.quote_for(ticker)
+    mark = mark_price_from_quote(quote) if quote is not None else None
+    return Fraction(mark) if mark is not None else None
+
+
+def planning_mark_from_inputs(inputs: FinancialInputs, ticker: str) -> Decimal | None:
+    mark = planning_mark_fraction_from_inputs(inputs, ticker)
+    return fraction_to_decimal(mark) if mark is not None else None
+
+
 def evaluate_portfolio(
     inputs: FinancialInputs,
     proposed_legs: Sequence[ConsolidatedLeg] = (),
@@ -469,6 +526,18 @@ def evaluate_portfolio(
         )
     policy = inputs.policy.allocation
     legs = _normalized_legs(proposed_legs)
+    position_mark_source = inputs.account.source.upper() == "ETRADE" and not inputs.quotes
+    leg_prices_exact: dict[str, Fraction] = {}
+    for leg in legs:
+        if position_mark_source:
+            price = planning_mark_fraction_from_inputs(inputs, leg.ticker)
+            if price is None:
+                raise _invalid(
+                    "position_mark_unavailable", f"No usable position mark for {leg.ticker}"
+                )
+        else:
+            price = Fraction(leg.estimated_unit_price_usd)
+        leg_prices_exact[leg.leg_id] = price
     if allow_unassigned_current_positions and legs:
         raise _invalid(
             "unassigned_current_only",
@@ -633,33 +702,27 @@ def evaluate_portfolio(
                 )
             bought_assignment[ticker] = resolution.assignment
 
-    cash = cash_usd
-
+    cash_exact = Fraction(cash_usd)
+    fee_exact = Fraction(estimated_fee_per_order_usd)
     leg_by_id = {leg.leg_id: leg for leg in legs}
     for leg in sorted(legs, key=lambda item: (item.sequence, item.leg_id)):
-        notional = exact_product(leg.shares, leg.estimated_unit_price_usd)
+        notional_exact = Fraction(leg.shares) * leg_prices_exact[leg.leg_id]
         if leg.side == "SELL":
-            cash = exact_difference(exact_sum((cash, notional)), estimated_fee_per_order_usd)
-            if cash < 0:
-                raise _invalid(
-                    "insufficient_cash", f"SELL leg {leg.leg_id} would make cash negative"
-                )
+            cash_exact += notional_exact - fee_exact
         else:
-            cash = exact_difference(exact_difference(cash, notional), estimated_fee_per_order_usd)
-            if cash < 0:
-                raise _invalid(
-                    "insufficient_cash",
-                    f"BUY leg {leg.leg_id} would make cash negative",
-                )
+            cash_exact -= notional_exact + fee_exact
+        if cash_exact < 0:
+            raise _invalid(
+                "insufficient_cash",
+                f"{leg.side} leg {leg.leg_id} would make cash negative",
+            )
         for dependency_id in leg.depends_on_leg_ids:
             if leg_by_id[dependency_id].sequence >= leg.sequence:
                 raise _invalid(
                     "funding_dependency_not_prior",
                     f"Funding SELL {dependency_id} must precede {leg.leg_id}",
                 )
-
-    if legs and cash < 0:
-        raise _invalid("insufficient_cash", "Proposed basket would make cash negative")
+    cash = fraction_to_decimal(cash_exact)
     current_positions = {
         ticker: PositionBalance(
             position.ticker,
@@ -670,6 +733,12 @@ def evaluate_portfolio(
         )
         for ticker, position in positions_by_ticker.items()
     }
+    current_positions_exact = {
+        ticker: Fraction(position.market_value_usd)
+        for ticker, position in positions_by_ticker.items()
+    }
+    proposed_positions_exact = dict(current_positions_exact)
+    proposed_assignments = dict(position_assignments)
     current_lots = {
         lot_id: LotBalance(lot.ticker, lot_id, lot.shares, lot.available_shares)
         for lot_id, lot in lots_by_id.items()
@@ -686,6 +755,14 @@ def evaluate_portfolio(
     for ticker, shares_sold in sold_by_ticker.items():
         before = current_positions[ticker]
         shares_after = exact_difference(before.shares, shares_sold)
+        exact_value_reduction = (
+            Fraction(before.market_value_usd) * Fraction(shares_sold) / Fraction(before.shares)
+        )
+        exact_value_after = proposed_positions_exact[ticker] - exact_value_reduction
+        if shares_after == 0:
+            proposed_positions_exact.pop(ticker, None)
+        else:
+            proposed_positions_exact[ticker] = exact_value_after
         value_reduction = _proportional_amount(before.market_value_usd, shares_sold, before.shares)
         value_after = exact_difference(before.market_value_usd, value_reduction)
         if value_after < 0:
@@ -715,6 +792,11 @@ def evaluate_portfolio(
             continue
         ticker = leg.ticker.strip().upper()
         notional = exact_product(leg.shares, leg.estimated_unit_price_usd)
+        proposed_positions_exact[ticker] = (
+            proposed_positions_exact.get(ticker, Fraction(0))
+            + Fraction(leg.shares) * leg_prices_exact[leg.leg_id]
+        )
+        proposed_assignments[ticker] = bought_assignment[ticker]
         before = proposed_positions.get(ticker)
         if before is None:
             security = inputs.security_for(ticker)
@@ -740,7 +822,7 @@ def evaluate_portfolio(
         shares_after = exact_difference(lot.shares, allocation.shares)
         available_after = exact_difference(lot.available_shares, allocation.shares)
         realized_exact = lot_realized_pl_fraction(
-            lot, allocation.shares, leg.estimated_unit_price_usd, sell_fee_by_lot_id[lot_id]
+            lot, allocation.shares, leg_prices_exact[leg.leg_id], sell_fee_by_lot_id[lot_id]
         )
         realized = fraction_to_decimal(realized_exact)
         term = cast(
@@ -796,6 +878,12 @@ def evaluate_portfolio(
                 )
             )
     current = _snapshot(policy, current_positions, current_lots, cash_usd)
+    current_exact = _exact_snapshot(
+        policy, current_positions_exact, position_assignments, Fraction(cash_usd)
+    )
+    proposed_exact = _exact_snapshot(
+        policy, proposed_positions_exact, proposed_assignments, cash_exact
+    )
     proposed = _snapshot(policy, proposed_positions, proposed_lots, cash)
     target = _allocation_target(policy)
     transition = _transition_evaluation(policy, current, proposed, target, legs)
@@ -810,6 +898,8 @@ def evaluate_portfolio(
     return PortfolioEvaluation(
         current=current,
         proposed=proposed,
+        current_exact=current_exact,
+        proposed_exact=proposed_exact,
         allocation=AllocationEvaluation(current, proposed, target),
         transition=transition,
         position_effects=tuple(sorted(position_effects, key=lambda item: item.ticker)),
@@ -819,10 +909,15 @@ def evaluate_portfolio(
         lot_count_before=len(current_lots),
         lot_count_after=len(proposed_lots),
         selected_lots_count=len(lot_allocations),
-        sell_proceeds_usd=exact_sum(
-            exact_product(leg.estimated_unit_price_usd, leg.shares)
-            for leg in legs
-            if leg.side == "SELL"
+        sell_proceeds_usd=fraction_to_decimal(
+            sum(
+                (
+                    Fraction(leg.shares) * leg_prices_exact[leg.leg_id]
+                    for leg in legs
+                    if leg.side == "SELL"
+                ),
+                Fraction(0),
+            )
         ),
         realized_st_usd=realized_st_usd,
         realized_lt_usd=realized_lt_usd,

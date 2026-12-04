@@ -26,6 +26,7 @@ from app.domain.financial_inputs import (
 )
 from app.domain.wash import ProposedBuy, ProposedLotSale, assess_proposed_buys, assess_wash_sales
 from app.services.errors import AppError
+from tests.etrade_read_support import FakePacingClock
 
 ACCOUNT_KEY = "encoded-account-key"
 ACCOUNT_ID = 123456789
@@ -114,6 +115,8 @@ def _token_response(token: str, secret: str) -> requests.Response:
 
 def _adapter(
     responses: Sequence[requests.Response | Exception],
+    *,
+    pacing_clock: FakePacingClock | None = None,
 ) -> tuple[EtradeReadAdapter, FakeTransport]:
     transport = FakeTransport(
         [
@@ -130,12 +133,15 @@ def _adapter(
     )
     oauth.start()
     oauth.verify("123456")
+    fake_pacing = pacing_clock or FakePacingClock()
     return (
         EtradeReadAdapter(
             oauth,
             environment="sandbox",
             configured_account_id_key=ACCOUNT_KEY,
             clock=FixedClock(),
+            monotonic_clock=fake_pacing.monotonic,
+            sleep=fake_pacing.sleep,
         ),
         transport,
     )
@@ -321,7 +327,7 @@ def _wash_inputs(history: EtradeTransactionHistory) -> FinancialInputs:
     )
 
 
-def test_paginated_history_preserves_bounds_and_accepts_cumulative_total_count() -> None:
+def test_paginated_history_preserves_bounds_and_ignores_changing_total_count() -> None:
     start = date(2026, 10, 1)
     first_rows = [
         _transaction(
@@ -359,7 +365,9 @@ def test_paginated_history_preserves_bounds_and_accepts_cumulative_total_count()
         more_transactions=False,
         total_count=67,
     )
-    final_page = _page(final_rows, more_transactions=False, total_count=67, wrapper="Transactions")
+    final_page = _page(
+        final_rows, more_transactions=False, total_count=len(final_rows), wrapper="Transactions"
+    )
     reader, transport = _adapter(
         [_response(_account_payload()), _response(first_page), _response(final_page)]
     )
@@ -598,46 +606,6 @@ def test_returned_buy_and_loss_sell_keep_unknown_attribution_fail_closed() -> No
     assert buy_assessment.conflicting_transaction_keys == ("recent-sell",)
 
 
-@pytest.mark.parametrize(
-    ("rows", "total_count"),
-    [([], 1), ([_transaction("terminal-row")], 2)],
-    ids=("empty-with-nonzero-total", "short-page-with-excess-total"),
-)
-def test_terminal_total_count_must_match_cumulative_rows(
-    rows: list[dict[str, object]], total_count: int
-) -> None:
-    reader, _ = _adapter(
-        [_response(_account_payload()), _response(_page(rows, total_count=total_count))]
-    )
-
-    _raise_code(
-        lambda: reader.fetch_transactions(TRADE_DATE, TRADE_DATE),
-        "etrade_read_transactions_count_mismatch",
-    )
-
-
-def test_terminal_total_cannot_match_only_the_last_page() -> None:
-    reader, transport = _adapter(
-        [
-            _response(_account_payload()),
-            _response(
-                _page(
-                    [_transaction("first-page")],
-                    next_url=_next_url("next-marker"),
-                    marker="next-marker",
-                )
-            ),
-            _response(_page([_transaction("last-page")], total_count=1)),
-        ]
-    )
-
-    _raise_code(
-        lambda: reader.fetch_transactions(TRADE_DATE, TRADE_DATE),
-        "etrade_read_transactions_count_mismatch",
-    )
-    assert len(_api_calls(transport)) == 3
-
-
 def test_complete_empty_and_singleton_wrapped_pages_are_distinct_from_unavailable() -> None:
     empty_page = _page([], more_transactions=False, total_count=0)
     reader, _ = _adapter([_response(_account_payload()), _response(empty_page)])
@@ -789,17 +757,20 @@ def test_continuation_must_stay_on_the_bound_transaction_endpoint(next_url: str)
     assert len(_api_calls(transport)) == 2
 
 
-def test_pagination_counts_markers_and_duplicates_fail_closed() -> None:
+def test_pagination_counts_markers_and_overlapping_ids_keep_last_row() -> None:
     mismatch_reader, _ = _adapter(
         [
             _response(_account_payload()),
             _response(_page([_transaction("count-one")], transaction_count=2)),
         ]
     )
-    _raise_code(
+    mismatch = _raise_code(
         lambda: mismatch_reader.fetch_transactions(TRADE_DATE, TRADE_DATE),
         "etrade_read_transactions_count_mismatch",
     )
+
+    assert "page 1" in mismatch.message
+    assert "transactionCount=2, rows=1" in mismatch.message
 
     more_without_next_reader, _ = _adapter(
         [
@@ -855,23 +826,35 @@ def test_pagination_counts_markers_and_duplicates_fail_closed() -> None:
     )
     assert len(_api_calls(repeated_transport)) == 3
 
-    duplicate_id_reader, _ = _adapter(
-        [
-            _response(_account_payload()),
-            _response(
-                _page(
-                    [_transaction("duplicate-id")],
-                    next_url=_next_url("next-marker"),
-                    marker="next-marker",
-                )
-            ),
-            _response(_page([_transaction("duplicate-id")])),
-        ]
+    start = date(2026, 10, 1)
+    end = date(2026, 10, 31)
+    first_overlap = _transaction("overlap", trade_date=start + timedelta(days=1), amount="-10.00")
+    first_only = _transaction("first-only", trade_date=start + timedelta(days=7))
+    last_overlap = _transaction("overlap", trade_date=start + timedelta(days=20), amount="-25.00")
+    first_page = _page(
+        [first_overlap, first_only],
+        next_url=_next_url("next-marker"),
+        marker="next-marker",
+        total_count=2,
     )
-    _raise_code(
-        lambda: duplicate_id_reader.fetch_transactions(TRADE_DATE, TRADE_DATE),
-        "etrade_read_transactions_duplicate",
+    last_page = _page([last_overlap], total_count=2)
+    reader, _ = _adapter(
+        [_response(_account_payload()), _response(first_page), _response(last_page)]
     )
+
+    history = reader.fetch_transactions(start, end)
+    retained = {record.transaction_id: record for record in history.records}
+
+    assert history.coverage.transactions is True
+    assert history.coverage.transaction_history_start_date == start
+    assert history.coverage.transaction_history_end_date == end
+    assert len(history.records) == len(history.transactions) == 2
+    assert set(retained) == {"overlap", "first-only"}
+    assert retained["overlap"].transaction is not None
+    assert retained["overlap"].transaction.trade_date == start + timedelta(days=20)
+    assert retained["overlap"].transaction.amount_usd == Decimal("-25.00")
+    assert history.actual_start_date == start + timedelta(days=7)
+    assert history.actual_end_date == start + timedelta(days=20)
 
 
 def test_failure_after_good_page_returns_no_history() -> None:
@@ -881,14 +864,20 @@ def test_failure_after_good_page_returns_no_history() -> None:
         marker="next-marker",
     )
     reader, transport = _adapter(
-        [_response(_account_payload()), _response(first_page), _response(status=503)]
+        [
+            _response(_account_payload()),
+            _response(first_page),
+            _response(status=503),
+            _response(status=503),
+            _response(status=503),
+        ]
     )
 
     _raise_code(
         lambda: reader.fetch_transactions(TRADE_DATE, TRADE_DATE),
         "etrade_read_http_error",
     )
-    assert len(_api_calls(transport)) == 3
+    assert len(_api_calls(transport)) == 5
 
 
 def test_invalid_query_and_outside_rows_do_not_claim_complete_coverage() -> None:
@@ -943,6 +932,50 @@ def test_ambiguous_reinvestment_and_cash_sign_conflicts_remain_fail_closed() -> 
     assert history.records[1].normalized_transaction_type == "bought"
 
 
+def test_zero_amount_dividend_adjustment_keeps_history_complete() -> None:
+    adjustment = _transaction("adjustment", transaction_type="Dividend", amount="0", quantity="0")
+    dividend = _transaction(
+        "dividend", transaction_type="Qualified Dividend", amount="1.25", quantity="0"
+    )
+    reader, _ = _adapter([_response(_account_payload()), _response(_page([adjustment, dividend]))])
+
+    history = reader.fetch_transactions(TRADE_DATE, TRADE_DATE)
+
+    assert history.coverage.transactions is True
+    assert [row.amount_usd for row in history.transactions] == [Decimal(0), Decimal("1.25")]
+    assert all(
+        row.transaction_kind == "DIVIDEND" and not row.is_acquisition
+        for row in history.transactions
+    )
+
+
+@pytest.mark.parametrize("transaction_type", ["Interest Income", "Deposit", "Funds Received"])
+def test_cash_activity_does_not_block_wash_history(transaction_type: str) -> None:
+    cash = _transaction(
+        "cash-activity", transaction_type=transaction_type, amount="1.25", ticker=None
+    )
+    reader, _ = _adapter([_response(_account_payload()), _response(_page([cash]))])
+
+    history = reader.fetch_transactions(TRADE_DATE, TRADE_DATE)
+
+    assert history.coverage.transactions is True
+    assert history.records[0].wash_relevant is False
+    assert history.transactions == ()
+
+
+def test_stock_split_is_not_a_purchase_or_sale() -> None:
+    split = _transaction("split", transaction_type="Stock Split", amount="0", quantity="4")
+    reader, _ = _adapter([_response(_account_payload()), _response(_page([split]))])
+
+    history = reader.fetch_transactions(TRADE_DATE, TRADE_DATE)
+
+    assert history.coverage.transactions is True
+    assert history.records[0].wash_relevant is False
+    (transaction,) = history.transactions
+    assert transaction.transaction_kind == "OTHER"
+    assert transaction.is_acquisition is False
+
+
 def test_unknown_history_coverage_blocks_wash_clearance_but_retains_raw_fields() -> None:
     start = TRADE_DATE - timedelta(days=30)
     unknown_row = _transaction(
@@ -975,3 +1008,28 @@ def test_unsupported_transaction_security_type_keeps_history_incomplete() -> Non
     history = reader.fetch_transactions(start, TRADE_DATE)
 
     assert history.coverage.transactions is False
+
+
+def test_transaction_pagination_is_paced_at_minimum_interval() -> None:
+    start = TRADE_DATE - timedelta(days=30)
+    pacing = FakePacingClock()
+    page_one = _page(
+        [_transaction("tx-1")],
+        next_url=_next_url("page-2-marker"),
+        marker="page-2-marker",
+        more_transactions=True,
+    )
+    page_two = _page([_transaction("tx-2")], more_transactions=False)
+    reader, _ = _adapter(
+        [
+            _response(_account_payload()),
+            _response(page_one),
+            _response(page_two),
+        ],
+        pacing_clock=pacing,
+    )
+
+    history = reader.fetch_transactions(start, TRADE_DATE)
+
+    assert {record.transaction_id for record in history.records} == {"tx-1", "tx-2"}
+    assert pacing.sleeps == pytest.approx([0.75, 0.75])

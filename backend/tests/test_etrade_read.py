@@ -231,27 +231,42 @@ def test_unsupported_position_classification_is_retained_as_unclassified(
 
 
 @pytest.mark.parametrize(
-    "exception_type",
-    [requests.Timeout, requests.ConnectionError, requests.RequestException],
+    ("exception_type", "expected_calls"),
+    [
+        (requests.Timeout, 5),
+        (requests.ConnectionError, 5),
+        (requests.RequestException, 3),
+    ],
 )
 def test_position_detail_transport_error_is_sanitized(
     exception_type: type[requests.RequestException],
+    expected_calls: int,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
+    failures = [
+        exception_type("synthetic-private-url-and-response") for _ in range(expected_calls - 2)
+    ]
     reader, _, transport, _ = _adapter(
         [
             _response(_accounts(_account("one"))),
             _response(_portfolio(_position("AAA", "123", Decimal(1)))),
-            exception_type("synthetic-private-url-and-response"),
+            *failures,
         ]
     )
 
+    caplog.set_level(logging.WARNING, logger="uvicorn.error.etrade_read")
     error = _raise_code(lambda: reader.fetch_portfolio_with_lots(), "etrade_read_transport_error")
 
     assert error.status_code == 502
     assert error.message == "E*TRADE position-lots read failed."
     assert error.details == {}
     assert "synthetic-private-url-and-response" not in str(error)
-    assert len(_api_calls(transport)) == 3
+    assert (
+        f"E*TRADE upstream: GET https://apisb.etrade.com/v1/accounts/one/portfolio/123 -> "
+        f"{exception_type.__name__} after 0.00s: synthetic-private-url-and-response"
+        in caplog.messages
+    )
+    assert len(_api_calls(transport)) == expected_calls
 
 
 def test_response_body_is_logged_once_at_debug_before_validation(
@@ -261,28 +276,52 @@ def test_response_body_is_logged_once_at_debug_before_validation(
     success_body += b'{"accountIdKey":"one","accountName":"Synthetic",'
     success_body += b'"accountType":"INDIVIDUAL","institutionType":"BROKERAGE"}}}}'
     success = _response(raw_body=success_body.decode())
-    failure = _response(status=503)
-    failure._content = b"\xff\x00 private-error-body"
+    failure_info = _response(status=500)
+    failure_info._content = b"\xff\x00 private-error-body"
+    failure_info.headers["X-Request-Id"] = "req-500-info"
+    failure_debug = _response(status=500)
+    failure_debug._content = b"\xff\x00 private-error-body"
+    failure_debug.headers["X-Request-Id"] = "req-500-debug"
 
     reader, _, _, _ = _adapter([success])
     caplog.set_level(logging.INFO, logger="uvicorn.error.etrade_read")
     assert reader.list_accounts()[0].account_id_key == "one"
+    assert (
+        "E*TRADE upstream: GET https://apisb.etrade.com/v1/accounts/list -> HTTP 200"
+        in caplog.messages
+    )
     assert "Synthetic" not in caplog.text
+    assert "response headers" not in caplog.text
 
     reader, _, _, _ = _adapter([_response(raw_body=success_body.decode())])
     caplog.clear()
     caplog.set_level(logging.DEBUG, logger="uvicorn.error.etrade_read")
     assert reader.list_accounts()[0].account_id_key == "one"
     assert caplog.text.count(repr(success_body)) == 1
+    assert "response headers" not in caplog.text
 
-    reader, _, _, _ = _adapter([failure])
+    reader, _, _, _ = _adapter([failure_info])
+    caplog.clear()
+    caplog.set_level(logging.INFO, logger="uvicorn.error.etrade_read")
+    error = _raise_code(lambda: reader.list_accounts(), "etrade_read_http_error")
+    assert error.status_code == 502
+    assert "response headers" not in caplog.text
+    assert "req-500-info" not in caplog.text
+
+    reader, _, _, _ = _adapter([failure_debug])
     caplog.clear()
     caplog.set_level(logging.DEBUG, logger="uvicorn.error.etrade_read")
     error = _raise_code(lambda: reader.list_accounts(), "etrade_read_http_error")
 
     assert error.status_code == 502
-    assert caplog.text.count(repr(failure.content)) == 1
-    assert "E*TRADE read accounts HTTP 503 response body" in caplog.text
+    assert caplog.text.count(repr(failure_debug.content)) == 1
+    assert (
+        "E*TRADE upstream: GET https://apisb.etrade.com/v1/accounts/list -> HTTP 500"
+        in caplog.messages
+    )
+    assert "E*TRADE read accounts HTTP 500 response headers:" in caplog.text
+    assert "req-500-debug" in caplog.text
+    assert "E*TRADE read accounts HTTP 500 response body" in caplog.text
 
 
 def test_product_identity_remains_optional_and_undocumented_casing_is_ignored() -> None:
@@ -440,20 +479,21 @@ def test_partial_portfolio_fetch_failure_returns_no_partial_result() -> None:
         nextPageNo=2,
     )
     first_detail = _detail(_lot("lot-a", Decimal(1)))
-    failure = _response({"private": "synthetic-upstream-body"}, status=503)
     reader, _, transport, _ = _adapter(
         [
             _response(_accounts(_account("one"))),
             _response(first),
             _response(first_detail),
-            failure,
+            _response({"private": "synthetic-upstream-body"}, status=503),
+            _response({"private": "synthetic-upstream-body"}, status=503),
+            _response({"private": "synthetic-upstream-body"}, status=503),
         ]
     )
 
     error = _raise_code(lambda: reader.fetch_portfolio_with_lots(), "etrade_read_http_error")
 
     assert "synthetic-upstream-body" not in str(error)
-    assert len(_api_calls(transport)) == 4
+    assert len(_api_calls(transport)) == 6
 
 
 def test_detail_lot_values_preserve_zero_availability_and_fractional_shares() -> None:
@@ -735,7 +775,7 @@ def test_undocumented_position_lot_casing_aliases_fail_closed(
     _raise_code(lambda: reader.fetch_portfolio_with_lots(), expected_code)
 
 
-def test_detail_pacing_spans_pages_and_repeated_refreshes_with_request_duration() -> None:
+def test_request_pacing_spans_all_operations_and_repeated_refreshes_with_request_duration() -> None:
     pacing = FakePacingClock()
     first_page = _portfolio(
         [_position("AAA", "101", Decimal(1), inline_lots=[_lot("ignored-inline", Decimal(1))])],
@@ -743,7 +783,6 @@ def test_detail_pacing_spans_pages_and_repeated_refreshes_with_request_duration(
     )
     second_page = _portfolio([_position("BBB", "102", Decimal(1))])
     refresh_one = _portfolio([_position("CCC", "103", Decimal(1))])
-    refresh_two = _portfolio([_position("DDD", "104", Decimal(1))])
     responses = [
         _response(_accounts(_account("one"))),
         _response(first_page),
@@ -753,28 +792,67 @@ def test_detail_pacing_spans_pages_and_repeated_refreshes_with_request_duration(
         _response(_accounts(_account("one"))),
         _response(refresh_one),
         _response(_detail(_lot("lot-c", Decimal(1)))),
-        _response(_accounts(_account("one"))),
-        _response(refresh_two),
-        _response(_detail(_lot("lot-d", Decimal(1)))),
     ]
     reader, _, transport, _ = _adapter(
         responses,
         pacing_clock=pacing,
-        api_request_durations=(0, 0, 0.2, 0, 0.6, 0, 0, 0.2, 0, 0, 0.6),
+        api_request_durations=(0.1, 0.0, 0.9, 0.25, 0.0, 0.0, 0.0, 0.0),
     )
 
     first_result = reader.fetch_portfolio_with_lots()
     second_result = reader.fetch_portfolio_with_lots()
-    third_result = reader.fetch_portfolio_with_lots()
 
     assert [lot.broker_lot_id for lot in first_result.lots] == ["lot-a", "lot-b"]
     assert [lot.broker_lot_id for lot in second_result.lots] == ["lot-c"]
-    assert [lot.broker_lot_id for lot in third_result.lots] == ["lot-d"]
-    detail_starts = [
-        started_at
-        for url, started_at in transport.api_request_starts
-        if "/portfolio/" in urlsplit(url).path
-    ]
-    assert detail_starts == pytest.approx([0.0, 0.5, 1.1, 1.6])
-    assert all(later - earlier >= 0.5 for earlier, later in pairwise(detail_starts))
-    assert pacing.sleeps == pytest.approx([0.3, 0.3])
+    request_starts = [started_at for _, started_at in transport.api_request_starts]
+    assert request_starts == pytest.approx([0.0, 0.75, 1.5, 2.4, 3.15, 3.9, 4.65, 5.4])
+    assert all(later - earlier >= 0.75 for earlier, later in pairwise(request_starts))
+    assert pacing.sleeps == pytest.approx([0.65, 0.75, 0.5, 0.75, 0.75, 0.75])
+
+
+def test_transient_html_404_and_read_timeout_recover_with_bounded_backoff(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    pacing = FakePacingClock()
+    html_404 = _response(
+        status=404,
+        content_type="text/html;charset=utf-8",
+        raw_body="<!doctype html><h1>HTTP Status 404</h1>",
+    )
+    reader, _, transport, _ = _adapter(
+        [
+            html_404,
+            requests.ReadTimeout("Read timed out."),
+            _response(_accounts(_account("one"))),
+        ],
+        pacing_clock=pacing,
+    )
+
+    caplog.set_level(logging.WARNING, logger="uvicorn.error.etrade_read")
+    accounts = reader.list_accounts()
+
+    assert [account.account_id_key for account in accounts] == ["one"]
+    assert len(_api_calls(transport)) == 3
+    assert pacing.sleeps == pytest.approx([1.0, 2.0])
+    assert (
+        "E*TRADE upstream: GET https://apisb.etrade.com/v1/accounts/list -> HTTP 404 "
+        "(attempt 1/3, retrying in 1.0s)" in caplog.messages
+    )
+    assert any(
+        "ReadTimeout after 0.00s (attempt 2/3, retrying in 2.0s)" in msg for msg in caplog.messages
+    )
+
+
+def test_json_404_does_not_retry() -> None:
+    pacing = FakePacingClock()
+    json_404 = _response(
+        {"Error": {"message": "Not Found"}},
+        status=404,
+        content_type="application/json",
+    )
+    reader, _, transport, _ = _adapter([json_404], pacing_clock=pacing)
+
+    _raise_code(lambda: reader.list_accounts(), "etrade_read_http_error")
+
+    assert len(_api_calls(transport)) == 1
+    assert pacing.sleeps == []

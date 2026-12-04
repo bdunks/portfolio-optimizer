@@ -147,7 +147,10 @@ def lot_basis_ratio_is_approximate(lot: LotInput) -> bool:
 
 
 def lot_realized_pl_fraction(
-    lot: LotInput, shares_sold: Decimal, sale_price_usd: Decimal, fee_usd: Decimal = Decimal(0)
+    lot: LotInput,
+    shares_sold: Decimal,
+    sale_price_usd: Decimal | Fraction,
+    fee_usd: Decimal = Decimal(0),
 ) -> Fraction:
     sold = Fraction(shares_sold)
     if lot.broker_total_cost_usd is None:
@@ -240,6 +243,23 @@ class FinancialInputs:
 
     def quote_for(self, ticker: str) -> QuoteInput | None:
         return next((row for row in self.quotes if row.ticker == ticker), None)
+
+    def implied_position_mark_for(self, ticker: str) -> Fraction | None:
+        if self.account.source.upper() != "ETRADE" or self.quotes:
+            return None
+        position = next(
+            (row for row in self.positions if row.ticker.upper() == ticker.upper()), None
+        )
+        if (
+            position is None
+            or position.sync_generation != self.source_generation
+            or not position.shares.is_finite()
+            or position.shares <= 0
+            or not position.market_value_usd.is_finite()
+            or position.market_value_usd <= 0
+        ):
+            return None
+        return Fraction(position.market_value_usd) / Fraction(position.shares)
 
     def security_for(self, ticker: str) -> SecurityInput | None:
         return next((row for row in self.securities if row.identity.ticker == ticker), None)

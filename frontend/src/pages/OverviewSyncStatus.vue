@@ -6,12 +6,12 @@ import { formatUsd } from '@/utils/display-values';
 
 import { Button } from '@/components/ui/button';
 
+import { selectRequiredPortfolioCoverage } from '@/stores/workspace-selectors';
 const store = useWorkspaceStore();
 const portfolio = computed(() => store.portfolio);
 const coverageEntries = computed(() =>
   Object.entries<boolean | string | null>(portfolio.value?.coverage ?? {}),
 );
-const requiredCoverage = ['positions', 'lots', 'transactions', 'balances', 'quotes'];
 const syncError = computed(() => {
   const code = portfolio.value?.sync.last_error_code;
   const summary = portfolio.value?.sync.last_error_summary;
@@ -25,7 +25,7 @@ const warning = computed(() => {
     store.resourceFreshness.portfolio.status !== 'fresh' ||
     !value.sync.complete ||
     Boolean(syncError.value) ||
-    requiredCoverage.some((key) => value.coverage[key] !== true)
+    selectRequiredPortfolioCoverage(value.source).some((key) => value.coverage[key] !== true)
   );
 });
 const label = computed(() =>

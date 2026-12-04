@@ -1,17 +1,32 @@
 from __future__ import annotations
 
 from collections import Counter
-from decimal import ROUND_DOWN, Decimal
+from decimal import ROUND_DOWN, ROUND_HALF_EVEN, Decimal, localcontext
+from fractions import Fraction
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.db.models import CurrentQuote, CurrentTaxLot, Policy, Security, SyncState
+from app.db.models import (
+    Account,
+    CurrentPosition,
+    CurrentQuote,
+    CurrentTaxLot,
+    Policy,
+    Security,
+    SyncState,
+)
 from app.dependencies import get_session
 from app.domain.allocation import SecurityIdentity, resolve_holding
-from app.domain.decimal_math import exact_difference, exact_product, percentage
+from app.domain.decimal_math import (
+    exact_difference,
+    exact_product,
+    fraction_to_decimal,
+    fraction_to_decimal_preserving_sign,
+    percentage,
+)
 from app.domain.financial_inputs import lot_unit_basis_report, valid_authoritative_lot_total
 from app.domain.trade_dates import classify_holding_period, resolve_proposed_trade_date
 from app.routers.responses import API_ERROR_RESPONSES
@@ -58,6 +73,14 @@ def lots(
     limit: int = Query(default=100, ge=1, le=500),
 ) -> dict[str, Any]:
     sync_state = session.get(SyncState, 1)
+    account = session.get(Account, 1)
+    position_mark_source = (
+        account is not None
+        and account.source.upper() == "ETRADE"
+        and sync_state is not None
+        and sync_state.complete
+        and sync_state.coverage.get("quotes") is False
+    )
     cache_status = get_lot_cache_status(session).model_dump()
     source_generation = (
         sync_state.current_generation if sync_state is not None and sync_state.complete else None
@@ -80,6 +103,16 @@ def lots(
     active = session.scalar(select(Policy).where(Policy.id == 1))
     securities = {s.id: s for s in session.scalars(select(Security)).all()}
     quotes = {q.security_id: q for q in session.scalars(select(CurrentQuote)).all()}
+    positions = (
+        {
+            position.security_id: position
+            for position in session.scalars(
+                select(CurrentPosition).where(CurrentPosition.account_id == 1)
+            ).all()
+        }
+        if position_mark_source
+        else {}
+    )
 
     proposed_trade_date = resolve_proposed_trade_date(
         None,
@@ -108,6 +141,24 @@ def lots(
         security = securities[lot.security_id]
         quote = quotes.get(security.id)
         price = quote.last_usd if quote else None
+        position_mark: Fraction | None = None
+        position = positions.get(security.id)
+        if (
+            price is None
+            and position_mark_source
+            and account is not None
+            and source_generation is not None
+            and position is not None
+            and position.sync_generation == source_generation
+            and lot.sync_generation == source_generation
+            and position.as_of == lot.as_of
+            and position.shares.is_finite()
+            and position.shares > 0
+            and position.market_value_usd.is_finite()
+            and position.market_value_usd > 0
+        ):
+            position_mark = Fraction(position.market_value_usd) / Fraction(position.shares)
+            price = fraction_to_decimal_preserving_sign(position_mark)
         basis_total = (
             lot.broker_total_cost_usd
             if lot.broker_total_cost_usd is not None
@@ -116,14 +167,25 @@ def lots(
         unit_basis, basis_approximate = lot_unit_basis_report(
             lot.broker_total_cost_usd, lot.shares, lot.adjusted_unit_basis_usd
         )
-        quality_flags = [flag for flag in lot.quality_flags if flag != "lot_unit_basis_approximate"]
+        quality_flags = [
+            flag
+            for flag in lot.quality_flags
+            if flag not in {"lot_unit_basis_approximate", "position_value_mark_estimated"}
+        ]
         if basis_approximate:
             quality_flags.append("lot_unit_basis_approximate")
-        unrealized = (
-            exact_difference(exact_product(price, lot.shares), basis_total)
-            if price is not None
-            else None
-        )
+        if position_mark is not None:
+            quality_flags.append("position_value_mark_estimated")
+        if price is None:
+            unrealized = None
+            unrealized_pct_value: Decimal | Fraction | None = None
+        elif position_mark is not None:
+            unrealized_exact = position_mark * Fraction(lot.shares) - Fraction(basis_total)
+            unrealized = fraction_to_decimal(unrealized_exact)
+            unrealized_pct_value = unrealized_exact
+        else:
+            unrealized = exact_difference(exact_product(price, lot.shares), basis_total)
+            unrealized_pct_value = unrealized
         sleeve = assignments.get(security.id)
         lot_term = classify_holding_period(lot.acquired_date, proposed_trade_date)
         shares = lot.shares
@@ -139,7 +201,7 @@ def lots(
             "adjusted_total_basis_usd": str(basis_total),
             "current_price_usd": str(price) if price is not None else None,
             "unrealized_pl_usd": str(unrealized) if unrealized is not None else None,
-            "unrealized_pl_pct": _percent(unrealized, basis_total)
+            "unrealized_pl_pct": _percent(unrealized_pct_value, basis_total)
             if unrealized is not None
             else None,
             "source": lot.source,
@@ -194,9 +256,17 @@ def lots(
     }
 
 
-def _percent(value: Decimal | None, denominator: Decimal) -> str | None:
+def _percent(value: Decimal | Fraction | None, denominator: Decimal) -> str | None:
     if value is None:
         return None
+    if isinstance(value, Fraction):
+        if denominator == 0:
+            return str(percentage(Decimal(0), denominator))
+        reported = fraction_to_decimal(value * 100 / Fraction(denominator), places=2)
+        with localcontext() as context:
+            context.prec = max(80, reported.adjusted() + 3, len(reported.as_tuple().digits) + 2)
+            context.rounding = ROUND_HALF_EVEN
+            return format(reported, ".2f")
     return str(percentage(value, denominator))
 
 

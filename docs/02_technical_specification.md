@@ -53,9 +53,9 @@ Only the backend holds E\*TRADE credentials and talks to E\*TRADE. Validate untr
 ### 4.1 Principles
 
 - Maintain **one latest complete broker state** for the single managed account, replaced atomically per successful sync generation—no time-series quote/position/lot snapshots on every sync.
-- Preserve (a) broker transaction history needed for 30-day wash restrictions and (b) an **immutable frozen input bundle per saved optimizer run** (including the complete policy, positions/lots, cash, quotes, exposure metadata, wash transactions, solver settings, and checksums) so historical runs remain auditable after policy or portfolio edits.
+- Preserve (a) broker transaction history needed for 30-day wash restrictions and (b) an **immutable frozen input bundle per saved optimizer run** (including the complete policy, positions/lots, cash, any quote inputs actually present, exposure metadata, wash transactions, solver settings, and checksums) so historical runs retain their original price provenance. New E*TRADE runs use same-generation position market value divided by shares; they do not claim or store fetched quotes.
 - SQLite runs with `PRAGMA journal_mode=WAL`, `foreign_keys=ON`, `busy_timeout=5000`, and serialized immediate transactions for publication. Never hold a SQLite write transaction during broker HTTP calls or solver execution.
-- Store monetary totals, rates, percentages, and weights as canonical exact-decimal `TEXT` (`DecimalText`), never SQLite `NUMERIC` (which can store floats). Use Python `Decimal` and exact `Fraction` arithmetic for nonterminating lot-basis allocations and tax/limit comparisons; use `float64` only inside solver matrices and independently revalidate rounded trades.
+- Store monetary totals, rates, percentages, and weights as canonical exact-decimal `TEXT` (`DecimalText`), never SQLite `NUMERIC` (which can store floats). Use `Decimal` and exact `Fraction` arithmetic for authoritative lot-basis, tax, cash, drift, and feasibility checks. E*TRADE implied marks remain exact ratios; positive nonterminating ratios are valid. Convert only for solver inputs and reporting, then independently revalidate with exact ratios. Use `float64` only inside solver matrices.
 
 ### 4.2 Core tables (`backend/app/db/models.py`)
 
@@ -65,7 +65,7 @@ Only the backend holds E\*TRADE credentials and talks to E\*TRADE. Validate untr
 | `security` | Unique `ticker`, broker identifiers, `asset_type` (`EQUITY` \| `ETF` \| `UNCLASSIFIED`), `is_completion_etf` (`VB`/`VXF`), provider fund metadata |
 | `current_position` | Unique `(account_id, security_id)`; shares, market value, sync generation, broker position/product IDs |
 | `current_tax_lot` | Unique `(account_id, broker_lot_id)`; security FK, acquired date, remaining/available shares, adjusted unit basis, authoritative `broker_total_cost_usd` (remaining-share total cost), wash/reserved metadata, sync generation |
-| `current_quote` | Unique `security_id`; bid/ask/last, source, timestamp, quote quality (includes candidate ETFs not held) |
+| `current_quote` | Unique `security_id`; bid/ask/last, source, timestamp, quote quality for snapshots that provide quotes; new E*TRADE syncs leave no quote rows |
 | `broker_transaction` | Stable broker transaction key, account, security, kind, timestamp, shares, amount, acquisition flag, lot attribution |
 | `sync_state` | Current published generation, start/completion timestamps, coverage/completeness status, last error |
 | `security_exposure` | Cached ETF look-through constituent/dimension weights (`vanguard` \| `ishares` \| `manual_csv`), `as_of_date` |
@@ -85,13 +85,13 @@ Only the backend holds E\*TRADE credentials and talks to E\*TRADE. Validate untr
 ### 4.3 Authoritative lot basis & precision
 
 - E\*TRADE `PositionLot.totalCost` (`current_tax_lot.broker_total_cost_usd`) is authoritative for a lot's remaining shares. Full sales realize `totalCost` exactly; partial sales allocate `totalCost * shares_sold / remainingQty` using exact rational arithmetic. Legacy rows without `broker_total_cost_usd` fall back to `adjusted_unit_basis_usd`.
-- Exact rational values govern candidate screening, wash classification, IRS tax netting, and independent validation. Nonterminating reported per-share basis or realized P/L values use deterministic 12-place half-even rounding and emit `lot_unit_basis_approximate` / `nonterminating_lot_realized_pl_reported_to_12_decimal_places`. Rounded reports never decide feasibility.
+- Exact rational values govern candidate screening, wash classification, IRS tax netting, and independent validation. Nonterminating per-share basis and realized P/L reports use deterministic 12-place half-even conversion and emit `lot_unit_basis_approximate` / `nonterminating_lot_realized_pl_reported_to_12_decimal_places`; position-derived price/P&L uses the same report conversion. `position_value_mark_estimated` marks every same-generation holding-derived price, including terminating marks. Rounded reports never decide feasibility.
 
 ### 4.4 Policy defaults & holding resolution
 
 - **Defaults:** tax rates `null`; carryforwards and YTD realized `0`; `target_retained_net_loss_usd = 3000.00`; `gain_budget_usd = 0`; `max_incremental_tax_cost_usd = null`; batch limits `10` tickers / `20` lots / `12` total orders; TLH thresholds `3.0` pp and `$100.00`; four objective weights `1.0`; `us_etf_target_pct = 100`. Fixed model constants (not stored): `$3,000` ordinary-income deduction limit and `0.50` carryforward discount factor.
 - **Validation & saves:** `PUT /api/v1/policy` atomically validates and replaces the singleton policy and children. Targets must sum to exact `100` (no epsilon). Valid saves may insert missing `security` rows for validated replacement ETF tickers in the same transaction without altering existing security classifications. Reject cross-sleeve duplicates, `VB`/`VXF` in replacement lists, and unresolved noncash holdings; failed saves perform zero writes.
-- **Pricing:** Trades use exact midpoint `(bid + ask) / 2`, falling back to `last`, with no synthetic spread haircut and `$0` commission.
+- **Pricing:** Quote-backed snapshots use exact midpoint `(bid + ask) / 2`, falling back to `last`. New E*TRADE optimizer runs use exact `current_position.market_value_usd / shares` ratios from the same generation for held SELLs and eligible BUY candidates; positive nonterminating ratios are valid. Missing, nonpositive, or stale-generation marks block recommendations. Decimal conversions are limited to solver/reporting inputs; exact ratios govern cash, realized P/L, tax, drift, and feasibility. These estimates are never quotes.
 
 ## 5. E\*TRADE adapter & ETF look-through providers
 
@@ -105,11 +105,14 @@ Only the backend holds E\*TRADE credentials and talks to E\*TRADE. Validate untr
 
 ### 5.2 Read sync & publication (`POST /api/v1/portfolio/sync`)
 
-- Single publication seam: fetches accounts, balances, quotes, paginated portfolio positions, per-position lots from `/accounts/{accountIdKey}/portfolio/{positionId}` (`PositionLotsResponse.PositionLot`, spaced ≥ 0.5s apart via monotonic clock; never rely on `lotsRequired=true`), and an inclusive 30-calendar-day `America/New_York` transaction history window (`today - 30 days` through `today`).
+- Single publication seam: fetch and resolve the account, then fetch bounded inclusive 30-calendar-day transaction history, balances, and finally paginated positions and exact per-position lots from `/accounts/{accountIdKey}/portfolio/{positionId}` (`PositionLotsResponse.PositionLot`, spaced ≥ 0.5s apart via monotonic clock; never rely on `lotsRequired=true`). Do not fetch quotes or advertise quote coverage during E*TRADE sync. Overlapping pages retain the last decoded row per transaction ID; retained unique rows drive coverage and actual date extrema, while per-page row-count checks, fixed-path marker validation, repeated-marker detection, and termination checks remain enforced. Ignore `totalCount`: E*TRADE can report a query total on the first page and a page total on subsequent pages.
+- Transaction history follows validated continuations without a fixed page limit. The portfolio pagination limit is unchanged.
+- For E*TRADE CASH account balances, use `Computed.cashAvailableForInvestment` for account cash and `Computed.settledCashForInvestment` for settled buying power; do not use `Computed.cashBalance` (which can be negative). If `BalanceResponse.asOfDate` is absent, use the balance response receipt time as snapshot as-of and leave the optional broker as-of metadata unset; validate a broker timestamp when supplied.
 - Require strict coverage of the requested transaction window; never infer coverage from returned-row extrema.
 - Classify `Product.securityType = EQ` (no subtype) as `EQUITY` and `securitySubType = ETF` as `ETF`. Retain otherwise complete positions with absent/unsupported classification as `UNCLASSIFIED` (do not infer from other identifiers). Unclassified holdings remain unassigned and block new optimizer runs/re-solves while current, without invalidating saved historical runs.
 - Validate all payloads, quantities, and exact cost basis before writing; publish the entire generation in one serialized immediate SQLite transaction. Any fetch/validation failure preserves the prior complete generation.
 - `GET /api/v1/lots` is strictly read-only and reconciles embedded cache/freshness metadata directly from persisted positions, lots, account, and `sync_state`.
+For quote-free E*TRADE lots, derive current price from a matching current-generation position only when its shares, value, and as-of match are usable; compute lot P/L from the exact ratio and lot basis, and add `position_value_mark_estimated`. This does not advertise quote coverage.
 
 ### 5.3 ETF look-through market data (`services/market_data.py`, `ishares_market_data.py`, `exposure_cache.py`)
 
@@ -128,7 +131,7 @@ Cached in `security_exposure` (valid up to 95 days) so optimization never makes 
 
 ### 6.1 Candidate generation
 
-Loads current available lots, exact basis, cash, quotes, saved policy, cached look-through exposures, and wash-sale restrictions. Excludes reserved shares, stale data, and ineligible candidates; refuses to run without a saved policy or while any current noncash holding is `UNCLASSIFIED` or unresolved.
+Loads current available lots, exact basis, cash, saved policy, cached look-through exposures, and wash-sale restrictions. New E*TRADE runs derive exact implied marks from same-generation held positions and require usable marks for held SELLs and every eligible BUY candidate. Positive nonterminating ratios remain valid; missing, nonpositive, or stale ratios block with ticker details. Decimal mark conversions are only solver/reporting inputs; independent validation uses exact ratios. Other quote-backed inputs retain their frozen quote provenance. Excludes reserved shares, stale data, and ineligible candidates; refuses to run without a saved policy or while any current noncash holding is `UNCLASSIFIED` or unresolved.
 
 Generates four candidate types: stock loss harvests, gain-aware stock/small-lot cleanup exits into sleeve ETFs, approved ETF swaps, and sleeve-drift / `0%`-target sleeve exits. **No minimum sell-notional filter:** small legacy/DRIP lots are desirable cleanup candidates. Apply `min_tlh_loss_pct` and `min_tlh_loss_usd` only to TLH screening (tested on exact ratios), without blocking cleanup within `gain_budget_usd` or out-of-band drift repair. Return no trades if no valid basket improves the configured objective over the no-trade baseline.
 

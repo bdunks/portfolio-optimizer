@@ -19,6 +19,7 @@ from app.db.models import (
     PolicySleeve,
     Security,
 )
+from tests.etrade_read_support import FakePacingClock
 
 NOW = datetime(2026, 11, 13, 16, 0, tzinfo=UTC)
 EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
@@ -131,12 +132,14 @@ def _adapter(
     )
     oauth.start()
     oauth.verify("123456")
+    pacing_clock = FakePacingClock()
     return (
         EtradeReadAdapter(
             oauth,
             environment="sandbox",
             clock=lambda: NOW,
-            sleep=lambda _: None,
+            monotonic_clock=pacing_clock.monotonic,
+            sleep=pacing_clock.sleep,
             session_factory=session_factory,
             history_start_date=history_start_date,
             history_end_date=history_end_date,
@@ -261,7 +264,7 @@ def _balance(
             "Computed": {
                 "cashBalance": cash_usd,
                 "settledCashForInvestment": settled_cash_usd,
-                "cashAvailableForInvestment": Decimal("9999.99"),
+                "cashAvailableForInvestment": cash_usd,
                 "marginBalance": Decimal("8888.88"),
             },
         }
@@ -302,8 +305,6 @@ def _http_responses(
     balance_cash_usd: Decimal = Decimal("1234.567890123456789"),
     balance_settled_cash_usd: Decimal = Decimal("987.654321098765432"),
     balance_account_id: int = ACCOUNT_ID,
-    quote_rows: Sequence[dict[str, object]] = (),
-    include_quote_response: bool = True,
     portfolio_account_key: str = ACCOUNT_KEY,
     account_rows: Sequence[dict[str, object]] | None = None,
 ) -> list[requests.Response]:
@@ -312,11 +313,6 @@ def _http_responses(
     responses = [
         _response(_accounts(*(account_rows if account_rows is not None else (_account(),)))),
         _response(_history(*transaction_rows)),
-        _response(_portfolio(positions, account_key=portfolio_account_key)),
-    ]
-    if positions:
-        responses.append(_response(_detail(*lots)))
-    responses.append(
         _response(
             _balance(
                 account_id=balance_account_id,
@@ -324,10 +320,11 @@ def _http_responses(
                 cash_usd=balance_cash_usd,
                 settled_cash_usd=balance_settled_cash_usd,
             )
-        )
-    )
-    if include_quote_response:
-        responses.append(_response(_quote_response(*quote_rows)))
+        ),
+        _response(_portfolio(positions, account_key=portfolio_account_key)),
+    ]
+    if positions:
+        responses.append(_response(_detail(*lots)))
     return responses
 
 

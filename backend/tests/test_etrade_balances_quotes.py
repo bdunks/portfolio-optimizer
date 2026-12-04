@@ -21,6 +21,7 @@ from app.domain.financial_inputs import QuoteInput
 from app.optimizer.core import _quote_is_current
 from app.schemas import PositionInput
 from app.services.errors import AppError
+from tests.etrade_read_support import FakePacingClock
 from tests.optimizer_quality_cases import build_small_quality_case
 
 ACCOUNT_KEY = "encoded-account-key"
@@ -145,11 +146,14 @@ def _adapter(
     )
     oauth.start()
     oauth.verify("123456")
+    pacing_clock = FakePacingClock()
     reader = EtradeReadAdapter(
         oauth,
         environment="sandbox",
         configured_account_id_key=configured_account_id_key,
         clock=fixed_clock,
+        monotonic_clock=pacing_clock.monotonic,
+        sleep=pacing_clock.sleep,
         quote_max_age=quote_max_age,
     )
     return reader, oauth, transport
@@ -279,7 +283,7 @@ def test_balances_preserve_exact_distinct_values_identity_metadata_and_never_pub
 
         assert balances.account.account_id_key == ACCOUNT_KEY
         assert balances.account.account_id == str(ACCOUNT_ID)
-        assert balances.cash_usd == Decimal("1234.567890123456789")
+        assert balances.cash_usd == Decimal("7777.77")
         assert balances.settled_cash_for_investment_usd == Decimal("987.654321098765432")
         assert balances.cash_usd != balances.settled_cash_for_investment_usd
         assert balances.as_of_source == 1_797_912_345_678
@@ -287,7 +291,7 @@ def test_balances_preserve_exact_distinct_values_identity_metadata_and_never_pub
         assert balances.received_at == NOW
         computed_source = balances.source_fields["Computed"]
         assert isinstance(computed_source, Mapping)
-        assert computed_source["cashBalance"] == balances.cash_usd
+        assert computed_source["cashAvailableForInvestment"] == balances.cash_usd
         assert computed_source["settledCashForInvestment"] == (
             balances.settled_cash_for_investment_usd
         )
@@ -334,6 +338,27 @@ def test_balance_identity_mismatch_and_missing_identity_fail_closed() -> None:
     assert len(_api_calls(missing_transport)) == 1
 
 
+def test_balance_without_broker_as_of_uses_receipt_time_and_investable_cash() -> None:
+    payload = _balance_payload()
+    response = payload["BalanceResponse"]
+    assert isinstance(response, dict)
+    response.pop("asOfDate")
+    computed = response["Computed"]
+    assert isinstance(computed, dict)
+    computed["cashBalance"] = Decimal("-14945.0112")
+    computed["cashAvailableForInvestment"] = Decimal("17587.6688")
+    computed["settledCashForInvestment"] = Decimal("17587.6688")
+    reader, _, _ = _adapter([_response(_account_payload()), _response(payload)])
+
+    balance = reader.fetch_balances()
+
+    assert balance.cash_usd == Decimal("17587.6688")
+    assert balance.settled_cash_for_investment_usd == Decimal("17587.6688")
+    assert balance.as_of_source is None
+    assert balance.as_of == balance.received_at == NOW
+    assert balance.source_fields["Computed"] == computed
+
+
 @pytest.mark.parametrize(
     ("payload", "expected_code"),
     [
@@ -351,7 +376,9 @@ def test_balance_identity_mismatch_and_missing_identity_fail_closed() -> None:
             "etrade_read_balance_as_of_invalid",
         ),
         (
-            _balance_payload(computed={"cashBalance": "NaN", "settledCashForInvestment": "1"}),
+            _balance_payload(
+                computed={"cashAvailableForInvestment": "NaN", "settledCashForInvestment": "1"}
+            ),
             "etrade_read_quantity_invalid",
         ),
     ],
@@ -570,17 +597,17 @@ def test_duplicate_foreign_malformed_and_batch_cap_responses_fail_closed() -> No
 
 
 @pytest.mark.parametrize("failure_kind", ["rate-limit", "timeout", "malformed"])
-def test_later_quote_batch_failure_returns_no_partial_coverage_or_retry(
+def test_later_quote_batch_failure_returns_no_partial_coverage_after_bounded_retries(
     failure_kind: str,
 ) -> None:
     first_batch = [_quote(f"B{index:02d}") for index in range(25)]
     if failure_kind == "rate-limit":
-        failure: requests.Response | Exception = _response(status=429)
+        failures: list[requests.Response | Exception] = [_response(status=429) for _ in range(3)]
     elif failure_kind == "timeout":
-        failure = requests.Timeout("synthetic timeout")
+        failures = [requests.Timeout("synthetic timeout") for _ in range(3)]
     else:
-        failure = _response({"QuoteResponse": {}})
-    reader, _, transport = _adapter([_response(_quote_payload(*first_batch)), failure])
+        failures = [_response({"QuoteResponse": {}})]
+    reader, _, transport = _adapter([_response(_quote_payload(*first_batch)), *failures])
     held = [_position(f"B{index:02d}") for index in range(25)] + [_position("LAST")]
 
     expected_code = {
@@ -589,7 +616,7 @@ def test_later_quote_batch_failure_returns_no_partial_coverage_or_retry(
         "malformed": "etrade_read_quotes_malformed",
     }[failure_kind]
     _raise_code(lambda: reader.get_quotes(held, []), expected_code)
-    assert len(_api_calls(transport)) == 2
+    assert len(_api_calls(transport)) == 1 + len(failures)
 
 
 def test_quote_aging_during_later_batch_downgrades_earlier_batch_at_completion() -> None:

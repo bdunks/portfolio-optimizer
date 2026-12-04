@@ -8,6 +8,7 @@ import time
 from collections.abc import Callable
 from datetime import date
 from decimal import Decimal, localcontext
+from fractions import Fraction
 from pathlib import Path
 from typing import cast
 from uuid import uuid4
@@ -26,6 +27,7 @@ from app.db.models import (
     RecommendationLeg,
 )
 from app.dependencies import AppOverrides
+from app.domain.decimal_math import fraction_to_decimal
 from app.main import create_app
 from app.optimizer.core import OptimizerMetadata, OptimizerRequest, OptimizerResult
 from app.optimizer.runtime import (
@@ -280,6 +282,79 @@ def test_real_optimizer_run_persists_fee_adjusted_lots_and_frozen_inputs(
         assert readback.status_code == 200, readback.text
         assert readback.json()["input_fingerprint"] == initial["input_fingerprint"]
         assert readback.json()["consolidated_legs"] == legs
+
+
+def test_etrade_run_reports_exact_position_mark_notional(
+    app_factory: AppFactory, tmp_path: Path
+) -> None:
+    database_url = f"sqlite:///{tmp_path / 'etrade-notional.sqlite3'}"
+    snapshot = fee_adjusted_snapshot()
+    aapl_position = snapshot.positions[0]
+    vti_position = aapl_position.model_copy(
+        update={
+            "ticker": "VTI",
+            "asset_type": "ETF",
+            "shares": Decimal(3),
+            "market_value_usd": Decimal(2),
+        }
+    )
+    vti_lot = snapshot.lots[0].model_copy(
+        update={
+            "ticker": "VTI",
+            "broker_lot_id": "VTI-EXACT-MARK",
+            "shares": Decimal(3),
+            "available_shares": Decimal(3),
+            "adjusted_unit_basis_usd": Decimal("0.1"),
+            "broker_total_cost_usd": Decimal("0.3"),
+        }
+    )
+    snapshot = snapshot.model_copy(
+        update={
+            "source": "ETRADE",
+            "positions": [*snapshot.positions, vti_position],
+            "lots": [*snapshot.lots, vti_lot],
+            "quotes": [],
+            "coverage": snapshot.coverage.model_copy(update={"quotes": False}),
+        }
+    )
+    app = app_factory(
+        database_url=database_url,
+        broker=FakeBroker(snapshot),
+        seed_demo_data=True,
+    )
+
+    with TestClient(app, base_url="http://localhost") as client:
+        activate_test_policy(client)
+        synced = client.post("/api/v1/portfolio/sync")
+        assert synced.status_code == 200, synced.text
+        created = client.post(
+            "/api/v1/optimizer/runs",
+            json={"proposed_trade_date": TRADE_DATE.isoformat()},
+        )
+        assert created.status_code == 201, created.text
+        run_id = created.json()["run_id"]
+        recommendations = client.get(f"/api/v1/optimizer/runs/{run_id}/recommendations")
+        assert recommendations.status_code == 200, recommendations.text
+        legs = recommendations.json()["consolidated_legs"]
+        sells = [leg for leg in legs if leg["side"] == "SELL"]
+        buys = [leg for leg in legs if leg["side"] == "BUY"]
+
+        assert len(sells) == len(buys) == 1
+        assert buys[0]["ticker"] == "VTI"
+        assert buys[0]["estimated_unit_price_usd"] == "0.666666666667"
+        exact_notional = fraction_to_decimal(Fraction(2, 3) * Fraction(Decimal(buys[0]["shares"])))
+        assert buys[0]["estimated_notional_usd"] == str(exact_notional)
+        assert Decimal(buys[0]["estimated_notional_usd"]) != (
+            Decimal(buys[0]["estimated_unit_price_usd"]) * Decimal(buys[0]["shares"])
+        )
+
+        assert str(exact_notional) in {
+            group["impact"]["replacement_buy_cost_usd"]
+            for group in recommendations.json()["groups"]
+        }
+        assert sells[0]["estimated_notional_usd"] in {
+            group["impact"]["sell_proceeds_usd"] for group in recommendations.json()["groups"]
+        }
 
 
 def test_lot_review_export_policy_revision_and_restart_are_persisted(

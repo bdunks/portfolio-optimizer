@@ -3,23 +3,24 @@ from __future__ import annotations
 import json
 import logging
 import re
+import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from fractions import Fraction
+from itertools import count
 from typing import Literal, NoReturn, cast
 from urllib.parse import parse_qs, parse_qsl, quote, urlencode, urlsplit
 from zoneinfo import ZoneInfo
 
 import requests
 from pydantic import ValidationError
-from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.broker.etrade_oauth import EtradeOAuthService
-from app.db.models import Account, Policy, PolicyAllowedSecurity
+from app.db.models import Account
 from app.domain.decimal_math import exact_sum, fraction_is_decimal_terminating, fraction_to_decimal
 from app.domain.financial_inputs import QuoteInput
 from app.domain.trade_dates import current_eastern_trade_date
@@ -30,9 +31,6 @@ from app.schemas import (
     PositionInput,
     TransactionInput,
     parse_exact_decimal,
-)
-from app.schemas import (
-    QuoteInput as SnapshotQuoteInput,
 )
 from app.services.errors import AppError
 
@@ -55,6 +53,10 @@ _TRANSACTION_PAGE_SIZE = 50
 _DEFAULT_MAX_QUOTE_AGE = timedelta(minutes=15)
 _MAX_QUOTE_SYMBOLS_PER_REQUEST = 25
 _MAX_QUOTE_BATCHES = 100
+_MIN_REQUEST_INTERVAL_SECONDS = 0.75
+_MAX_TRANSIENT_RETRIES = 2
+_RETRY_BACKOFF_SECONDS: tuple[float, ...] = (1.0, 2.0)
+_RETRYABLE_HTTP_STATUSES = frozenset({429, 502, 503, 504})
 
 
 @dataclass(frozen=True, slots=True)
@@ -102,6 +104,7 @@ class EtradeTransactionRecord:
     transaction: TransactionInput | None
     wash_relevant: bool
     source_fields: Mapping[str, object]
+    coverage_issue: str | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -131,7 +134,7 @@ class EtradeBalanceResult:
     account_id_source: object
     cash_usd: Decimal
     settled_cash_for_investment_usd: Decimal
-    as_of_source: int
+    as_of_source: int | None
     as_of: datetime
     received_at: datetime
     source_fields: Mapping[str, object]
@@ -194,7 +197,6 @@ class EtradeQuoteCoverage:
 class _TransactionPage:
     rows: list[dict[str, object]]
     transaction_count: int
-    total_count: int | None
     next_url: object | None
     marker: object | None
     page_markers: object | None
@@ -249,7 +251,8 @@ class EtradeReadAdapter:
         if not isinstance(quote_max_age, timedelta) or quote_max_age < timedelta(0):
             raise ValueError("quote_max_age must be a nonnegative timedelta")
         self._quote_max_age = quote_max_age
-        self._last_position_detail_start: float | None = None
+        self._last_request_start: float | None = None
+        self._pacing_lock = threading.Lock()
         if (history_start_date is None) != (history_end_date is None):
             raise ValueError("transaction history requires both explicit dates")
         if history_start_date is not None:
@@ -277,30 +280,19 @@ class EtradeReadAdapter:
             history_start_date = self._history_start_date
             assert self._history_end_date is not None
             history_end_date = self._history_end_date
-        bound_key, candidates = self._read_binding_and_candidates()
+        bound_key = self._read_binding()
         accounts = self.list_accounts()
         account = self._resolve_account(accounts, bound_key)
         history = self._fetch_transactions(account, history_start_date, history_end_date)
-        if not history.coverage.transactions:
-            raise AppError(
-                "incomplete_transaction_history",
-                "E*TRADE transaction history is incomplete; current state was not changed",
-                status_code=422,
-            )
-        portfolio = self._fetch_portfolio_with_lots(account)
+        for record in history.records:
+            if record.coverage_issue is not None:
+                _fail(
+                    "incomplete_transaction_history",
+                    f"E*TRADE transaction {record.transaction_id!r}: {record.coverage_issue}; "
+                    "current state was not changed",
+                )
         balance = self._fetch_balances(account)
-        quotes = self.get_quotes(portfolio.positions, candidates)
-        if not quotes.complete:
-            raise AppError(
-                "incomplete_quote_coverage",
-                "E*TRADE quote coverage is incomplete; current state was not changed",
-                status_code=422,
-                details={
-                    "missing_symbols": list(quotes.missing_symbols),
-                    "stale_symbols": list(quotes.stale_symbols),
-                    "unusable_symbols": list(quotes.unusable_symbols),
-                },
-            )
+        portfolio = self._fetch_portfolio_with_lots(account)
         return BrokerSnapshot(
             account_id_key=account.account_id_key,
             display_name=account.display_name,
@@ -315,49 +307,24 @@ class EtradeReadAdapter:
                 lots=True,
                 transactions=history.coverage.transactions,
                 balances=True,
-                quotes=quotes.complete,
+                quotes=False,
                 lookthrough=False,
                 transaction_history_start_date=history_start_date,
                 transaction_history_end_date=history_end_date,
             ),
             positions=list(portfolio.positions),
             lots=list(portfolio.lots),
-            quotes=[
-                SnapshotQuoteInput(
-                    ticker=item.ticker,
-                    bid_usd=item.bid_usd,
-                    ask_usd=item.ask_usd,
-                    last_usd=item.last_usd,
-                    source="ETRADE",
-                    as_of=item.as_of,
-                    quality=item.quality,
-                )
-                for item in quotes.records
-                if item.as_of is not None
-            ],
+            quotes=[],
             transactions=list(history.transactions),
             balance_as_of_source_ms=balance.as_of_source,
             balance_received_at=balance.received_at,
         )
 
-    def _read_binding_and_candidates(self) -> tuple[str | None, tuple[str, ...]]:
+    def _read_binding(self) -> str | None:
         assert self._session_factory is not None
         with self._session_factory() as session:
             account = session.get(Account, 1)
-            bound_key = account.broker_account_id_key if account is not None else None
-            policy = session.get(Policy, 1)
-            if policy is None:
-                return bound_key, ()
-            rows = session.scalars(
-                select(PolicyAllowedSecurity)
-                .where(PolicyAllowedSecurity.policy_id == 1)
-                .order_by(
-                    PolicyAllowedSecurity.ticker,
-                    PolicyAllowedSecurity.priority,
-                    PolicyAllowedSecurity.id,
-                )
-            ).all()
-            return bound_key, tuple(row.ticker for row in rows)
+            return account.broker_account_id_key if account is not None else None
 
     def list_accounts(self) -> tuple[EtradeAccountCandidate, ...]:
         """Return validated accounts without selecting or persisting a managed account."""
@@ -514,15 +481,10 @@ class EtradeReadAdapter:
                 "etrade_read_transaction_account_identity_missing",
                 "E*TRADE account identity is unavailable for transaction validation.",
             )
-
-        records: list[EtradeTransactionRecord] = []
-        seen_transaction_ids: set[str] = set()
+        records_by_transaction_id: dict[str, EtradeTransactionRecord] = {}
         seen_markers: set[str] = set()
-        actual_dates: list[date] = []
-        history_complete = True
         marker: str | None = None
-
-        for _ in range(_MAX_PAGES):
+        for page_number in count(1):
             payload = self._get_json(
                 "transactions",
                 self._transactions_path(account.account_id_key, start_date, end_date, marker),
@@ -530,35 +492,28 @@ class EtradeReadAdapter:
             if payload is None:
                 _fail(
                     "etrade_read_transactions_incomplete",
-                    "E*TRADE transaction history ended without an authoritative page.",
+                    f"E*TRADE returned HTTP 204 instead of transaction page {page_number}.",
                 )
             page = _transaction_page(payload)
             if (
                 page.transaction_count != len(page.rows)
                 or page.transaction_count > _TRANSACTION_PAGE_SIZE
-                or (page.total_count is not None and page.total_count < page.transaction_count)
             ):
                 _fail(
                     "etrade_read_transactions_count_mismatch",
-                    "E*TRADE transaction page counts are inconsistent.",
+                    f"E*TRADE transaction page {page_number} has inconsistent counts: "
+                    f"transactionCount={page.transaction_count}, rows={len(page.rows)}, "
+                    f"requested limit={_TRANSACTION_PAGE_SIZE}.",
                 )
 
             for row in page.rows:
-                record, row_complete = _decode_transaction_record(
+                record = _decode_transaction_record(
                     row,
                     account,
                     start_date,
                     end_date,
                 )
-                if record.transaction_id in seen_transaction_ids:
-                    _fail(
-                        "etrade_read_transactions_duplicate",
-                        "E*TRADE returned duplicate transaction IDs.",
-                    )
-                seen_transaction_ids.add(record.transaction_id)
-                records.append(record)
-                actual_dates.append(record.trade_date)
-                history_complete = history_complete and row_complete
+                records_by_transaction_id[record.transaction_id] = record
 
             next_marker = _transaction_continuation(
                 page,
@@ -570,33 +525,24 @@ class EtradeReadAdapter:
                 if next_marker in seen_markers:
                     _fail(
                         "etrade_read_transactions_pagination_repeated",
-                        "E*TRADE transaction pagination repeated a continuation marker.",
+                        f"E*TRADE transaction page {page_number} repeated a continuation marker.",
                     )
                 seen_markers.add(next_marker)
                 marker = next_marker
                 continue
 
-            if (
-                page.total_count is not None
-                and page.more_transactions is not True
-                and page.transaction_count < _TRANSACTION_PAGE_SIZE
-                and page.total_count != len(records)
-            ):
-                _fail(
-                    "etrade_read_transactions_count_mismatch",
-                    "E*TRADE transaction page counts are inconsistent.",
-                )
             if page.more_transactions is True or page.transaction_count >= _TRANSACTION_PAGE_SIZE:
                 _fail(
                     "etrade_read_transactions_incomplete",
-                    "E*TRADE transaction history has no consistent exhaustion evidence.",
+                    f"E*TRADE transaction page {page_number} has no usable continuation: "
+                    f"transactionCount={page.transaction_count}, requested limit={_TRANSACTION_PAGE_SIZE}, "
+                    f"moreTransactions={page.more_transactions}. Cannot verify that history is complete.",
                 )
             break
-        else:
-            _fail(
-                "etrade_read_transactions_page_limit",
-                "E*TRADE transaction history exceeded the page limit.",
-            )
+
+        records = tuple(records_by_transaction_id.values())
+        actual_dates = tuple(record.trade_date for record in records)
+        history_complete = all(record.coverage_issue is None for record in records)
 
         coverage = CoverageInput(
             positions=False,
@@ -613,7 +559,7 @@ class EtradeReadAdapter:
             requested_end_date=end_date,
             actual_start_date=min(actual_dates) if actual_dates else None,
             actual_end_date=max(actual_dates) if actual_dates else None,
-            records=tuple(records),
+            records=records,
             coverage=coverage,
         )
 
@@ -651,25 +597,30 @@ class EtradeReadAdapter:
                 "etrade_read_balance_account_mismatch",
                 "E*TRADE returned balances for a different account.",
             )
-        if "asOfDate" not in response:
-            _fail("etrade_read_balance_as_of_missing", "E*TRADE balance as-of value is missing.")
-        as_of_source = _balance_as_of_source(response["asOfDate"])
-        as_of = _balance_as_of_datetime(as_of_source)
+        received_at = self._now()
+        as_of_source = (
+            _balance_as_of_source(response["asOfDate"]) if "asOfDate" in response else None
+        )
+        as_of = _balance_as_of_datetime(as_of_source) if as_of_source is not None else received_at
         if "Computed" not in response:
             _fail("etrade_read_balances_malformed", "E*TRADE computed balance fields are missing.")
         computed = _as_mapping(response["Computed"], "computed balance")
-        if "cashBalance" not in computed or "settledCashForInvestment" not in computed:
+        if (
+            "cashAvailableForInvestment" not in computed
+            or "settledCashForInvestment" not in computed
+        ):
             _fail(
                 "etrade_read_balance_field_missing", "E*TRADE required balance fields are missing."
             )
-        cash_balance = _decimal(computed["cashBalance"], "cash balance")
+        investable_cash = _decimal(
+            computed["cashAvailableForInvestment"], "cash available for investment"
+        )
         settled_cash = _decimal(computed["settledCashForInvestment"], "settled cash for investment")
 
-        received_at = self._now()
         return EtradeBalanceResult(
             account=account,
             account_id_source=account_id_source,
-            cash_usd=cash_balance,
+            cash_usd=investable_cash,
             settled_cash_for_investment_usd=settled_cash,
             as_of_source=as_of_source,
             as_of=as_of,
@@ -898,31 +849,88 @@ class EtradeReadAdapter:
         return eligible[0]
 
     def _get_json(self, operation: str, path: str) -> object | None:
-        session = self._oauth.auth_for_read()
-        try:
-            if operation == "position-lots":
-                self._pace_position_detail_request()
-            response = session.get(
-                f"{self._base_url}{path}",
-                headers={"Accept": "application/json"},
-                timeout=10,
-                allow_redirects=False,
-            )
-        except requests.RequestException:
-            raise AppError(
-                "etrade_read_transport_error",
-                f"E*TRADE {operation} read failed.",
-                status_code=502,
-            ) from None
-        finally:
-            session.close()
+        url = f"{self._base_url}{path}"
+        total_attempts = _MAX_TRANSIENT_RETRIES + 1
+        response: requests.Response | None = None
+        for attempt in range(total_attempts):
+            session = self._oauth.auth_for_read()
+            request_started: float | None = None
+            try:
+                self._pace_request()
+                request_started = self._monotonic_clock()
+                response = session.get(
+                    url,
+                    headers={"Accept": "application/json"},
+                    timeout=10,
+                    allow_redirects=False,
+                )
+            except requests.RequestException as exc:
+                elapsed_seconds = (
+                    self._monotonic_clock() - request_started
+                    if request_started is not None
+                    else 0.0
+                )
+                retryable = isinstance(exc, (requests.Timeout, requests.ConnectionError))
+                if retryable and attempt < _MAX_TRANSIENT_RETRIES:
+                    backoff = _RETRY_BACKOFF_SECONDS[attempt]
+                    logger.warning(
+                        "E*TRADE upstream: GET %s -> %s after %.2fs "
+                        "(attempt %d/%d, retrying in %.1fs): %s",
+                        url,
+                        type(exc).__name__,
+                        elapsed_seconds,
+                        attempt + 1,
+                        total_attempts,
+                        backoff,
+                        exc,
+                    )
+                    self._sleep(backoff)
+                    continue
+                logger.warning(
+                    "E*TRADE upstream: GET %s -> %s after %.2fs: %s",
+                    url,
+                    type(exc).__name__,
+                    elapsed_seconds,
+                    exc,
+                )
+                raise AppError(
+                    "etrade_read_transport_error",
+                    f"E*TRADE {operation} read failed.",
+                    status_code=502,
+                ) from None
+            finally:
+                session.close()
 
-        logger.debug(
-            "E*TRADE read %s HTTP %d response body: %r",
-            operation,
-            response.status_code,
-            response.content,
-        )
+            logger.info("E*TRADE upstream: GET %s -> HTTP %d", url, response.status_code)
+
+            if response.status_code != 200 and logger.isEnabledFor(logging.DEBUG):
+                logger.debug(
+                    "E*TRADE read %s HTTP %d response headers: %r",
+                    operation,
+                    response.status_code,
+                    dict(response.headers),
+                )
+            logger.debug(
+                "E*TRADE read %s HTTP %d response body: %r",
+                operation,
+                response.status_code,
+                response.content,
+            )
+            if _is_retryable_http_response(response) and attempt < _MAX_TRANSIENT_RETRIES:
+                backoff = _RETRY_BACKOFF_SECONDS[attempt]
+                logger.warning(
+                    "E*TRADE upstream: GET %s -> HTTP %d (attempt %d/%d, retrying in %.1fs)",
+                    url,
+                    response.status_code,
+                    attempt + 1,
+                    total_attempts,
+                    backoff,
+                )
+                self._sleep(backoff)
+                continue
+            break
+
+        assert response is not None
         if response.status_code == 204:
             self._oauth.record_activity()
             return None
@@ -948,15 +956,16 @@ class EtradeReadAdapter:
         self._oauth.record_activity()
         return payload
 
-    def _pace_position_detail_request(self) -> None:
-        if self._last_position_detail_start is not None:
-            while True:
-                elapsed = self._monotonic_clock() - self._last_position_detail_start
-                remaining = 0.5 - elapsed
-                if remaining <= 0:
-                    break
-                self._sleep(remaining)
-        self._last_position_detail_start = self._monotonic_clock()
+    def _pace_request(self) -> None:
+        with self._pacing_lock:
+            if self._last_request_start is not None:
+                while True:
+                    elapsed = self._monotonic_clock() - self._last_request_start
+                    remaining = _MIN_REQUEST_INTERVAL_SECONDS - elapsed
+                    if remaining <= 0:
+                        break
+                    self._sleep(remaining)
+            self._last_request_start = self._monotonic_clock()
 
     @staticmethod
     def _balance_path(account_key: str) -> str:
@@ -1148,6 +1157,17 @@ class EtradeReadAdapter:
         return value.astimezone(UTC)
 
 
+def _is_retryable_http_response(response: requests.Response) -> bool:
+    if response.status_code in _RETRYABLE_HTTP_STATUSES:
+        return True
+    if response.status_code == 404:
+        content_type = (
+            response.headers.get("Content-Type", "").split(";", maxsplit=1)[0].strip().lower()
+        )
+        return content_type != "application/json" and not content_type.endswith("+json")
+    return False
+
+
 def _reject_json_constant(value: str) -> None:
     raise ValueError(f"Invalid JSON numeric constant: {value}")
 
@@ -1195,11 +1215,6 @@ def _transaction_page(payload: object) -> _TransactionPage:
     if "transactionCount" not in response:
         _fail("etrade_read_transactions_malformed", "E*TRADE transaction page count is missing.")
     transaction_count = _page_integer(response["transactionCount"], "transaction count")
-    total_count = (
-        _page_integer(response["totalCount"], "total transaction count")
-        if response.get("totalCount") is not None
-        else None
-    )
     more_transactions_value = response.get("moreTransactions")
     if more_transactions_value is not None and not isinstance(more_transactions_value, bool):
         _fail("etrade_read_transactions_malformed", "E*TRADE transaction continuation is invalid.")
@@ -1207,7 +1222,6 @@ def _transaction_page(payload: object) -> _TransactionPage:
     return _TransactionPage(
         rows=rows,
         transaction_count=transaction_count,
-        total_count=total_count,
         next_url=response.get("next"),
         marker=response.get("marker"),
         page_markers=response.get("pageMarkers"),
@@ -1349,7 +1363,7 @@ def _decode_transaction_record(
     account: EtradeAccountCandidate,
     requested_start_date: date,
     requested_end_date: date,
-) -> tuple[EtradeTransactionRecord, bool]:
+) -> EtradeTransactionRecord:
     transaction_id = _identifier(row.get("transactionId"), "transaction ID", maximum=128)
     source_account_id = row.get("accountId")
     if source_account_id is None:
@@ -1396,9 +1410,12 @@ def _decode_transaction_record(
     )
     amount_source = row.get("amount")
     quantity_source = brokerage.get("quantity")
-    row_complete = True
+    coverage_issue = None
     if not requested_start_date <= trade_date <= requested_end_date:
-        row_complete = False
+        coverage_issue = (
+            f"trade date {trade_date} is outside the requested window "
+            f"{requested_start_date} through {requested_end_date}"
+        )
 
     transaction_kind: Literal["BUY", "SELL", "DIVIDEND", "OTHER"] | None = None
     is_acquisition = False
@@ -1416,7 +1433,14 @@ def _decode_transaction_record(
         "short term cap gain",
         "long term cap gain",
     }
-    safe_other_type = normalized_type in {"funds received", "transfer", "ach deposit"}
+    safe_other_type = normalized_type in {
+        "funds received",
+        "transfer",
+        "ach deposit",
+        "deposit",
+        "interest income",
+        "stock split",
+    }
     if supported_trade_type:
         wash_relevant = True
         transaction_kind = "SELL" if normalized_type == "sold" else "BUY"
@@ -1426,7 +1450,11 @@ def _decode_transaction_record(
     elif safe_other_type:
         transaction_kind = "OTHER"
     else:
-        row_complete = False
+        coverage_issue = coverage_issue or (
+            f"unsupported transactionType {transaction_type_source[:80]!r}"
+            if isinstance(transaction_type_source, str)
+            else "transactionType is missing or not text"
+        )
         wash_relevant = True
 
     transaction: TransactionInput | None = None
@@ -1440,22 +1468,24 @@ def _decode_transaction_record(
                 pass
         quantity = _optional_transaction_decimal(quantity_source, "transaction quantity")
         amount = _optional_transaction_decimal(amount_source, "transaction amount")
-        expected_cash_sign = -1 if transaction_kind == "BUY" else 1
-        kind_consistent = (
-            quantity is not None
-            and quantity > 0
-            and amount is not None
-            and ((amount < 0) if expected_cash_sign < 0 else (amount > 0))
-        )
-        if not kind_consistent:
-            row_complete = False
-        if (
-            ticker is None
-            or not asset_supported
-            or not _transaction_currency_is_usd(brokerage)
-            or not kind_consistent
-        ):
-            row_complete = False
+        if quantity is None or quantity <= 0:
+            coverage_issue = coverage_issue or "brokerage.quantity must be positive"
+        elif amount is None or (amount >= 0 if transaction_kind == "BUY" else amount <= 0):
+            expected_sign = "negative" if transaction_kind == "BUY" else "positive"
+            coverage_issue = (
+                coverage_issue or f"amount must be {expected_sign} for a {transaction_kind}"
+            )
+        elif ticker is None:
+            coverage_issue = coverage_issue or "brokerage.product.symbol is missing or invalid"
+        elif not asset_supported:
+            coverage_issue = (
+                coverage_issue or "brokerage.product security type is missing or unsupported"
+            )
+        elif not _transaction_currency_is_usd(brokerage):
+            coverage_issue = (
+                coverage_issue
+                or "brokerage settlementCurrency and paymentCurrency must both be USD"
+            )
         else:
             transaction = _make_transaction_input(
                 transaction_id=transaction_id,
@@ -1468,14 +1498,15 @@ def _decode_transaction_record(
                 is_acquisition=is_acquisition,
             )
             if transaction is None:
-                row_complete = False
+                coverage_issue = coverage_issue or "trade fields failed wash-sale validation"
     elif transaction_kind == "DIVIDEND":
         quantity = _optional_transaction_decimal(quantity_source, "transaction quantity")
         amount = _optional_transaction_decimal(amount_source, "transaction amount")
-        if amount is not None and amount <= 0:
-            row_complete = False
-        elif (
-            ticker is not None
+        if amount is not None and amount < 0:
+            coverage_issue = coverage_issue or "dividend amount must be nonnegative"
+        if (
+            coverage_issue is None
+            and ticker is not None
             and quantity is not None
             and amount is not None
             and _transaction_currency_is_usd(brokerage)
@@ -1505,7 +1536,7 @@ def _decode_transaction_record(
                 is_acquisition=False,
             )
 
-    record = EtradeTransactionRecord(
+    return EtradeTransactionRecord(
         transaction_id=transaction_id,
         account_id=account_id,
         transaction_type_source=transaction_type_source,
@@ -1521,8 +1552,8 @@ def _decode_transaction_record(
         transaction=transaction,
         wash_relevant=wash_relevant,
         source_fields=dict(row),
+        coverage_issue=coverage_issue,
     )
-    return record, row_complete
 
 
 def _first_alias(row: Mapping[str, object], keys: tuple[str, ...], field: str) -> object:

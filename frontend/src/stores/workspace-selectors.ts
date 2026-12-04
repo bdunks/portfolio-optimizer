@@ -48,6 +48,11 @@ type WorkspaceRunPresentationInput = {
   reviewMutationPending: boolean;
 };
 
+export function selectRequiredPortfolioCoverage(source: string | null) {
+  const base = ['positions', 'lots', 'transactions', 'balances'] as const;
+  return source?.toUpperCase() === 'ETRADE' ? base : ([...base, 'quotes'] as const);
+}
+
 export function selectWorkspaceRunPresentation(
   workspace: WorkspaceRunPresentationInput,
   run: OptimizerRecommendationsResponse | null,

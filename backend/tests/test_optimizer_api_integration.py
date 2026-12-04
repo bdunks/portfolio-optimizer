@@ -21,7 +21,13 @@ from app.optimizer.runtime import (
     WorkerTimeoutError,
 )
 from app.optimizer.validation import CandidateValidation
-from tests.etrade_snapshot_support import HISTORY_END, HISTORY_START, adapter, http_responses, position
+from tests.etrade_snapshot_support import (
+    HISTORY_END,
+    HISTORY_START,
+    adapter,
+    http_responses,
+    position,
+)
 from tests.policy_fixture import activate_test_policy
 from tests.test_support import AppFactory
 

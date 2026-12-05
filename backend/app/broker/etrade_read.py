@@ -1678,20 +1678,16 @@ def _optional_quote_price(value: object, field: str) -> Decimal | None:
 def _asset_type(product: Mapping[str, object]) -> Literal["EQUITY", "ETF"]:
     security_type = product.get("securityType")
     if not isinstance(security_type, str) or security_type.strip().upper() != "EQ":
-        field = "securityType"
-    elif "securitySubType" not in product:
-        return "EQUITY"
-    else:
-        security_subtype = product["securitySubType"]
-        if isinstance(security_subtype, str) and security_subtype.strip().upper() == "ETF":
-            return "ETF"
-        field = "securitySubType"
-    raise AppError(
-        "etrade_read_security_type_unsupported",
-        f"E*TRADE position {field} is missing or unsupported.",
-        status_code=422,
-        details={"field": field},
-    )
+        raise AppError(
+            "etrade_read_security_type_unsupported",
+            "E*TRADE position securityType is missing or unsupported.",
+            status_code=422,
+            details={"field": "securityType"},
+        )
+    security_subtype = product.get("securitySubType")
+    if isinstance(security_subtype, str) and security_subtype.strip().upper() == "ETF":
+        return "ETF"
+    return "EQUITY"
 
 
 def _position_asset_type(product: Mapping[str, object]) -> Literal["EQUITY", "ETF", "UNCLASSIFIED"]:

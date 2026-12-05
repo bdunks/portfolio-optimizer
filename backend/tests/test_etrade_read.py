@@ -193,10 +193,6 @@ def test_previous_binding_selects_one_account_and_accepts_documented_key_casing(
     "classification",
     [
         {"securityType": "synthetic-private-type"},
-        {"securityType": "EQ", "securitySubType": "synthetic-private-type"},
-        {"securityType": "EQ", "securitySubType": None},
-        {"securityType": "EQ", "securitySubType": ""},
-        {"securityType": "EQ", "securitySubType": " "},
         {"securityType": 1},
         {"securityType": "ETF"},
         {"SecurityType": "EQ"},

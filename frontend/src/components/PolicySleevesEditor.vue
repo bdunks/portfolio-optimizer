@@ -70,21 +70,7 @@
                     <Badge v-if="sleeve.is_direct_index_container" variant="secondary"
                       >US equities</Badge
                     >
-                    <template v-if="!sleeve.is_direct_index_container">
-                      <Checkbox
-                        :id="`cash-sleeve-${sleeve.sleeve_key}`"
-                        :model-value="sleeve.is_cash_sleeve"
-                        :disabled="
-                          !sleeve.is_cash_sleeve &&
-                          orderedSleeves.some((item) => item.is_cash_sleeve)
-                        "
-                        :aria-label="`Cash sleeve: ${sleeve.display_name || sleeve.sleeve_key}`"
-                        @update:model-value="
-                          update(sleeve.sleeve_key, { is_cash_sleeve: $event === true })
-                        "
-                      />
-                      <Label :for="`cash-sleeve-${sleeve.sleeve_key}`">Cash</Label>
-                    </template>
+                    <Badge v-if="sleeve.is_cash_sleeve" variant="secondary">Cash</Badge>
                     <Button
                       type="button"
                       variant="ghost"
@@ -166,6 +152,64 @@
           </TableBody>
         </Table>
       </div>
+      <section class="mt-4 grid gap-3" aria-labelledby="sleeve-roles-title">
+        <h3 id="sleeve-roles-title" class="m-0! text-sm font-semibold">Sleeve roles</h3>
+        <div class="grid gap-3 sm:grid-cols-2">
+          <div class="grid gap-1.5">
+            <Label for="us-equities-sleeve">US equities sleeve (required)</Label>
+            <Select :model-value="usRoleValue" @update:model-value="setUsRole">
+              <SelectTrigger
+                id="us-equities-sleeve"
+                class="w-full"
+                :aria-describedby="!usRoleValue ? 'us-equities-sleeve-help' : undefined"
+              >
+                <SelectValue v-if="usRoleValue">{{ selectedUsRoleName }}</SelectValue>
+                <SelectValue v-else placeholder="Select a sleeve" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectGroup>
+                  <SelectItem
+                    v-for="sleeve in orderedSleeves"
+                    :key="sleeve.sleeve_key"
+                    :value="sleeve.sleeve_key"
+                    :disabled="sleeve.is_cash_sleeve"
+                  >
+                    {{ sleeve.display_name || sleeve.sleeve_key }}
+                  </SelectItem>
+                </SelectGroup>
+              </SelectContent>
+            </Select>
+            <p
+              id="us-equities-sleeve-help"
+              v-if="!usRoleValue"
+              class="m-0! text-xs text-muted-foreground"
+            >
+              Select a US equities sleeve before saving the policy.
+            </p>
+          </div>
+          <div class="grid gap-1.5">
+            <Label for="cash-sleeve">Cash sleeve (optional)</Label>
+            <Select :model-value="cashRoleValue" @update:model-value="setCashRole">
+              <SelectTrigger id="cash-sleeve" class="w-full">
+                <SelectValue>{{ selectedCashRoleName }}</SelectValue>
+              </SelectTrigger>
+              <SelectContent>
+                <SelectGroup>
+                  <SelectItem :value="0">None</SelectItem>
+                  <SelectItem
+                    v-for="sleeve in orderedSleeves"
+                    :key="sleeve.sleeve_key"
+                    :value="sleeve.sleeve_key"
+                    :disabled="sleeve.is_direct_index_container"
+                  >
+                    {{ sleeve.display_name || sleeve.sleeve_key }}
+                  </SelectItem>
+                </SelectGroup>
+              </SelectContent>
+            </Select>
+          </div>
+        </div>
+      </section>
     </CardContent>
   </Card>
 </template>
@@ -186,7 +230,14 @@ import {
 } from '@/pages/policy-form';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Checkbox } from '@/components/ui/checkbox';
+import {
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Input } from '@/components/ui/input';
@@ -216,6 +267,18 @@ const orderedSleeves = computed(() => [...props.draft.sleeves].sort(compareSleev
 const sum = computed(() =>
   sumExactDecimals(orderedSleeves.value.map((sleeve) => sleeve.target_pct)),
 );
+const selectedUsRole = computed(() =>
+  props.draft.sleeves.find((item) => item.is_direct_index_container),
+);
+const usRoleValue = computed(() => selectedUsRole.value?.sleeve_key ?? '');
+const selectedUsRoleName = computed(
+  () => selectedUsRole.value?.display_name || selectedUsRole.value?.sleeve_key || '',
+);
+const selectedCashRole = computed(() => props.draft.sleeves.find((item) => item.is_cash_sleeve));
+const cashRoleValue = computed(() => selectedCashRole.value?.sleeve_key ?? 0);
+const selectedCashRoleName = computed(
+  () => selectedCashRole.value?.display_name || selectedCashRole.value?.sleeve_key || 'None',
+);
 const sumValid = computed(
   () => sum.value !== null && /^0(?:\.0*)?$/.test(exactHundredComplement(sum.value) ?? 'invalid'),
 );
@@ -229,6 +292,37 @@ function update(key: string, patch: Partial<EditableSleeve>): void {
   emit(
     'update:sleeves',
     props.draft.sleeves.map((s) => (s.sleeve_key === key ? { ...s, ...patch } : s)),
+  );
+}
+function setUsRole(value: unknown): void {
+  if (typeof value !== 'string') return;
+  const selected = props.draft.sleeves.find((sleeve) => sleeve.sleeve_key === value);
+  if (!selected || selected.is_cash_sleeve) return;
+  emit(
+    'update:sleeves',
+    props.draft.sleeves.map((sleeve) => ({
+      ...sleeve,
+      is_direct_index_container: sleeve.sleeve_key === value,
+    })),
+  );
+}
+function setCashRole(value: unknown): void {
+  if (value === 0) {
+    emit(
+      'update:sleeves',
+      props.draft.sleeves.map((sleeve) => ({ ...sleeve, is_cash_sleeve: false })),
+    );
+    return;
+  }
+  if (typeof value !== 'string') return;
+  const selected = props.draft.sleeves.find((sleeve) => sleeve.sleeve_key === value);
+  if (!selected || selected.is_direct_index_container) return;
+  emit(
+    'update:sleeves',
+    props.draft.sleeves.map((sleeve) => ({
+      ...sleeve,
+      is_cash_sleeve: sleeve.sleeve_key === value,
+    })),
   );
 }
 function move(index: number, delta: -1 | 1): void {

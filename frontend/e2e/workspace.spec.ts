@@ -1,6 +1,114 @@
 import { expect, test } from './fixtures';
-import type { PolicySaveResponse } from '../src/types/api';
+import type { PolicyResponse, PolicySaveResponse } from '../src/types/api';
 
+test('sleeve roles reassign, save, and reload through the real policy endpoint', async ({
+  seededApp,
+  page,
+}) => {
+  await page.goto(new URL('/#/policy', seededApp.baseUrl).toString());
+  const policyResponse = await page.request.get(`${seededApp.apiBaseUrl}/api/v1/policy`);
+  expect(policyResponse.status()).toBe(200);
+  const initial = (await policyResponse.json()) as PolicyResponse;
+  const initialPolicy = initial.policy;
+  if (!initialPolicy) throw new Error('The E2E policy fixture must start with a saved policy.');
+  const initialUs = initialPolicy.sleeves.find((sleeve) => sleeve.is_direct_index_container);
+  const initialCash = initialPolicy.sleeves.find((sleeve) => sleeve.is_cash_sleeve);
+  if (!initialUs || !initialCash)
+    throw new Error('The E2E policy fixture must have both sleeve roles.');
+  const usRole = page.getByRole('combobox', { name: 'US equities sleeve (required)' });
+  const cashRole = page.getByRole('combobox', { name: 'Cash sleeve (optional)' });
+
+  await expect(usRole).toContainText(initialUs.display_name);
+  await expect(cashRole).toContainText(initialCash.display_name);
+  const renamedUs = `${initialUs.display_name} renamed`;
+  await page
+    .locator(`[data-sleeve-key="${initialUs.sleeve_key}"]`)
+    .getByRole('textbox')
+    .first()
+    .fill(renamedUs);
+  await expect(usRole).toContainText(renamedUs);
+  const renamedCash = `${initialCash.display_name} renamed`;
+  await page
+    .locator(`[data-sleeve-key="${initialCash.sleeve_key}"]`)
+    .getByRole('textbox')
+    .first()
+    .fill(renamedCash);
+  await expect(cashRole).toContainText(renamedCash);
+  await page
+    .locator(`[data-sleeve-key="${initialCash.sleeve_key}"]`)
+    .getByRole('textbox')
+    .first()
+    .fill(initialCash.display_name);
+  await expect(cashRole).toContainText(initialCash.display_name);
+  await page
+    .locator(`[data-sleeve-key="${initialUs.sleeve_key}"]`)
+    .getByRole('textbox')
+    .first()
+    .fill(initialUs.display_name);
+  await expect(
+    page
+      .locator(`[data-sleeve-key="${initialUs.sleeve_key}"]`)
+      .getByRole('button', { name: `Delete ${initialUs.display_name}` }),
+  ).toBeDisabled();
+  await usRole.click();
+  await expect(
+    page.getByRole('option', { name: initialCash.display_name, exact: true }),
+  ).toBeDisabled();
+  await page.keyboard.press('Escape');
+  await cashRole.click();
+  await page.getByRole('option', { name: 'None', exact: true }).click();
+  await usRole.click();
+  await page.getByRole('option', { name: initialCash.display_name, exact: true }).click();
+  await cashRole.click();
+  await page.getByRole('option', { name: initialUs.display_name, exact: true }).click();
+
+  await usRole.click();
+  await expect(
+    page.getByRole('option', { name: initialCash.display_name, exact: true }),
+  ).toBeEnabled();
+  await page.keyboard.press('Escape');
+  await expect(
+    page
+      .locator(`[data-sleeve-key="${initialCash.sleeve_key}"]`)
+      .getByText('US equities', { exact: true }),
+  ).toBeVisible();
+  await expect(
+    page
+      .locator(`[data-sleeve-key="${initialUs.sleeve_key}"]`)
+      .getByRole('button', { name: `Delete ${initialUs.display_name}` }),
+  ).toBeEnabled();
+  const save = page.waitForResponse(
+    (response) =>
+      response.url().includes('/api/v1/policy') && response.request().method() === 'PUT',
+  );
+  await page.getByRole('button', { name: 'Save Policy' }).click();
+  const response = await save;
+  expect(response.status()).toBe(200);
+  const saved = ((await response.json()) as PolicySaveResponse).policy;
+  const reassignedUs = saved.sleeves.find((sleeve) => sleeve.is_direct_index_container)!;
+  const reassignedCash = saved.sleeves.find((sleeve) => sleeve.is_cash_sleeve)!;
+  expect(reassignedUs.sleeve_key).toBe(initialCash.sleeve_key);
+  expect(reassignedCash.sleeve_key).toBe(initialUs.sleeve_key);
+  for (const original of initialPolicy.sleeves) {
+    const updated = saved.sleeves.find((sleeve) => sleeve.sleeve_key === original.sleeve_key)!;
+    expect({
+      display_name: updated.display_name,
+      target_pct: updated.target_pct,
+      drift_band_pp: updated.drift_band_pp,
+      etfs: updated.etfs,
+      sort_order: updated.sort_order,
+    }).toEqual({
+      display_name: original.display_name,
+      target_pct: original.target_pct,
+      drift_band_pp: original.drift_band_pp,
+      etfs: original.etfs,
+      sort_order: original.sort_order,
+    });
+  }
+  await page.reload();
+  await expect(usRole).toContainText(initialCash.display_name);
+  await expect(cashRole).toContainText(initialUs.display_name);
+});
 test('policy saves exact percentages and retained loss through the API', async ({
   seededApp,
   page,

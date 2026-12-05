@@ -126,8 +126,17 @@ def _frozen_leg_input_errors(
             errors.append(f"unclassified_buy_candidate:{ticker}")
         elif security.tradable is not True:
             errors.append(f"security_not_tradable:{ticker}")
-        position_mark_source = inputs.uses_implied_position_marks
-        if position_mark_source:
+        if inputs.uses_etrade_candidate_quotes:
+            mark_exact = planning_mark_fraction_from_inputs(inputs, leg.ticker)
+            mark = (
+                fraction_to_decimal_preserving_sign(mark_exact) if mark_exact is not None else None
+            )
+            if mark is None:
+                errors.append(f"frozen_planning_mark_unavailable:{ticker}")
+                continue
+            if leg.estimated_unit_price_usd != mark:
+                errors.append(f"execution_price_not_frozen_planning_mark_derivation:{ticker}")
+        elif inputs.uses_implied_position_marks:
             mark_exact = planning_mark_fraction_from_inputs(inputs, leg.ticker)
             mark = (
                 fraction_to_decimal_preserving_sign(mark_exact) if mark_exact is not None else None

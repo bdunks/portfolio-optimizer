@@ -167,6 +167,9 @@ class EtradeQuoteRecord:
             as_of=self.as_of,
             quality=self.quality,
             sync_generation=sync_generation,
+            quote_status=(
+                self.quote_status_source if isinstance(self.quote_status_source, str) else None
+            ),
         )
 
 

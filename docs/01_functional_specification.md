@@ -50,7 +50,7 @@ Wide desktop is primary, with usable tablet layouts, keyboard navigation, and cl
 
 | Screen | Required behavior |
 | --- | --- |
-| **Overview** | Header sync popover (as-of, status, coverage); headline KPIs (estimated tax benefit, realized ST/LT, position/lot counts, US transition progress); current, proposed-basket, and target allocations; Run Optimizer / Review Trades actions; compact ETF look-through footer with coverage/source date and manual click-only refresh (never auto-refreshed on sync or page load). |
+| **Overview** | Header sync popover (as-of, status, coverage); headline KPIs (estimated tax benefit, realized ST/LT, position/lot counts, US transition progress); current, proposed-basket, and target allocations; Run Optimizer / Review Trades actions; compact ETF look-through footer with coverage/source date and manual click-only refresh for default canonical ITOT data (never auto-refreshed on startup, cache read, sync, or page load). |
 | **Recommendations** | Explicit Run Optimizer; priority-ranked open trade-group cards with display-only sleeve filter pills. Group or exact SELL-lot selection (including batch select-all/clear) triggers a backend re-solve; replacement BUY legs are auto-sized inline and cannot be toggled independently. Bottom bar shows confirmed canonical basket totals; review modal shows execution dependencies, details, and CSV/JSON export. No order approval or placement. |
 | **Tax Lots** | Server-driven account-wide search, filter, sort, security → lot grouping, and pagination showing broker lot ID, acquired date, remaining/available shares, total and per-share adjusted basis (flagged when approximate), quote-backed price and unrealized dollar/% P/L when available, or a visibly flagged same-generation position-value price/P&L estimate for quote-free E*TRADE syncs; ST/LT, cleanup, sleeve, and restriction flags. Explicitly submit a complete desired lot-ID set against the current sync generation (an explicit empty set clears it); never merge deltas or implicitly create runs. Keep staged intent, confirmed basket, and approval distinct.
 | **Allocation Policy** | Flat editable/reorderable/removable sleeves, explicit cash, US ETF/DI target split, compact ETF candidate editor with wash-sale warnings, 12 Tax & Batch fields, collapsed 6-field Advanced Optimizer drawer, and single atomic Save Policy with inline validation errors. |
@@ -66,7 +66,9 @@ Groups reflect economic intent: stock loss harvest + ETF replacement, appreciate
 - **Group:** priority and concise rationale (separate from execution dependency order), net tax impact, gain-budget usage, cash/drift/exposure effects, position and lot reduction, wash status, and execution dependencies.
 
 
-For new E*TRADE runs, the planning mark for each held SELL or eligible BUY ticker is the exact same-generation position ratio `market_value_usd / shares`, not a live quote. Positive nonterminating ratios remain usable; exact values govern cash, tax, drift, and feasibility checks, while Decimal conversions are limited to solver and reporting inputs. Missing, nonpositive, or stale marks block the run with affected tickers; never fabricate an execution price.
+For new E*TRADE runs, held SELL and BUY tickers keep the exact same-generation position-value ratio `market_value_usd / shares`; an invalid held mark never falls back to a quote. During explicit optimizer-run creation only, fetch quotes for every eligible unheld configured tradable fund BUY candidate with a valid policy assignment. Require `REALTIME`, valid non-future UTC timestamps no older than the configurable 15-minute inclusive limit at quote-read completion, and uncrossed valid prices. Mark each candidate by bid/ask midpoint, then last trade, then one valid side. Any missing or unusable required mark blocks the run and names affected tickers.
+
+Freeze candidate marks and provenance with the run and use them for solving, exact validation, publication checks, and same-run review. Sync, saved-run reads, and subset re-solves do not request quotes; quotes are not written to current account rows. Preserve historical runs and distinguish this run-quote provenance from legacy quote-backed snapshots.
 
 Retain no-trade, infeasible, stale-data, and incomplete-tax-profile states honestly without fabricating figures. Never present an orphaned sell or replacement buy as executable.
 
@@ -81,10 +83,11 @@ Order preview and submission are currently disabled and will only be enabled whe
 ## 6. Point-in-time workflow
 
 1. **Sync** the managed account’s 30-day transaction history, then balances, positions, and exact per-position lots; do not request quotes from E*TRADE or claim quote coverage. Keep the last decoded row per transaction ID and skip rows dated after the local history end date; skipped rows do not block sync or enter the snapshot. Use investable cash (`Computed.cashAvailableForInvestment`) and settled cash (`Computed.settledCashForInvestment`); if the balance has no broker as-of, label the snapshot using the response receipt time. Validate completeness before atomic publication.
-2. **Validate** saved policy, holding resolution, same-generation planning marks, lot availability, wash history, cash, and restrictions.
-3. **Optimize** a small batch jointly within batch caps, IRS tax netting, retained TLH target, non-worsening drift bounds, cash, and wash-sale constraints; integerize to whole shares and independently validate in exact arithmetic.
-4. **Review** ranked groups, adjust group/lot selection (re-solving replacement buys on the backend), and export CSV/JSON without placing orders.
-5. **Execute (when enabled)** individually approved orders one at a time, reconcile fills, re-sync, and run the next batch.
+2. **Validate** saved policy, holding resolution, same-generation held-position marks, lot availability, wash history, cash, and restrictions.
+3. **Create a run** only on explicit optimizer request. For E*TRADE, fetch and validate quotes for eligible unheld fund BUY candidates, freeze their mark and provenance in the run, and block with affected tickers if any required mark is unavailable. Other sources keep their existing price inputs.
+4. **Optimize** a small batch jointly within batch caps, IRS tax netting, retained TLH target, non-worsening drift bounds, cash, and wash-sale constraints; integerize to whole shares and independently validate in exact arithmetic.
+5. **Review** ranked groups, adjust group/lot selection (re-solving replacement buys from the saved run inputs without network access), and export CSV/JSON without placing orders.
+6. **Execute (when enabled)** individually approved orders one at a time, reconcile fills, re-sync, and run the next batch.
 
 ## 7. Failure behavior and verification
 

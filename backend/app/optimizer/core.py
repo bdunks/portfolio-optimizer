@@ -18,7 +18,7 @@ from typing import Any
 
 import cvxpy as cp
 
-from app.domain.allocation import resolve_cash, resolve_holding
+from app.domain.allocation import resolve_cash
 from app.domain.decimal_math import (
     decimal_or_fraction,
     exact_difference,
@@ -35,6 +35,7 @@ from app.domain.financial_inputs import (
     LotInput,
     PositionInput,
     QuoteInput,
+    configured_buy_candidates,
     lot_realized_pl_fraction,
 )
 from app.domain.portfolio_accounting import (
@@ -44,7 +45,8 @@ from app.domain.portfolio_accounting import (
     PortfolioEvaluation,
     _proportional_amount,
     evaluate_portfolio,
-    mark_price_from_quote,
+    planning_mark_fraction_from_inputs,
+    quote_is_current_for_inputs,
 )
 from app.domain.tax import (
     TaxAffineRegion,
@@ -276,28 +278,13 @@ def _replacement_witness_shares(
     return whole_minimum if whole_minimum <= whole_maximum else None
 
 
-_mark_price = mark_price_from_quote
-
-
 def _quote_is_current(inputs: FinancialInputs, quote: QuoteInput | None) -> bool:
-    return (
-        quote is not None
-        and quote.quality.lower() == "good"
-        and quote.sync_generation == inputs.source_generation
-        and quote.as_of <= inputs.account.as_of
-        and _mark_price(quote) is not None
-    )
+    return quote_is_current_for_inputs(inputs, quote)
 
 
 def _planning_mark(inputs: FinancialInputs, ticker: str) -> tuple[Decimal, Fraction] | None:
-    if inputs.uses_implied_position_marks:
-        exact = inputs.implied_position_mark_for(ticker)
-        return (fraction_to_decimal_preserving_sign(exact), exact) if exact is not None else None
-    quote = inputs.quote_for(ticker)
-    if quote is None or not _quote_is_current(inputs, quote):
-        return None
-    price = _mark_price(quote)
-    return (price, Fraction(price)) if price is not None else None
+    exact = planning_mark_fraction_from_inputs(inputs, ticker)
+    return (fraction_to_decimal_preserving_sign(exact), exact) if exact is not None else None
 
 
 def _asset_flags(asset_type: str) -> tuple[bool, bool, bool]:
@@ -353,15 +340,6 @@ def _read_screening_policy(
         min_tlh_loss_usd = _ZERO
 
     return gain_budget, min_tlh_loss_pct, min_tlh_loss_usd, tuple(errors)
-
-
-def _enabled_allowed(inputs: FinancialInputs) -> dict[str, int]:
-    result: dict[str, int] = {}
-    for row in inputs.policy.allocation.allowed_securities:
-        ticker = row.ticker.upper()
-        if ticker not in result or row.priority < result[ticker]:
-            result[ticker] = row.priority
-    return result
 
 
 def _current_overweight_rank(
@@ -925,7 +903,7 @@ def _screen(
     if selection is None:
         return None, ("deadline_during_sell_wash_screening",)
     selected_sales, selected_tickers = selection
-    enabled_allowed = _enabled_allowed(inputs)
+
     buy_candidates: list[_BuyCandidate] = []
     exposure_buy_cache: dict[str, bool] = {}
     potential_sale_proceeds = sum(
@@ -939,30 +917,18 @@ def _screen(
         Fraction(inputs.account.cash_usd) + potential_sale_proceeds,
         Fraction(inputs.account.settled_buying_power_usd) + potential_sale_proceeds,
     )
-    for ticker, priority in sorted(enabled_allowed.items(), key=lambda item: (item[1], item[0])):
+    for candidate in configured_buy_candidates(inputs):
+        ticker = candidate.ticker
+        priority = candidate.priority
+        security = candidate.security
         if time.monotonic() >= deadline:
             warnings.append("deadline_during_buy_screening")
             break
-        security = security_by_ticker.get(ticker)
-        if (
-            security is None
-            or security.identity.asset_type.upper() == "UNCLASSIFIED"
-            or not security.tradable
-        ):
-            continue
         planning_mark = _planning_mark(inputs, ticker)
         if planning_mark is None:
             continue
         buy_price, buy_price_exact = planning_mark
-        if not (
-            security.identity.asset_type.upper() in {"ETF", "MUTUAL_FUND"}
-            or security.identity.is_completion_etf
-        ):
-            continue
-        resolution = resolve_holding(inputs.policy.allocation, security.identity)
-        if resolution.assignment is None:
-            continue
-        sleeve_key = (resolution.assignment.sleeve_key,)
+        sleeve_key = (candidate.assignment.sleeve_key,)
         if buy_price_exact <= 0:
             continue
         if requires_lookthrough(inputs, ticker, security.identity.asset_type):
@@ -1005,7 +971,7 @@ def _screen(
                 buy_price_exact,
                 sleeve_key,
                 priority,
-                resolution.assignment.us_bucket,
+                candidate.assignment.us_bucket,
             )
         )
     # Reserve a BUY order only when a fundable replacement repairs a hard boundary that an

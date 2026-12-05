@@ -21,6 +21,7 @@ from app.db.models import (
     CurrentPosition,
     CurrentQuote,
     CurrentTaxLot,
+    OptimizerRun,
     Security,
     SecurityExposure,
     SyncState,
@@ -45,9 +46,13 @@ from tests.etrade_snapshot_support import (
 )
 from tests.etrade_snapshot_support import account as _account
 from tests.etrade_snapshot_support import adapter as _adapter
+from tests.etrade_snapshot_support import epoch_seconds as _epoch_seconds
 from tests.etrade_snapshot_support import http_responses as _http_responses
 from tests.etrade_snapshot_support import lot as _lot
 from tests.etrade_snapshot_support import position as _position
+from tests.etrade_snapshot_support import quote as _quote
+from tests.etrade_snapshot_support import quote_response as _quote_response
+from tests.etrade_snapshot_support import response as _response
 from tests.etrade_snapshot_support import seed_policy as _seed_policy
 from tests.etrade_snapshot_support import transaction as _transaction
 from tests.policy_fixture import activate_test_policy
@@ -529,8 +534,9 @@ def test_unclassified_position_is_published_but_blocks_recommendations_and_recov
                 f"/api/v1/optimizer/runs/{run_id}/selection",
                 json={"selected_group_ids": [], "selected_sell_lots": {}},
             )
-            assert blocked_selection.status_code == 422
-            assert blocked_selection.json()["code"] == "unclassified_holdings_present"
+            assert blocked_selection.status_code == 409
+            assert blocked_selection.json()["code"] == "stale_run_source"
+            assert blocked_selection.json()["details"]["basket_unchanged"] is True
 
             recovered_sync = client.post("/api/v1/portfolio/sync")
             assert recovered_sync.status_code == 200, recovered_sync.text
@@ -777,7 +783,9 @@ def test_empty_composed_portfolio_publishes_complete_first_binding(
         engine.dispose()
 
 
-@pytest.mark.parametrize("case", ["unheld_candidate", "missing_position_mark"])
+@pytest.mark.parametrize(
+    "case", ["unheld_candidate", "missing_position_mark", "unusable_quote", "crossed_quote"]
+)
 def test_etrade_unpriced_candidate_marks_block_with_tickers(
     app_factory: AppFactory, tmp_path: Path, case: str
 ) -> None:
@@ -791,8 +799,18 @@ def test_etrade_unpriced_candidate_marks_block_with_tickers(
             position_rows=(position,),
             lot_rows=(_lot(shares=Decimal(3), available=Decimal(3)),),
         )
+    elif case == "unusable_quote":
+        delayed_quote = _quote("VTI", timestamp=_epoch_seconds(NOW), status="DELAYED")
+        responses = [*_successful_cycle(), _response(_quote_response(delayed_quote))]
+    elif case == "crossed_quote":
+        crossed_quote = _quote("VTI", timestamp=_epoch_seconds(NOW))
+        all_quote = crossed_quote["All"]
+        assert isinstance(all_quote, dict)
+        all_quote["bid"] = Decimal("10.03")
+        all_quote["ask"] = Decimal("10.01")
+        responses = [*_successful_cycle(), _response(_quote_response(crossed_quote))]
     else:
-        responses = _successful_cycle()
+        responses = [*_successful_cycle(), _response(_quote_response())]
     app, engine, _, transport, _ = _publication_app(app_factory, tmp_path, responses)
     try:
         with TestClient(app, base_url="http://localhost:8000") as client:
@@ -1036,5 +1054,392 @@ def test_quote_free_lot_percentage_handles_large_and_tiny_exact_estimates(
             assert lot["unrealized_pl_usd"] == expected_pl
             assert lot["unrealized_pl_pct"] == expected_pct
             assert "position_value_mark_estimated" in lot["quality_flags"]
+    finally:
+        engine.dispose()
+
+
+def test_optimizer_run_freezes_unheld_candidate_quotes_and_reuses_them(
+    app_factory: AppFactory, tmp_path: Path
+) -> None:
+    quote = _quote("ITOT", timestamp=_epoch_seconds(NOW))
+    responses = [*_successful_cycle(), _response(_quote_response(quote))]
+    app, engine, factory, transport, _ = _publication_app(app_factory, tmp_path, responses)
+    try:
+        with TestClient(app, base_url="http://localhost:8000") as client:
+            synced = client.post("/api/v1/portfolio/sync")
+            assert synced.status_code == 200, synced.text
+            activate_test_policy(
+                client, candidate_ticker="ITOT", allocation_weight="1", tax_weight="1"
+            )
+            with factory.begin() as session:
+                state = session.get(SyncState, 1)
+                security = session.scalar(select(Security).where(Security.ticker == "ITOT"))
+                assert state is not None
+                assert security is not None
+                session.add(
+                    SecurityExposure(
+                        security_id=security.id,
+                        dimension="security",
+                        exposure_key="US_MARKET",
+                        weight=Decimal(1),
+                        provider="manual_csv",
+                        as_of_date=HISTORY_END,
+                    )
+                )
+                session.add(
+                    SecurityExposure(
+                        security_id=security.id,
+                        dimension="sector",
+                        exposure_key="Synthetic sector",
+                        weight=Decimal(1),
+                        provider="manual_csv",
+                        as_of_date=HISTORY_END,
+                    )
+                )
+                state.coverage = {**state.coverage, "lookthrough": True}
+                held_security = session.scalar(select(Security).where(Security.ticker == "AAA"))
+                assert held_security is not None
+                session.add(
+                    SecurityExposure(
+                        security_id=held_security.id,
+                        dimension="sector",
+                        exposure_key="Synthetic sector",
+                        weight=Decimal(1),
+                        provider="manual_csv",
+                        as_of_date=HISTORY_END,
+                    )
+                )
+
+            created = client.post(
+                "/api/v1/optimizer/runs", json={"proposed_trade_date": str(HISTORY_END)}
+            )
+            assert created.status_code == 201, created.text
+            itot_buys = [
+                leg
+                for leg in created.json()["consolidated_legs"]
+                if leg["ticker"] == "ITOT" and leg["side"] == "BUY"
+            ]
+            assert itot_buys, created.json()
+            assert itot_buys[0]["estimated_unit_price_usd"] == "10.02"
+            run_id = created.json()["run_id"]
+            with factory() as session:
+                run = session.get(OptimizerRun, run_id)
+                assert run is not None
+                bundle = run.frozen_input_bundle
+                assert datetime.fromisoformat(str(bundle["quote_read_at"])) == NOW
+                quote_inputs = bundle["quotes"]
+                assert len(quote_inputs) == 1
+                assert quote_inputs[0]["ticker"] == "ITOT"
+                assert quote_inputs[0]["source"] == "ETRADE"
+                assert quote_inputs[0]["quote_status"] == "REALTIME"
+                assert quote_inputs[0]["bid_usd"] == "10.01"
+                assert quote_inputs[0]["ask_usd"] == "10.03"
+                assert quote_inputs[0]["last_usd"] == "10.02"
+                assert session.scalar(select(CurrentQuote)) is None
+
+            quote_urls = [
+                request.url
+                for request in transport.calls
+                if request.url is not None and "/market/quote/ITOT" in request.url
+            ]
+            assert len(quote_urls) == 1
+            reopened = client.get(f"/api/v1/optimizer/runs/{run_id}/recommendations")
+            assert reopened.status_code == 200, reopened.text
+            reopened_itot_buy = next(
+                leg
+                for leg in reopened.json()["consolidated_legs"]
+                if leg["ticker"] == "ITOT" and leg["side"] == "BUY"
+            )
+            assert reopened_itot_buy["estimated_unit_price_usd"] == "10.02"
+            quote_urls = [
+                request.url
+                for request in transport.calls
+                if request.url is not None and "/market/quote/ITOT" in request.url
+            ]
+            assert len(quote_urls) == 1
+    finally:
+        engine.dispose()
+
+
+def test_etrade_subset_review_reuses_frozen_candidate_quotes(
+    app_factory: AppFactory, tmp_path: Path
+) -> None:
+    quote = _quote("ITOT", timestamp=_epoch_seconds(NOW))
+    responses = [
+        *_http_responses(
+            position_rows=(_position(),),
+            lot_rows=(_lot(available=Decimal(1)),),
+            transaction_rows=(),
+            balance_source=int(NOW.timestamp() * 1000),
+            balance_cash_usd=Decimal(0),
+            balance_settled_cash_usd=Decimal(0),
+        ),
+        _response(_quote_response(quote)),
+    ]
+    app, engine, _factory, transport, _ = _publication_app(app_factory, tmp_path, responses)
+    try:
+        with TestClient(app, base_url="http://localhost:8000") as client:
+            synced = client.post("/api/v1/portfolio/sync")
+            assert synced.status_code == 200, synced.text
+            activate_test_policy(
+                client,
+                candidate_ticker="ITOT",
+                allocation_weight="1",
+                tax_weight="1",
+                allocation_targets=("100", "0"),
+            )
+            with _factory.begin() as session:
+                state = session.get(SyncState, 1)
+                security = session.scalar(select(Security).where(Security.ticker == "ITOT"))
+                held_security = session.scalar(select(Security).where(Security.ticker == "AAA"))
+                assert state is not None
+                assert security is not None
+                assert held_security is not None
+                for exposed_security, dimension, exposure_key in (
+                    (security, "security", "US_MARKET"),
+                    (security, "sector", "Synthetic sector"),
+                    (held_security, "sector", "Synthetic sector"),
+                ):
+                    session.add(
+                        SecurityExposure(
+                            security_id=exposed_security.id,
+                            dimension=dimension,
+                            exposure_key=exposure_key,
+                            weight=Decimal(1),
+                            provider="manual_csv",
+                            as_of_date=HISTORY_END,
+                        )
+                    )
+                state.coverage = {**state.coverage, "lookthrough": True}
+
+            created = client.post(
+                "/api/v1/optimizer/runs", json={"proposed_trade_date": str(HISTORY_END)}
+            )
+            assert created.status_code == 201, created.text
+            initial_legs = created.json()["consolidated_legs"]
+            itot_buys = [
+                leg for leg in initial_legs if leg["ticker"] == "ITOT" and leg["side"] == "BUY"
+            ]
+            aaa_sells = [
+                leg for leg in initial_legs if leg["ticker"] == "AAA" and leg["side"] == "SELL"
+            ]
+            assert itot_buys, created.json()
+            assert aaa_sells, created.json()
+            assert itot_buys[0]["estimated_unit_price_usd"] == "10.02"
+            assert any(
+                lot["broker_lot_id"] == "lot-aaa-1"
+                for leg in aaa_sells
+                for lot in leg["selected_lots"]
+            ), created.json()
+            sell_leg_ids = {leg["leg_id"] for leg in aaa_sells}
+            assert sell_leg_ids.intersection(itot_buys[0]["dependencies"]), created.json()
+            quote_urls = [
+                request.url
+                for request in transport.calls
+                if request.url is not None and "/market/quote/ITOT" in request.url
+            ]
+            assert len(quote_urls) == 1
+
+            reviewed = client.post(
+                f"/api/v1/optimizer/runs/{created.json()['run_id']}/lot-review-intent",
+                json={
+                    "source_generation": created.json()["source_generation"],
+                    "broker_lot_ids": ["lot-aaa-1"],
+                },
+            )
+            assert reviewed.status_code == 200, reviewed.text
+            reviewed_itot_buys = [
+                leg
+                for leg in reviewed.json()["consolidated_legs"]
+                if leg["ticker"] == "ITOT" and leg["side"] == "BUY"
+            ]
+            assert reviewed_itot_buys, reviewed.json()
+            assert reviewed_itot_buys[0]["estimated_unit_price_usd"] == "10.02"
+            quote_urls = [
+                request.url
+                for request in transport.calls
+                if request.url is not None and "/market/quote/ITOT" in request.url
+            ]
+            assert len(quote_urls) == 1
+    finally:
+        engine.dispose()
+
+
+def test_resync_during_candidate_quote_read_rejects_stale_optimizer_run(
+    app_factory: AppFactory, tmp_path: Path
+) -> None:
+    client_holder: dict[str, TestClient] = {}
+    resynced = False
+
+    unclassified_position = _position("VTI", position_id="102")
+    unclassified_product = unclassified_position["Product"]
+    assert isinstance(unclassified_product, dict)
+    unclassified_product["cusip"] = "987654321"
+    unclassified_product["securityType"] = "synthetic-unsupported-classification"
+
+    def resync_with_unclassified_holding(request: requests.PreparedRequest) -> None:
+        nonlocal resynced
+        if resynced or request.url is None or "/market/quote/ITOT" not in request.url:
+            return
+        resynced = True
+        client = client_holder["client"]
+        response = client.post("/api/v1/portfolio/sync")
+        assert response.status_code == 200, response.text
+        portfolio = client.get("/api/v1/portfolio").json()
+        assert portfolio["positions"][0]["asset_type"] == "UNCLASSIFIED"
+
+    quote = _quote("ITOT", timestamp=_epoch_seconds(NOW))
+    app, engine, _, transport, _ = _publication_app(
+        app_factory,
+        tmp_path,
+        [
+            *_successful_cycle(),
+            *_successful_cycle(position_rows=(unclassified_position,)),
+            _response(_quote_response(quote)),
+        ],
+        before_send=resync_with_unclassified_holding,
+    )
+    try:
+        with TestClient(app, base_url="http://localhost:8000") as client:
+            client_holder["client"] = client
+            synced = client.post("/api/v1/portfolio/sync")
+            assert synced.status_code == 200, synced.text
+            activate_test_policy(client, candidate_ticker="ITOT")
+            created = client.post(
+                "/api/v1/optimizer/runs", json={"proposed_trade_date": str(HISTORY_END)}
+            )
+            assert created.status_code == 409, created.text
+            assert created.json()["code"] == "stale_optimizer_input"
+            assert created.json()["details"]["basket_unchanged"] is True
+            assert resynced
+            assert (
+                sum("/market/quote/ITOT" in (request.url or "") for request in transport.calls) == 1
+            )
+    finally:
+        engine.dispose()
+
+
+def test_typed_quote_reader_failure_keeps_upstream_error_and_ticker_context(
+    app_factory: AppFactory, tmp_path: Path
+) -> None:
+    unauthorized = _response({})
+    unauthorized.status_code = 401
+    app, engine, _, transport, _ = _publication_app(
+        app_factory, tmp_path, [*_successful_cycle(), unauthorized]
+    )
+    try:
+        with TestClient(app, base_url="http://localhost:8000") as client:
+            synced = client.post("/api/v1/portfolio/sync")
+            assert synced.status_code == 200, synced.text
+            activate_test_policy(client, candidate_ticker="ITOT")
+            failed = client.post(
+                "/api/v1/optimizer/runs", json={"proposed_trade_date": str(HISTORY_END)}
+            )
+            assert failed.status_code == 502, failed.text
+            assert failed.json()["code"] == "etrade_read_http_error"
+            assert failed.json()["details"]["tickers"] == ["ITOT"]
+            assert (
+                sum("/market/quote/ITOT" in (request.url or "") for request in transport.calls) == 1
+            )
+    finally:
+        engine.dispose()
+
+
+def test_etrade_tlh_sale_funds_itot_buy_with_frozen_candidate_quote(
+    app_factory: AppFactory, tmp_path: Path
+) -> None:
+    quote = _quote("ITOT", timestamp=_epoch_seconds(NOW))
+    responses = [
+        *_http_responses(
+            position_rows=(_position(shares=Decimal(1)),),
+            lot_rows=(_lot(shares=Decimal(1), available=Decimal(1)),),
+            transaction_rows=(),
+            balance_source=_epoch_seconds(NOW) * 1000,
+            balance_cash_usd=Decimal(0),
+            balance_settled_cash_usd=Decimal(0),
+        ),
+        _response(_quote_response(quote)),
+    ]
+    app, engine, factory, transport, _ = _publication_app(app_factory, tmp_path, responses)
+    try:
+        with TestClient(app, base_url="http://localhost:8000") as client:
+            synced = client.post("/api/v1/portfolio/sync")
+            assert synced.status_code == 200, synced.text
+            activate_test_policy(
+                client,
+                candidate_ticker="ITOT",
+                allocation_weight="1",
+                tax_weight="1",
+                allocation_targets=("100", "0"),
+            )
+            with factory.begin() as session:
+                state = session.get(SyncState, 1)
+                itot = session.scalar(select(Security).where(Security.ticker == "ITOT"))
+                aaa = session.scalar(select(Security).where(Security.ticker == "AAA"))
+                assert state is not None
+                assert itot is not None
+                assert aaa is not None
+                session.add_all(
+                    [
+                        SecurityExposure(
+                            security_id=itot.id,
+                            dimension="security",
+                            exposure_key="US_MARKET",
+                            weight=Decimal(1),
+                            provider="manual_csv",
+                            as_of_date=HISTORY_END,
+                        ),
+                        SecurityExposure(
+                            security_id=itot.id,
+                            dimension="sector",
+                            exposure_key="Synthetic sector",
+                            weight=Decimal(1),
+                            provider="manual_csv",
+                            as_of_date=HISTORY_END,
+                        ),
+                        SecurityExposure(
+                            security_id=aaa.id,
+                            dimension="sector",
+                            exposure_key="Synthetic sector",
+                            weight=Decimal(1),
+                            provider="manual_csv",
+                            as_of_date=HISTORY_END,
+                        ),
+                    ]
+                )
+                state.coverage = {**state.coverage, "lookthrough": True}
+
+            created = client.post(
+                "/api/v1/optimizer/runs", json={"proposed_trade_date": str(HISTORY_END)}
+            )
+            assert created.status_code == 201, created.text
+            run_id = created.json()["run_id"]
+            recommendations = created.json()
+            group = recommendations["groups"][0]
+            selected_lot_ids = [
+                lot["broker_lot_id"]
+                for leg in recommendations["consolidated_legs"]
+                if leg["side"] == "SELL" and leg["ticker"] == "AAA"
+                for lot in leg["selected_lots"]
+            ]
+            assert selected_lot_ids == ["lot-aaa-1"]
+            selection = client.post(
+                f"/api/v1/optimizer/runs/{run_id}/selection",
+                json={
+                    "selected_group_ids": [group["group_id"]],
+                    "selected_sell_lots": {group["group_id"]: selected_lot_ids},
+                },
+            )
+            assert selection.status_code == 200, selection.text
+            itot_buys = [
+                leg
+                for leg in selection.json()["consolidated_legs"]
+                if leg["ticker"] == "ITOT" and leg["side"] == "BUY"
+            ]
+            assert itot_buys, selection.json()
+            assert itot_buys[0]["estimated_unit_price_usd"] == "10.02"
+            assert (
+                sum("/market/quote/ITOT" in (request.url or "") for request in transport.calls) == 1
+            )
     finally:
         engine.dispose()

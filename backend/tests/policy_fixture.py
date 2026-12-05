@@ -8,7 +8,14 @@ from fastapi.testclient import TestClient
 from app.db.models import Policy
 
 
-def activate_test_policy(client: TestClient) -> str:
+def activate_test_policy(
+    client: TestClient,
+    *,
+    candidate_ticker: str = "VTI",
+    allocation_weight: str = "0",
+    tax_weight: str = "1",
+    allocation_targets: tuple[str, str] = ("90", "10"),
+) -> str:
     response = client.get("/api/v1/policy")
     assert response.status_code == 200, response.text
     active = response.json()["policy"] or response.json()["defaults"]
@@ -26,8 +33,8 @@ def activate_test_policy(client: TestClient) -> str:
             "max_total_orders_per_batch": 2,
             "us_etf_target_pct": "100",
             "objective_band_weight": "0",
-            "objective_allocation_weight": "0",
-            "objective_tax_weight": "1",
+            "objective_allocation_weight": allocation_weight,
+            "objective_tax_weight": tax_weight,
             "objective_cleanup_weight": "0",
         }
     )
@@ -40,17 +47,17 @@ def activate_test_policy(client: TestClient) -> str:
                     "sleeve_key": "equity",
                     "display_name": "Synthetic equities",
                     "sort_order": 0,
-                    "target_pct": "90",
+                    "target_pct": allocation_targets[0],
                     "drift_band_pp": "10",
                     "is_direct_index_container": True,
                     "is_cash_sleeve": False,
-                    "etfs": ["VTI"],
+                    "etfs": [candidate_ticker],
                 },
                 {
                     "sleeve_key": "cash",
                     "display_name": "Synthetic cash",
                     "sort_order": 1,
-                    "target_pct": "10",
+                    "target_pct": allocation_targets[1],
                     "drift_band_pp": "10",
                     "is_direct_index_container": False,
                     "is_cash_sleeve": True,

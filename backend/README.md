@@ -26,7 +26,7 @@ uv run uvicorn app.main:app --host 127.0.0.1 --port 8000 --env-file .env
 
 - App creation, startup, and status GETs never contact E\*TRADE.
 - OAuth state is held in backend memory only and discarded on shutdown (restarts require re-authorization). First durable account binding happens on the first successful sync.
-- Set `PORTFOLIO_ENABLE_ITOT_REFRESH=1` to enable manual `POST /api/v1/market-data/exposures/refresh` for canonical ITOT look-through data.
+- Canonical ITOT look-through is registered by default for manual `POST /api/v1/market-data/exposures/refresh`; startup, cache reads, and portfolio sync do not fetch it. See `docs/01_functional_specification.md` and `docs/02_technical_specification.md`.
 - This is a single-user local app: backend runtime logs are unrestricted and may include full E\*TRADE requests, responses, and payloads for debugging.
 - State-changing requests require a loopback `Host`, and browser writes with an `Origin` header must match the same origin or a configured local Vite dev origin (`localhost`/`127.0.0.1` on ports `9000` or `5173`).
 

@@ -20,6 +20,7 @@ from app.domain.allocation import (
 )
 from app.domain.decimal_math import exact_difference
 from app.domain.financial_inputs import (
+    ETRADE_CANDIDATE_QUOTES_MODE,
     ExposureCacheInput,
     ExposureDimensionCoverageInput,
     FinancialInputs,
@@ -35,6 +36,7 @@ from app.domain.portfolio_accounting import (
     LotAllocation,
     evaluate_portfolio,
     mark_price_from_quote,
+    planning_mark_fraction_from_inputs,
 )
 from app.domain.wash import (
     ProposedBuy,
@@ -1966,6 +1968,166 @@ def test_etrade_position_value_marks_price_buy_candidates_without_quotes() -> No
     assert all(leg.estimated_unit_price_usd == expected_prices[leg.ticker] for leg in buys)
     validation = validate_candidate(inputs, result.legs)
     assert validation.accepted, validation.reasons
+
+
+def test_etrade_candidate_quote_buys_unheld_itot_without_repricing_held_position() -> None:
+    inputs = _inputs()
+    account_as_of = NOW - timedelta(minutes=1)
+    settings = replace(
+        inputs.policy.settings,
+        objective_band_weight=Decimal(0),
+        objective_allocation_weight=Decimal(1),
+        objective_tax_weight=Decimal(0),
+        objective_cleanup_weight=Decimal(0),
+    )
+    allocation = replace(
+        inputs.policy.allocation,
+        allowed_securities=(AllowedSecurity("ITOT", "equity", 0),),
+    )
+    itot = SecurityInput(SecurityIdentity("ITOT", "ETF"))
+    inputs = replace(
+        inputs,
+        account=replace(
+            inputs.account,
+            source="ETRADE",
+            as_of=account_as_of,
+            cash_usd=Decimal(500),
+            settled_buying_power_usd=Decimal(500),
+        ),
+        policy=replace(inputs.policy, allocation=allocation, settings=settings),
+        securities=(inputs.securities[0], itot),
+        positions=tuple(replace(row, as_of=account_as_of) for row in inputs.positions),
+        lots=(),
+        quotes=(
+            QuoteInput(
+                "ITOT",
+                Decimal("10.01"),
+                Decimal("10.03"),
+                Decimal("10.02"),
+                "ETRADE",
+                NOW,
+                "good",
+                1,
+                quote_status="REALTIME",
+            ),
+        ),
+        pricing_mode=ETRADE_CANDIDATE_QUOTES_MODE,
+        quote_read_at=NOW,
+        exposures=(
+            LookThroughExposureInput(
+                "ITOT", "security", "US_MARKET", Decimal(1), "TEST", TRADE_DATE
+            ),
+            LookThroughExposureInput("ITOT", "sector", "TEST", Decimal(1), "TEST", TRADE_DATE),
+            *(row for row in inputs.exposures if row.ticker == "AAPL"),
+        ),
+    )
+
+    held_mark = planning_mark_fraction_from_inputs(inputs, "AAPL")
+    assert held_mark == Fraction(100)
+    assert planning_mark_fraction_from_inputs(inputs, "ITOT") == Fraction(1002, 100)
+
+    result = optimize_worker(OptimizerRequest(inputs), time.monotonic() + 10)
+    buys = [leg for leg in result.legs if leg.side == "BUY"]
+    assert result.status == "ready"
+    assert any(
+        leg.ticker == "ITOT" and leg.estimated_unit_price_usd == Decimal("10.02") for leg in buys
+    )
+    validation = validate_candidate(inputs, result.legs)
+    assert validation.accepted, validation.reasons
+
+    invalid_held = replace(
+        inputs,
+        positions=(replace(inputs.positions[0], market_value_usd=Decimal(0)),),
+        quotes=(
+            *inputs.quotes,
+            QuoteInput(
+                "AAPL",
+                Decimal(999),
+                Decimal(999),
+                None,
+                "ETRADE",
+                NOW,
+                "good",
+                1,
+                quote_status="REALTIME",
+            ),
+        ),
+    )
+    assert planning_mark_fraction_from_inputs(invalid_held, "AAPL") is None
+
+
+@pytest.mark.parametrize(
+    ("quote", "expected"),
+    [
+        (
+            QuoteInput(
+                "NEWETF",
+                Decimal("10.01"),
+                Decimal("10.03"),
+                Decimal(99),
+                "ETRADE",
+                NOW,
+                "good",
+                1,
+                "REALTIME",
+            ),
+            Fraction(1002, 100),
+        ),
+        (
+            QuoteInput(
+                "NEWETF",
+                Decimal("10.03"),
+                None,
+                Decimal("10.02"),
+                "ETRADE",
+                NOW,
+                "good",
+                1,
+                "REALTIME",
+            ),
+            Fraction(1002, 100),
+        ),
+        (
+            QuoteInput(
+                "NEWETF", None, Decimal("10.03"), None, "ETRADE", NOW, "good", 1, "REALTIME"
+            ),
+            Fraction(1003, 100),
+        ),
+        (
+            QuoteInput(
+                "NEWETF",
+                Decimal("10.03"),
+                Decimal("10.01"),
+                Decimal("10.02"),
+                "ETRADE",
+                NOW,
+                "good",
+                1,
+                "REALTIME",
+            ),
+            None,
+        ),
+        (
+            QuoteInput(
+                "NEWETF", Decimal(0), None, Decimal("10.02"), "ETRADE", NOW, "good", 1, "REALTIME"
+            ),
+            None,
+        ),
+    ],
+)
+def test_etrade_candidate_quote_mark_fallback_order(
+    quote: QuoteInput, expected: Fraction | None
+) -> None:
+    inputs = _inputs()
+    inputs = replace(
+        inputs,
+        account=replace(inputs.account, source="ETRADE"),
+        quotes=(quote,),
+        pricing_mode=ETRADE_CANDIDATE_QUOTES_MODE,
+        quote_read_at=NOW,
+    )
+    mark = planning_mark_fraction_from_inputs(inputs, "NEWETF")
+    assert mark == expected
 
 
 def test_etrade_nonterminating_mark_preserves_exact_whole_share_funding() -> None:

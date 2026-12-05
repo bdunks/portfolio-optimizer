@@ -209,10 +209,9 @@ class _PageMarkers:
     total_pages: int | None
 
 
-def _transaction_request_parameters(start_date: date, end_date: date) -> list[tuple[str, str]]:
+def _transaction_request_parameters(start_date: date) -> list[tuple[str, str]]:
     return [
         ("startDate", start_date.strftime("%m%d%Y")),
-        ("endDate", end_date.strftime("%m%d%Y")),
         ("count", str(_TRANSACTION_PAGE_SIZE)),
     ]
 
@@ -487,7 +486,7 @@ class EtradeReadAdapter:
         for page_number in count(1):
             payload = self._get_json(
                 "transactions",
-                self._transactions_path(account.account_id_key, start_date, end_date, marker),
+                self._transactions_path(account.account_id_key, start_date, marker),
             )
             if payload is None:
                 _fail(
@@ -507,19 +506,14 @@ class EtradeReadAdapter:
                 )
 
             for row in page.rows:
-                record = _decode_transaction_record(
-                    row,
-                    account,
-                    start_date,
-                    end_date,
-                )
+                record = _decode_transaction_record(row, account, start_date)
                 records_by_transaction_id[record.transaction_id] = record
 
             next_marker = _transaction_continuation(
                 page,
                 base_url=self._base_url,
                 account_key=account.account_id_key,
-                request_parameters=_transaction_request_parameters(start_date, end_date),
+                request_parameters=_transaction_request_parameters(start_date),
             )
             if next_marker is not None:
                 if next_marker in seen_markers:
@@ -540,7 +534,9 @@ class EtradeReadAdapter:
                 )
             break
 
-        records = tuple(records_by_transaction_id.values())
+        records = tuple(
+            record for record in records_by_transaction_id.values() if record.trade_date <= end_date
+        )
         actual_dates = tuple(record.trade_date for record in records)
         history_complete = all(record.coverage_issue is None for record in records)
 
@@ -982,10 +978,9 @@ class EtradeReadAdapter:
         self,
         account_key: str,
         start_date: date,
-        end_date: date,
         marker: str | None,
     ) -> str:
-        query = _transaction_request_parameters(start_date, end_date)
+        query = _transaction_request_parameters(start_date)
         if marker is not None:
             query.append(("marker", marker))
         return f"/accounts/{account_key}/transactions?{urlencode(query)}"
@@ -1362,7 +1357,6 @@ def _decode_transaction_record(
     row: dict[str, object],
     account: EtradeAccountCandidate,
     requested_start_date: date,
-    requested_end_date: date,
 ) -> EtradeTransactionRecord:
     transaction_id = _identifier(row.get("transactionId"), "transaction ID", maximum=128)
     source_account_id = row.get("accountId")
@@ -1411,10 +1405,10 @@ def _decode_transaction_record(
     amount_source = row.get("amount")
     quantity_source = brokerage.get("quantity")
     coverage_issue = None
-    if not requested_start_date <= trade_date <= requested_end_date:
+    if trade_date < requested_start_date:
         coverage_issue = (
-            f"trade date {trade_date} is outside the requested window "
-            f"{requested_start_date} through {requested_end_date}"
+            f"trade date {trade_date} (transactionDate: {transaction_date_source} Unix ms) "
+            f"precedes the requested start date {requested_start_date}"
         )
 
     transaction_kind: Literal["BUY", "SELL", "DIVIDEND", "OTHER"] | None = None

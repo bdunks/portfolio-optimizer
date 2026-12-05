@@ -356,7 +356,6 @@ def test_paginated_history_preserves_bounds_and_ignores_changing_total_count() -
             (
                 ("marker", marker),
                 ("count", "50"),
-                ("endDate", "11132026"),
                 ("startDate", "10012026"),
             )
         ),
@@ -395,15 +394,9 @@ def test_paginated_history_preserves_bounds_and_ignores_changing_total_count() -
     assert isinstance(second_url, str)
     first_query = parse_qs(urlsplit(first_url).query)
     second_query = parse_qs(urlsplit(second_url).query)
-    expected_bounds = {
-        "startDate": ["10012026"],
-        "endDate": ["11132026"],
-        "count": ["50"],
-    }
-    assert {key: first_query[key] for key in expected_bounds} == expected_bounds
-    assert first_query.get("marker") is None
-    assert {key: second_query[key] for key in expected_bounds} == expected_bounds
-    assert second_query["marker"] == [marker]
+    expected_query = {"startDate": ["10012026"], "count": ["50"]}
+    assert first_query == expected_query
+    assert second_query == {**expected_query, "marker": [marker]}
     assert all(call.method == "GET" for call in calls)
     assert all(_header_text(call.headers.get("Accept")) == "application/json" for call in calls)
     assert all(
@@ -710,9 +703,8 @@ def test_invalid_continuation_query_is_rejected_without_following(next_url: str)
 @pytest.mark.parametrize(
     "next_url",
     [
-        _next_url("synthetic-cursor") + "&startDate=01012000&endDate=11132026&count=50",
-        _next_url("synthetic-cursor")
-        + "&startDate=11132026&startDate=11132026&endDate=11132026&count=50",
+        _next_url("synthetic-cursor") + "&startDate=01012000&count=50",
+        _next_url("synthetic-cursor") + "&startDate=11132026&startDate=11132026&count=50",
     ],
 )
 def test_continuation_request_echo_mismatch_or_duplicate_is_not_followed(next_url: str) -> None:

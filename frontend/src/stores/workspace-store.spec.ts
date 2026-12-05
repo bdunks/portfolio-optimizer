@@ -20,7 +20,7 @@ import RecommendationsPage from '@/pages/RecommendationsPage.vue';
 const health = {
   status: 'ok',
   schema_ready: true,
-  broker_mode: 'fake',
+  broker_mode: 'unavailable',
   live_broker_enabled: false,
   order_submission_enabled: false,
 } satisfies HealthResponse;
@@ -50,7 +50,7 @@ const defaults = {
 } satisfies PolicyDocument;
 const portfolio = {
   status: 'ready',
-  source: 'fake',
+  source: 'ETRADE',
   account: { display_name: 'Test', account_type: 'taxable', tax_treatment: null },
   as_of: '2026-01-01T00:00:00Z',
   cash_usd: '0',

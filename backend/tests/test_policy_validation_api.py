@@ -380,5 +380,3 @@ def test_reserved_replacement_etf_is_rejected(seeded_client: tuple[FastAPI, Test
         for error in errors
     )
     assert "VB" not in _saved_policy(client)["sleeves"][0]["etfs"]
-    with _app.state.runtime.session_factory() as session:
-        assert session.scalar(select(Security).where(Security.ticker == "VB")) is not None

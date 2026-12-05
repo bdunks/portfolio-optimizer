@@ -19,7 +19,7 @@ import {
 const health = {
   status: 'ok',
   schema_ready: true,
-  broker_mode: 'fake',
+  broker_mode: 'unavailable',
   live_broker_enabled: false,
   order_submission_enabled: false,
 } satisfies HealthResponse;

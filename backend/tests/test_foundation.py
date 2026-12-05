@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import UTC, date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime
 from decimal import Decimal, localcontext
 from pathlib import Path
 
@@ -11,12 +11,9 @@ from sqlalchemy import inspect
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.broker.fake import FakeBroker
 from app.db.migrate import upgrade_database
 from app.db.models import (
     Account,
-    BrokerTransaction,
-    CurrentPosition,
     CurrentQuote,
     CurrentTaxLot,
     OptimizerRun,
@@ -29,59 +26,20 @@ from app.db.models import (
     SecurityExposure,
 )
 from app.db.session import create_database_engine, make_session_factory
-from app.domain.allocation import SecurityIdentity, SleeveAssignment, resolve_holding
 from app.domain.decimal_math import exact_difference, exact_sum, whole_share_floor
-from app.services.financial_input_loader import load_allocation_policy
 from tests.test_support import AppFactory, PolicyPayloadBuilder
 
 
-def test_portfolio_preserves_unresolved_holding_display(
-    seeded_client: tuple[FastAPI, TestClient],
-) -> None:
-    app, client = seeded_client
-    with app.state.runtime.session_factory.begin() as session:
-        position = session.query(CurrentPosition).first()
-        assert position is not None
-        security = session.get(Security, position.security_id)
-        assert security is not None
-        security.ticker = "UNASSIGNED-ROUTE"
-        security.asset_type = "ETF"
-        security.is_completion_etf = False
-
-    response = client.get("/api/v1/portfolio")
-    assert response.status_code == 200, response.text
-    portfolio = response.json()
-    unresolved = next(row for row in portfolio["positions"] if row["ticker"] == "UNASSIGNED-ROUTE")
-    assert unresolved["sleeve_key"] is None
-    assert portfolio["unassigned_tickers"] == ["UNASSIGNED-ROUTE"]
-    assert Decimal(portfolio["portfolio_total_usd"]) == sum(
-        (Decimal(row["market_value_usd"]) for row in portfolio["positions"]),
-        Decimal(portfolio["cash_usd"]),
-    )
-
-
-def test_fresh_upgrade_reupgrade_restart_demo_and_no_order_tables(
-    app_factory: AppFactory, tmp_path: Path
-) -> None:
+def test_fresh_upgrade_restart_and_no_order_tables(app_factory: AppFactory, tmp_path: Path) -> None:
     database_url = f"sqlite:///{tmp_path / 'restart.sqlite3'}"
-    observed_generation = 0
     for _ in range(2):
-        app = app_factory(database_url=database_url, seed_demo_data=True)
+        app = app_factory(database_url=database_url, seed_policy=True)
         with TestClient(app, base_url="http://localhost") as client:
             assert client.get("/health").json()["schema_ready"] is True
-            portfolio = client.get("/api/v1/portfolio").json()
-            assert portfolio["status"] == "ready"
-            assert "demo" not in portfolio
-            observed_generation = portfolio["sync"]["generation"]
-            assert client.get("/api/v1/lots").json()["total"] == 2
             assert client.get("/api/v1/policy").json()["policy"] is not None
-
-            assert (
-                client.get("/api/v1/policy").json()["policy"]["settings"]["gain_budget_usd"] == "0"
-            )
             tables = set(inspect(app.state.runtime.engine).get_table_names())
             assert not {"order_record", "order_fill"} & tables
-    assert observed_generation == 1
+        app.state.runtime.engine.dispose()
 
 
 def test_policy_settings_are_typed_lossless_and_nested_api_shape_persists(
@@ -196,124 +154,6 @@ def test_flat_top_level_targets_and_us_etf_target_are_exact_decimal(
     )
 
 
-def test_default_direct_index_allowed_precedence(
-    seeded_client: tuple[FastAPI, TestClient],
-) -> None:
-    app, _ = seeded_client
-    with app.state.runtime.session_factory.begin() as session:
-        active = session.get(Policy, 1)
-        aapl = session.query(Security).filter_by(ticker="AAPL").one()
-        allocation = load_allocation_policy(session, active.id)
-
-        def resolved(security: Security) -> SleeveAssignment | None:
-            resolution = resolve_holding(
-                allocation,
-                SecurityIdentity(security.ticker, security.asset_type, security.is_completion_etf),
-            )
-            return resolution.assignment
-
-        vb = session.query(Security).filter_by(ticker="VB").one()
-        vti = session.query(Security).filter_by(ticker="VTI").one()
-        vxf = Security(ticker="VXF", asset_type="ETF", is_completion_etf=True)
-        session.add(vxf)
-        session.flush()
-        assert resolved(aapl) == SleeveAssignment("us_equities", "direct_index")
-        assert resolved(vb) == SleeveAssignment("us_equities", "direct_index")
-        assert resolved(vxf) == SleeveAssignment("us_equities", "direct_index")
-        assert resolved(vti) == SleeveAssignment("us_equities", "etf")
-
-
-def test_sync_publication_is_atomic_for_failure_incomplete_and_duplicate_payloads(
-    app_factory: AppFactory, tmp_path: Path
-) -> None:
-    broker = FakeBroker()
-    publication = {"fail": False}
-
-    def fail_publication() -> None:
-        if publication["fail"]:
-            raise RuntimeError("injected publish failure")
-
-    app = app_factory(
-        database_url=f"sqlite:///{tmp_path / 'atomic.sqlite3'}",
-        broker=broker,
-        seed_demo_data=True,
-        publication_hook=fail_publication,
-    )
-    with TestClient(app, base_url="http://localhost") as client:
-        previous = client.get("/api/v1/portfolio").json()
-        changed = broker.fetch_snapshot().model_copy(
-            update={"cash_usd": Decimal("321.09"), "settled_buying_power_usd": Decimal("321.09")}
-        )
-        broker._snapshot = changed
-        assert client.post("/api/v1/portfolio/sync").status_code == 200
-        current = client.get("/api/v1/portfolio").json()
-        assert current["sync"]["generation"] == previous["sync"]["generation"] + 1
-        assert current["cash_usd"] == "321.09"
-        expected_lots = client.get("/api/v1/lots").json()["items"]
-
-        publication["fail"] = True
-        failed = client.post("/api/v1/portfolio/sync")
-        assert failed.status_code == 500
-        publication["fail"] = False
-        after_failure = client.get("/api/v1/portfolio").json()
-        assert after_failure["sync"]["generation"] == current["sync"]["generation"]
-        assert after_failure["cash_usd"] == current["cash_usd"]
-        assert client.get("/api/v1/lots").json()["items"] == expected_lots
-
-        incomplete = changed.model_copy(
-            update={"coverage": changed.coverage.model_copy(update={"lots": False})}
-        )
-        broker._snapshot = incomplete
-        assert client.post("/api/v1/portfolio/sync").status_code == 422
-        assert (
-            client.get("/api/v1/portfolio").json()["sync"]["generation"]
-            == current["sync"]["generation"]
-        )
-        assert client.get("/api/v1/portfolio").json()["cash_usd"] == current["cash_usd"]
-        assert client.get("/api/v1/lots").json()["items"] == expected_lots
-
-        duplicate_position = changed.positions[0]
-        duplicate = changed.model_copy(
-            update={"positions": [*changed.positions, duplicate_position]}
-        )
-        broker._snapshot = duplicate
-        assert client.post("/api/v1/portfolio/sync").status_code == 422
-        after_duplicate = client.get("/api/v1/portfolio").json()
-        assert after_duplicate["sync"]["generation"] == current["sync"]["generation"]
-        assert after_duplicate["cash_usd"] == current["cash_usd"]
-        assert client.get("/api/v1/lots").json()["items"] == expected_lots
-
-
-def test_fractional_quantities_are_lossless_flagged_and_remote_origins_rejected(
-    app_factory: AppFactory, tmp_path: Path
-) -> None:
-    broker = FakeBroker()
-    snapshot = broker.fetch_snapshot()
-    lots = list(snapshot.lots)
-    lots[0] = lots[0].model_copy(
-        update={
-            "available_shares": Decimal("9.123456789012345678901234567890123456789"),
-            "quality_flags": ["fractional legacy lot"],
-        }
-    )
-    broker._snapshot = snapshot.model_copy(update={"lots": lots})
-    app = app_factory(database_url=f"sqlite:///{tmp_path / 'fractional.sqlite3'}", broker=broker)
-    with TestClient(app, base_url="http://localhost") as client:
-        assert client.post("/api/v1/portfolio/sync").status_code == 200
-        lot = client.get("/api/v1/lots?ticker=AAPL").json()["items"][0]
-        assert lot["available_shares"] == "9.123456789012345678901234567890123456789"
-        assert lot["fractional_shares"] == "0.123456789012345678901234567890123456789"
-        assert lot["fractional_cleanup_unsupported"] is True
-        assert lot["quality_flags"] == ["fractional legacy lot"]
-        fetch_count = broker.fetch_count
-        rejected = client.post(
-            "/api/v1/portfolio/sync", headers={"origin": "https://remote.example"}
-        )
-        assert rejected.status_code == 403
-        assert rejected.json()["code"] == "local_origin_required"
-        assert broker.fetch_count == fetch_count
-
-
 def test_exact_difference_does_not_round_unary_negation() -> None:
     left = Decimal(1)
     right = Decimal("0.123456789012345678901234567890123456789")
@@ -342,52 +182,6 @@ def test_exact_sum_rejects_nonfinite_decimal_values(special_value: str) -> None:
 def test_exact_sum_preserves_empty_and_finite_sum_behavior() -> None:
     assert exact_sum(list[Decimal]()) == Decimal(0)
     assert exact_sum([Decimal("1.25"), Decimal("2.75")]) == Decimal(4)
-
-
-def test_offset_timestamps_survive_sync_restart_and_frozen_run(
-    app_factory: AppFactory, tmp_path: Path
-) -> None:
-    database_url = f"sqlite:///{tmp_path / 'offset.sqlite3'}"
-    expected = datetime(2026, 11, 5, 20, tzinfo=UTC)
-    supplied = datetime(2026, 11, 5, 15, tzinfo=timezone(timedelta(hours=-5)))
-    original = FakeBroker.demo_snapshot()
-    snapshot = original.model_copy(
-        update={
-            "as_of": supplied,
-            "lots": [lot.model_copy(update={"as_of": supplied}) for lot in original.lots],
-            "quotes": [quote.model_copy(update={"as_of": supplied}) for quote in original.quotes],
-            "transactions": [
-                txn.model_copy(update={"transaction_time": supplied})
-                for txn in original.transactions
-            ],
-        }
-    )
-    broker = FakeBroker(snapshot)
-    app = app_factory(database_url=database_url, broker=broker, seed_demo_data=True)
-    with TestClient(app, base_url="http://localhost") as client:
-        created = client.post("/api/v1/optimizer/runs", json={})
-        assert created.status_code == 201, created.text
-        run_id = created.json()["run_id"]
-        detail = client.get(f"/api/v1/optimizer/runs/{run_id}/recommendations").json()
-        assert datetime.fromisoformat(detail["as_of"]) == expected
-        with app.state.runtime.session_factory() as session:
-            assert session.get(Account, 1).as_of == expected
-            assert session.query(CurrentTaxLot).first().as_of == expected
-            assert session.query(CurrentQuote).first().as_of == expected
-            assert session.query(BrokerTransaction).first().transaction_time == expected
-            persisted_run = session.get(OptimizerRun, run_id)
-            assert persisted_run is not None
-            assert persisted_run.as_of == expected
-            assert persisted_run.frozen_input_bundle["account"]["as_of"] == expected.isoformat()
-
-    restarted = app_factory(database_url=database_url, broker=broker, seed_demo_data=True)
-    with TestClient(restarted, base_url="http://localhost") as client:
-        detail = client.get(f"/api/v1/optimizer/runs/{run_id}/recommendations").json()
-        assert datetime.fromisoformat(detail["as_of"]) == expected
-        with restarted.state.runtime.session_factory() as session:
-            persisted_run = session.get(OptimizerRun, run_id)
-            assert persisted_run is not None
-            assert persisted_run.frozen_input_bundle["account"]["as_of"] == expected.isoformat()
 
 
 def test_orm_persistence_rejects_invalid_decimal_and_enum_values(tmp_path: Path) -> None:

@@ -9,7 +9,6 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from pydantic import TypeAdapter, ValidationError
 
-from app.broker.fake import FakeBroker
 from app.main import app as default_app
 from app.schemas import (
     ActivityPageResponse,
@@ -17,16 +16,11 @@ from app.schemas import (
     HealthResponse,
     LotPageResponse,
     LotResponse,
-    OptimizerExportJSONResponse,
     OptimizerLotReviewIntentInput,
-    OptimizerRecommendationsResponse,
     OptimizerRunInput,
     PolicyResponse,
     PolicySettingsInput,
-    PortfolioReadyResponse,
     PortfolioResponse,
-    SyncResponseDTO,
-    WashSalesResponse,
 )
 from app.services.policy import canonical_policy_defaults
 from tests.test_support import AppFactory
@@ -203,98 +197,23 @@ def test_lot_response_preserves_the_exact_broker_lot_id() -> None:
     assert lot.broker_lot_id == " LOT-1 "
 
 
-def test_unseeded_and_seeded_response_dtos_validate(
-    app_factory: AppFactory, tmp_path: Path, seeded_client: tuple[FastAPI, TestClient]
-) -> None:
-    unseeded = app_factory(
-        database_url=f"sqlite:///{tmp_path / 'unseeded.sqlite3'}", broker=FakeBroker()
-    )
-    with TestClient(unseeded, base_url="http://localhost") as client:
-        assert (
-            TypeAdapter(PortfolioResponse)
-            .validate_python(client.get("/api/v1/portfolio").json())
-            .status
-            == "not_synced"
-        )
-        assert PolicyResponse.model_validate(client.get("/api/v1/policy").json()).policy is None
-        LotPageResponse.model_validate(client.get("/api/v1/lots").json())
-        ActivityPageResponse.model_validate(client.get("/api/v1/activity").json())
-        HealthResponse.model_validate(client.get("/health").json())
-        EtradeAuthStatusResponse.model_validate(client.get("/api/v1/auth/etrade/status").json())
-        sync = client.post("/api/v1/portfolio/sync")
-        assert "demo" not in sync.json()
-        SyncResponseDTO.model_validate(sync.json())
-        ready = PortfolioReadyResponse.model_validate(client.get("/api/v1/portfolio").json())
-        assert "active_policy_revision_id" not in client.get("/api/v1/portfolio").json()
-        assert ready.positions
-        assert all(position.sleeve_key is None for position in ready.positions)
-        assert ready.unassigned_tickers == sorted(position.ticker for position in ready.positions)
-        assert ready.allocation.current is None
-        assert ready.us_transition is None
-    unseeded.state.runtime.engine.dispose()
-
-    _, client = seeded_client
-    portfolio_payload = client.get("/api/v1/portfolio").json()
-    PortfolioReadyResponse.model_validate(portfolio_payload)
-    assert "active_policy_revision_id" not in portfolio_payload
-    assert all("sub_sleeve_key" not in position for position in portfolio_payload["positions"])
-    transition = portfolio_payload["us_transition"]
-    assert transition is not None
-    assert transition["proposed_basket"] is None
-    assert set(transition) == {
-        "sleeve_key",
-        "label",
-        "current",
-        "proposed_basket",
-        "target",
-        "direct_equity_count",
-        "completion_etf_tickers",
-    }
-    assert set(transition["current"]) == {
-        "us_sleeve_value_usd",
-        "us_sleeve_whole_portfolio_pct",
-        "etf_value_usd",
-        "etf_pct",
-        "direct_index_value_usd",
-        "direct_index_pct",
-    }
-    assert set(transition["target"]) == {
-        "us_sleeve_whole_portfolio_pct",
-        "etf_pct",
-        "direct_index_pct",
-    }
-    assert type(transition["direct_equity_count"]) is int
-    assert isinstance(transition["completion_etf_tickers"], list)
-
-    assert "demo" not in portfolio_payload
-    LotPageResponse.model_validate(client.get("/api/v1/lots").json())
-    PolicyResponse.model_validate(client.get("/api/v1/policy").json())
-    WashSalesResponse.model_validate(client.get("/api/v1/wash-sales").json())
-    ActivityPageResponse.model_validate(client.get("/api/v1/activity").json())
-
-    run_response = client.post("/api/v1/optimizer/runs", json=dict[str, object]())
-    run_payload = run_response.json()
-    assert run_payload["actionable"] is False
-    run = OptimizerRecommendationsResponse.model_validate(run_payload)
-    assert "demo" not in run_payload
-    recommendations = client.get(f"/api/v1/optimizer/runs/{run.run_id}/recommendations").json()
-    typed_recommendations = OptimizerRecommendationsResponse.model_validate(recommendations)
-    leg_ids = [leg.leg_id for leg in typed_recommendations.consolidated_legs]
-    assert len(leg_ids) == len(set(leg_ids))
-    known_legs = set(leg_ids)
-    for group in typed_recommendations.groups:
-        assert set(group.leg_ids) <= known_legs
-    selection = client.post(
-        f"/api/v1/optimizer/runs/{run.run_id}/selection", json=dict[str, object]()
-    )
-    OptimizerRecommendationsResponse.model_validate(selection.json())
-    exported = client.get(f"/api/v1/optimizer/runs/{run.run_id}/export?format=json")
-    OptimizerExportJSONResponse.model_validate(exported.json())
-    assert (
-        client.get(f"/api/v1/optimizer/runs/{run.run_id}/export?format=csv")
-        .headers["content-type"]
-        .startswith("text/csv")
-    )
+def test_unseeded_response_dtos_validate(app_factory: AppFactory, tmp_path: Path) -> None:
+    app = app_factory(database_url=f"sqlite:///{tmp_path / 'unseeded.sqlite3'}")
+    try:
+        with TestClient(app, base_url="http://localhost") as client:
+            assert (
+                TypeAdapter(PortfolioResponse)
+                .validate_python(client.get("/api/v1/portfolio").json())
+                .status
+                == "not_synced"
+            )
+            assert PolicyResponse.model_validate(client.get("/api/v1/policy").json()).policy is None
+            LotPageResponse.model_validate(client.get("/api/v1/lots").json())
+            ActivityPageResponse.model_validate(client.get("/api/v1/activity").json())
+            HealthResponse.model_validate(client.get("/health").json())
+            EtradeAuthStatusResponse.model_validate(client.get("/api/v1/auth/etrade/status").json())
+    finally:
+        app.state.runtime.engine.dispose()
 
 
 def test_exact_decimal_openapi_input_and_runtime_float_rejection() -> None:

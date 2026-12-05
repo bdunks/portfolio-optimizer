@@ -2,12 +2,9 @@ from __future__ import annotations
 
 import os
 import tempfile
-from collections.abc import AsyncGenerator, Mapping
-from contextlib import asynccontextmanager
-from datetime import date, datetime
+from collections.abc import Mapping
 from pathlib import Path
 from typing import override
-from unittest.mock import patch
 
 import requests
 from fastapi import FastAPI
@@ -17,12 +14,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError
 
 from app.broker.etrade_oauth import ACCESS_TOKEN_URL, REQUEST_TOKEN_URL, EtradeOAuthService
-from app.broker.fake import FakeBroker
-from app.dependencies import AppOverrides
-from app.domain import trade_dates
-from app.domain.trade_dates import current_eastern_trade_date as _current_eastern_trade_date
-from app.main import create_app as create_production_app
-from tests.optimizer_fixture import SOURCE_AS_OF, activate_test_policy, fee_adjusted_snapshot
+from tests.policy_fixture import activate_test_policy
 from tests.test_support import create_app as create_test_app
 
 
@@ -101,31 +93,10 @@ def _required_disposable_database_url() -> str:
 
 def create_browser_app() -> FastAPI:
     database_url = _required_disposable_database_url()
-    snapshot = fee_adjusted_snapshot()
-    bootstrap_app = create_test_app(
-        database_url=database_url,
-        broker=FakeBroker(snapshot),
-        seed_demo_data=True,
-    )
-    with TestClient(bootstrap_app, base_url="http://127.0.0.1") as client:
-        activate_test_policy(client)
-
     oauth = EtradeOAuthService(
         "browser-test-key", "browser-test-secret", transport=_BrowserOAuthTransport()
     )
-    app = create_production_app(
-        AppOverrides(database_url=database_url, broker=FakeBroker(snapshot), etrade_oauth=oauth)
-    )
-    original_lifespan = app.router.lifespan_context
-
-    @asynccontextmanager
-    async def fixture_lifespan(application: FastAPI) -> AsyncGenerator[None]:
-        def fixture_trade_date(now: datetime | None = None) -> date:
-            return _current_eastern_trade_date(now if now is not None else SOURCE_AS_OF)
-
-        with patch.object(trade_dates, "current_eastern_trade_date", fixture_trade_date):
-            async with original_lifespan(application):
-                yield
-
-    app.router.lifespan_context = fixture_lifespan
+    app = create_test_app(database_url=database_url, seed_policy=True, etrade_oauth=oauth)
+    client = TestClient(app, base_url="http://127.0.0.1")
+    activate_test_policy(client)
     return app

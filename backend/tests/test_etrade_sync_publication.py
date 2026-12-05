@@ -15,7 +15,6 @@ from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.broker.etrade_read import EtradeReadAdapter
-from app.broker.fake import FakeBroker
 from app.db.models import (
     Account,
     BrokerTransaction,
@@ -51,7 +50,7 @@ from tests.etrade_snapshot_support import lot as _lot
 from tests.etrade_snapshot_support import position as _position
 from tests.etrade_snapshot_support import seed_policy as _seed_policy
 from tests.etrade_snapshot_support import transaction as _transaction
-from tests.optimizer_fixture import activate_test_policy
+from tests.policy_fixture import activate_test_policy
 from tests.test_support import AppFactory
 
 
@@ -701,7 +700,7 @@ def test_composed_sync_publishes_exact_generation_readback_and_restart(
 
         engine.dispose()
         restarted_engine = create_database_engine(database_url)
-        restarted_app = app_factory(engine=restarted_engine, broker=FakeBroker())
+        restarted_app = app_factory(engine=restarted_engine)
         try:
             with TestClient(restarted_app, base_url="http://localhost:8000") as restarted_client:
                 restarted_portfolio = restarted_client.get("/api/v1/portfolio").json()
@@ -952,7 +951,9 @@ def test_post_flush_failure_rolls_back_complete_generation_and_reports_failure(
         position_rows=(changed_position,),
         lot_rows=(_lot(total_cost=Decimal("255.87")),),
     )
-    app, engine, factory, _, _ = _publication_app(app_factory, tmp_path, [*initial, *update])
+    app, engine, factory, _, _ = _publication_app(
+        app_factory, tmp_path, [*initial, *update, *initial]
+    )
     try:
         with TestClient(app, base_url="http://localhost:8000") as client:
             first = client.post("/api/v1/portfolio/sync")
@@ -981,6 +982,9 @@ def test_post_flush_failure_rolls_back_complete_generation_and_reports_failure(
             assert portfolio["coverage"]["lookthrough"] is True
             failures = client.get("/api/v1/activity?event_type=sync&status=failed").json()
             assert failures["total"] == 1
+            recovered = client.post("/api/v1/portfolio/sync")
+            assert recovered.status_code == 200, recovered.text
+            assert recovered.json()["generation"] == 2
             assert failures["items"][0]["details"]["code"] == "sync_publish_failed"
     finally:
         engine.dispose()

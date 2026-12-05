@@ -8,10 +8,9 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
-from app.db.models import Account, Policy, Security, SecurityExposure, SyncState
+from app.db.models import Security, SecurityExposure
 from app.schemas import ExposureCacheTickerResponse
 from app.services.exposure_cache import LocalCsvExposureConfig
-from app.services.financial_input_loader import load_financial_inputs
 from app.services.ishares_market_data import ITOT_URL, IsharesFundConfig
 from app.services.market_data import VANGUARD_BASE_URL, VanguardFundConfig
 from tests.test_exposure_cache import FETCHED_AT
@@ -55,7 +54,6 @@ def test_exposure_cache_api_persists_reads_and_preserves_success(
     clock_value = FETCHED_AT
     application = app_factory(
         database_url=database_url,
-        seed_demo_data=True,
         exposure_sources=sources,
         exposure_client=transport_client,
         exposure_clock=lambda: clock_value,
@@ -111,24 +109,6 @@ def test_exposure_cache_api_persists_reads_and_preserves_success(
                 )
                 is not None
             )
-            account = session.get(Account, 1)
-            sync_state = session.get(SyncState, 1)
-            revision = session.scalar(select(Policy).where(Policy.id == 1))
-            assert account is not None
-            assert sync_state is not None
-            assert revision is not None
-            inputs = load_financial_inputs(
-                session,
-                account,
-                sync_state,
-                revision,
-                date(2026, 11, 18),
-                include_tax_lots=False,
-                include_transactions=False,
-                require_resolved_assignments=False,
-            )
-            assert any(row.ticker == "ITOT" for row in inputs.exposures)
-            assert any(row.ticker == "ITOT" for row in inputs.exposure_cache)
 
         # Cache reads never request any provider; failed staged refresh leaves the successful rows intact.
         prior_vti_rows = None

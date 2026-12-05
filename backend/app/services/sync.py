@@ -228,13 +228,17 @@ def validate_snapshot(snapshot: BrokerSnapshot) -> None:
         if quote.bid_usd and quote.ask_usd and quote.bid_usd > quote.ask_usd:
             raise AppError("invalid_quote", "Quote bid cannot exceed ask", status_code=422)
 
-    transaction_keys = [transaction.broker_transaction_key for transaction in snapshot.transactions]
-    if len(set(transaction_keys)) != len(transaction_keys):
-        raise AppError(
-            "duplicate_transaction",
-            "Broker snapshot contains duplicate transaction IDs",
-            status_code=422,
-        )
+    transaction_keys: set[str] = set()
+    for transaction in snapshot.transactions:
+        key = transaction.broker_transaction_key
+        if key in transaction_keys:
+            raise AppError(
+                "duplicate_transaction",
+                f"Broker snapshot contains duplicate transaction ID {key!r} "
+                f"({transaction.transaction_kind} {transaction.ticker!r} on {transaction.trade_date})",
+                status_code=422,
+            )
+        transaction_keys.add(key)
     if any(not key.strip() for key in transaction_keys):
         raise AppError(
             "incomplete_transaction",

@@ -80,7 +80,7 @@ Order preview and submission are currently disabled and will only be enabled whe
 
 ## 6. Point-in-time workflow
 
-1. **Sync** the managed account’s 30-day transaction history, then balances, positions, and exact per-position lots; do not request quotes from E*TRADE or claim quote coverage. If transaction pages overlap, retain the last decoded row per ID and base retained-row coverage/date extrema on the unique rows. Use investable cash (`Computed.cashAvailableForInvestment`) and settled cash (`Computed.settledCashForInvestment`); if the balance has no broker as-of, label the snapshot using the response receipt time. Validate completeness before atomic publication.
+1. **Sync** the managed account’s 30-day transaction history, then balances, positions, and exact per-position lots; do not request quotes from E*TRADE or claim quote coverage. Keep the last decoded row per transaction ID and skip rows dated after the local history end date; skipped rows do not block sync or enter the snapshot. Use investable cash (`Computed.cashAvailableForInvestment`) and settled cash (`Computed.settledCashForInvestment`); if the balance has no broker as-of, label the snapshot using the response receipt time. Validate completeness before atomic publication.
 2. **Validate** saved policy, holding resolution, same-generation planning marks, lot availability, wash history, cash, and restrictions.
 3. **Optimize** a small batch jointly within batch caps, IRS tax netting, retained TLH target, non-worsening drift bounds, cash, and wash-sale constraints; integerize to whole shares and independently validate in exact arithmetic.
 4. **Review** ranked groups, adjust group/lot selection (re-solving replacement buys on the backend), and export CSV/JSON without placing orders.

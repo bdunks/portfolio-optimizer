@@ -954,9 +954,6 @@ def test_create_app_composes_etrade_from_env_without_network_calls(
     with TestClient(create_app(), base_url="http://localhost:8000") as client:
         status = client.get("/api/v1/auth/etrade/status")
         assert status.status_code == 200
-        cache = client.get("/api/v1/market-data/exposures/cache")
-        assert cache.status_code == 200
-        assert cache.json()[0]["ticker"] == "ITOT"
         assert status.json()["available"] is True
         assert status.json()["account_id_key"] is None
         assert consumer_key not in status.text

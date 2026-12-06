@@ -434,6 +434,7 @@ class EtradeReadAdapter:
                 detail_payload = self._get_json(
                     "position-lots",
                     self._position_detail_path(account.account_id_key, position_id),
+                    ticker=position.ticker,
                 )
                 detail_rows = self._position_lot_rows(detail_payload)
                 lots.extend(self._decode_lot(lot_row, position, as_of) for lot_row in detail_rows)
@@ -847,7 +848,7 @@ class EtradeReadAdapter:
             )
         return eligible[0]
 
-    def _get_json(self, operation: str, path: str) -> object | None:
+    def _get_json(self, operation: str, path: str, *, ticker: str | None = None) -> object | None:
         url = f"{self._base_url}{path}"
         total_attempts = _MAX_TRANSIENT_RETRIES + 1
         response: requests.Response | None = None
@@ -900,7 +901,12 @@ class EtradeReadAdapter:
             finally:
                 session.close()
 
-            logger.info("E*TRADE upstream: GET %s -> HTTP %d", url, response.status_code)
+            logger.info(
+                "E*TRADE upstream: GET %s -> HTTP %d%s",
+                url,
+                response.status_code,
+                f" ticker={ticker}" if ticker is not None else "",
+            )
 
             if response.status_code != 200 and logger.isEnabledFor(logging.DEBUG):
                 logger.debug(

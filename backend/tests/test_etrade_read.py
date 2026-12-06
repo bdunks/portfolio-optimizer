@@ -283,11 +283,22 @@ def test_response_body_is_logged_once_at_debug_before_validation(
     failure_info = _response(status=500)
     failure_info._content = raw_body
     failure_info.headers["X-Request-Id"] = "unique-info-request-id"
-    reader, _, _, _ = _adapter([failure_info])
+    reader, _, _, _ = _adapter(
+        [
+            _response(_accounts(_account("one"))),
+            _response(_portfolio(_position("AAA", "123", Decimal(1)))),
+            failure_info,
+        ]
+    )
     caplog.clear()
     caplog.set_level(logging.INFO, logger="uvicorn.error.etrade_read")
-    error = _raise_code(lambda: reader.list_accounts(), "etrade_read_http_error")
+    error = _raise_code(lambda: reader.fetch_portfolio_with_lots(), "etrade_read_http_error")
     assert error.status_code == 502
+    assert any(
+        record.levelno == logging.INFO
+        and "/portfolio/123 -> HTTP 500 ticker=AAA" in record.getMessage()
+        for record in caplog.records
+    )
     assert "failure-body-sentinel" not in caplog.text
     assert "unique-info-request-id" not in caplog.text
 

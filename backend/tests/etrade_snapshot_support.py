@@ -88,9 +88,9 @@ def _json_text(value: object) -> str:
     return json.dumps(value, separators=(",", ":"))
 
 
-def _response(payload: object) -> requests.Response:
+def _response(payload: object, *, status: int = 200) -> requests.Response:
     response = requests.Response()
-    response.status_code = 200
+    response.status_code = status
     response._content = _json_text(payload).encode()
     response.encoding = "utf-8"
     response.headers["Content-Type"] = "application/json"
@@ -115,7 +115,9 @@ def _adapter(
     session_factory: sessionmaker[Session] | None = None,
     history_start_date: date | None = None,
     history_end_date: date | None = None,
-) -> tuple[EtradeReadAdapter, StubTransport]:
+    clock: Callable[[], datetime] | None = None,
+) -> tuple[EtradeReadAdapter, StubTransport, EtradeOAuthService]:
+    now = clock or (lambda: NOW)
     transport = StubTransport(
         [
             _token_response("request-token-test", "request-secret-test"),
@@ -128,7 +130,7 @@ def _adapter(
         "consumer-key-test",
         "consumer-secret-test",
         transport=transport,
-        clock=lambda: NOW,
+        clock=now,
     )
     oauth.start()
     oauth.verify("123456")
@@ -137,7 +139,7 @@ def _adapter(
         EtradeReadAdapter(
             oauth,
             environment="sandbox",
-            clock=lambda: NOW,
+            clock=now,
             monotonic_clock=pacing_clock.monotonic,
             sleep=pacing_clock.sleep,
             session_factory=session_factory,
@@ -145,6 +147,7 @@ def _adapter(
             history_end_date=history_end_date,
         ),
         transport,
+        oauth,
     )
 
 
@@ -281,10 +284,11 @@ def _quote(
     *,
     timestamp: int | None = None,
     status: str = "REALTIME",
+    last: Decimal | None = Decimal("10.02"),
 ) -> dict[str, object]:
     quote: dict[str, object] = {
         "Product": {"symbol": ticker},
-        "All": {"bid": Decimal("10.01"), "ask": Decimal("10.03"), "lastTrade": Decimal("10.02")},
+        "Fundamental": {"lastTrade": last},
         "quoteStatus": status,
     }
     if timestamp is not None:

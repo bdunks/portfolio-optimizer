@@ -28,7 +28,6 @@ class AppOverrides:
     exposure_sources: tuple[ExposureSourceConfig, ...] = ()
     exposure_client: httpx.Client | None = None
     exposure_clock: Callable[[], datetime] | None = None
-    enable_itot_refresh: bool = False
     use_environment_etrade: bool = False
     etrade_transport: BaseAdapter | None = None
     etrade_clock: Callable[[], datetime] | None = None

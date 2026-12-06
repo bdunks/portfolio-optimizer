@@ -9,6 +9,7 @@ from pydantic import (
     BeforeValidator,
     ConfigDict,
     Field,
+    PrivateAttr,
     StrictInt,
     StrictStr,
     field_validator,
@@ -154,6 +155,7 @@ class BrokerSnapshot(StrictModel):
     transactions: list[TransactionInput]
     exposures: list[ExposureInput] = Field(default_factory=list)
     balance_as_of_source_ms: StrictInt | None = None
+    _omitted_tickers: tuple[str, ...] = PrivateAttr(default=())
     balance_received_at: datetime | None = None
 
 
@@ -309,6 +311,7 @@ class SyncResponseDTO(StrictModel):
     as_of: datetime
     coverage: CoverageResponse
     account: str
+    omitted_tickers: list[str] = Field(default_factory=list)
 
 
 class PositionResponse(StrictModel):

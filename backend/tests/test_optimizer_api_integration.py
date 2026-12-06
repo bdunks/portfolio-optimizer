@@ -24,9 +24,13 @@ from app.optimizer.validation import CandidateValidation
 from tests.etrade_snapshot_support import (
     HISTORY_END,
     HISTORY_START,
+    NOW,
     adapter,
     http_responses,
     position,
+    quote,
+    quote_response,
+    response,
 )
 from tests.policy_fixture import activate_test_policy
 from tests.test_support import AppFactory
@@ -102,8 +106,15 @@ def _candidate_result(request: OptimizerRequest, status: str) -> OptimizerResult
 def _app(app_factory: AppFactory, tmp_path: Path, name: str) -> tuple[FastAPI, TestClient]:
     engine = create_database_engine(f"sqlite:///{tmp_path / name}")
     upgrade_database(engine)
-    broker, _ = adapter(
-        http_responses(position_rows=(position("VTI"),)),
+    broker, _, _ = adapter(
+        [
+            *http_responses(position_rows=(position("VTI"),)),
+            response(
+                quote_response(
+                    quote("ITOT", timestamp=int(NOW.timestamp())),
+                )
+            ),
+        ],
         session_factory=make_session_factory(engine),
         history_start_date=HISTORY_START,
         history_end_date=HISTORY_END,

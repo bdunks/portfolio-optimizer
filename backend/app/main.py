@@ -144,10 +144,14 @@ def create_app(overrides: AppOverrides | None = None) -> FastAPI:
     broker = configuration.broker
     publication_hook = configuration.publication_hook
     etrade_oauth = configuration.etrade_oauth
-    exposure_sources = configuration.exposure_sources
+    exposure_sources = (
+        (IsharesFundConfig("ITOT", ITOT_URL),)
+        if overrides is None
+        else configuration.exposure_sources
+    )
     exposure_client = configuration.exposure_client
     exposure_clock = configuration.exposure_clock
-    enable_itot_refresh = configuration.enable_itot_refresh
+
     owned_engine = engine is None
     db_engine = engine or create_database_engine(db_url)
     sessions = make_session_factory(db_engine)
@@ -155,16 +159,13 @@ def create_app(overrides: AppOverrides | None = None) -> FastAPI:
     validation_executor = BoundedValidationExecutor(max_workers=2)
 
     owned_exposure_client = False
-    if enable_itot_refresh:
-        if not exposure_sources:
-            exposure_sources = (IsharesFundConfig("ITOT", ITOT_URL),)
-        if (
-            exposure_client is None
-            and any(isinstance(source, IsharesFundConfig) for source in exposure_sources)
-            and not any(isinstance(source, VanguardFundConfig) for source in exposure_sources)
-        ):
-            exposure_client = httpx.Client(timeout=10.0, follow_redirects=False)
-            owned_exposure_client = True
+    if (
+        exposure_client is None
+        and any(isinstance(source, IsharesFundConfig) for source in exposure_sources)
+        and not any(isinstance(source, VanguardFundConfig) for source in exposure_sources)
+    ):
+        exposure_client = httpx.Client(timeout=10.0, follow_redirects=False)
+        owned_exposure_client = True
 
     runtime = AppRuntime(
         engine=db_engine,
@@ -367,7 +368,7 @@ def _standard_app(*, exposure_clock: Callable[[], datetime] | None = None) -> Fa
     return create_app(
         AppOverrides(
             exposure_clock=exposure_clock,
-            enable_itot_refresh=os.getenv("PORTFOLIO_ENABLE_ITOT_REFRESH") == "1",
+            exposure_sources=(IsharesFundConfig("ITOT", ITOT_URL),),
             use_environment_etrade=True,
         )
     )

@@ -6,7 +6,7 @@ import re
 import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from fractions import Fraction
@@ -50,7 +50,6 @@ _UTC_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 _PAGE_SIZE = 200
 _MAX_PAGES = 100
 _TRANSACTION_PAGE_SIZE = 50
-_DEFAULT_MAX_QUOTE_AGE = timedelta(minutes=15)
 _MAX_QUOTE_SYMBOLS_PER_REQUEST = 25
 _MAX_QUOTE_BATCHES = 100
 _MIN_REQUEST_INTERVAL_SECONDS = 0.75
@@ -77,12 +76,13 @@ class EtradeAccountCandidate:
 
 @dataclass(frozen=True, slots=True)
 class EtradePortfolioWithLots:
-    """Complete read-only account holdings result; no balances or quote coverage implied."""
+    """Read-only portfolio result with exact accepted lots and any omitted tickers."""
 
     account: EtradeAccountCandidate
     as_of: datetime
     positions: tuple[PositionInput, ...]
     lots: tuple[LotInput, ...]
+    omitted_tickers: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -148,10 +148,8 @@ class EtradeQuoteRecord:
     quote_status_source: object | None
     date_time_utc_source: object | None
     as_of: datetime | None
-    bid_usd: Decimal | None
-    ask_usd: Decimal | None
     last_usd: Decimal | None
-    quality: Literal["good", "stale", "unusable"]
+    quality: Literal["good", "unusable"]
     received_at: datetime
 
     def as_quote_input(self, sync_generation: int) -> QuoteInput | None:
@@ -160,30 +158,32 @@ class EtradeQuoteRecord:
             return None
         return QuoteInput(
             ticker=self.ticker,
-            bid_usd=self.bid_usd,
-            ask_usd=self.ask_usd,
+            bid_usd=None,
+            ask_usd=None,
             last_usd=self.last_usd,
             source="ETRADE",
             as_of=self.as_of,
             quality=self.quality,
             sync_generation=sync_generation,
+            quote_status=(
+                self.quote_status_source if isinstance(self.quote_status_source, str) else None
+            ),
         )
 
 
 @dataclass(frozen=True, slots=True)
 class EtradeQuoteCoverage:
-    """Bounded requested quote set and explicit missing/stale/unusable coverage."""
+    """Bounded requested quote set and explicit missing/unusable coverage."""
 
     requested_symbols: tuple[str, ...]
     records: tuple[EtradeQuoteRecord, ...]
     missing_symbols: tuple[str, ...]
-    stale_symbols: tuple[str, ...]
     unusable_symbols: tuple[str, ...]
     completed_at: datetime
 
     @property
     def complete(self) -> bool:
-        return not (self.missing_symbols or self.stale_symbols or self.unusable_symbols)
+        return not (self.missing_symbols or self.unusable_symbols)
 
     def as_quote_inputs(self, sync_generation: int) -> tuple[QuoteInput, ...]:
         return tuple(
@@ -233,7 +233,6 @@ class EtradeReadAdapter:
         clock: Callable[[], datetime] | None = None,
         monotonic_clock: Callable[[], float] | None = None,
         sleep: Callable[[float], None] | None = None,
-        quote_max_age: timedelta = _DEFAULT_MAX_QUOTE_AGE,
     ) -> None:
         if environment not in _DATA_BASES:
             raise ValueError("Unsupported E*TRADE environment")
@@ -247,9 +246,6 @@ class EtradeReadAdapter:
         self._clock = clock or (lambda: datetime.now(UTC))
         self._monotonic_clock = monotonic_clock or time.monotonic
         self._sleep = sleep or time.sleep
-        if not isinstance(quote_max_age, timedelta) or quote_max_age < timedelta(0):
-            raise ValueError("quote_max_age must be a nonnegative timedelta")
-        self._quote_max_age = quote_max_age
         self._last_request_start: float | None = None
         self._pacing_lock = threading.Lock()
         if (history_start_date is None) != (history_end_date is None):
@@ -292,7 +288,7 @@ class EtradeReadAdapter:
                 )
         balance = self._fetch_balances(account)
         portfolio = self._fetch_portfolio_with_lots(account)
-        return BrokerSnapshot(
+        snapshot = BrokerSnapshot(
             account_id_key=account.account_id_key,
             display_name=account.display_name,
             account_type=account.account_type,
@@ -318,6 +314,8 @@ class EtradeReadAdapter:
             balance_as_of_source_ms=balance.as_of_source,
             balance_received_at=balance.received_at,
         )
+        snapshot._omitted_tickers = portfolio.omitted_tickers
+        return snapshot
 
     def _read_binding(self) -> str | None:
         assert self._session_factory is not None
@@ -381,10 +379,11 @@ class EtradeReadAdapter:
     ) -> EtradePortfolioWithLots:
         """Read holdings for an account already resolved by the caller."""
         as_of = self._now()
-
         positions: list[PositionInput] = []
         lots: list[LotInput] = []
+        omitted_tickers: list[str] = []
         seen_position_ids: set[str] = set()
+        seen_tickers: set[str] = set()
         current_page = 1
         visited_pages: set[int] = set()
 
@@ -421,18 +420,41 @@ class EtradeReadAdapter:
                         "etrade_read_duplicate_position", "E*TRADE returned duplicate position IDs."
                     )
                 seen_position_ids.add(position_id)
-                if any(item.ticker == position.ticker for item in positions):
+                if position.ticker in seen_tickers:
                     _fail(
                         "etrade_read_duplicate_position",
                         "E*TRADE returned duplicate security positions.",
                     )
-                positions.append(position)
+                seen_tickers.add(position.ticker)
 
-                detail_payload = self._get_json(
-                    "position-lots",
-                    self._position_detail_path(account.account_id_key, position_id),
-                )
+                try:
+                    detail_payload = self._get_json(
+                        "position-lots",
+                        self._position_detail_path(account.account_id_key, position_id),
+                        ticker=position.ticker,
+                    )
+                except AppError as exc:
+                    if exc.code not in {"etrade_read_http_error", "etrade_read_transport_error"}:
+                        raise
+                    logger.warning(
+                        "Omitting E*TRADE holding ticker=%s because lot detail failed (reason=%s): %s",
+                        position.ticker,
+                        exc.code,
+                        exc.message,
+                    )
+                    omitted_tickers.append(position.ticker)
+                    continue
+
                 detail_rows = self._position_lot_rows(detail_payload)
+                if not detail_rows:
+                    logger.warning(
+                        "Omitting E*TRADE holding ticker=%s because E*TRADE returned no tax lots (missing or empty detail)",
+                        position.ticker,
+                    )
+                    omitted_tickers.append(position.ticker)
+                    continue
+
+                positions.append(position)
                 lots.extend(self._decode_lot(lot_row, position, as_of) for lot_row in detail_rows)
 
             next_page = markers.next_page
@@ -448,7 +470,9 @@ class EtradeReadAdapter:
             _fail("etrade_read_page_limit", "E*TRADE portfolio exceeded the page limit.")
 
         self._validate_lot_coverage(positions, lots)
-        return EtradePortfolioWithLots(account, as_of, tuple(positions), tuple(lots))
+        return EtradePortfolioWithLots(
+            account, as_of, tuple(positions), tuple(lots), tuple(omitted_tickers)
+        )
 
     def fetch_transactions(
         self,
@@ -636,12 +660,10 @@ class EtradeReadAdapter:
         """Read the deduplicated held/enabled-candidate union in bounded signed batches."""
         requested: list[str] = []
         seen_symbols: set[str] = set()
-        held_symbols: set[str] = set()
         for security in held_securities:
             if not isinstance(security, PositionInput):
                 _fail("etrade_read_quote_query_invalid", "Held quote securities are invalid.")
             symbol = _normalize_symbol(security.ticker, "held security")
-            held_symbols.add(symbol)
             if symbol not in seen_symbols:
                 requested.append(symbol)
                 seen_symbols.add(symbol)
@@ -662,7 +684,7 @@ class EtradeReadAdapter:
                 "E*TRADE quote request exceeded the bounded batch limit.",
             )
         if not requested:
-            return EtradeQuoteCoverage((), (), (), (), (), self._now())
+            return EtradeQuoteCoverage((), (), (), (), self._now())
 
         records_by_symbol: dict[str, EtradeQuoteRecord] = {}
         for start in range(0, len(requested), _MAX_QUOTE_SYMBOLS_PER_REQUEST):
@@ -680,7 +702,7 @@ class EtradeReadAdapter:
             rows = _as_rows(response["QuoteData"], "quote data")
             batch_symbols = set(batch)
             for row in rows:
-                record = self._decode_quote_record(row, received_at, held_symbols)
+                record = self._decode_quote_record(row, received_at)
                 if record.ticker not in batch_symbols:
                     _fail(
                         "etrade_read_quote_symbol_foreign",
@@ -693,27 +715,10 @@ class EtradeReadAdapter:
                     )
                 records_by_symbol[record.ticker] = record
 
-        completed_at = self._now()
-        records_by_symbol = {
-            ticker: replace(
-                record,
-                quality=self._quote_quality(
-                    record.as_of,
-                    record.quote_status_source,
-                    record.bid_usd,
-                    record.ask_usd,
-                    record.last_usd,
-                    completed_at,
-                    ticker in held_symbols,
-                ),
-            )
-            for ticker, record in records_by_symbol.items()
-        }
         missing = tuple(symbol for symbol in requested if symbol not in records_by_symbol)
         ordered_records = tuple(
             records_by_symbol[symbol] for symbol in requested if symbol in records_by_symbol
         )
-        stale = tuple(record.ticker for record in ordered_records if record.quality == "stale")
         unusable = tuple(
             record.ticker for record in ordered_records if record.quality == "unusable"
         )
@@ -721,74 +726,37 @@ class EtradeReadAdapter:
             requested_symbols=tuple(requested),
             records=ordered_records,
             missing_symbols=missing,
-            stale_symbols=stale,
             unusable_symbols=unusable,
-            completed_at=completed_at,
+            completed_at=self._now(),
         )
 
     def _decode_quote_record(
-        self, row: Mapping[str, object], received_at: datetime, held_symbols: set[str]
+        self, row: Mapping[str, object], received_at: datetime
     ) -> EtradeQuoteRecord:
         if "Product" not in row:
             _fail("etrade_read_quotes_malformed", "E*TRADE quote product is missing.")
         product = _as_mapping(row["Product"], "quote product")
         ticker = _normalize_symbol(product.get("symbol"), "quote symbol")
-        if "All" not in row:
+        if "Fundamental" not in row:
             _fail("etrade_read_quotes_malformed", "E*TRADE quote prices are missing.")
-        all_fields = _as_mapping(row["All"], "quote prices")
-        price_fields = ("bid", "ask", "lastTrade")
-        if any(field not in all_fields for field in price_fields):
-            _fail("etrade_read_quote_price_missing", "E*TRADE quote price fields are incomplete.")
-        bid = _optional_quote_price(all_fields["bid"], "bid")
-        ask = _optional_quote_price(all_fields["ask"], "ask")
-        last = _optional_quote_price(all_fields["lastTrade"], "last trade")
+        fields = _as_mapping(row["Fundamental"], "quote prices")
+        if "lastTrade" not in fields:
+            _fail("etrade_read_quote_price_missing", "E*TRADE quote last trade is missing.")
+        raw_last = fields["lastTrade"]
+        last = None if raw_last is None else _decimal(raw_last, "quote last trade")
         status_source = row.get("quoteStatus")
         timestamp_source = row.get("dateTimeUTC")
         as_of = _quote_time(timestamp_source)
-        quality = self._quote_quality(
-            as_of, status_source, bid, ask, last, received_at, ticker in held_symbols
-        )
 
         return EtradeQuoteRecord(
             ticker=ticker,
             quote_status_source=status_source,
             date_time_utc_source=timestamp_source,
             as_of=as_of,
-            bid_usd=bid,
-            ask_usd=ask,
             last_usd=last,
-            quality=quality,
+            quality="good" if as_of is not None and last is not None and last > 0 else "unusable",
             received_at=received_at,
         )
-
-    def _quote_quality(
-        self,
-        as_of: datetime | None,
-        status_source: object | None,
-        bid: Decimal | None,
-        ask: Decimal | None,
-        last: Decimal | None,
-        reference_time: datetime,
-        require_last: bool,
-    ) -> Literal["good", "stale", "unusable"]:
-        if as_of is None:
-            return "unusable"
-        age = reference_time - as_of
-        if age < timedelta(0) or age > self._quote_max_age:
-            return "stale"
-        prices_positive = all(price is None or price > 0 for price in (bid, ask, last))
-        spread_usable = bid is not None and ask is not None and bid <= ask
-        bid_usable = bid is not None and bid > 0
-        ask_usable = ask is not None and ask > 0
-        bid_or_ask_usable = bid_usable or ask_usable
-        last_usable = last is not None and last > 0
-        candidate_price_usable = last_usable or spread_usable or bid_or_ask_usable
-        usable_prices = (
-            prices_positive
-            and not (bid is not None and ask is not None and bid > ask)
-            and (last_usable if require_last else candidate_price_usable)
-        )
-        return "good" if status_source == "REALTIME" and usable_prices else "unusable"
 
     def _resolve_account(
         self,
@@ -844,7 +812,7 @@ class EtradeReadAdapter:
             )
         return eligible[0]
 
-    def _get_json(self, operation: str, path: str) -> object | None:
+    def _get_json(self, operation: str, path: str, *, ticker: str | None = None) -> object | None:
         url = f"{self._base_url}{path}"
         total_attempts = _MAX_TRANSIENT_RETRIES + 1
         response: requests.Response | None = None
@@ -897,7 +865,12 @@ class EtradeReadAdapter:
             finally:
                 session.close()
 
-            logger.info("E*TRADE upstream: GET %s -> HTTP %d", url, response.status_code)
+            logger.info(
+                "E*TRADE upstream: GET %s -> HTTP %d%s",
+                url,
+                response.status_code,
+                f" ticker={ticker}" if ticker is not None else "",
+            )
 
             if response.status_code != 200 and logger.isEnabledFor(logging.DEBUG):
                 logger.debug(
@@ -931,8 +904,13 @@ class EtradeReadAdapter:
             self._oauth.record_activity()
             return None
         if response.status_code != 200:
+            code = (
+                "etrade_read_auth_error"
+                if operation == "position-lots" and response.status_code in {401, 403}
+                else "etrade_read_http_error"
+            )
             _fail(
-                "etrade_read_http_error",
+                code,
                 f"E*TRADE {operation} read failed (HTTP {response.status_code}).",
                 502,
             )
@@ -971,7 +949,7 @@ class EtradeReadAdapter:
     @staticmethod
     def _quotes_path(symbols: Sequence[str]) -> str:
         encoded_symbols = ",".join(quote(symbol, safe="") for symbol in symbols)
-        query = urlencode((("detailFlag", "ALL"),))
+        query = urlencode((("detailFlag", "FUNDAMENTAL"),))
         return f"/market/quote/{encoded_symbols}?{query}"
 
     def _transactions_path(
@@ -1031,17 +1009,26 @@ class EtradeReadAdapter:
         markers = _page_markers(wrapper, page_number)
         return rows, markers
 
-    def _position_lot_rows(self, payload: object | None) -> list[dict[str, object]]:
+    def _position_lot_rows(self, payload: object | None) -> list[dict[str, object]] | None:
         if payload is None:
-            _fail("etrade_read_lots_missing", "E*TRADE returned no exact position lots.")
+            return None
         root = _as_mapping(payload, "position lots response")
-        response = _as_mapping(root.get("PositionLotsResponse"), "position lots response")
-        if "PositionLot" not in response:
-            _fail("etrade_read_lots_missing", "E*TRADE position-lot response is incomplete.")
-        rows = _as_rows(response["PositionLot"], "position lot")
-        if not rows:
-            _fail("etrade_read_lots_missing", "E*TRADE returned no exact position lots.")
-        return rows
+        wrapper = root.get("PositionLotsResponse")
+        if wrapper is None:
+            if "data" in root:
+                _fail(
+                    "etrade_read_response_malformed", "E*TRADE position-lot response is malformed."
+                )
+            return None
+        response = _as_mapping(wrapper, "position lots response")
+        lot_value = response.get("PositionLot")
+        if lot_value is None:
+            if response.get("positionLot") is not None:
+                _fail("etrade_read_lots_missing", "E*TRADE position-lot response is incomplete.")
+            return None
+        if lot_value == []:
+            return []
+        return _as_rows(lot_value, "position lot")
 
     def _decode_position(self, row: Mapping[str, object], as_of: datetime) -> PositionInput:
         position_id = _identifier(row.get("positionId"), "position ID", maximum=19)
@@ -1669,10 +1656,6 @@ def _quote_time(value: object) -> datetime | None:
         return _UTC_EPOCH + timedelta(seconds=value)
     except OverflowError, ValueError:
         return None
-
-
-def _optional_quote_price(value: object, field: str) -> Decimal | None:
-    return None if value is None else _decimal(value, f"quote {field}")
 
 
 def _asset_type(product: Mapping[str, object]) -> Literal["EQUITY", "ETF"]:

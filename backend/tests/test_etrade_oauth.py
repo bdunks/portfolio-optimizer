@@ -948,7 +948,6 @@ def test_create_app_composes_etrade_from_env_without_network_calls(
     monkeypatch.setenv("ETRADE_CONSUMER_SECRET", consumer_secret)
     monkeypatch.setenv("ETRADE_ACCOUNT_ID_KEY", " \t ")
     monkeypatch.setenv("PORTFOLIO_DATABASE_URL", f"sqlite:///{tmp_path / 'default-app.sqlite3'}")
-    monkeypatch.delenv("PORTFOLIO_ENABLE_ITOT_REFRESH", raising=False)
     tripwire = StubAdapter([])
     monkeypatch.setattr(HTTPAdapter, "send", tripwire.send)
 

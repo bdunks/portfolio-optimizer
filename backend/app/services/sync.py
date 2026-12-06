@@ -11,6 +11,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
+from app.broker.etrade_read import EtradeReadAdapter
 from app.broker.protocol import ReadOnlyBroker
 from app.db.models import (
     Account,
@@ -20,13 +21,88 @@ from app.db.models import (
     CurrentQuote,
     CurrentTaxLot,
     ExposureCacheState,
+    Policy,
     Security,
     SecurityExposure,
     SyncState,
 )
+from app.domain.allocation import SecurityIdentity
 from app.domain.decimal_math import exact_sum
+from app.domain.financial_inputs import SecurityInput, configured_buy_candidates_from
 from app.schemas import BrokerSnapshot, LotCacheStatusResponse
+from app.schemas import QuoteInput as SnapshotQuoteInput
 from app.services.errors import AppError
+from app.services.financial_input_loader import load_allocation_policy
+
+
+def _with_etrade_candidate_quotes(
+    factory: sessionmaker[Session], broker: ReadOnlyBroker, snapshot: BrokerSnapshot
+) -> tuple[BrokerSnapshot, str | None]:
+    if not isinstance(broker, EtradeReadAdapter):
+        return snapshot, None
+    with factory() as session:
+        policy = session.get(Policy, 1)
+        if policy is None:
+            return snapshot, None
+        policy_save_token = policy.save_token
+        allocation = load_allocation_policy(session, policy.id)
+        candidate_tickers = {row.ticker.upper() for row in allocation.allowed_securities}
+        securities = (
+            tuple(
+                SecurityInput(
+                    SecurityIdentity(row.ticker, row.asset_type, row.is_completion_etf),
+                    row.id,
+                    row.tradable,
+                )
+                for row in session.scalars(
+                    select(Security).where(Security.ticker.in_(candidate_tickers))
+                ).all()
+            )
+            if candidate_tickers
+            else ()
+        )
+        candidates = configured_buy_candidates_from(allocation, securities)
+    held = {position.ticker.upper() for position in snapshot.positions}
+    tickers = tuple(candidate.ticker for candidate in candidates if candidate.ticker not in held)
+    if not tickers:
+        return snapshot, policy_save_token
+    quotes = broker.get_quotes((), tickers)
+    requested = set(tickers)
+    accepted_records = tuple(
+        record for record in quotes.records if record.as_of is not None and record.quality == "good"
+    )
+    accepted_tickers = {record.ticker.upper() for record in accepted_records}
+    failed = set(quotes.missing_symbols) | set(quotes.unusable_symbols)
+    affected = sorted(
+        failed | (requested - accepted_tickers) | (requested ^ set(quotes.requested_symbols))
+    )
+    if (
+        not quotes.complete
+        or set(quotes.requested_symbols) != requested
+        or len(accepted_records) != len(tickers)
+        or accepted_tickers != requested
+    ):
+        raise AppError(
+            "etrade_sync_quote_unavailable",
+            f"E*TRADE candidate quotes are missing or unusable for {', '.join(affected or tickers)}; prior snapshot was retained",
+            status_code=502,
+            details={"tickers": affected or list(tickers)},
+        )
+    snapshot_quotes = []
+    for record in accepted_records:
+        assert record.as_of is not None
+        snapshot_quotes.append(
+            SnapshotQuoteInput(
+                ticker=record.ticker,
+                last_usd=record.last_usd,
+                source="ETRADE",
+                as_of=record.as_of,
+                quality=record.quality,
+            )
+        )
+    snapshot_data = snapshot.model_dump(mode="python")
+    snapshot_data["quotes"] = [*snapshot.quotes, *snapshot_quotes]
+    return BrokerSnapshot.model_validate(snapshot_data), policy_save_token
 
 
 def get_lot_cache_status(session: Session) -> LotCacheStatusResponse:
@@ -97,6 +173,27 @@ def get_lot_cache_status(session: Session) -> LotCacheStatusResponse:
         and account.as_of is not None
     )
     freshness = "unknown" if not provenance else ("current" if coverage else "stale")
+    last_attempted_at = state.started_at if state is not None else None
+    if state is not None and state.last_error_code is not None:
+        failures = session.execute(
+            select(ActivityEvent.details, ActivityEvent.created_at).where(
+                ActivityEvent.event_type == "sync", ActivityEvent.status == "failed"
+            )
+        ).all()
+        latest_failure_attempt = None
+        successful_attempt = (
+            _utc_datetime(state.started_at) if state.started_at is not None else None
+        )
+        for details, created_at in failures:
+            attempt = _failure_attempt_started_at(details, created_at)
+            if (
+                attempt is not None
+                and (successful_attempt is None or attempt >= successful_attempt)
+                and (latest_failure_attempt is None or attempt > latest_failure_attempt)
+            ):
+                latest_failure_attempt = attempt
+        if latest_failure_attempt is not None:
+            last_attempted_at = latest_failure_attempt
     return LotCacheStatusResponse(
         freshness=freshness,
         current_generation=generation,
@@ -104,7 +201,7 @@ def get_lot_cache_status(session: Session) -> LotCacheStatusResponse:
         source_generation=generation if provenance else None,
         source_as_of=account.as_of if provenance and account is not None else None,
         cached_at=state.completed_at if provenance and state is not None else None,
-        last_attempted_at=state.started_at if state is not None else None,
+        last_attempted_at=last_attempted_at,
         last_error_code=state.last_error_code if state is not None else None,
         last_error_summary=state.last_error_summary if state is not None else None,
         position_count=len(positions),
@@ -302,6 +399,22 @@ def _security_for_ticker(
     return security
 
 
+def _utc_datetime(value: datetime) -> datetime:
+    return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
+
+
+def _failure_attempt_started_at(details: object, created_at: datetime) -> datetime | None:
+    if isinstance(details, dict) and details.get("status_ignored") is True:
+        return None
+    attempt = details.get("attempt_started_at") if isinstance(details, dict) else None
+    if isinstance(attempt, str):
+        try:
+            return _utc_datetime(datetime.fromisoformat(attempt))
+        except ValueError:
+            pass
+    return _utc_datetime(created_at)
+
+
 def _record_failure(
     factory: sessionmaker[Session],
     *,
@@ -316,9 +429,23 @@ def _record_failure(
         if state is None:
             state = SyncState(id=1, current_generation=0, coverage={}, complete=False)
             session.add(state)
-        state.started_at = started_at
-        state.last_error_code = code
-        state.last_error_summary = summary[:500]
+        previous_failures = session.execute(
+            select(ActivityEvent.details, ActivityEvent.created_at).where(
+                ActivityEvent.event_type == "sync", ActivityEvent.status == "failed"
+            )
+        ).all()
+        latest_attempt = _utc_datetime(state.started_at) if state.started_at is not None else None
+        for details, created_at in previous_failures:
+            previous_attempt = _failure_attempt_started_at(details, created_at)
+            if previous_attempt is not None and (
+                latest_attempt is None or previous_attempt > latest_attempt
+            ):
+                latest_attempt = previous_attempt
+        status_ignored = latest_attempt is not None and _utc_datetime(started_at) < latest_attempt
+
+        if not status_ignored:
+            state.last_error_code = code
+            state.last_error_summary = summary[:500]
         session.add(
             ActivityEvent(
                 id=str(uuid4()),
@@ -326,7 +453,12 @@ def _record_failure(
                 event_type="sync",
                 status="failed",
                 correlation_id=correlation_id,
-                details={"code": code, "message": summary[:300]},
+                details={
+                    "code": code,
+                    "message": summary[:300],
+                    "attempt_started_at": started_at.isoformat(),
+                    "status_ignored": status_ignored,
+                },
             )
         )
 
@@ -340,9 +472,16 @@ def sync_portfolio(
 ) -> dict[str, object]:
     """Capture and validate a broker snapshot before atomically publishing its full generation."""
     started_at = datetime.now(UTC)
+    candidate_policy_save_token: str | None = None
+    omitted_tickers: tuple[str, ...] = ()
     try:
         raw_snapshot = broker.fetch_snapshot()
+        if isinstance(raw_snapshot, BrokerSnapshot):
+            omitted_tickers = raw_snapshot._omitted_tickers
         snapshot = BrokerSnapshot.model_validate(raw_snapshot)
+        snapshot, candidate_policy_save_token = _with_etrade_candidate_quotes(
+            factory, broker, snapshot
+        )
         validate_snapshot(snapshot)
     except AppError as exc:
         _record_failure(
@@ -383,6 +522,17 @@ def sync_portfolio(
     try:
         with factory.begin() as session:
             session.connection(execution_options={"sqlite_begin_mode": "IMMEDIATE"})
+            if isinstance(broker, EtradeReadAdapter):
+                current_policy_save_token = session.scalar(
+                    select(Policy.save_token).where(Policy.id == 1)
+                )
+                if current_policy_save_token != candidate_policy_save_token:
+                    raise AppError(
+                        "etrade_sync_policy_changed",
+                        "E*TRADE policy changed while candidate quotes were being fetched; retry Sync Portfolio",
+                        status_code=409,
+                        details={"retry_sync": True},
+                    )
             account = session.get(Account, 1)
             if account is not None and account.broker_account_id_key != snapshot.account_id_key:
                 raise AppError(
@@ -602,6 +752,7 @@ def sync_portfolio(
             "as_of": snapshot.as_of,
             "coverage": coverage,
             "account": snapshot.display_name,
+            "omitted_tickers": list(omitted_tickers),
         }
     except AppError as exc:
         _record_failure(

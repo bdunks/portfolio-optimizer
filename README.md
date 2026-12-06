@@ -14,10 +14,7 @@ Local, single-user, **single-account**, tax-aware decision-support app for one m
 cd backend
 uv sync
 uv run alembic upgrade head
-uv run uvicorn app.main:app --reload --host 127.0.0.1 --port 8000 --env-file .env
-# Optional: enable manual ITOT look-through refresh (no fetch on startup)
-PORTFOLIO_ENABLE_ITOT_REFRESH=1 uv run uvicorn app.main:app --reload --host 127.0.0.1 --port 8000 --env-file .env
-
+uv run uvicorn app.main:app --reload --host 127.0.0.1 --port 8000 --env-file .env  # ITOT refresh is available manually by default
 # Terminal 2 — Frontend UI (http://127.0.0.1:9000)
 cd frontend
 npm install

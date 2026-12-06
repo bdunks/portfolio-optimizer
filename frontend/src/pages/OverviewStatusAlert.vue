@@ -76,6 +76,14 @@ const warnings = computed(() => {
     'policy',
   ]);
   const portfolio = store.portfolio;
+  const omittedTickers = store.lastSync?.omitted_tickers ?? [];
+  if (omittedTickers.length > 0) {
+    const tickers = omittedTickers.join(', ');
+    const noun = omittedTickers.length === 1 ? 'holding' : 'holdings';
+    result.push(
+      `E*TRADE did not return tax lots for ${tickers}; totals and analysis exclude the ${noun}.`,
+    );
+  }
   if (portfolio) {
     if (portfolio.status === 'not_synced') result.push('Portfolio has not been synced.');
     if (!portfolio.sync.complete) result.push('Portfolio sync is incomplete.');

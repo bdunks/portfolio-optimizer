@@ -248,14 +248,24 @@ def test_position_detail_transport_error_is_sanitized(
             *failures,
         ]
     )
+    result = reader.fetch_portfolio_with_lots()
 
-    error = _raise_code(lambda: reader.fetch_portfolio_with_lots(), "etrade_read_transport_error")
-
-    assert error.status_code == 502
-    assert error.message == "E*TRADE position-lots read failed."
-    assert error.details == {}
-    assert "synthetic-private-url-and-response" not in str(error)
+    assert result.omitted_tickers == ("AAA",)
+    assert result.positions == ()
+    assert result.lots == ()
     assert len(_api_calls(transport)) == expected_calls
+
+
+def test_position_detail_auth_http_error_remains_fail_closed() -> None:
+    reader, _, _, _ = _adapter(
+        [
+            _response(_accounts(_account("one"))),
+            _response(_portfolio(_position("AAA", "123", Decimal(1)))),
+            _response({}, status=401),
+        ]
+    )
+
+    _raise_code(lambda: reader.fetch_portfolio_with_lots(), "etrade_read_auth_error")
 
 
 def test_response_body_is_logged_once_at_debug_before_validation(
@@ -283,11 +293,23 @@ def test_response_body_is_logged_once_at_debug_before_validation(
     failure_info = _response(status=500)
     failure_info._content = raw_body
     failure_info.headers["X-Request-Id"] = "unique-info-request-id"
-    reader, _, _, _ = _adapter([failure_info])
+    reader, _, _, _ = _adapter(
+        [
+            _response(_accounts(_account("one"))),
+            _response(_portfolio(_position("AAA", "123", Decimal(1)))),
+            failure_info,
+        ]
+    )
     caplog.clear()
     caplog.set_level(logging.INFO, logger="uvicorn.error.etrade_read")
-    error = _raise_code(lambda: reader.list_accounts(), "etrade_read_http_error")
-    assert error.status_code == 502
+    result = reader.fetch_portfolio_with_lots()
+    assert result.omitted_tickers == ("AAA",)
+    assert any(
+        record.levelno == logging.WARNING
+        and "ticker=AAA" in record.getMessage()
+        and "HTTP 500" in record.getMessage()
+        for record in caplog.records
+    )
     assert "failure-body-sentinel" not in caplog.text
     assert "unique-info-request-id" not in caplog.text
 
@@ -539,7 +561,9 @@ def test_nonterminating_basis_conversion_preserves_authoritative_total_and_marks
     assert lot.quality_flags == ["lot_unit_basis_approximate"]
 
 
-def test_missing_lot_fields_or_empty_detail_fail_closed() -> None:
+def test_missing_lot_fields_fail_closed_and_absent_detail_is_omitted(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     position = _position("AAA", "101", Decimal(1), inline_lots=[])
     missing_available = _lot("missing-available", Decimal(1))
     del missing_available["availableQty"]
@@ -568,10 +592,14 @@ def test_missing_lot_fields_or_empty_detail_fail_closed() -> None:
         [
             _response(_accounts(_account("one"))),
             _response(_portfolio(position)),
-            _response({"PositionLotsResponse": {"PositionLot": []}}),
+            _response({"PositionLotsResponse": {"metadata": "present"}}),
         ]
     )
-    _raise_code(lambda: empty_reader.fetch_portfolio_with_lots(), "etrade_read_lots_missing")
+    result = empty_reader.fetch_portfolio_with_lots()
+    assert result.positions == ()
+    assert result.lots == ()
+    assert result.omitted_tickers == ("AAA",)
+    assert "ticker=AAA" in caplog.text
 
 
 def test_duplicate_lot_and_position_ids_are_rejected() -> None:

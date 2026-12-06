@@ -564,6 +564,53 @@ def test_unclassified_position_is_published_but_blocks_recommendations_and_recov
         engine.dispose()
 
 
+def test_sync_omits_unavailable_holding_atomically_and_reports_ticker(
+    app_factory: AppFactory, tmp_path: Path
+) -> None:
+    initial_bbb = _position(ticker="BBB", position_id="202")
+    product = initial_bbb["Product"]
+    assert isinstance(product, dict)
+    product["cusip"] = "987654321"
+    first_cycle = _http_responses(
+        position_rows=(initial_bbb,),
+        lot_rows=(_lot(shares=Decimal(1), available=Decimal(1), total_cost=Decimal(12)),),
+        transaction_rows=(_transaction(account_id=ACCOUNT_ID),),
+    )
+    second_cycle = [
+        *_http_responses(
+            position_rows=(
+                _position(ticker="AAA", position_id="101"),
+                _position(ticker="BBB", position_id="202"),
+            ),
+            lot_rows=(_lot(shares=Decimal(1), available=Decimal(1), total_cost=Decimal(10)),),
+            transaction_rows=(_transaction(account_id=ACCOUNT_ID),),
+        ),
+        _response({"private": "synthetic-detail-failure"}, status=503),
+        _response({"private": "synthetic-detail-failure"}, status=503),
+        _response({"private": "synthetic-detail-failure"}, status=503),
+    ]
+    app, engine, _, _, _ = _publication_app(app_factory, tmp_path, [*first_cycle, *second_cycle])
+    try:
+        with TestClient(app, base_url="http://localhost:8000") as client:
+            first = client.post("/api/v1/portfolio/sync")
+            assert first.status_code == 200, first.text
+            assert first.json()["omitted_tickers"] == []
+            assert client.get("/api/v1/lots?ticker=BBB").json()["total"] == 1
+
+            second = client.post("/api/v1/portfolio/sync")
+            assert second.status_code == 200, second.text
+            assert second.json()["status"] == "complete"
+            assert second.json()["omitted_tickers"] == ["BBB"]
+            portfolio = client.get("/api/v1/portfolio").json()
+            assert portfolio["sync"]["complete"] is True
+            assert "omitted_tickers" not in portfolio
+            assert [item["ticker"] for item in portfolio["positions"]] == ["AAA"]
+            assert client.get("/api/v1/lots?ticker=BBB").json()["items"] == []
+            assert client.get("/api/v1/lots?ticker=AAA").json()["total"] == 1
+    finally:
+        engine.dispose()
+
+
 def test_composed_sync_publishes_exact_generation_readback_and_restart(
     app_factory: AppFactory, tmp_path: Path
 ) -> None:

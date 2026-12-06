@@ -450,6 +450,7 @@ export type SyncResponseDTO = {
   "as_of": string;
   "coverage": CoverageResponse;
   "account": string;
+  "omitted_tickers"?: Array<string>;
 };
 
 export type SyncStatusResponse = {

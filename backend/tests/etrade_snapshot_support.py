@@ -88,9 +88,9 @@ def _json_text(value: object) -> str:
     return json.dumps(value, separators=(",", ":"))
 
 
-def _response(payload: object) -> requests.Response:
+def _response(payload: object, *, status: int = 200) -> requests.Response:
     response = requests.Response()
-    response.status_code = 200
+    response.status_code = status
     response._content = _json_text(payload).encode()
     response.encoding = "utf-8"
     response.headers["Content-Type"] = "application/json"

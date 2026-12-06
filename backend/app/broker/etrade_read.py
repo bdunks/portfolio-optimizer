@@ -77,12 +77,13 @@ class EtradeAccountCandidate:
 
 @dataclass(frozen=True, slots=True)
 class EtradePortfolioWithLots:
-    """Complete read-only account holdings result; no balances or quote coverage implied."""
+    """Read-only portfolio result with exact accepted lots and any omitted tickers."""
 
     account: EtradeAccountCandidate
     as_of: datetime
     positions: tuple[PositionInput, ...]
     lots: tuple[LotInput, ...]
+    omitted_tickers: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -295,7 +296,7 @@ class EtradeReadAdapter:
                 )
         balance = self._fetch_balances(account)
         portfolio = self._fetch_portfolio_with_lots(account)
-        return BrokerSnapshot(
+        snapshot = BrokerSnapshot(
             account_id_key=account.account_id_key,
             display_name=account.display_name,
             account_type=account.account_type,
@@ -321,6 +322,8 @@ class EtradeReadAdapter:
             balance_as_of_source_ms=balance.as_of_source,
             balance_received_at=balance.received_at,
         )
+        snapshot._omitted_tickers = portfolio.omitted_tickers
+        return snapshot
 
     def _read_binding(self) -> str | None:
         assert self._session_factory is not None
@@ -384,10 +387,11 @@ class EtradeReadAdapter:
     ) -> EtradePortfolioWithLots:
         """Read holdings for an account already resolved by the caller."""
         as_of = self._now()
-
         positions: list[PositionInput] = []
         lots: list[LotInput] = []
+        omitted_tickers: list[str] = []
         seen_position_ids: set[str] = set()
+        seen_tickers: set[str] = set()
         current_page = 1
         visited_pages: set[int] = set()
 
@@ -424,19 +428,41 @@ class EtradeReadAdapter:
                         "etrade_read_duplicate_position", "E*TRADE returned duplicate position IDs."
                     )
                 seen_position_ids.add(position_id)
-                if any(item.ticker == position.ticker for item in positions):
+                if position.ticker in seen_tickers:
                     _fail(
                         "etrade_read_duplicate_position",
                         "E*TRADE returned duplicate security positions.",
                     )
-                positions.append(position)
+                seen_tickers.add(position.ticker)
 
-                detail_payload = self._get_json(
-                    "position-lots",
-                    self._position_detail_path(account.account_id_key, position_id),
-                    ticker=position.ticker,
-                )
+                try:
+                    detail_payload = self._get_json(
+                        "position-lots",
+                        self._position_detail_path(account.account_id_key, position_id),
+                        ticker=position.ticker,
+                    )
+                except AppError as exc:
+                    if exc.code not in {"etrade_read_http_error", "etrade_read_transport_error"}:
+                        raise
+                    logger.warning(
+                        "Omitting E*TRADE holding ticker=%s because lot detail failed (reason=%s): %s",
+                        position.ticker,
+                        exc.code,
+                        exc.message,
+                    )
+                    omitted_tickers.append(position.ticker)
+                    continue
+
                 detail_rows = self._position_lot_rows(detail_payload)
+                if not detail_rows:
+                    logger.warning(
+                        "Omitting E*TRADE holding ticker=%s because E*TRADE returned no tax lots (missing or empty detail)",
+                        position.ticker,
+                    )
+                    omitted_tickers.append(position.ticker)
+                    continue
+
+                positions.append(position)
                 lots.extend(self._decode_lot(lot_row, position, as_of) for lot_row in detail_rows)
 
             next_page = markers.next_page
@@ -452,7 +478,9 @@ class EtradeReadAdapter:
             _fail("etrade_read_page_limit", "E*TRADE portfolio exceeded the page limit.")
 
         self._validate_lot_coverage(positions, lots)
-        return EtradePortfolioWithLots(account, as_of, tuple(positions), tuple(lots))
+        return EtradePortfolioWithLots(
+            account, as_of, tuple(positions), tuple(lots), tuple(omitted_tickers)
+        )
 
     def fetch_transactions(
         self,
@@ -940,8 +968,13 @@ class EtradeReadAdapter:
             self._oauth.record_activity()
             return None
         if response.status_code != 200:
+            code = (
+                "etrade_read_auth_error"
+                if operation == "position-lots" and response.status_code in {401, 403}
+                else "etrade_read_http_error"
+            )
             _fail(
-                "etrade_read_http_error",
+                code,
                 f"E*TRADE {operation} read failed (HTTP {response.status_code}).",
                 502,
             )
@@ -1040,17 +1073,26 @@ class EtradeReadAdapter:
         markers = _page_markers(wrapper, page_number)
         return rows, markers
 
-    def _position_lot_rows(self, payload: object | None) -> list[dict[str, object]]:
+    def _position_lot_rows(self, payload: object | None) -> list[dict[str, object]] | None:
         if payload is None:
-            _fail("etrade_read_lots_missing", "E*TRADE returned no exact position lots.")
+            return None
         root = _as_mapping(payload, "position lots response")
-        response = _as_mapping(root.get("PositionLotsResponse"), "position lots response")
-        if "PositionLot" not in response:
-            _fail("etrade_read_lots_missing", "E*TRADE position-lot response is incomplete.")
-        rows = _as_rows(response["PositionLot"], "position lot")
-        if not rows:
-            _fail("etrade_read_lots_missing", "E*TRADE returned no exact position lots.")
-        return rows
+        wrapper = root.get("PositionLotsResponse")
+        if wrapper is None:
+            if "data" in root:
+                _fail(
+                    "etrade_read_response_malformed", "E*TRADE position-lot response is malformed."
+                )
+            return None
+        response = _as_mapping(wrapper, "position lots response")
+        lot_value = response.get("PositionLot")
+        if lot_value is None:
+            if response.get("positionLot") is not None:
+                _fail("etrade_read_lots_missing", "E*TRADE position-lot response is incomplete.")
+            return None
+        if lot_value == []:
+            return []
+        return _as_rows(lot_value, "position lot")
 
     def _decode_position(self, row: Mapping[str, object], as_of: datetime) -> PositionInput:
         position_id = _identifier(row.get("positionId"), "position ID", maximum=19)

@@ -475,8 +475,11 @@ def sync_portfolio(
     """Capture and validate a broker snapshot before atomically publishing its full generation."""
     started_at = datetime.now(UTC)
     candidate_policy_save_token: str | None = None
+    omitted_tickers: tuple[str, ...] = ()
     try:
         raw_snapshot = broker.fetch_snapshot()
+        if isinstance(raw_snapshot, BrokerSnapshot):
+            omitted_tickers = raw_snapshot._omitted_tickers
         snapshot = BrokerSnapshot.model_validate(raw_snapshot)
         snapshot, candidate_policy_save_token = _with_etrade_candidate_quotes(
             factory, broker, snapshot
@@ -751,6 +754,7 @@ def sync_portfolio(
             "as_of": snapshot.as_of,
             "coverage": coverage,
             "account": snapshot.display_name,
+            "omitted_tickers": list(omitted_tickers),
         }
     except AppError as exc:
         _record_failure(

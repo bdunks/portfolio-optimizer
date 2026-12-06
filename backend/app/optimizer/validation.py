@@ -126,7 +126,7 @@ def _frozen_leg_input_errors(
             errors.append(f"unclassified_buy_candidate:{ticker}")
         elif security.tradable is not True:
             errors.append(f"security_not_tradable:{ticker}")
-        if inputs.uses_etrade_candidate_quotes:
+        if inputs.uses_etrade_candidate_marks:
             mark_exact = planning_mark_fraction_from_inputs(inputs, leg.ticker)
             mark = (
                 fraction_to_decimal_preserving_sign(mark_exact) if mark_exact is not None else None

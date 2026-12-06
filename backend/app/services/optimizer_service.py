@@ -7,7 +7,6 @@ both pass within the ProcessSupervisor's shared deadline.
 
 from __future__ import annotations
 
-import asyncio
 import contextlib
 import hashlib
 import json
@@ -24,7 +23,6 @@ from sqlalchemy import delete, func, select, update
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.orm import Session
 
-from app.broker.etrade_read import EtradeReadAdapter
 from app.db.models import (
     Account,
     ActivityEvent,
@@ -46,6 +44,7 @@ from app.domain.decimal_math import (
 )
 from app.domain.financial_inputs import (
     ETRADE_CANDIDATE_QUOTES_MODE,
+    ETRADE_SYNC_CANDIDATE_QUOTES_MODE,
     FinancialInputs,
     LotInput,
     QuoteInput,
@@ -123,7 +122,7 @@ def _etrade_marks_unavailable(tickers: Sequence[str]) -> AppError:
     affected = sorted(set(tickers))
     return AppError(
         "etrade_planning_mark_unavailable",
-        f"E*TRADE planning marks are missing or unusable for {', '.join(affected)}; no recommendations were created",
+        f"E*TRADE planning marks are missing or unusable for {', '.join(affected)}; run Sync Portfolio before creating recommendations",
         status_code=422,
         details={"tickers": affected},
     )
@@ -193,15 +192,7 @@ def _frozen_input(
         )
     inputs = load_financial_inputs(session, account, sync_state, policy, proposed_trade_date)
     if account.source.upper() == "ETRADE":
-        inputs = replace(inputs, quotes=())
-        unpriced_tickers = _unpriced_etrade_marks(inputs, include_candidates=False)
-        if unpriced_tickers:
-            raise AppError(
-                "etrade_planning_mark_unavailable",
-                f"E*TRADE planning marks are missing or unusable for {', '.join(unpriced_tickers)}; no recommendations were created",
-                status_code=422,
-                details={"tickers": unpriced_tickers},
-            )
+        inputs = replace(inputs, pricing_mode=ETRADE_SYNC_CANDIDATE_QUOTES_MODE)
     provenance = inputs.to_provenance()
     provenance.pop("source_checksum", None)
     return replace(inputs, source_checksum=_fingerprint_bundle(provenance))
@@ -210,7 +201,7 @@ def _frozen_input(
 def _with_frozen_pricing(
     inputs: FinancialInputs,
     quotes: tuple[QuoteInput, ...],
-    pricing_mode: Literal["etrade_candidate_quotes_v1"] | None,
+    pricing_mode: Literal["etrade_candidate_quotes_v1", "etrade_sync_candidate_quotes_v1"] | None,
     quote_read_at: datetime | None,
     *,
     source_checksum_override: str | None = None,
@@ -473,7 +464,8 @@ def prepare_optimizer_run(
     proposed_trade_date: date | None = None,
     batch_limits: Mapping[str, object] | None = None,
     frozen_quotes: tuple[QuoteInput, ...] | None = None,
-    pricing_mode: Literal["etrade_candidate_quotes_v1"] | None = None,
+    pricing_mode: Literal["etrade_candidate_quotes_v1", "etrade_sync_candidate_quotes_v1"]
+    | None = None,
     quote_read_at: datetime | None = None,
     source_checksum_override: str | None = None,
     allow_unquoted_candidates: bool = False,
@@ -505,8 +497,10 @@ def prepare_optimizer_run(
         )
     elif source_checksum_override is not None:
         source_inputs = replace(source_inputs, source_checksum=source_checksum_override)
-    if account.source.upper() == "ETRADE" and not allow_unquoted_candidates:
-        unpriced_tickers = _unpriced_etrade_marks(source_inputs)
+    if account.source.upper() == "ETRADE":
+        unpriced_tickers = _unpriced_etrade_marks(
+            source_inputs, include_candidates=not allow_unquoted_candidates
+        )
         if unpriced_tickers:
             raise _etrade_marks_unavailable(unpriced_tickers)
     optimizer_inputs, effective_batch = apply_run_batch_limits(
@@ -528,72 +522,6 @@ def prepare_optimizer_run(
         proposed_trade_date=trade_date,
         legacy_source_checksum=legacy_source_checksum,
     )
-
-
-def _prepared_with_candidate_quotes(
-    prepared: PreparedOptimizerRun,
-    quotes: tuple[QuoteInput, ...],
-    quote_read_at: datetime,
-) -> PreparedOptimizerRun:
-    inputs = _with_frozen_pricing(
-        prepared.inputs,
-        quotes,
-        ETRADE_CANDIDATE_QUOTES_MODE,
-        quote_read_at,
-    )
-    unpriced_tickers = _unpriced_etrade_marks(inputs)
-    if unpriced_tickers:
-        raise _etrade_marks_unavailable(unpriced_tickers)
-    bundle = inputs.to_provenance()
-    bundle["batch_settings"] = prepared.batch_settings
-    fingerprint = _fingerprint_bundle(bundle)
-    bundle["input_fingerprint"] = fingerprint
-    return replace(
-        prepared,
-        inputs=inputs,
-        frozen_input_bundle=bundle,
-        input_fingerprint=fingerprint,
-    )
-
-
-async def _freeze_etrade_candidate_quotes(
-    prepared: PreparedOptimizerRun,
-    quote_reader: EtradeReadAdapter | None,
-) -> PreparedOptimizerRun:
-    held = {position.ticker.upper() for position in prepared.inputs.positions}
-    tickers = tuple(
-        candidate.ticker
-        for candidate in configured_buy_candidates(prepared.inputs)
-        if candidate.ticker not in held
-    )
-    if not tickers:
-        return prepared
-    if quote_reader is None:
-        raise _etrade_marks_unavailable(tickers)
-    try:
-        coverage = await asyncio.to_thread(quote_reader.get_quotes, (), tickers)
-    except AppError as exc:
-        details = (
-            dict(exc.details)
-            if isinstance(exc.details, Mapping)
-            else {"upstream_details": exc.details}
-        )
-        details["tickers"] = sorted(set(tickers))
-        raise AppError(
-            exc.code,
-            exc.message,
-            status_code=exc.status_code,
-            details=details,
-        ) from exc
-    failed = sorted(
-        set(coverage.missing_symbols) | set(coverage.stale_symbols) | set(coverage.unusable_symbols)
-    )
-    if not coverage.complete or set(coverage.requested_symbols) != set(tickers):
-        raise _etrade_marks_unavailable(failed or tickers)
-    quote_inputs = coverage.as_quote_inputs(prepared.source_generation)
-    if {quote.ticker.upper() for quote in quote_inputs} != set(tickers):
-        raise _etrade_marks_unavailable(tickers)
-    return _prepared_with_candidate_quotes(prepared, quote_inputs, coverage.completed_at)
 
 
 def _assert_etrade_optimizer_input_current(
@@ -632,17 +560,38 @@ def assert_optimizer_run_current(
     )
     _assert_etrade_optimizer_input_current(session, prepared)
     if prepared.inputs.account.source.upper() == "ETRADE":
-        current = prepare_optimizer_run(
-            session,
-            request,
-            proposed_trade_date=prepared.proposed_trade_date,
-            batch_limits=prepared.batch_settings,
-            frozen_quotes=prepared.inputs.quotes or None,
-            pricing_mode=prepared.inputs.pricing_mode,
-            quote_read_at=prepared.inputs.quote_read_at,
-            source_checksum_override=prepared.inputs.source_checksum,
-            allow_unquoted_candidates=not prepared.inputs.uses_etrade_candidate_quotes,
-        )
+        try:
+            current = prepare_optimizer_run(
+                session,
+                request,
+                proposed_trade_date=prepared.proposed_trade_date,
+                batch_limits=prepared.batch_settings,
+                frozen_quotes=(
+                    prepared.inputs.quotes
+                    if not prepared.inputs.uses_etrade_sync_candidate_quotes
+                    else None
+                ),
+                pricing_mode=(
+                    None
+                    if prepared.inputs.uses_etrade_sync_candidate_quotes
+                    else prepared.inputs.pricing_mode
+                ),
+                quote_read_at=prepared.inputs.quote_read_at,
+                source_checksum_override=prepared.inputs.source_checksum,
+                allow_unquoted_candidates=(
+                    not prepared.inputs.uses_etrade_candidate_quotes
+                    and not prepared.inputs.uses_etrade_sync_candidate_quotes
+                ),
+            )
+        except AppError as error:
+            if error.code != "etrade_planning_mark_unavailable":
+                raise
+            raise AppError(
+                "stale_optimizer_input",
+                "Portfolio inputs or active policy changed while recommendations were being computed",
+                status_code=409,
+                details={"basket_unchanged": True},
+            ) from error
     else:
         current = prepare_optimizer_run(
             session,
@@ -1958,16 +1907,9 @@ async def create_production_run(
     validation_executor: BoundedValidationExecutor,
     *,
     correlation_id: str,
-    quote_reader: EtradeReadAdapter | None = None,
 ) -> OptimizerRun:
     with session.begin():
-        account = session.get(Account, 1)
-        if account is not None and account.source.upper() == "ETRADE":
-            prepared = prepare_optimizer_run(session, request, allow_unquoted_candidates=True)
-        else:
-            prepared = prepare_optimizer_run(session, request)
-    if prepared.inputs.account.source.upper() == "ETRADE":
-        prepared = await _freeze_etrade_candidate_quotes(prepared, quote_reader)
+        prepared = prepare_optimizer_run(session, request)
     with session.begin():
         _assert_etrade_optimizer_input_current(session, prepared)
         _assert_no_unclassified_current_holding(session)
@@ -2053,7 +1995,10 @@ def _run_state(session: Session, run_id: str) -> tuple[OptimizerRun, _RunState]:
         try:
             saved_inputs = _financial_inputs_for_saved_run(run)
         except (TypeError, ValueError) as exc:
-            if run.frozen_input_bundle.get("pricing_mode") == ETRADE_CANDIDATE_QUOTES_MODE:
+            if run.frozen_input_bundle.get("pricing_mode") in {
+                ETRADE_CANDIDATE_QUOTES_MODE,
+                ETRADE_SYNC_CANDIDATE_QUOTES_MODE,
+            }:
                 raise AppError(
                     "stale_run_source",
                     "The saved E*TRADE quote provenance is unavailable",
@@ -2069,16 +2014,22 @@ def _run_state(session: Session, run_id: str) -> tuple[OptimizerRun, _RunState]:
                 batch_limits=raw_settings,
                 frozen_quotes=(
                     saved_inputs.quotes
-                    if saved_inputs is not None and saved_inputs.quotes
+                    if saved_inputs is not None
+                    and not saved_inputs.uses_etrade_sync_candidate_quotes
                     else None
                 ),
-                pricing_mode=saved_inputs.pricing_mode if saved_inputs is not None else None,
+                pricing_mode=(
+                    saved_inputs.pricing_mode
+                    if saved_inputs is not None
+                    and not saved_inputs.uses_etrade_sync_candidate_quotes
+                    else None
+                ),
                 quote_read_at=saved_inputs.quote_read_at if saved_inputs is not None else None,
                 source_checksum_override=(
                     saved_inputs.source_checksum if saved_inputs is not None else None
                 ),
                 allow_unquoted_candidates=(
-                    saved_inputs is None or not saved_inputs.uses_etrade_candidate_quotes
+                    saved_inputs is None or not saved_inputs.uses_etrade_candidate_marks
                 ),
             )
         else:
@@ -2575,7 +2526,8 @@ def real_run_recommendations(session: Session, run: OptimizerRun) -> dict[str, o
         and str(account_provenance.get("source", "")).upper() == "ETRADE"
         and (
             not run.frozen_input_bundle.get("quotes")
-            or run.frozen_input_bundle.get("pricing_mode") == ETRADE_CANDIDATE_QUOTES_MODE
+            or run.frozen_input_bundle.get("pricing_mode")
+            in {ETRADE_CANDIDATE_QUOTES_MODE, ETRADE_SYNC_CANDIDATE_QUOTES_MODE}
         )
     ):
         with contextlib.suppress(TypeError, ValueError):

@@ -486,7 +486,7 @@ def mark_price_from_quote(quote: QuoteInput) -> Decimal | None:
 
 
 def etrade_candidate_mark_price_from_quote(quote: QuoteInput) -> Decimal | None:
-    """Apply the run-only midpoint, last-trade, then single-sided mark order."""
+    """Apply the E*TRADE candidate midpoint, last-trade, then single-sided mark order."""
     bid, ask, last = quote.bid_usd, quote.ask_usd, quote.last_usd
     if any(
         price is not None and (not price.is_finite() or price <= 0) for price in (bid, ask, last)
@@ -510,7 +510,7 @@ def quote_is_current_for_inputs(inputs: FinancialInputs, quote: QuoteInput | Non
         return False
     mark = (
         etrade_candidate_mark_price_from_quote(quote)
-        if inputs.uses_etrade_candidate_quotes
+        if inputs.uses_etrade_candidate_marks
         else mark_price_from_quote(quote)
     )
     if quote.sync_generation != inputs.source_generation or mark is None:
@@ -525,21 +525,24 @@ def quote_is_current_for_inputs(inputs: FinancialInputs, quote: QuoteInput | Non
             and quote.as_of.utcoffset() == UTC.utcoffset(quote.as_of)
             and quote.as_of <= read_at
         )
+    if inputs.uses_etrade_sync_candidate_quotes:
+        return quote.source.upper() == "ETRADE" and quote.as_of.utcoffset() == UTC.utcoffset(
+            quote.as_of
+        )
     return quote.as_of <= inputs.account.as_of
 
 
 def planning_mark_fraction_from_inputs(inputs: FinancialInputs, ticker: str) -> Fraction | None:
-    if inputs.uses_etrade_candidate_quotes:
-        if inputs.position_for(ticker) is not None:
-            return inputs.implied_position_mark_for(ticker)
-    elif inputs.uses_implied_position_marks:
+    if inputs.uses_etrade_candidate_marks and inputs.position_for(ticker) is not None:
+        return inputs.implied_position_mark_for(ticker)
+    if inputs.uses_implied_position_marks:
         return inputs.implied_position_mark_for(ticker)
     quote = inputs.quote_for(ticker)
     if quote is None or not quote_is_current_for_inputs(inputs, quote):
         return None
     mark = (
         etrade_candidate_mark_price_from_quote(quote)
-        if inputs.uses_etrade_candidate_quotes
+        if inputs.uses_etrade_candidate_marks
         else mark_price_from_quote(quote)
     )
     return Fraction(mark) if mark is not None else None
@@ -574,7 +577,7 @@ def evaluate_portfolio(
         )
     policy = inputs.policy.allocation
     legs = _normalized_legs(proposed_legs)
-    position_mark_source = inputs.uses_implied_position_marks or inputs.uses_etrade_candidate_quotes
+    position_mark_source = inputs.uses_implied_position_marks or inputs.uses_etrade_candidate_marks
     leg_prices_exact: dict[str, Fraction] = {}
     for leg in legs:
         if position_mark_source:

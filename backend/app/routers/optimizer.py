@@ -6,7 +6,6 @@ from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy.orm import Session
 from starlette.responses import Response
 
-from app.broker.etrade_read import EtradeReadAdapter
 from app.dependencies import AppRuntime, get_runtime, get_session
 from app.routers.responses import API_ERROR_RESPONSES
 from app.schemas import (
@@ -59,7 +58,6 @@ async def create_optimizer_run(
         runtime.optimizer_supervisor,
         runtime.optimizer_validation_executor,
         correlation_id=request.state.correlation_id,
-        quote_reader=(runtime.broker if isinstance(runtime.broker, EtradeReadAdapter) else None),
     )
     return real_run_recommendations(session, get_run(session, run.id))
 

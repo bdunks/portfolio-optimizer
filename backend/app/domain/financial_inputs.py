@@ -26,6 +26,7 @@ from app.domain.allocation import (
 from app.domain.decimal_math import fraction_is_decimal_terminating, fraction_to_decimal
 
 ETRADE_CANDIDATE_QUOTES_MODE = "etrade_candidate_quotes_v1"
+ETRADE_SYNC_CANDIDATE_QUOTES_MODE = "etrade_sync_candidate_quotes_v1"
 
 ProvenanceDateTime = Annotated[
     datetime,
@@ -248,7 +249,9 @@ class FinancialInputs:
     source_metadata: InputSourceMetadata = InputSourceMetadata()
     exposure_cache: tuple[ExposureCacheInput, ...] = ()
     schema: Literal["optimizer-run-input-v1"] = "optimizer-run-input-v1"
-    pricing_mode: Literal["etrade_candidate_quotes_v1"] | None = None
+    pricing_mode: (
+        Literal["etrade_candidate_quotes_v1", "etrade_sync_candidate_quotes_v1"] | None
+    ) = None
     quote_read_at: ProvenanceDateTime | None = None
 
     def quote_for(self, ticker: str) -> QuoteInput | None:
@@ -269,13 +272,24 @@ class FinancialInputs:
             and self.pricing_mode == "etrade_candidate_quotes_v1"
         )
 
+    @property
+    def uses_etrade_sync_candidate_quotes(self) -> bool:
+        return (
+            self.account.source.upper() == "ETRADE"
+            and self.pricing_mode == "etrade_sync_candidate_quotes_v1"
+        )
+
+    @property
+    def uses_etrade_candidate_marks(self) -> bool:
+        return self.uses_etrade_candidate_quotes or self.uses_etrade_sync_candidate_quotes
+
     def position_for(self, ticker: str) -> PositionInput | None:
         return next((row for row in self.positions if row.ticker.upper() == ticker.upper()), None)
 
     def implied_position_mark_for(self, ticker: str) -> Fraction | None:
         if self.account.source.upper() != "ETRADE":
             return None
-        if self.quotes and not self.uses_etrade_candidate_quotes:
+        if self.quotes and not self.uses_etrade_candidate_marks:
             return None
         position = self.position_for(ticker)
         if (
@@ -320,14 +334,20 @@ class ConfiguredBuyCandidate:
 
 def configured_buy_candidates(inputs: FinancialInputs) -> tuple[ConfiguredBuyCandidate, ...]:
     """Return configured, tradable fund candidates that resolve to a policy sleeve."""
+    return configured_buy_candidates_from(inputs.policy.allocation, inputs.securities)
+
+
+def configured_buy_candidates_from(
+    allocation: AllocationPolicy, securities: tuple[SecurityInput, ...]
+) -> tuple[ConfiguredBuyCandidate, ...]:
     priorities: dict[str, int] = {}
-    for row in inputs.policy.allocation.allowed_securities:
+    for row in allocation.allowed_securities:
         ticker = row.ticker.upper()
         priorities[ticker] = min(priorities.get(ticker, row.priority), row.priority)
-    securities = {row.identity.ticker.upper(): row for row in inputs.securities}
+    securities_by_ticker = {row.identity.ticker.upper(): row for row in securities}
     result: list[ConfiguredBuyCandidate] = []
     for ticker, priority in sorted(priorities.items(), key=lambda item: (item[1], item[0])):
-        security = securities.get(ticker)
+        security = securities_by_ticker.get(ticker)
         if security is None or not security.tradable:
             continue
         asset_type = security.identity.asset_type.upper()
@@ -335,7 +355,7 @@ def configured_buy_candidates(inputs: FinancialInputs) -> tuple[ConfiguredBuyCan
             asset_type in {"ETF", "MUTUAL_FUND"} or security.identity.is_completion_etf
         ):
             continue
-        assignment = resolve_holding(inputs.policy.allocation, security.identity).assignment
+        assignment = resolve_holding(allocation, security.identity).assignment
         if assignment is not None:
             result.append(ConfiguredBuyCandidate(ticker, priority, security, assignment))
     return tuple(result)

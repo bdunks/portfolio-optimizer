@@ -2022,6 +2022,19 @@ def test_etrade_candidate_quote_buys_unheld_itot_without_repricing_held_position
         ),
     )
 
+    legacy_inputs = replace(
+        inputs,
+        account=replace(inputs.account, as_of=NOW),
+        quotes=(
+            *inputs.quotes,
+            QuoteInput("AAPL", Decimal(149), Decimal(151), Decimal(150), "ETRADE", NOW, "good", 1),
+        ),
+        pricing_mode=None,
+        quote_read_at=None,
+    )
+    assert not legacy_inputs.uses_implied_position_marks
+    assert planning_mark_fraction_from_inputs(legacy_inputs, "AAPL") == Fraction(150)
+
     held_mark = planning_mark_fraction_from_inputs(inputs, "AAPL")
     assert held_mark == Fraction(100)
     assert planning_mark_fraction_from_inputs(inputs, "ITOT") == Fraction(1002, 100)

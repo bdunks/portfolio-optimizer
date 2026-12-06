@@ -115,7 +115,9 @@ def _adapter(
     session_factory: sessionmaker[Session] | None = None,
     history_start_date: date | None = None,
     history_end_date: date | None = None,
-) -> tuple[EtradeReadAdapter, StubTransport]:
+    clock: Callable[[], datetime] | None = None,
+) -> tuple[EtradeReadAdapter, StubTransport, EtradeOAuthService]:
+    now = clock or (lambda: NOW)
     transport = StubTransport(
         [
             _token_response("request-token-test", "request-secret-test"),
@@ -128,7 +130,7 @@ def _adapter(
         "consumer-key-test",
         "consumer-secret-test",
         transport=transport,
-        clock=lambda: NOW,
+        clock=now,
     )
     oauth.start()
     oauth.verify("123456")
@@ -137,7 +139,7 @@ def _adapter(
         EtradeReadAdapter(
             oauth,
             environment="sandbox",
-            clock=lambda: NOW,
+            clock=now,
             monotonic_clock=pacing_clock.monotonic,
             sleep=pacing_clock.sleep,
             session_factory=session_factory,
@@ -145,6 +147,7 @@ def _adapter(
             history_end_date=history_end_date,
         ),
         transport,
+        oauth,
     )
 
 

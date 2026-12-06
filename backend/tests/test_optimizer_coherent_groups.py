@@ -201,7 +201,6 @@ def _service_outcome(
         baseline_objective_value=None,
         estimated_tax_benefit_usd=None,
         estimated_trading_cost_usd=None,
-        exposure_coverage_complete=True,
         rounding_attempts=0,
         warnings=(),
         implementation_version="service-lifecycle-test",

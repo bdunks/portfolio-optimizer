@@ -137,6 +137,8 @@ Cached in `security_exposure` (valid up to 95 days) so optimization never makes 
 
 Loads current available lots, exact basis, cash, saved policy, cached look-through exposures, and wash-sale restrictions. For E*TRADE, held SELL/BUY tickers must have valid same-generation position-value marks; held marks never fall back to quotes. During Sync Portfolio, validate and persist eligible unheld configured tradable fund BUY candidate quotes with policy assignments; Run Optimizer requires these current-generation marks and freezes the saved input provenance without broker access or a runtime age check. All solver and exact validation paths use the shared mark derivation. Saved runs, currentness/publication checks, and subset re-solves reuse frozen inputs without network access. Other sources keep their existing frozen quote provenance. Excludes reserved shares, stale data, and ineligible candidates; refuses to run without a saved policy or while any current noncash holding is `UNCLASSIFIED` or unresolved.
 
+For E*TRADE runs using sync-cached candidate quotes, SELL positions and lots must match the frozen generation and must not be dated after its sync completion. The account as-of remains the balance timestamp; holdings read after the balance within that generation are not stale.
+
 Generates four candidate types: stock loss harvests, gain-aware stock/small-lot cleanup exits into sleeve ETFs, approved ETF swaps, and sleeve-drift / `0%`-target sleeve exits. **No minimum sell-notional filter:** small legacy/DRIP lots are desirable cleanup candidates. Apply `min_tlh_loss_pct` and `min_tlh_loss_usd` only to TLH screening (tested on exact ratios), without blocking cleanup within `gain_budget_usd` or out-of-band drift repair. Return no trades if no valid basket improves the configured objective over the no-trade baseline.
 
 ### 6.2 Exact IRS ST/LT tax netting (`domain/tax.py` & `optimizer/core.py`)
@@ -174,7 +176,7 @@ For each sleeve $s$ with target $w_s^*$, drift band $\pm \delta_s$, and current 
 - **Conceptual objective** (using the four configured weights):
   $$\min\; \lambda_{\text{band}} \sum_s \xi_s + \lambda_{\text{alloc}} \sum_s (w_s^{\text{post}} - w_s^*)^2 + \lambda_{\text{tax}} \cdot \text{IncrementalTaxCost} - \lambda_{\text{cleanup}} \cdot \text{CleanupReward}$$
 - Hard bounds enforce available lot shares, single-account settled cash, wash-sale exclusions, allowed ETFs, `gain_budget_usd`, `max_incremental_tax_cost_usd`, and batch limits.
-- Model US sleeve overlap against VTI/ITOT using cached `security_exposure` look-through data at security/factor level (never a 2,500-lot covariance matrix). Omit numerical tracking error rather than fabricating precision when benchmark inputs are incomplete.
+- Cached ETF look-through is for analysis and reporting only. Use ITOT as a benchmark for US direct-indexing overlap analysis, not as a substitute for other funds' holdings. Missing, stale, or partial constituent coverage does not affect recommendation eligibility or validation. Omit numerical tracking error when benchmark inputs are incomplete.
 
 ### 6.4 Two-pass small-batch solve, validation, and timeout
 
@@ -235,6 +237,7 @@ All routes live under `/api/v1` (except `/health`) and return the error envelope
 - **Unrestricted local backend logging:** This is a single-user local application. Backend logs are unrestricted and may log full E\*TRADE HTTP requests, responses, headers, and payloads to aid debugging.
 - **Git & local storage hygiene:** Keep `backend/.env`, `backend/data/` (SQLite DB and backups), real credentials, and exported account files out of Git. Protect local DB and `.env` with OS user file permissions.
 - **Migrations:** Schema changes go through Alembic scripts in `backend/migrations/versions/` and run automatically on startup (and via `uv run alembic upgrade head`).
+  Migration `0003_remove_group_annotations` removes obsolete recommendation-group annotation columns from older databases that still have them, without deleting recommendation rows (`d-0050`).
 
 ## 11. Verification & testing
 

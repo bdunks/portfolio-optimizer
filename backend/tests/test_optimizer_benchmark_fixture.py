@@ -6,40 +6,10 @@ from decimal import Decimal
 
 import pytest
 
-from app.domain.exposure import aggregate_lookthrough_exposure
 from app.domain.portfolio_accounting import evaluate_portfolio
 from app.optimizer.core import OptimizerRequest, optimize_worker
 from app.optimizer.validation import validate_candidate
 from tests.optimizer_benchmark_fixture import build_optimizer_benchmark_inputs
-
-
-def test_optimizer_benchmark_sector_fixture_is_complete_and_assessable() -> None:
-    inputs = build_optimizer_benchmark_inputs(seed=17)
-    sector_keys = {"technology", "healthcare", "other"}
-    itot_exposure = aggregate_lookthrough_exposure(inputs, tickers=("ITOT",), dimension="sector")
-    assert itot_exposure.coverage.complete is True
-    assert {row.exposure_key for row in itot_exposure.values} == sector_keys
-    assert sum((row.value_usd for row in itot_exposure.values), start=Decimal(0)) == Decimal(1)
-
-    held_and_candidate_tickers = {position.ticker for position in inputs.positions} | {
-        "VTI",
-        "VXUS",
-    }
-    for ticker in sorted(held_and_candidate_tickers):
-        exposure = aggregate_lookthrough_exposure(inputs, tickers=(ticker,), dimension="sector")
-        assert exposure.coverage.complete is True, ticker
-        assert {row.exposure_key for row in exposure.values} <= sector_keys
-        expected_value = next(
-            (
-                position.market_value_usd
-                for position in inputs.positions
-                if position.ticker == ticker
-            ),
-            Decimal(1),
-        )
-        assert (
-            sum((row.value_usd for row in exposure.values), start=Decimal(0)) == expected_value
-        ), ticker
 
 
 def test_optimizer_benchmark_fixture_is_deterministic_complete_and_full_sized() -> None:

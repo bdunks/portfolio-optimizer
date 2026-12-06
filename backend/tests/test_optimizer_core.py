@@ -21,8 +21,6 @@ from app.domain.allocation import (
 from app.domain.decimal_math import exact_difference
 from app.domain.financial_inputs import (
     ETRADE_CANDIDATE_QUOTES_MODE,
-    ExposureCacheInput,
-    ExposureDimensionCoverageInput,
     FinancialInputs,
     LookThroughExposureInput,
     LotInput,
@@ -652,45 +650,6 @@ def test_validator_rejects_buy_funding_shortfall_with_zero_fee() -> None:
         ),
     )
     assert validate_candidate(exact_cash_inputs, (buy,)).accepted
-
-
-def test_execution_validation_rejects_incomplete_cache_managed_buy_candidate() -> None:
-    inputs = _inputs()
-    inputs = replace(
-        inputs,
-        securities=tuple(
-            replace(row, identity=replace(row.identity, asset_type="EQUITY"))
-            if row.identity.ticker == "NEWETF"
-            else row
-            for row in inputs.securities
-        ),
-        account=replace(
-            inputs.account,
-            cash_usd=Decimal(1000),
-            settled_buying_power_usd=Decimal(1000),
-        ),
-        exposures=tuple(
-            replace(row, provider="manual_csv") if row.ticker == "NEWETF" else row
-            for row in inputs.exposures
-        ),
-        exposure_cache=(
-            ExposureCacheInput(
-                "NEWETF",
-                "manual_csv",
-                TRADE_DATE,
-                (
-                    ExposureDimensionCoverageInput("security", False),
-                    ExposureDimensionCoverageInput("sector", True),
-                ),
-            ),
-        ),
-    )
-    buy = ConsolidatedLeg("buy:NEWETF", "BUY", "NEWETF", Decimal(1), Decimal(100))
-
-    validation = validate_candidate(inputs, (buy,))
-
-    assert not validation.accepted
-    assert "buy_exposure_incomplete:NEWETF" in validation.reasons
 
 
 @pytest.mark.parametrize(
@@ -2246,38 +2205,6 @@ def test_etrade_nonterminating_mark_keeps_realized_pl_and_portfolio_values_exact
     assert evaluation.lot_effects[0].realized_pl_exact_usd == Fraction(0)
     assert evaluation.proposed_exact.cash_usd == Fraction(100, 3)
     assert evaluation.proposed_exact.portfolio_total_usd == Fraction(100)
-
-
-def test_optimizer_buy_screen_rejects_incomplete_cache_equity() -> None:
-    inputs = _buy_only_components_case()
-    inputs = replace(
-        inputs,
-        securities=tuple(
-            replace(row, identity=replace(row.identity, asset_type="EQUITY"))
-            if row.identity.ticker == "NEWETF"
-            else row
-            for row in inputs.securities
-        ),
-        exposure_cache=(
-            ExposureCacheInput(
-                "NEWETF",
-                "manual_csv",
-                TRADE_DATE,
-                (
-                    ExposureDimensionCoverageInput("security", False),
-                    ExposureDimensionCoverageInput("sector", True),
-                ),
-            ),
-        ),
-    )
-
-    result = optimize_worker(OptimizerRequest(inputs), time.monotonic() + 10)
-
-    assert result.status == "ready"
-    assert result.legs
-    assert "NEWETF" not in {leg.ticker for leg in result.legs}
-    assert "OTHERETF" in {leg.ticker for leg in result.legs}
-    assert any(leg.ticker == "OTHERETF" and leg.side == "BUY" for leg in result.legs)
 
 
 def test_expired_deadline_returns_no_legs() -> None:

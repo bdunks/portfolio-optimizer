@@ -810,27 +810,6 @@ def _wash_assessment_payload(
     return sale_rows, buy_rows
 
 
-def _exposure_coverage_payload(
-    validation: CandidateValidation | None,
-) -> dict[str, object] | None:
-    coverage = validation.exposure_coverage if validation is not None else None
-    if coverage is None:
-        return None
-    return {
-        "complete": coverage.complete,
-        "as_of_date": coverage.as_of_date.isoformat() if coverage.as_of_date else None,
-        "missing_tickers": list(coverage.missing_tickers),
-        "stale_tickers": list(coverage.stale_tickers),
-        "conflicting_tickers": list(coverage.conflicting_tickers),
-        "invalid_tickers": list(coverage.invalid_tickers),
-        "duplicate_rows_removed": coverage.duplicate_rows_removed,
-        "sources": [
-            {"provider": source.provider, "as_of_date": source.as_of_date.isoformat()}
-            for source in coverage.sources
-        ],
-    }
-
-
 def _search_evidence(metadata: OptimizerMetadata) -> dict[str, object]:
     """Expose incomplete-search diagnostics without presenting infeasibility as proven."""
     return {
@@ -915,14 +894,12 @@ def _optimizer_metrics(
             if validation is not None
             else {}
         ),
-        "exposure_coverage_complete": metadata.exposure_coverage_complete,
         "rounding_attempts": metadata.rounding_attempts,
         "warnings": warnings,
         "trade_group_priorities": priorities,
         "tax_assessment": tax,
         "sale_wash_assessments": sale_wash,
         "buy_wash_assessments": buy_wash,
-        "exposure_coverage": _exposure_coverage_payload(validation),
         "portfolio_effects": portfolio,
         "cash_before_usd": str(prepared.inputs.account.cash_usd),
         "cash_after_usd": str(evaluation.proposed.cash_usd) if evaluation is not None else None,

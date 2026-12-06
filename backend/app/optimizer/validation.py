@@ -17,11 +17,6 @@ from app.domain.decimal_math import (
     fraction_to_decimal,
     fraction_to_decimal_preserving_sign,
 )
-from app.domain.exposure import (
-    ExposureCoverage,
-    aggregate_lookthrough_exposure,
-    requires_lookthrough,
-)
 from app.domain.financial_inputs import FinancialInputs
 from app.domain.portfolio_accounting import (
     BasketValidationError,
@@ -66,7 +61,6 @@ class CandidateValidation:
     evaluation: PortfolioEvaluation | None
     tax: TaxEvaluation | None
     wash_assessments: tuple[WashSaleAssessment, ...]
-    exposure_coverage: ExposureCoverage | None
     objective_value: Decimal | None
     estimated_tax_benefit_usd: Decimal | None
     estimated_trading_cost_usd: Decimal | None
@@ -173,19 +167,14 @@ def _frozen_leg_input_errors(
         position = next((row for row in inputs.positions if row.ticker.upper() == ticker), None)
         if position is None:
             errors.append(f"frozen_position_unavailable:{ticker}")
-        elif (
-            position.sync_generation != inputs.source_generation
-            or position.as_of > inputs.account.as_of
-        ):
+        elif not inputs.holding_row_is_current(position):
             errors.append(f"frozen_position_stale:{ticker}")
         lots_by_id = {row.broker_lot_id: row for row in inputs.lots}
         for allocation in leg.selected_lots:
             lot = lots_by_id.get(allocation.broker_lot_id)
             if lot is None or lot.ticker.upper() != ticker:
                 errors.append(f"frozen_lot_unavailable:{ticker}:{allocation.broker_lot_id}")
-            elif (
-                lot.sync_generation != inputs.source_generation or lot.as_of > inputs.account.as_of
-            ):
+            elif not inputs.holding_row_is_current(lot):
                 errors.append(f"frozen_lot_stale:{ticker}:{allocation.broker_lot_id}")
     return errors
 
@@ -417,48 +406,6 @@ def _wash_validation(
     return reasons, sale_assessments, buy_assessments
 
 
-def _exposure_validation(
-    inputs: FinancialInputs,
-    legs: Sequence[ConsolidatedLeg],
-) -> tuple[list[str], ExposureCoverage | None]:
-    needs_exposure = False
-    for leg in legs:
-        security = inputs.security_for(leg.ticker)
-        if security is None or requires_lookthrough(
-            inputs, leg.ticker, security.identity.asset_type
-        ):
-            needs_exposure = True
-            break
-    if not needs_exposure:
-        return [], None
-    try:
-        aggregate = aggregate_lookthrough_exposure(inputs)
-    except ValueError, TypeError, ArithmeticError:
-        return ["exposure_coverage_unavailable"], None
-    coverage = aggregate.coverage
-    reasons: list[str] = []
-    if coverage.complete is not True:
-        reasons.append("incomplete_or_unknown_exposure_coverage")
-    # Require each newly purchased non-equity security to have its own usable unit-notional
-    # look-through, not just a complete aggregate for the holdings that happen to be present.
-    for leg in legs:
-        if leg.side != "BUY":
-            continue
-        security = inputs.security_for(leg.ticker)
-        if security is None or not requires_lookthrough(
-            inputs, leg.ticker, security.identity.asset_type
-        ):
-            continue
-        try:
-            candidate = aggregate_lookthrough_exposure(inputs, tickers=(leg.ticker,))
-        except ValueError, TypeError, ArithmeticError:
-            reasons.append(f"buy_exposure_unavailable:{leg.ticker}")
-            continue
-        if candidate.coverage.complete is not True or not candidate.values:
-            reasons.append(f"buy_exposure_incomplete:{leg.ticker}")
-    return reasons, coverage
-
-
 def _objective(
     inputs: FinancialInputs,
     evaluation: PortfolioEvaluation,
@@ -529,11 +476,11 @@ def validate_candidate(
     """Recompute and validate a basket using only owner-frozen input and Decimal domain logic."""
     if deadline is not None and time.monotonic() >= deadline:
         return CandidateValidation(
-            False, ("validation_deadline_exceeded",), (), None, None, (), None, None, None, None
+            False, ("validation_deadline_exceeded",), (), None, None, (), None, None, None
         )
     config, config_errors = read_objective_policy(inputs)
     if config is None:
-        return CandidateValidation(False, config_errors, (), None, None, (), None, None, None, None)
+        return CandidateValidation(False, config_errors, (), None, None, (), None, None, None)
     errors: list[str] = []
     warnings: list[str] = []
     normalized_legs = tuple(legs)
@@ -549,7 +496,7 @@ def validate_candidate(
         errors.append("validation_deadline_exceeded")
     if errors:
         return CandidateValidation(
-            False, tuple(errors), tuple(warnings), None, None, (), None, None, None, None
+            False, tuple(errors), tuple(warnings), None, None, (), None, None, None
         )
     try:
         evaluation = evaluate_portfolio(inputs, normalized_legs)
@@ -561,7 +508,6 @@ def validate_candidate(
             None,
             None,
             (),
-            None,
             None,
             None,
             None,
@@ -581,7 +527,6 @@ def validate_candidate(
             evaluation,
             None,
             (),
-            None,
             None,
             None,
             None,
@@ -611,7 +556,6 @@ def validate_candidate(
             evaluation=evaluation,
             tax=tax,
             wash_assessments=(),
-            exposure_coverage=None,
             objective_value=None,
             estimated_tax_benefit_usd=tax.estimated_tax_benefit_usd,
             estimated_trading_cost_usd=None,
@@ -628,7 +572,6 @@ def validate_candidate(
             evaluation=evaluation,
             tax=tax,
             wash_assessments=(),
-            exposure_coverage=None,
             objective_value=None,
             estimated_tax_benefit_usd=None,
             estimated_trading_cost_usd=None,
@@ -645,24 +588,6 @@ def validate_candidate(
             evaluation=evaluation,
             tax=tax,
             wash_assessments=wash_assessments,
-            exposure_coverage=None,
-            objective_value=None,
-            estimated_tax_benefit_usd=tax.estimated_tax_benefit_usd,
-            estimated_trading_cost_usd=None,
-            buy_wash_assessments=buy_wash_assessments,
-        )
-    exposure_errors, exposure_coverage = _exposure_validation(inputs, normalized_legs)
-    errors.extend(exposure_errors)
-    if deadline is not None and time.monotonic() >= deadline:
-        errors.append("validation_deadline_exceeded")
-        return CandidateValidation(
-            accepted=False,
-            reasons=tuple(dict.fromkeys(errors)),
-            warnings=tuple(dict.fromkeys(warnings)),
-            evaluation=evaluation,
-            tax=tax,
-            wash_assessments=wash_assessments,
-            exposure_coverage=exposure_coverage,
             objective_value=None,
             estimated_tax_benefit_usd=tax.estimated_tax_benefit_usd,
             estimated_trading_cost_usd=None,
@@ -680,8 +605,6 @@ def validate_candidate(
         errors.append("validation_deadline_exceeded")
     if tax.estimated_tax_benefit_usd is None:
         warnings.append("tax_profile_incomplete_estimated_benefit_null")
-    if exposure_coverage is not None:
-        warnings.append("exposure_coverage_only_no_tracking_error_inferred")
     return CandidateValidation(
         accepted=not errors,
         reasons=tuple(dict.fromkeys(errors)),
@@ -689,7 +612,6 @@ def validate_candidate(
         evaluation=evaluation,
         tax=tax,
         wash_assessments=wash_assessments,
-        exposure_coverage=exposure_coverage,
         objective_value=objective_value,
         estimated_tax_benefit_usd=tax.estimated_tax_benefit_usd,
         estimated_trading_cost_usd=_ZERO,

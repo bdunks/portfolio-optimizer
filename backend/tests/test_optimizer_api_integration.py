@@ -96,7 +96,6 @@ def _candidate_result(request: OptimizerRequest, status: str) -> OptimizerResult
         baseline_objective_value=None,
         estimated_tax_benefit_usd=None,
         estimated_trading_cost_usd=None,
-        exposure_coverage_complete=None,
         rounding_attempts=0,
         warnings=("tax_region_search_incomplete_deadline_or_solver",) if incomplete else (),
     )
@@ -152,7 +151,6 @@ def test_optimizer_http_capacity_rejection_and_validation_timeout_persist_truthf
                 evaluation=None,
                 tax=None,
                 wash_assessments=(),
-                exposure_coverage=None,
                 objective_value=None,
                 estimated_tax_benefit_usd=None,
                 estimated_trading_cost_usd=None,

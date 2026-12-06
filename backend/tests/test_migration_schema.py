@@ -23,9 +23,11 @@ from app.db.models import (
     CurrentPosition,
     CurrentQuote,
     CurrentTaxLot,
+    OptimizerRun,
     Policy,
     PolicyAllowedSecurity,
     PolicySleeve,
+    RecommendationGroup,
     Security,
     SecurityExposure,
 )
@@ -53,6 +55,60 @@ def _upgrade_to_initial_schema(engine: Engine) -> None:
         command.upgrade(config, "0001_initial_schema")
 
 
+def test_upgrade_removes_legacy_recommendation_annotations(tmp_path: Path) -> None:
+    engine = create_database_engine(f"sqlite:///{tmp_path / 'legacy-recommendations.sqlite3'}")
+    try:
+        _upgrade_to_initial_schema(engine)
+        with Session(engine) as session, session.begin():
+            # Re-create the shape of the baseline before recommendation annotations were removed.
+            session.execute(text("ALTER TABLE recommendation_group ADD COLUMN note TEXT"))
+            session.execute(
+                text("ALTER TABLE recommendation_group ADD COLUMN rejected BOOLEAN NOT NULL")
+            )
+            session.execute(
+                text("ALTER TABLE recommendation_group ADD COLUMN rejection_reason TEXT")
+            )
+            session.add(
+                OptimizerRun(
+                    id="run",
+                    policy_revision_id="policy",
+                    source_generation=1,
+                    as_of=datetime(2026, 1, 1, tzinfo=UTC),
+                    status="COMPLETE",
+                )
+            )
+            session.flush()
+            session.execute(
+                text(
+                    "INSERT INTO recommendation_group "
+                    "(id, run_id, rank, group_type, rationale, impact, dependencies, selected, "
+                    "note, rejected, rejection_reason) "
+                    "VALUES ('old', 'run', 1, 'optimizer_trade', 'old group', '{}', '[]', 0, "
+                    "'old note', 1, 'old reason')"
+                )
+            )
+
+        upgrade_database(engine)
+
+        with Session(engine) as session, session.begin():
+            existing = session.get(RecommendationGroup, "old")
+            assert existing is not None
+            assert not existing.selected
+            session.add(
+                RecommendationGroup(
+                    id="new",
+                    run_id="run",
+                    rank=2,
+                    group_type="optimizer_trade",
+                    rationale="new group",
+                )
+            )
+        columns = _schema_sql(engine)["table", "recommendation_group"]
+        assert not any(column in columns for column in ("note", "rejected", "rejection_reason"))
+    finally:
+        engine.dispose()
+
+
 def test_fresh_migration_schema_matches_current_sqlalchemy_metadata(tmp_path: Path) -> None:
     migrated = create_database_engine(f"sqlite:///{tmp_path / 'fresh.sqlite3'}")
     reference = create_database_engine("sqlite:///:memory:")
@@ -64,7 +120,7 @@ def test_fresh_migration_schema_matches_current_sqlalchemy_metadata(tmp_path: Pa
         with migrated.connect() as connection:
             assert (
                 connection.scalar(text("SELECT version_num FROM alembic_version"))
-                == "0002_unclassified_asset_type"
+                == "0003_remove_group_annotations"
             )
             connection.execute(
                 text(
@@ -412,7 +468,7 @@ def test_alembic_cli_uses_private_protected_engine_and_environment_url(tmp_path:
             assert connection.scalar(text("PRAGMA busy_timeout")) == 5000
             assert (
                 connection.scalar(text("SELECT version_num FROM alembic_version"))
-                == "0002_unclassified_asset_type"
+                == "0003_remove_group_annotations"
             )
     finally:
         engine.dispose()

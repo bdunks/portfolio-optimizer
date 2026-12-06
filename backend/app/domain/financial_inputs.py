@@ -283,6 +283,16 @@ class FinancialInputs:
     def uses_etrade_candidate_marks(self) -> bool:
         return self.uses_etrade_candidate_quotes or self.uses_etrade_sync_candidate_quotes
 
+    def holding_row_is_current(self, row: PositionInput | LotInput) -> bool:
+        cutoff = self.account.as_of
+        if (
+            self.uses_etrade_sync_candidate_quotes
+            and self.source_metadata.sync_completed_at is not None
+        ):
+            # E*TRADE reads positions and lots after the balance, within the same sync.
+            cutoff = self.source_metadata.sync_completed_at
+        return row.sync_generation == self.source_generation and row.as_of <= cutoff
+
     def position_for(self, ticker: str) -> PositionInput | None:
         return next((row for row in self.positions if row.ticker.upper() == ticker.upper()), None)
 
@@ -328,7 +338,6 @@ class FinancialInputs:
 class ConfiguredBuyCandidate:
     ticker: str
     priority: int
-    security: SecurityInput
     assignment: SleeveAssignment
 
 
@@ -357,7 +366,7 @@ def configured_buy_candidates_from(
             continue
         assignment = resolve_holding(allocation, security.identity).assignment
         if assignment is not None:
-            result.append(ConfiguredBuyCandidate(ticker, priority, security, assignment))
+            result.append(ConfiguredBuyCandidate(ticker, priority, assignment))
     return tuple(result)
 
 

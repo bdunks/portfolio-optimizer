@@ -29,7 +29,6 @@ from app.domain.decimal_math import (
     fraction_to_decimal_preserving_sign,
     whole_share_floor,
 )
-from app.domain.exposure import aggregate_lookthrough_exposure, requires_lookthrough
 from app.domain.financial_inputs import (
     FinancialInputs,
     LotInput,
@@ -116,7 +115,6 @@ class OptimizerMetadata:
     baseline_objective_value: Decimal | None
     estimated_tax_benefit_usd: Decimal | None
     estimated_trading_cost_usd: Decimal | None
-    exposure_coverage_complete: bool | None
     rounding_attempts: int
     warnings: tuple[str, ...]
     implementation_version: str = OPTIMIZER_IMPLEMENTATION_VERSION
@@ -497,12 +495,7 @@ def _screen(
         sell_price, sell_price_exact = planning_mark
         if not security.tradable:
             continue
-        if (
-            position.sync_generation != inputs.source_generation
-            or position.as_of > inputs.account.as_of
-            or lot.sync_generation != inputs.source_generation
-            or lot.as_of > inputs.account.as_of
-        ):
+        if not (inputs.holding_row_is_current(position) and inputs.holding_row_is_current(lot)):
             warnings.append(f"stale_position_or_lot:{ticker}:{lot.broker_lot_id}")
             continue
         whole_available = _whole_floor(lot.available_shares)
@@ -905,7 +898,6 @@ def _screen(
     selected_sales, selected_tickers = selection
 
     buy_candidates: list[_BuyCandidate] = []
-    exposure_buy_cache: dict[str, bool] = {}
     potential_sale_proceeds = sum(
         (
             candidate.mark_price_exact * Fraction(_whole_floor(candidate.maximum_shares))
@@ -920,7 +912,6 @@ def _screen(
     for candidate in configured_buy_candidates(inputs):
         ticker = candidate.ticker
         priority = candidate.priority
-        security = candidate.security
         if time.monotonic() >= deadline:
             warnings.append("deadline_during_buy_screening")
             break
@@ -931,18 +922,6 @@ def _screen(
         sleeve_key = (candidate.assignment.sleeve_key,)
         if buy_price_exact <= 0:
             continue
-        if requires_lookthrough(inputs, ticker, security.identity.asset_type):
-            try:
-                candidate_exposure = aggregate_lookthrough_exposure(inputs, tickers=(ticker,))
-                exposure_ok = candidate_exposure.coverage.complete is True and bool(
-                    candidate_exposure.values
-                )
-            except ValueError, TypeError, ArithmeticError:
-                exposure_ok = False
-            exposure_buy_cache[ticker] = exposure_ok
-            if not exposure_ok:
-                warnings.append(f"buy_exposure_incomplete:{ticker}")
-                continue
         if available_buying_power <= 0:
             continue
         max_shares = whole_share_floor(available_buying_power, buy_price_exact)
@@ -1569,7 +1548,6 @@ def _metadata(
     baseline_objective: Decimal | None,
     tax_benefit: Decimal | None,
     trading_cost: Decimal | None,
-    exposure_complete: bool | None,
     rounding_attempts: int,
     warnings: tuple[str, ...],
     group_priorities: tuple[TradeGroupPriority, ...] = (),
@@ -1598,7 +1576,6 @@ def _metadata(
         baseline_objective_value=baseline_objective,
         estimated_tax_benefit_usd=tax_benefit,
         estimated_trading_cost_usd=trading_cost,
-        exposure_coverage_complete=exposure_complete,
         rounding_attempts=rounding_attempts,
         warnings=tuple(dict.fromkeys((*warnings, _INTEGER_SEARCH_INCOMPLETE))),
         implementation_version=OPTIMIZER_IMPLEMENTATION_VERSION,
@@ -1788,7 +1765,6 @@ def optimize_worker(request: OptimizerRequest, computation_deadline: float) -> O
             None,
             None,
             None,
-            None,
             0,
             config_errors,
         )
@@ -1809,7 +1785,6 @@ def optimize_worker(request: OptimizerRequest, computation_deadline: float) -> O
             0,
             (),
             (),
-            None,
             None,
             None,
             None,
@@ -1839,7 +1814,6 @@ def optimize_worker(request: OptimizerRequest, computation_deadline: float) -> O
             None,
             None,
             None,
-            None,
             0,
             warnings,
         )
@@ -1864,7 +1838,6 @@ def optimize_worker(request: OptimizerRequest, computation_deadline: float) -> O
             None,
             None,
             None,
-            None,
             0,
             target_errors,
         )
@@ -1884,7 +1857,6 @@ def optimize_worker(request: OptimizerRequest, computation_deadline: float) -> O
             0,
             (),
             (),
-            None,
             None,
             None,
             None,
@@ -1928,7 +1900,6 @@ def optimize_worker(request: OptimizerRequest, computation_deadline: float) -> O
             None,
             None,
             None,
-            None,
             0,
             screen_errors,
         )
@@ -1960,7 +1931,6 @@ def optimize_worker(request: OptimizerRequest, computation_deadline: float) -> O
             screen.screened_lot_count,
             (),
             screen.candidate_types,
-            None,
             None,
             None,
             None,
@@ -2160,9 +2130,6 @@ def optimize_worker(request: OptimizerRequest, computation_deadline: float) -> O
             baseline_objective,
             None if not profile.tax_rates_complete else best_validation.estimated_tax_benefit_usd,
             best_validation.estimated_trading_cost_usd,
-            best_validation.exposure_coverage.complete
-            if best_validation.exposure_coverage
-            else None,
             rounding_attempts,
             tuple(warnings),
             solve_seconds=solve_seconds,
@@ -2197,7 +2164,6 @@ def optimize_worker(request: OptimizerRequest, computation_deadline: float) -> O
             baseline_objective,
             None,
             None,
-            None,
             rounding_attempts,
             tuple(warnings),
             group_priorities,
@@ -2225,7 +2191,6 @@ def optimize_worker(request: OptimizerRequest, computation_deadline: float) -> O
         baseline_objective,
         best_validation.estimated_tax_benefit_usd,
         best_validation.estimated_trading_cost_usd,
-        best_validation.exposure_coverage.complete if best_validation.exposure_coverage else None,
         rounding_attempts,
         (*warnings, *best_validation.warnings),
         group_priorities,

@@ -84,7 +84,6 @@ def test_trial_defaults_to_baseline_and_forwards_scenario(
             baseline_objective_value=None,
             estimated_tax_benefit_usd=None,
             estimated_trading_cost_usd=None,
-            exposure_coverage_complete=None,
             rounding_attempts=1,
             warnings=(),
             implementation_version="test",

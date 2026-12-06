@@ -1379,7 +1379,8 @@ def test_optimizer_run_freezes_unheld_candidate_quotes_and_reuses_them(
         *_http_responses(
             position_rows=(_position(shares=Decimal(3)),),
             lot_rows=(_lot(shares=Decimal(3), available=Decimal(3)),),
-            balance_source=int(NOW.timestamp() * 1000),
+            # The broker balance can predate the holdings read in the same sync.
+            balance_source=int((NOW - timedelta(seconds=1)).timestamp() * 1000),
             balance_cash_usd=Decimal(0),
             balance_settled_cash_usd=Decimal(0),
         ),
@@ -1400,26 +1401,7 @@ def test_optimizer_run_freezes_unheld_candidate_quotes_and_reuses_them(
             )
             synced = client.post("/api/v1/portfolio/sync")
             assert synced.status_code == 200, synced.text
-            with factory.begin() as session:
-                state = session.get(SyncState, 1)
-                assert state is not None
-                securities = {row.ticker: row.id for row in session.scalars(select(Security))}
-                session.add_all(
-                    SecurityExposure(
-                        security_id=securities[ticker],
-                        dimension=dimension,
-                        exposure_key=exposure_key,
-                        weight=Decimal(1),
-                        provider="manual_csv",
-                        as_of_date=HISTORY_END,
-                    )
-                    for ticker, dimension, exposure_key in (
-                        ("ITOT", "security", "US_MARKET"),
-                        ("ITOT", "sector", "Synthetic sector"),
-                        ("AAA", "sector", "Synthetic sector"),
-                    )
-                )
-                state.coverage = {**state.coverage, "lookthrough": True}
+            assert synced.json()["coverage"]["lookthrough"] is False
 
             oauth_services[0].close()
             assert client.get("/api/v1/auth/etrade/status").json()["authenticated"] is False

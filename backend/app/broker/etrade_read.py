@@ -6,7 +6,7 @@ import re
 import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from fractions import Fraction
@@ -50,7 +50,6 @@ _UTC_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 _PAGE_SIZE = 200
 _MAX_PAGES = 100
 _TRANSACTION_PAGE_SIZE = 50
-_DEFAULT_MAX_QUOTE_AGE = timedelta(minutes=15)
 _MAX_QUOTE_SYMBOLS_PER_REQUEST = 25
 _MAX_QUOTE_BATCHES = 100
 _MIN_REQUEST_INTERVAL_SECONDS = 0.75
@@ -149,10 +148,8 @@ class EtradeQuoteRecord:
     quote_status_source: object | None
     date_time_utc_source: object | None
     as_of: datetime | None
-    bid_usd: Decimal | None
-    ask_usd: Decimal | None
     last_usd: Decimal | None
-    quality: Literal["good", "stale", "unusable"]
+    quality: Literal["good", "unusable"]
     received_at: datetime
 
     def as_quote_input(self, sync_generation: int) -> QuoteInput | None:
@@ -161,8 +158,8 @@ class EtradeQuoteRecord:
             return None
         return QuoteInput(
             ticker=self.ticker,
-            bid_usd=self.bid_usd,
-            ask_usd=self.ask_usd,
+            bid_usd=None,
+            ask_usd=None,
             last_usd=self.last_usd,
             source="ETRADE",
             as_of=self.as_of,
@@ -176,18 +173,17 @@ class EtradeQuoteRecord:
 
 @dataclass(frozen=True, slots=True)
 class EtradeQuoteCoverage:
-    """Bounded requested quote set and explicit missing/stale/unusable coverage."""
+    """Bounded requested quote set and explicit missing/unusable coverage."""
 
     requested_symbols: tuple[str, ...]
     records: tuple[EtradeQuoteRecord, ...]
     missing_symbols: tuple[str, ...]
-    stale_symbols: tuple[str, ...]
     unusable_symbols: tuple[str, ...]
     completed_at: datetime
 
     @property
     def complete(self) -> bool:
-        return not (self.missing_symbols or self.stale_symbols or self.unusable_symbols)
+        return not (self.missing_symbols or self.unusable_symbols)
 
     def as_quote_inputs(self, sync_generation: int) -> tuple[QuoteInput, ...]:
         return tuple(
@@ -237,7 +233,6 @@ class EtradeReadAdapter:
         clock: Callable[[], datetime] | None = None,
         monotonic_clock: Callable[[], float] | None = None,
         sleep: Callable[[float], None] | None = None,
-        quote_max_age: timedelta = _DEFAULT_MAX_QUOTE_AGE,
     ) -> None:
         if environment not in _DATA_BASES:
             raise ValueError("Unsupported E*TRADE environment")
@@ -251,9 +246,6 @@ class EtradeReadAdapter:
         self._clock = clock or (lambda: datetime.now(UTC))
         self._monotonic_clock = monotonic_clock or time.monotonic
         self._sleep = sleep or time.sleep
-        if not isinstance(quote_max_age, timedelta) or quote_max_age < timedelta(0):
-            raise ValueError("quote_max_age must be a nonnegative timedelta")
-        self._quote_max_age = quote_max_age
         self._last_request_start: float | None = None
         self._pacing_lock = threading.Lock()
         if (history_start_date is None) != (history_end_date is None):
@@ -668,12 +660,10 @@ class EtradeReadAdapter:
         """Read the deduplicated held/enabled-candidate union in bounded signed batches."""
         requested: list[str] = []
         seen_symbols: set[str] = set()
-        held_symbols: set[str] = set()
         for security in held_securities:
             if not isinstance(security, PositionInput):
                 _fail("etrade_read_quote_query_invalid", "Held quote securities are invalid.")
             symbol = _normalize_symbol(security.ticker, "held security")
-            held_symbols.add(symbol)
             if symbol not in seen_symbols:
                 requested.append(symbol)
                 seen_symbols.add(symbol)
@@ -694,7 +684,7 @@ class EtradeReadAdapter:
                 "E*TRADE quote request exceeded the bounded batch limit.",
             )
         if not requested:
-            return EtradeQuoteCoverage((), (), (), (), (), self._now())
+            return EtradeQuoteCoverage((), (), (), (), self._now())
 
         records_by_symbol: dict[str, EtradeQuoteRecord] = {}
         for start in range(0, len(requested), _MAX_QUOTE_SYMBOLS_PER_REQUEST):
@@ -712,7 +702,7 @@ class EtradeReadAdapter:
             rows = _as_rows(response["QuoteData"], "quote data")
             batch_symbols = set(batch)
             for row in rows:
-                record = self._decode_quote_record(row, received_at, held_symbols)
+                record = self._decode_quote_record(row, received_at)
                 if record.ticker not in batch_symbols:
                     _fail(
                         "etrade_read_quote_symbol_foreign",
@@ -725,27 +715,10 @@ class EtradeReadAdapter:
                     )
                 records_by_symbol[record.ticker] = record
 
-        completed_at = self._now()
-        records_by_symbol = {
-            ticker: replace(
-                record,
-                quality=self._quote_quality(
-                    record.as_of,
-                    record.quote_status_source,
-                    record.bid_usd,
-                    record.ask_usd,
-                    record.last_usd,
-                    completed_at,
-                    ticker in held_symbols,
-                ),
-            )
-            for ticker, record in records_by_symbol.items()
-        }
         missing = tuple(symbol for symbol in requested if symbol not in records_by_symbol)
         ordered_records = tuple(
             records_by_symbol[symbol] for symbol in requested if symbol in records_by_symbol
         )
-        stale = tuple(record.ticker for record in ordered_records if record.quality == "stale")
         unusable = tuple(
             record.ticker for record in ordered_records if record.quality == "unusable"
         )
@@ -753,74 +726,37 @@ class EtradeReadAdapter:
             requested_symbols=tuple(requested),
             records=ordered_records,
             missing_symbols=missing,
-            stale_symbols=stale,
             unusable_symbols=unusable,
-            completed_at=completed_at,
+            completed_at=self._now(),
         )
 
     def _decode_quote_record(
-        self, row: Mapping[str, object], received_at: datetime, held_symbols: set[str]
+        self, row: Mapping[str, object], received_at: datetime
     ) -> EtradeQuoteRecord:
         if "Product" not in row:
             _fail("etrade_read_quotes_malformed", "E*TRADE quote product is missing.")
         product = _as_mapping(row["Product"], "quote product")
         ticker = _normalize_symbol(product.get("symbol"), "quote symbol")
-        if "All" not in row:
+        if "Fundamental" not in row:
             _fail("etrade_read_quotes_malformed", "E*TRADE quote prices are missing.")
-        all_fields = _as_mapping(row["All"], "quote prices")
-        price_fields = ("bid", "ask", "lastTrade")
-        if any(field not in all_fields for field in price_fields):
-            _fail("etrade_read_quote_price_missing", "E*TRADE quote price fields are incomplete.")
-        bid = _optional_quote_price(all_fields["bid"], "bid")
-        ask = _optional_quote_price(all_fields["ask"], "ask")
-        last = _optional_quote_price(all_fields["lastTrade"], "last trade")
+        fields = _as_mapping(row["Fundamental"], "quote prices")
+        if "lastTrade" not in fields:
+            _fail("etrade_read_quote_price_missing", "E*TRADE quote last trade is missing.")
+        raw_last = fields["lastTrade"]
+        last = None if raw_last is None else _decimal(raw_last, "quote last trade")
         status_source = row.get("quoteStatus")
         timestamp_source = row.get("dateTimeUTC")
         as_of = _quote_time(timestamp_source)
-        quality = self._quote_quality(
-            as_of, status_source, bid, ask, last, received_at, ticker in held_symbols
-        )
 
         return EtradeQuoteRecord(
             ticker=ticker,
             quote_status_source=status_source,
             date_time_utc_source=timestamp_source,
             as_of=as_of,
-            bid_usd=bid,
-            ask_usd=ask,
             last_usd=last,
-            quality=quality,
+            quality="good" if as_of is not None and last is not None and last > 0 else "unusable",
             received_at=received_at,
         )
-
-    def _quote_quality(
-        self,
-        as_of: datetime | None,
-        status_source: object | None,
-        bid: Decimal | None,
-        ask: Decimal | None,
-        last: Decimal | None,
-        reference_time: datetime,
-        require_last: bool,
-    ) -> Literal["good", "stale", "unusable"]:
-        if as_of is None:
-            return "unusable"
-        age = reference_time - as_of
-        if age < timedelta(0) or age > self._quote_max_age:
-            return "stale"
-        prices_positive = all(price is None or price > 0 for price in (bid, ask, last))
-        spread_usable = bid is not None and ask is not None and bid <= ask
-        bid_usable = bid is not None and bid > 0
-        ask_usable = ask is not None and ask > 0
-        bid_or_ask_usable = bid_usable or ask_usable
-        last_usable = last is not None and last > 0
-        candidate_price_usable = last_usable or spread_usable or bid_or_ask_usable
-        usable_prices = (
-            prices_positive
-            and not (bid is not None and ask is not None and bid > ask)
-            and (last_usable if require_last else candidate_price_usable)
-        )
-        return "good" if status_source == "REALTIME" and usable_prices else "unusable"
 
     def _resolve_account(
         self,
@@ -1013,7 +949,7 @@ class EtradeReadAdapter:
     @staticmethod
     def _quotes_path(symbols: Sequence[str]) -> str:
         encoded_symbols = ",".join(quote(symbol, safe="") for symbol in symbols)
-        query = urlencode((("detailFlag", "ALL"),))
+        query = urlencode((("detailFlag", "FUNDAMENTAL"),))
         return f"/market/quote/{encoded_symbols}?{query}"
 
     def _transactions_path(
@@ -1720,10 +1656,6 @@ def _quote_time(value: object) -> datetime | None:
         return _UTC_EPOCH + timedelta(seconds=value)
     except OverflowError, ValueError:
         return None
-
-
-def _optional_quote_price(value: object, field: str) -> Decimal | None:
-    return None if value is None else _decimal(value, f"quote {field}")
 
 
 def _asset_type(product: Mapping[str, object]) -> Literal["EQUITY", "ETF"]:

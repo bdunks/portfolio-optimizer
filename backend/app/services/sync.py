@@ -72,7 +72,7 @@ def _with_etrade_candidate_quotes(
         record for record in quotes.records if record.as_of is not None and record.quality == "good"
     )
     accepted_tickers = {record.ticker.upper() for record in accepted_records}
-    failed = set(quotes.missing_symbols) | set(quotes.stale_symbols) | set(quotes.unusable_symbols)
+    failed = set(quotes.missing_symbols) | set(quotes.unusable_symbols)
     affected = sorted(
         failed | (requested - accepted_tickers) | (requested ^ set(quotes.requested_symbols))
     )
@@ -94,8 +94,6 @@ def _with_etrade_candidate_quotes(
         snapshot_quotes.append(
             SnapshotQuoteInput(
                 ticker=record.ticker,
-                bid_usd=record.bid_usd,
-                ask_usd=record.ask_usd,
                 last_usd=record.last_usd,
                 source="ETRADE",
                 as_of=record.as_of,

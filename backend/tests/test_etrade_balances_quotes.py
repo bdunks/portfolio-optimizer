@@ -41,15 +41,9 @@ class FixedClock:
 
 
 class StubAdapter(BaseAdapter):
-    def __init__(
-        self,
-        responses: Sequence[requests.Response | Exception],
-        *,
-        before_send: Callable[[requests.PreparedRequest], None] | None = None,
-    ) -> None:
+    def __init__(self, responses: Sequence[requests.Response | Exception]) -> None:
         self.responses = list(responses)
         self.calls: list[requests.PreparedRequest] = []
-        self.before_send = before_send
 
     @override
     def send(
@@ -61,8 +55,6 @@ class StubAdapter(BaseAdapter):
         cert: bytes | str | tuple[bytes | str, bytes | str] | None = None,
         proxies: Mapping[str, str] | None = None,
     ) -> requests.Response:
-        if self.before_send is not None:
-            self.before_send(request)
         self.calls.append(request)
         if not self.responses:
             raise AssertionError("Unexpected HTTP request; fake transport has no live fallback")
@@ -124,19 +116,15 @@ def _token_response(token: str, secret: str) -> requests.Response:
 def _adapter(
     responses: Sequence[requests.Response | Exception],
     *,
-    clock: FixedClock | None = None,
-    quote_max_age: timedelta = timedelta(minutes=15),
     configured_account_id_key: str | None = ACCOUNT_KEY,
-    before_send: Callable[[requests.PreparedRequest], None] | None = None,
 ) -> tuple[EtradeReadAdapter, EtradeOAuthService, StubAdapter]:
-    fixed_clock = clock or FixedClock()
+    fixed_clock = FixedClock()
     transport = StubAdapter(
         [
             _token_response("request-token-test", "request-secret-test"),
             _token_response("access-token-test", "access-secret-test"),
             *responses,
-        ],
-        before_send=before_send,
+        ]
     )
     oauth = EtradeOAuthService(
         "consumer-key-test",
@@ -154,7 +142,6 @@ def _adapter(
         clock=fixed_clock,
         monotonic_clock=pacing_clock.monotonic,
         sleep=pacing_clock.sleep,
-        quote_max_age=quote_max_age,
     )
     return reader, oauth, transport
 
@@ -222,13 +209,11 @@ def _quote(
     *,
     date_time_utc: object = _NOW_SECONDS,
     status: object = "REALTIME",
-    bid: object = Decimal("10.01"),
-    ask: object = Decimal("10.03"),
     last: object = Decimal("10.02"),
 ) -> dict[str, object]:
     row: dict[str, object] = {
         "Product": {"symbol": ticker},
-        "All": {"bid": bid, "ask": ask, "lastTrade": last},
+        "Fundamental": {"lastTrade": last},
         "quoteStatus": status,
     }
     if date_time_utc is not _MISSING:
@@ -306,7 +291,7 @@ def test_balances_preserve_exact_distinct_values_identity_metadata_and_never_pub
             "?instType=BROKERAGE&realTimeNAV=true"
         )
         assert urlsplit(_request_url(calls[2])).path == "/v1/market/quote/AAA"
-        assert parse_qs(urlsplit(_request_url(calls[2])).query) == {"detailFlag": ["ALL"]}
+        assert parse_qs(urlsplit(_request_url(calls[2])).query) == {"detailFlag": ["FUNDAMENTAL"]}
         assert all(call.method == "GET" for call in calls)
         assert all(_header_text(call).startswith("OAuth ") for call in calls)
         assert all("access-secret-test" not in str(call.headers) for call in calls)
@@ -417,7 +402,7 @@ def test_quote_union_is_batched_at_twenty_five_and_decodes_into_optimizer_guard_
     ]
     assert batch_sizes == [25, 1]
     assert all(
-        parse_qs(urlsplit(_request_url(call)).query) == {"detailFlag": ["ALL"]}
+        parse_qs(urlsplit(_request_url(call)).query) == {"detailFlag": ["FUNDAMENTAL"]}
         for call in _api_calls(transport)
     )
     assert all(_header_text(call).startswith("OAuth ") for call in _api_calls(transport))
@@ -426,8 +411,6 @@ def test_quote_union_is_batched_at_twenty_five_and_decodes_into_optimizer_guard_
     assert record.quote_status_source == "REALTIME"
     assert record.date_time_utc_source == _NOW_SECONDS
     assert record.as_of == NOW
-    assert record.bid_usd == Decimal("10.01")
-    assert record.ask_usd == Decimal("10.03")
     assert record.last_usd == Decimal("10.02")
 
     quality_case = build_small_quality_case("fee-consolidation", 20261113).inputs
@@ -443,7 +426,7 @@ def test_quote_union_is_batched_at_twenty_five_and_decodes_into_optimizer_guard_
     assert _quote_is_current(optimizer_inputs, quote_input)
 
 
-def test_empty_missing_stale_and_unusable_quote_coverage_is_explicit() -> None:
+def test_empty_missing_and_unusable_quote_coverage_is_explicit() -> None:
     empty_reader, _, empty_transport = _adapter([])
     empty = empty_reader.get_quotes([], [])
     assert empty.complete
@@ -451,12 +434,11 @@ def test_empty_missing_stale_and_unusable_quote_coverage_is_explicit() -> None:
     assert empty.records == ()
     assert _api_calls(empty_transport) == []
 
-    old_time = _epoch_seconds(NOW - timedelta(minutes=15, seconds=1))
     reader, _, _ = _adapter(
         [
             _response(
                 _quote_payload(
-                    _quote("PRESENT", date_time_utc=old_time),
+                    _quote("PRESENT"),
                     _quote("NO-TIME", date_time_utc=_MISSING),
                 )
             )
@@ -467,19 +449,14 @@ def test_empty_missing_stale_and_unusable_quote_coverage_is_explicit() -> None:
     )
     assert not result.complete
     assert result.missing_symbols == ("MISSING",)
-    assert result.stale_symbols == ("PRESENT",)
     assert result.unusable_symbols == ("NO-TIME",)
-    assert result.records[0].quality == "stale"
     assert result.records[1].as_of is None
     assert result.records[1].date_time_utc_source is None
     assert [quote.ticker for quote in result.as_quote_inputs(4)] == ["PRESENT"]
 
 
-def test_quote_freshness_boundary_future_and_bad_timestamps_fail_closed() -> None:
+def test_bad_quote_timestamps_fail_closed() -> None:
     cases: list[tuple[object, str]] = [
-        (_epoch_seconds(NOW - timedelta(minutes=15)), "good"),
-        (_epoch_seconds(NOW - timedelta(minutes=15, seconds=1)), "stale"),
-        (_epoch_seconds(NOW + timedelta(seconds=1)), "stale"),
         ("not-an-epoch", "unusable"),
         (Decimal("1797912345.5"), "unusable"),
         (_MISSING, "unusable"),
@@ -494,52 +471,19 @@ def test_quote_freshness_boundary_future_and_bad_timestamps_fail_closed() -> Non
         assert record.quality == expected_quality
         assert coverage.complete is (expected_quality == "good")
 
-    custom_reader, _, _ = _adapter(
-        [
-            _response(
-                _quote_payload(
-                    _quote("CUSTOM", date_time_utc=_epoch_seconds(NOW - timedelta(minutes=2)))
-                )
-            )
-        ],
-        quote_max_age=timedelta(minutes=1),
-    )
-    custom_coverage = custom_reader.get_quotes([_position("CUSTOM")], [])
-    assert custom_coverage.stale_symbols == ("CUSTOM",)
 
-
-def test_only_realtime_status_and_valid_prices_are_good() -> None:
-    statuses = (
-        "DELAYED",
-        "CLOSING",
-        "INVALID",
-        "EH_REALTIME",
-        "EH_BEFORE_OPEN",
-        "EH_CLOSED",
-        "INDICATIVE_REALTIME",
-        "UNRECOGNIZED",
-        None,
-    )
-    rows = [_quote(f"S{index}", status=status) for index, status in enumerate(statuses)]
-    rows.extend(
-        (
-            _quote("ZERO", bid=Decimal(0)),
-            _quote("CROSSED", bid=Decimal(11), ask=Decimal(10)),
-            _quote("NO-PRICE", bid=None, ask=None, last=None),
-        )
+def test_nonpositive_and_missing_last_trade_prices_are_unusable() -> None:
+    rows = (
+        _quote("ZERO", last=Decimal(0)),
+        _quote("NO-PRICE", last=None),
     )
     reader, _, _ = _adapter([_response(_quote_payload(*rows))])
-    held_status_symbols = [_position(f"S{index}") for index in range(len(statuses))]
-    held_status_symbols.extend((_position("ZERO"), _position("CROSSED"), _position("NO-PRICE")))
-    result = reader.get_quotes(held_status_symbols, [])
+    result = reader.get_quotes([_position("ZERO"), _position("NO-PRICE")], [])
 
     assert not result.complete
-    assert len(result.unusable_symbols) == len(rows)
+    assert result.unusable_symbols == ("ZERO", "NO-PRICE")
     assert all(record.quality == "unusable" for record in result.records)
-    assert [record.quote_status_source for record in result.records[: len(statuses)]] == list(
-        statuses
-    )
-    assert result.records[len(statuses)].bid_usd == Decimal(0)
+    assert result.records[0].last_usd == Decimal(0)
 
     quality_case = build_small_quality_case("fee-consolidation", 20261113).inputs
     rejected_quote = result.records[0].as_quote_input(quality_case.source_generation)
@@ -566,7 +510,7 @@ def test_duplicate_foreign_malformed_and_batch_cap_responses_fail_closed() -> No
     )
 
     malformed_reader, _, _ = _adapter(
-        [_response(_quote_payload({"Product": {"symbol": "AAA"}, "All": {"bid": "bad"}}))]
+        [_response(_quote_payload({"Product": {"symbol": "AAA"}, "Fundamental": {}}))]
     )
     _raise_code(
         lambda: malformed_reader.get_quotes([_position("AAA")], []),
@@ -617,109 +561,3 @@ def test_later_quote_batch_failure_returns_no_partial_coverage_after_bounded_ret
     }[failure_kind]
     _raise_code(lambda: reader.get_quotes(held, []), expected_code)
     assert len(_api_calls(transport)) == 1 + len(failures)
-
-
-def test_quote_aging_during_later_batch_downgrades_earlier_batch_at_completion() -> None:
-    clock = FixedClock()
-    quote_requests = 0
-
-    def advance_during_second_batch(request: requests.PreparedRequest) -> None:
-        nonlocal quote_requests
-        if request.url is not None and "/market/quote/" in request.url:
-            quote_requests += 1
-            if quote_requests == 2:
-                clock.now += timedelta(seconds=1)
-
-    first_batch = [
-        _quote(f"B{index:02d}", date_time_utc=_epoch_seconds(NOW - timedelta(minutes=15)))
-        for index in range(25)
-    ]
-    reader, _, _ = _adapter(
-        [_response(_quote_payload(*first_batch)), _response(_quote_payload(_quote("LAST")))],
-        clock=clock,
-        before_send=advance_during_second_batch,
-    )
-    held = [_position(f"B{index:02d}") for index in range(25)] + [_position("LAST")]
-
-    coverage = reader.get_quotes(held, [])
-
-    first_quote = coverage.records[0]
-    assert first_quote.received_at == NOW
-    assert coverage.completed_at == NOW + timedelta(seconds=1)
-    assert first_quote.quality == "stale"
-    assert coverage.stale_symbols == tuple(f"B{index:02d}" for index in range(25))
-    assert not coverage.complete
-    quote_input = first_quote.as_quote_input(sync_generation=1)
-    assert quote_input is not None
-    quality_case = build_small_quality_case("fee-consolidation", 20261113).inputs
-    optimizer_inputs = replace(
-        quality_case,
-        account=replace(quality_case.account, as_of=coverage.completed_at),
-        quotes=(quote_input,),
-    )
-    assert not _quote_is_current(optimizer_inputs, quote_input)
-
-
-def test_held_quote_requires_last_while_candidate_shapes_match_optimizer_marks() -> None:
-    reader, _, _ = _adapter(
-        [
-            _response(
-                _quote_payload(
-                    _quote("HELD", last=None),
-                    _quote("OVERLAP", last=None),
-                    _quote("SPREAD", last=None),
-                    _quote("LAST", bid=None, ask=None),
-                    _quote("BID_ONLY", ask=None, last=None),
-                    _quote("ASK_ONLY", bid=None, last=None),
-                )
-            )
-        ]
-    )
-    coverage = reader.get_quotes(
-        [_position("HELD"), _position("OVERLAP")],
-        [
-            _candidate("OVERLAP"),
-            _candidate("SPREAD"),
-            _candidate("LAST"),
-            _candidate("BID_ONLY"),
-            _candidate("ASK_ONLY"),
-        ],
-    )
-
-    assert coverage.requested_symbols == (
-        "HELD",
-        "OVERLAP",
-        "SPREAD",
-        "LAST",
-        "BID_ONLY",
-        "ASK_ONLY",
-    )
-    assert coverage.complete is False
-    assert coverage.unusable_symbols == ("HELD", "OVERLAP")
-    records = {record.ticker: record for record in coverage.records}
-    assert records["HELD"].quality == "unusable"
-    assert records["OVERLAP"].quality == "unusable"
-    assert records["SPREAD"].quality == "good"
-    assert records["LAST"].quality == "good"
-    assert records["BID_ONLY"].quality == "good"
-    assert records["ASK_ONLY"].quality == "good"
-
-    quality_case = build_small_quality_case("fee-consolidation", 20261113).inputs
-    quote_inputs = coverage.as_quote_inputs(quality_case.source_generation)
-    optimizer_inputs = replace(
-        quality_case,
-        account=replace(quality_case.account, as_of=coverage.completed_at),
-        quotes=quote_inputs,
-    )
-    current_by_ticker = {
-        ticker: _quote_is_current(optimizer_inputs, quote_input)
-        for ticker, quote_input in ((quote.ticker, quote) for quote in quote_inputs)
-    }
-    assert current_by_ticker == {
-        "HELD": False,
-        "OVERLAP": False,
-        "SPREAD": True,
-        "LAST": True,
-        "BID_ONLY": True,
-        "ASK_ONLY": True,
-    }

@@ -1084,7 +1084,7 @@ def test_late_sync_failure_does_not_replace_newer_failure_status(
 
 
 @pytest.mark.parametrize(
-    "case", ["unheld_candidate", "missing_position_mark", "unusable_quote", "crossed_quote"]
+    "case", ["unheld_candidate", "missing_position_mark", "missing_last_trade"]
 )
 def test_etrade_sync_quotes_only_unheld_candidates_and_fails_atomically(
     app_factory: AppFactory, tmp_path: Path, case: str
@@ -1099,16 +1099,9 @@ def test_etrade_sync_quotes_only_unheld_candidates_and_fails_atomically(
             position_rows=(position,),
             lot_rows=(_lot(shares=Decimal(3), available=Decimal(3)),),
         )
-    elif case == "unusable_quote":
-        delayed_quote = _quote("VTI", timestamp=_epoch_seconds(NOW), status="DELAYED")
-        responses = [*_successful_cycle(), _response(_quote_response(delayed_quote))]
-    elif case == "crossed_quote":
-        crossed_quote = _quote("VTI", timestamp=_epoch_seconds(NOW))
-        all_quote = crossed_quote["All"]
-        assert isinstance(all_quote, dict)
-        all_quote["bid"] = Decimal("10.03")
-        all_quote["ask"] = Decimal("10.01")
-        responses = [*_successful_cycle(), _response(_quote_response(crossed_quote))]
+    elif case == "missing_last_trade":
+        quote = _quote("VTI", timestamp=_epoch_seconds(NOW), last=None)
+        responses = [*_successful_cycle(), _response(_quote_response(quote))]
     else:
         valid_quote = _quote("VTI", timestamp=_epoch_seconds(NOW))
         responses = [*_successful_cycle(), _response(_quote_response(valid_quote))]
@@ -1117,7 +1110,7 @@ def test_etrade_sync_quotes_only_unheld_candidates_and_fails_atomically(
         with TestClient(app, base_url="http://localhost:8000") as client:
             activate_test_policy(client)
             synced = client.post("/api/v1/portfolio/sync")
-            if case in {"unusable_quote", "crossed_quote"}:
+            if case == "missing_last_trade":
                 assert synced.status_code == 502, synced.text
                 assert synced.json()["code"] == "etrade_sync_quote_unavailable"
                 assert synced.json()["details"]["tickers"] == ["VTI"]
@@ -1496,8 +1489,8 @@ def test_optimizer_run_freezes_unheld_candidate_quotes_and_reuses_them(
                 assert quote_inputs[0]["ticker"] == "ITOT"
                 assert quote_inputs[0]["source"] == "ETRADE"
                 assert quote_inputs[0]["quality"] == "good"
-                assert quote_inputs[0]["bid_usd"] == "10.01"
-                assert quote_inputs[0]["ask_usd"] == "10.03"
+                assert quote_inputs[0]["bid_usd"] is None
+                assert quote_inputs[0]["ask_usd"] is None
                 assert quote_inputs[0]["last_usd"] == "10.02"
                 assert session.scalar(select(CurrentQuote)) is not None
 

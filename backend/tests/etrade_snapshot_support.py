@@ -284,10 +284,11 @@ def _quote(
     *,
     timestamp: int | None = None,
     status: str = "REALTIME",
+    last: Decimal | None = Decimal("10.02"),
 ) -> dict[str, object]:
     quote: dict[str, object] = {
         "Product": {"symbol": ticker},
-        "All": {"bid": Decimal("10.01"), "ask": Decimal("10.03"), "lastTrade": Decimal("10.02")},
+        "Fundamental": {"lastTrade": last},
         "quoteStatus": status,
     }
     if timestamp is not None:

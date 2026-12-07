@@ -1154,7 +1154,7 @@ def _model_region(
         lot_id = candidate.lot.broker_lot_id
         minimum = mandatory_clearance_shares.get(lot_id, _ZERO)
         if request.sell_lot_ids is not None and lot_id in request.sell_lot_ids:
-            # Keep the legacy one-share floor only for explicitly requested lots.
+            # Keep the one-share floor for lots explicitly selected by the group re-solve.
             minimum = max(minimum, min(_ONE, candidate.maximum_shares))
         if minimum > _ZERO:
             constraints.append(variable >= _cp_float(minimum))

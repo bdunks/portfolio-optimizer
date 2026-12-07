@@ -209,7 +209,7 @@ def test_optimizer_http_selection_search_incomplete_preserves_recommendations(
         )
         selection = client.post(
             f"/api/v1/optimizer/runs/{run_id}/selection",
-            json={"selected_group_ids": [], "selected_sell_lots": {}},
+            json={"selected_group_ids": []},
         )
         assert selection.status_code == 422, selection.text
         assert selection.json()["code"] == "optimizer_subset_rejected"

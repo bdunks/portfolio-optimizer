@@ -55,7 +55,7 @@
                   <Checkbox
                     :model-value="groupSelectionValue(row.group)"
                     :disabled="
-                      !canChangeSelection || (row.lotIds.length === 0 && row.group.selected)
+                      !canChangeSelection || (row.sellLotCount === 0 && row.group.selected)
                     "
                     :aria-label="`Select SELL group rank ${row.group.rank} for run ${run.run_id}`"
                     @update:model-value="toggleGroup(row.group.group_id, $event)"
@@ -158,10 +158,8 @@ import { isNegativeExactUsd, isZeroExactUsd, sumExactUsd } from '@/utils/exact-u
 import {
   canonicalLegs,
   groupLegs,
-  groupSellLotIds,
   requestGroupSelection,
   optimizerOutcomeMessage,
-  selectedSellLotIds,
 } from './recommendations-state';
 import { frozenRunSleeveLabel } from './run-context';
 import { selectWorkspaceRunPresentation } from '@/stores/workspace-selectors';
@@ -228,7 +226,7 @@ const sellRows = computed(() => {
       return [
         {
           group,
-          lotIds: groupSellLotIds(run, group),
+          sellLotCount: 0,
           tickers: 'Unavailable',
           specificLots: 'Unavailable',
           quantity: 'Unavailable',
@@ -246,7 +244,7 @@ const sellRows = computed(() => {
     return [
       {
         group,
-        lotIds: groupSellLotIds(run, group),
+        sellLotCount: sells.reduce((count, leg) => count + leg.selected_lots.length, 0),
         tickers:
           [...new Set(sells.flatMap((leg) => (leg.ticker ? [leg.ticker] : [])))].join(', ') ||
           'Unavailable',
@@ -278,14 +276,6 @@ function groupSleeve(group: RecommendationGroupResponse): string {
     : 'Unavailable';
 }
 function groupSelectionValue(group: RecommendationGroupResponse): boolean | 'indeterminate' {
-  const run = props.run;
-  if (!run) return false;
-  const allLots = groupSellLotIds(run, group);
-  const selectedLots = selectedSellLotIds(run, group);
-  if (allLots.length) {
-    if (selectedLots.length > 0 && selectedLots.length < allLots.length) return 'indeterminate';
-    return selectedLots.length === allLots.length;
-  }
   return group.selected;
 }
 function toggleGroup(groupId: string, value: boolean | 'indeterminate'): void {

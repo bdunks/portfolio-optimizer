@@ -11,7 +11,6 @@ from pydantic import (
     Field,
     PrivateAttr,
     StrictInt,
-    StrictStr,
     field_validator,
 )
 
@@ -222,44 +221,12 @@ class OptimizerRunInput(StrictModel):
 
 class OptimizerSelectionInput(StrictModel):
     selected_group_ids: list[str] = Field(default_factory=list, max_length=100)
-    selected_sell_lots: dict[str, list[str]] = Field(default_factory=dict)
 
     @field_validator("selected_group_ids")
     @classmethod
     def unique_groups(cls, value: list[str]) -> list[str]:
         if len(set(value)) != len(value):
             raise ValueError("selected_group_ids must not contain duplicates")
-        return value
-
-    @field_validator("selected_sell_lots")
-    @classmethod
-    def unique_lots(cls, value: dict[str, list[str]]) -> dict[str, list[str]]:
-        if any(len(set(lot_ids)) != len(lot_ids) for lot_ids in value.values()):
-            raise ValueError("selected sell lot IDs must not contain duplicates")
-        return value
-
-
-class OptimizerLotReviewIntentInput(StrictModel):
-    """Generation-bound desired sell-lot basket; this is not order approval."""
-
-    model_config = ConfigDict(extra="forbid", str_strip_whitespace=False)
-
-    source_generation: StrictInt = Field(
-        ge=0,
-        description="Source sync generation the requested lots were reviewed against.",
-    )
-    broker_lot_ids: list[StrictStr] = Field(
-        max_length=500,
-        description="Complete desired SELL-lot set for the saved optimizer basket; an empty list clears it.",
-    )
-
-    @field_validator("broker_lot_ids")
-    @classmethod
-    def valid_unique_broker_lot_ids(cls, value: list[str]) -> list[str]:
-        if any(not broker_lot_id or len(broker_lot_id) > 128 for broker_lot_id in value):
-            raise ValueError("broker lot IDs must contain 1 to 128 characters")
-        if len(set(value)) != len(value):
-            raise ValueError("broker_lot_ids must not contain duplicates")
         return value
 
 

@@ -5,9 +5,7 @@ import type {
 } from '@/types/api';
 
 import {
-  buildSelectionPayload,
   canonicalLegs,
-  requestLotSelection,
   requestGroupSelection,
   requestAllGroupSelection,
   postTradeNetLossUsd,
@@ -184,58 +182,6 @@ const run = {
     },
   ],
 } satisfies OptimizerRecommendationsResponse;
-
-function multiLotRun(
-  selectedLotIds: string[],
-  totals: { shares: string; notional: string; selectedLotCount: number; realizedSt: string },
-): OptimizerRecommendationsResponse {
-  const selected = new Set(selectedLotIds);
-  return {
-    ...run,
-    estimated_realized_st_usd: totals.realizedSt,
-    estimated_realized_lt_usd: '0.00',
-    lots_sold_count: totals.selectedLotCount,
-    orders_count: totals.selectedLotCount > 0 ? 2 : 0,
-    groups: run.groups.map((group) =>
-      group.group_id === 'group-a'
-        ? {
-            ...group,
-            selected: totals.selectedLotCount > 0,
-            impact: {
-              ...group.impact,
-              selected_sell_lots_count: totals.selectedLotCount,
-              sell_proceeds_usd: totals.notional,
-              realized_st_usd: totals.realizedSt,
-              cash_after_usd: totals.notional,
-            },
-          }
-        : group,
-    ),
-    consolidated_legs: run.consolidated_legs.map((leg) =>
-      leg.leg_id === 'sell-a'
-        ? {
-            ...leg,
-            shares: totals.shares,
-            estimated_notional_usd: totals.notional,
-            net_st_realized_usd: totals.realizedSt,
-            selected: totals.selectedLotCount > 0,
-            selected_lots: [
-              { ...leg.selected_lots[0]!, selected: selected.has('broker-lot-a') },
-              {
-                broker_lot_id: 'broker-lot-a2',
-                shares: '1',
-                acquired_date: '2024-02-01',
-                adjusted_basis_usd: '24.00',
-                st_lt: 'ST',
-                realized_pl_usd: '-4.00',
-                selected: selected.has('broker-lot-a2'),
-              },
-            ],
-          }
-        : leg,
-    ),
-  };
-}
 
 describe('recommendations selection state', () => {
   it('sums selected negative lot P/L exactly and excludes signed leg nets and unselected lots', () => {
@@ -453,100 +399,26 @@ describe('recommendations selection state', () => {
     }
   });
 
-  it('serializes only selected groups and exact known broker lot IDs', () => {
-    expect(
-      buildSelectionPayload(run, ['group-a', 'unknown'], {
-        'group-a': ['broker-lot-a', 'made-up'],
-      }),
-    ).toEqual({
-      selected_group_ids: ['group-a'],
-      selected_sell_lots: { 'group-a': ['broker-lot-a'] },
-    });
-  });
-
-  it('deselects a group when its final SELL lot is removed instead of sending an empty group', () => {
-    const selectedRun: OptimizerRecommendationsResponse = {
-      ...run,
-      groups: run.groups.map((group) =>
-        group.group_id === 'group-a' ? { ...group, selected: true } : group,
-      ),
-      consolidated_legs: run.consolidated_legs.map((leg) =>
-        leg.leg_id === 'sell-a'
-          ? {
-              ...leg,
-              selected: true,
-              selected_lots: leg.selected_lots.map((lot) => ({ ...lot, selected: true })),
-            }
-          : leg,
-      ),
-    };
-
-    expect(requestLotSelection(selectedRun, 'group-a', 'broker-lot-a', false)).toEqual({
-      selected_group_ids: [],
-      selected_sell_lots: {},
-    });
-  });
-  it('removes one selected group while retaining only the other exact SELL lots', () => {
+  it('recalculates selection for optimizer-produced groups only', () => {
     const selectedRun: OptimizerRecommendationsResponse = {
       ...run,
       groups: run.groups.map((group) => ({ ...group, selected: true })),
-      consolidated_legs: run.consolidated_legs.map((leg) =>
-        leg.side === 'SELL'
-          ? {
-              ...leg,
-              selected: true,
-              selected_lots: leg.selected_lots.map((lot) => ({ ...lot, selected: true })),
-            }
-          : { ...leg, selected: true },
-      ),
     };
 
     expect(requestGroupSelection(selectedRun, 'group-a', false)).toEqual({
       selected_group_ids: ['group-b'],
-      selected_sell_lots: { 'group-b': ['broker-lot-b'] },
-    });
-  });
-  it('re-adds a lot without dropping the existing selected lot subset', () => {
-    const selectedRun = multiLotRun(['broker-lot-a'], {
-      shares: '1',
-      notional: '20.00',
-      selectedLotCount: 1,
-      realizedSt: '-4.00',
     });
 
-    expect(requestLotSelection(selectedRun, 'group-a', 'broker-lot-a2', true)).toEqual({
-      selected_group_ids: ['group-a'],
-      selected_sell_lots: { 'group-a': ['broker-lot-a', 'broker-lot-a2'] },
-    });
-  });
-
-  it('selects only the requested lot from a fully deselected multi-lot group', () => {
-    const deselectedRun = multiLotRun([], {
-      shares: '0',
-      notional: '0.00',
-      selectedLotCount: 0,
-      realizedSt: '0.00',
-    });
-
-    expect(requestLotSelection(deselectedRun, 'group-a', 'broker-lot-a2', true)).toEqual({
-      selected_group_ids: ['group-a'],
-      selected_sell_lots: { 'group-a': ['broker-lot-a2'] },
-    });
-  });
-  it('selects groups when no consolidated legs are available', () => {
     const cleared: OptimizerRecommendationsResponse = {
       ...run,
       groups: run.groups.map((group) => ({ ...group, selected: false, leg_ids: [] })),
       consolidated_legs: [],
     };
-
     expect(requestGroupSelection(cleared, 'group-a', true)).toEqual({
       selected_group_ids: ['group-a'],
-      selected_sell_lots: {},
     });
     expect(requestAllGroupSelection(cleared)).toEqual({
       selected_group_ids: cleared.groups.map((group) => group.group_id),
-      selected_sell_lots: {},
     });
   });
 });

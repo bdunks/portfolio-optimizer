@@ -8,7 +8,7 @@
       eyebrow="Portfolio inventory"
       title="Tax Lots"
       title-id="lots-title"
-      subtitle="Account-wide lot search; complete-set intent applies only to the current run."
+      subtitle="Account-wide lot search and review."
     >
       <template #actions>
         <Button
@@ -53,11 +53,6 @@
           for the available account view. Small legacy or DRIP lots may still be considered for
           cleanup; there is no minimum SELL notional, and multiple lots of one ticker can be
           consolidated into one SELL order.
-        </p>
-        <p class="m-0!">
-          Requested lot intent is a complete-set request. A successful response updates the
-          backend-confirmed recommendation selection; neither request nor selection approves an
-          order. This page does not execute the optimizer or create a run implicitly.
         </p>
       </CardContent>
     </Card>
@@ -253,11 +248,7 @@
               <TaxLotGroupTable
                 :ticker="group.ticker"
                 :lots="group.lots"
-                :requested-lot-ids="requestedLotIds"
                 :confirmed-sell-lot-ids="confirmedLotIds"
-                :can-change-intent="canChangeLotIntent"
-                :source-generation="store.lots.source_generation"
-                @intent-change="changeLotIntent"
               />
             </WorkspaceTableFrame>
           </div>
@@ -274,152 +265,6 @@
       label="Tax lot API pages"
       @page="loadLots"
     />
-
-    <section class="review-summary mt-4! min-w-0" aria-labelledby="review-title">
-      <Card class="min-w-0">
-        <CardHeader>
-          <CardTitle
-            id="review-title"
-            class="text-foreground font-semibold"
-            role="heading"
-            aria-level="2"
-            >Requested lot intent · {{ store.lotReviewIntent.length }}</CardTitle
-          >
-          <CardDescription>
-            This is a complete replacement set, not an additive change: apply submits every
-            requested broker lot ID, and an explicitly empty set clears the current recommendation
-            basket. Requested intent is not backend-confirmed selection and neither one approves an
-            order. Only a successful response updates the confirmed run; the endpoint re-solves
-            candidates from the saved run only and does not create candidates or a run.
-          </CardDescription>
-        </CardHeader>
-        <CardContent class="grid min-w-0 gap-3">
-          <ApiActionError
-            :error="store.actionState.applyLotReviewIntent.error"
-            title="Requested lot set was not applied"
-          />
-
-          <Alert
-            v-if="
-              store.lotReviewIntentGeneration !== null &&
-              store.lotReviewIntentConfirmedRunId === store.currentRun?.run_id &&
-              !store.lotReviewIntentDirty &&
-              !store.actionState.applyLotReviewIntent.error
-            "
-            variant="info"
-            role="status"
-          >
-            <AlertDescription
-              >The loaded run selects exactly this requested set. This is recommendation state only,
-              not order approval.</AlertDescription
-            >
-          </Alert>
-          <Alert v-if="store.lotReviewIntentNotice" variant="warning" role="status">
-            <AlertDescription>{{ store.lotReviewIntentNotice }}</AlertDescription>
-          </Alert>
-          <Alert v-if="store.lots?.source_generation === null" variant="warning" role="status">
-            <AlertDescription
-              >This lot page has no source generation. It is unvalidated; lot intent cannot be
-              submitted.</AlertDescription
-            >
-          </Alert>
-          <Alert
-            v-else-if="store.lots && !lotPageGenerationMatches"
-            variant="warning"
-            role="status"
-          >
-            <AlertDescription>
-              This page is from source generation {{ store.lots.source_generation }}, but the
-              workspace currently observes generation
-              {{ store.observedSourceGeneration ?? 'unavailable' }}. Refresh lots before marking or
-              submitting any set.
-            </AlertDescription>
-          </Alert>
-          <Alert v-if="basketUnchanged" variant="destructive" role="status">
-            <AlertDescription
-              >The API rejected the complete request atomically. Backend-confirmed selection is
-              unchanged.</AlertDescription
-            >
-          </Alert>
-          <ul
-            v-if="rejectedLotReasons.length"
-            aria-label="Requested lot rejection reasons"
-            class="m-0! grid gap-2 pl-5"
-          >
-            <li v-for="entry in rejectedLotReasons" :key="entry.broker_lot_id">
-              {{ entry.broker_lot_id }}: {{ rejectionReasonLabel(entry.reason) }} ({{
-                entry.reason
-              }})
-            </li>
-          </ul>
-          <Alert v-if="store.currentRunView === 'stale'" variant="warning" role="status">
-            <AlertDescription>
-              The loaded run is stale. Create a new run before applying intent; this page will not
-              silently create or merge one.
-            </AlertDescription>
-          </Alert>
-          <Alert v-else-if="!currentRunIsUsable" variant="info" role="status">
-            <AlertDescription>
-              No current run is available. Create a run in Overview or Recommendations, then return
-              here. Saved runs remain read-only.
-            </AlertDescription>
-          </Alert>
-          <p v-else class="m-0! text-sm text-muted-foreground">
-            Target run {{ store.currentRun?.run_id }} · source generation
-            {{ store.currentRun?.source_generation }}
-          </p>
-
-          <ul v-if="store.lotReviewIntent.length > 0" class="m-0! grid gap-2 pl-5">
-            <li v-for="entry in store.lotReviewIntent" :key="entry.broker_lot_id">
-              {{ entry.ticker }} · {{ entry.broker_lot_id }} · generation
-              {{ entry.source_generation }}
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                class="ml-2!"
-                :disabled="store.reviewMutationPending"
-                @click="removeRequestedLot(entry)"
-              >
-                Remove from requested set
-              </Button>
-            </li>
-          </ul>
-          <p v-else class="m-0! text-sm text-muted-foreground">
-            Requested set is empty; clearing is explicit and must be applied.
-          </p>
-          <p class="m-0! text-sm text-muted-foreground">
-            Backend-confirmed selected SELL lot IDs in the loaded run:
-            {{ confirmedBrokerLotIds.join(', ') || 'none' }}
-          </p>
-          <Field orientation="horizontal" class="flex-wrap items-center gap-2">
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              :disabled="!canChangeLotIntent"
-              @click="clearRequestedLots"
-            >
-              Explicitly request an empty set
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              :disabled="!canApplyLotIntent"
-              @click="applyRequestedLots"
-            >
-              {{
-                store.actionState.applyLotReviewIntent.pending
-                  ? 'Applying complete set…'
-                  : store.lotReviewIntent.length === 0
-                    ? 'Apply empty set and clear confirmed basket'
-                    : 'Apply complete set to current run'
-              }}
-            </Button>
-          </Field>
-        </CardContent>
-      </Card>
-    </section>
   </section>
 </template>
 
@@ -472,9 +317,6 @@ const pagination = computed(() => {
   return getPaginationMetadata(page?.offset ?? 0, page?.limit ?? 1, page?.total ?? 0);
 });
 const pageNumber = computed(() => pagination.value.pageNumber);
-const requestedLotIds = computed(
-  () => new Set(store.lotReviewIntent.map((entry) => entry.broker_lot_id)),
-);
 const confirmedLotIds = computed(() => {
   const ids = new Set<string>();
   for (const leg of store.currentRun?.consolidated_legs ?? []) {
@@ -485,29 +327,6 @@ const confirmedLotIds = computed(() => {
   }
   return ids;
 });
-const lotPageGenerationMatches = computed(
-  () =>
-    store.lots !== null &&
-    store.lots.source_generation !== null &&
-    store.lots.source_generation === store.observedSourceGeneration,
-);
-const currentRunIsUsable = computed(
-  () =>
-    store.currentRun !== null &&
-    store.currentRunView === 'current' &&
-    store.currentRun.source_generation === store.observedSourceGeneration &&
-    store.currentRun.source_generation === store.lots?.source_generation,
-);
-const canChangeLotIntent = computed(
-  () => lotPageGenerationMatches.value && !isLoading.value && !store.reviewMutationPending,
-);
-const canApplyLotIntent = computed(
-  () =>
-    canChangeLotIntent.value &&
-    currentRunIsUsable.value &&
-    store.lotReviewIntentDirty &&
-    !store.reviewMutationPending,
-);
 const groupedLots = computed(() => {
   const groups = new Map<string, LotResponse[]>();
   for (const lot of store.lots?.items ?? []) {
@@ -517,7 +336,6 @@ const groupedLots = computed(() => {
   }
   return [...groups.entries()].map(([ticker, lots]) => ({ ticker, lots }));
 });
-const confirmedBrokerLotIds = computed(() => [...confirmedLotIds.value].sort());
 const filterDraftChanged = computed(() => {
   const draft = currentFilters(0);
   const applied = currentFilters(0, taxLotFilterDefaults(store.lotFilters));
@@ -528,29 +346,6 @@ const filterDraftChanged = computed(() => {
     draft.sort_by !== applied.sort_by ||
     draft.sort_direction !== applied.sort_direction ||
     draft.limit !== applied.limit
-  );
-});
-const rejectedLotReasons = computed(() => {
-  const details = store.actionState.applyLotReviewIntent.error?.details;
-  if (details === null || typeof details !== 'object' || Array.isArray(details)) return [];
-  const rejected = details['rejected_lots'];
-  if (!Array.isArray(rejected)) return [];
-  return rejected.flatMap((entry) => {
-    if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) return [];
-    const brokerLotId = entry['broker_lot_id'];
-    const reason = entry['reason'];
-    return typeof brokerLotId === 'string' && typeof reason === 'string'
-      ? [{ broker_lot_id: brokerLotId, reason }]
-      : [];
-  });
-});
-const basketUnchanged = computed(() => {
-  const details = store.actionState.applyLotReviewIntent.error?.details;
-  return (
-    details !== null &&
-    typeof details === 'object' &&
-    !Array.isArray(details) &&
-    details['basket_unchanged'] === true
   );
 });
 
@@ -613,49 +408,6 @@ function toggleSortDirection(): void {
 
 function refreshLots(): void {
   void loadLots(store.lots?.offset ?? store.lotFilters.offset ?? 0);
-}
-
-function changeLotIntent(change: {
-  brokerLotId: string;
-  ticker: string;
-  sourceGeneration: number | null;
-  requested: boolean;
-}): void {
-  store.setLotReviewIntent(
-    change.brokerLotId,
-    change.ticker,
-    change.sourceGeneration,
-    change.requested,
-  );
-}
-
-function removeRequestedLot(entry: {
-  broker_lot_id: string;
-  ticker: string;
-  source_generation: number;
-}): void {
-  store.setLotReviewIntent(entry.broker_lot_id, entry.ticker, entry.source_generation, false);
-}
-
-function clearRequestedLots(): void {
-  store.clearLotReviewIntent();
-}
-
-async function applyRequestedLots(): Promise<void> {
-  try {
-    await store.applyLotReviewIntent();
-  } catch {
-    // The shared store retains the structured API error and confirmed run on failure.
-  }
-}
-
-function rejectionReasonLabel(reason: string): string {
-  switch (reason) {
-    case 'missing_current_lot':
-      return 'This broker lot is not present in current inventory.';
-    default:
-      return reason;
-  }
 }
 
 onMounted(() => {

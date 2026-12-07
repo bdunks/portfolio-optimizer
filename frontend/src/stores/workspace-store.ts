@@ -51,7 +51,7 @@ const actionNames = [
   'runOptimizer',
   'openSavedRun',
   'recalculateSelection',
-  'applyLotReviewIntent',
+
   'savePolicy',
   'exportRun',
 ] as const;
@@ -115,11 +115,6 @@ export function createWorkspaceStore(client: ApiClient = api) {
       currentRunView: null,
       reviewMutationCount: 0,
       observedSourceGeneration: null,
-      lotReviewIntent: [],
-      lotReviewIntentGeneration: null,
-      lotReviewIntentDirty: false,
-      lotReviewIntentNotice: null,
-      lotReviewIntentConfirmedRunId: null,
     });
     const reviewMutationPending = computed(() => reviewState.reviewMutationCount > 0);
     const proposedRunIsStale = computed(() => reviewState.currentRunView === 'stale');
@@ -448,11 +443,6 @@ export function createWorkspaceStore(client: ApiClient = api) {
     return {
       currentRunView: reviewRefs.currentRunView,
       observedSourceGeneration: reviewRefs.observedSourceGeneration,
-      lotReviewIntent: reviewRefs.lotReviewIntent,
-      lotReviewIntentGeneration: reviewRefs.lotReviewIntentGeneration,
-      lotReviewIntentDirty: reviewRefs.lotReviewIntentDirty,
-      lotReviewIntentNotice: reviewRefs.lotReviewIntentNotice,
-      lotReviewIntentConfirmedRunId: reviewRefs.lotReviewIntentConfirmedRunId,
       lotFilters,
       activityFilters,
       currentRun,
@@ -490,9 +480,6 @@ export function createWorkspaceStore(client: ApiClient = api) {
       runOptimizer: review.runOptimizer,
       openSavedRun: review.openSavedRun,
       recalculateSelection: review.recalculateSelection,
-      setLotReviewIntent: review.setLotReviewIntent,
-      clearLotReviewIntent: review.clearLotReviewIntent,
-      applyLotReviewIntent: review.applyLotReviewIntent,
     };
   });
 }

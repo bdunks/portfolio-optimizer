@@ -544,7 +544,7 @@ def test_unclassified_position_is_published_but_blocks_recommendations_and_recov
             assert blocked_run.json()["code"] == "unclassified_holdings_present"
             blocked_selection = client.post(
                 f"/api/v1/optimizer/runs/{run_id}/selection",
-                json={"selected_group_ids": [], "selected_sell_lots": {}},
+                json={"selected_group_ids": []},
             )
             assert blocked_selection.status_code == 409
             assert blocked_selection.json()["code"] == "stale_run_source"
@@ -1404,6 +1404,7 @@ def test_optimizer_run_freezes_unheld_candidate_quotes_and_reuses_them(
                 "/api/v1/optimizer/runs", json={"proposed_trade_date": str(HISTORY_END)}
             )
             assert created.status_code == 201, created.text
+            assert len(transport.calls) == calls_after_sync
             result = created.json()
             sell = next(leg for leg in result["consolidated_legs"] if leg["side"] == "SELL")
             buy = next(leg for leg in result["consolidated_legs"] if leg["side"] == "BUY")
@@ -1436,22 +1437,6 @@ def test_optimizer_run_freezes_unheld_candidate_quotes_and_reuses_them(
                     "10.02",
                 )
 
-            reviewed = client.post(
-                f"/api/v1/optimizer/runs/{result['run_id']}/lot-review-intent",
-                json={
-                    "source_generation": result["source_generation"],
-                    "broker_lot_ids": ["lot-aaa-1"],
-                },
-            )
-            assert reviewed.status_code == 200, reviewed.text
-            reviewed_buy = next(
-                leg for leg in reviewed.json()["consolidated_legs"] if leg["side"] == "BUY"
-            )
-            assert (reviewed_buy["ticker"], reviewed_buy["estimated_unit_price_usd"]) == (
-                "ITOT",
-                "10.02",
-            )
-            assert len(transport.calls) == calls_after_sync
     finally:
         engine.dispose()
 

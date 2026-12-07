@@ -381,7 +381,6 @@ const COMMON_ACTIVITY_EVENT_TYPES = [
   { code: 'production_optimizer_run', label: 'Optimizer run' },
   { code: 'optimizer_run', label: 'Legacy optimizer run' },
   { code: 'recommendation_selection', label: 'Recommendation selection' },
-  { code: 'recommendation_lot_review_intent', label: 'Tax-lot review selection' },
 ] as const;
 
 const EVENT_CATEGORY_LABELS = new Map<string, string>(
@@ -425,10 +424,6 @@ function eventSummary(event: ActivityEventResponse): string {
   ) {
     const ids = Array.isArray(value.selected_group_ids) ? value.selected_group_ids : null;
     return `Recommendation selection updated${ids ? ` (${ids.length} groups selected)` : ''}; no trade was authorized or executed.`;
-  }
-  if (event.event_type === 'recommendation_lot_review_intent') {
-    const lots = Array.isArray(value.broker_lot_ids) ? value.broker_lot_ids.length : null;
-    return `Tax-lot review selection recorded${lots === null ? '' : ` (${lots} lots)`}; this is not an order or execution.`;
   }
   return 'Activity recorded; see the returned details for information.';
 }

@@ -1310,33 +1310,6 @@
         "title": "OptimizerExportMetadataResponse",
         "type": "object"
       },
-      "OptimizerLotReviewIntentInput": {
-        "additionalProperties": false,
-        "description": "Generation-bound desired sell-lot basket; this is not order approval.",
-        "properties": {
-          "broker_lot_ids": {
-            "description": "Complete desired SELL-lot set for the saved optimizer basket; an empty list clears it.",
-            "items": {
-              "type": "string"
-            },
-            "maxItems": 500,
-            "title": "Broker Lot Ids",
-            "type": "array"
-          },
-          "source_generation": {
-            "description": "Source sync generation the requested lots were reviewed against.",
-            "minimum": 0.0,
-            "title": "Source Generation",
-            "type": "integer"
-          }
-        },
-        "required": [
-          "source_generation",
-          "broker_lot_ids"
-        ],
-        "title": "OptimizerLotReviewIntentInput",
-        "type": "object"
-      },
       "OptimizerRecommendationsResponse": {
         "additionalProperties": false,
         "properties": {
@@ -1632,16 +1605,6 @@
             "maxItems": 100,
             "title": "Selected Group Ids",
             "type": "array"
-          },
-          "selected_sell_lots": {
-            "additionalProperties": {
-              "items": {
-                "type": "string"
-              },
-              "type": "array"
-            },
-            "title": "Selected Sell Lots",
-            "type": "object"
           }
         },
         "title": "OptimizerSelectionInput",
@@ -4329,116 +4292,6 @@
           }
         },
         "summary": "Export Optimizer Run"
-      }
-    },
-    "/api/v1/optimizer/runs/{run_id}/lot-review-intent": {
-      "post": {
-        "description": "Atomically replace the real optimizer basket with the requested broker lots. The source generation must match; requests are rejected without mutation when unsupported or infeasible. This request does not approve or place orders.",
-        "operationId": "optimizer_run_lot_review_intent_api_v1_optimizer_runs__run_id__lot_review_intent_post",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "run_id",
-            "required": true,
-            "schema": {
-              "title": "Run Id",
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/OptimizerLotReviewIntentInput"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/OptimizerRecommendationsResponse"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            },
-            "description": "Consistent API error envelope"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            },
-            "description": "Consistent API error envelope"
-          },
-          "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            },
-            "description": "Consistent API error envelope"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            },
-            "description": "Consistent API error envelope"
-          },
-          "500": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            },
-            "description": "Consistent API error envelope"
-          },
-          "502": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            },
-            "description": "Consistent API error envelope"
-          },
-          "503": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            },
-            "description": "Consistent API error envelope"
-          }
-        },
-        "summary": "Optimizer Run Lot Review Intent"
       }
     },
     "/api/v1/optimizer/runs/{run_id}/recommendations": {

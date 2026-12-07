@@ -15,7 +15,6 @@ from app.schemas import (
     EtradeAuthStatusResponse,
     HealthResponse,
     LotPageResponse,
-    OptimizerLotReviewIntentInput,
     OptimizerRunInput,
     PolicyResponse,
     PolicySettingsInput,
@@ -140,26 +139,6 @@ def test_openapi_has_named_phase_one_success_and_error_models() -> None:
         "sub_sleeve_key",
     ]
     assert lot_parameters["sort_direction"]["schema"]["enum"] == ["asc", "desc"]
-    lot_intent = specification["paths"]["/api/v1/optimizer/runs/{run_id}/lot-review-intent"]["post"]
-    intent_schema = lot_intent["requestBody"]["content"]["application/json"]["schema"]
-    assert _schema_ref(intent_schema).endswith("/OptimizerLotReviewIntentInput")
-    assert "does not approve or place orders" in lot_intent["description"]
-    parsed_intent = OptimizerLotReviewIntentInput.model_validate(
-        {"source_generation": 1, "broker_lot_ids": ["LOT-1"]}
-    )
-    assert parsed_intent.source_generation == 1
-    exact_identity = OptimizerLotReviewIntentInput.model_validate(
-        {"source_generation": 1, "broker_lot_ids": [" LOT-1 "]}
-    )
-    assert exact_identity.broker_lot_ids == [" LOT-1 "]
-    with pytest.raises(ValidationError):
-        OptimizerLotReviewIntentInput.model_validate(
-            {"source_generation": 1, "broker_lot_ids": ["LOT-1", "LOT-1"]}
-        )
-    with pytest.raises(ValidationError):
-        OptimizerLotReviewIntentInput.model_validate(
-            {"source_generation": True, "broker_lot_ids": list[str]()}
-        )
 
     disabled = specification["paths"]["/api/v1/orders/{leg_id}/preview"]["post"]["responses"]
     assert "503" in disabled

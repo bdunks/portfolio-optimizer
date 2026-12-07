@@ -12,7 +12,6 @@ import type {
   HealthResponse,
   LotPageResponse,
   OptimizerExportJSONResponse,
-  OptimizerLotReviewIntentInput,
   OptimizerRecommendationsResponse,
   OptimizerRunInput,
   OptimizerSelectionInput,
@@ -335,17 +334,6 @@ export function createApiClient(fetchOverride?: typeof fetch) {
       body: selection,
     });
   }
-  async function applyLotReviewIntent(
-    runId: string,
-    intent: OptimizerLotReviewIntentInput,
-  ): Promise<OptimizerRecommendationsResponse> {
-    return jsonRequest({
-      operation: 'POST /api/v1/optimizer/runs/{run_id}/lot-review-intent',
-      path: `/api/v1/optimizer/runs/${encodeURIComponent(runId)}/lot-review-intent`,
-      method: 'POST',
-      body: intent,
-    });
-  }
 
   async function exportRun(runId: string, format: ExportFormat = 'json'): Promise<ExportDownload> {
     const response = await send({
@@ -440,7 +428,7 @@ export function createApiClient(fetchOverride?: typeof fetch) {
     createRun,
     getRecommendations,
     recalculateSelection,
-    applyLotReviewIntent,
+
     exportRun,
     getWashSales,
     getActivity,

@@ -13,10 +13,6 @@ import type {
 } from '../types/api';
 import { createWorkspaceStore } from './workspace-store';
 
-import { createSSRApp } from 'vue';
-import { renderToString } from '@vue/server-renderer';
-import { createMemoryHistory, createRouter } from 'vue-router';
-import RecommendationsPage from '@/pages/RecommendationsPage.vue';
 const health = {
   status: 'ok',
   schema_ready: true,
@@ -518,7 +514,7 @@ it.each(['stale_run_source', 'stale_optimizer_input'])(
     await store.runOptimizer();
     expect(store.currentRun).toEqual(run);
 
-    const input = { selected_group_ids: [], selected_sell_lots: {} };
+    const input = { selected_group_ids: [] };
     const pending = store.recalculateSelection(input);
     expect(store.reviewMutationPending).toBe(true);
     await vi.waitFor(() => {
@@ -535,93 +531,6 @@ it.each(['stale_run_source', 'stale_optimizer_input'])(
     expect(store.reviewMutationPending).toBe(false);
   },
 );
-it('shows the rejected selected lot and API error in Recommendations', async () => {
-  const run = {
-    ...optimizerRun('run-1'),
-    status: 'complete',
-    solver_version: 'fixture',
-    as_of: '2026-01-01T00:00:00Z',
-    actionable: true,
-    warnings: [],
-    batch_settings: {},
-    groups: [
-      {
-        group_id: 'group-1',
-        rank: 1,
-        group_type: 'optimizer_trade',
-        sleeve_key: 'us',
-        rationale: 'Fixture',
-        estimated_benefit_usd: '1.00',
-        impact: {},
-        dependencies: [],
-        selected: true,
-        leg_ids: ['sell-1'],
-        warnings: [],
-      },
-    ],
-    consolidated_legs: [
-      {
-        leg_id: 'sell-1',
-        side: 'SELL',
-        ticker: 'AAPL',
-        shares: '1',
-        estimated_unit_price_usd: '10.00',
-        estimated_notional_usd: '10.00',
-        net_st_realized_usd: '-1.00',
-        net_lt_realized_usd: '0.00',
-        selected: true,
-        group_ids: ['group-1'],
-        sequence: 1,
-        dependencies: [],
-        selected_lots: [
-          {
-            broker_lot_id: 'lot-1',
-            shares: '1',
-            acquired_date: '2024-01-01',
-            adjusted_basis_usd: '11.00',
-            st_lt: 'ST',
-            realized_pl_usd: '-1.00',
-            selected: true,
-          },
-        ],
-        details: {},
-      },
-    ],
-  } as unknown as OptimizerRecommendationsResponse;
-  const failure = new ApiError(
-    'invalid_lot_selection',
-    'The selected lot was rejected',
-    {},
-    'fixture',
-    422,
-  );
-  const pinia = createPinia();
-  const { store } = workspace(
-    {
-      createRun: () => Promise.resolve(run),
-      recalculateSelection: vi.fn<ApiClient['recalculateSelection']>().mockRejectedValue(failure),
-    },
-    pinia,
-  );
-  await store.runOptimizer();
-  await expect(
-    store.recalculateSelection({
-      selected_group_ids: ['group-1'],
-      selected_sell_lots: { 'group-1': ['lot-1'] },
-    }),
-  ).rejects.toBe(failure);
-
-  const app = createSSRApp(RecommendationsPage);
-  const router = createRouter({ history: createMemoryHistory(), routes: [] });
-  app.use(pinia);
-  app.use(router);
-  const html = await renderToString(app);
-  const lotCheckbox = html.match(/<button\b[^>]*aria-label="SELL lot lot-1"[^>]*>/)?.[0];
-  expect(lotCheckbox).toContain('aria-checked="true"');
-  expect(html).toContain('Selection re-solve failed');
-  expect(html).toContain('invalid_lot_selection');
-  expect(html).toContain('The selected lot was rejected');
-});
 
 it('keeps policy initialization available when wash-sale data fails', async () => {
   const failure = new ApiError(

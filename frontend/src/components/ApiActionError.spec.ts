@@ -30,26 +30,4 @@ describe('ApiActionError', () => {
     expect(html).toContain('Wash-sale data unavailable');
     expect(html).toContain('fixture-correlation');
   });
-  it('presents rejected per-lot selection as an accessible API error', async () => {
-    const html = await renderToString(
-      createSSRApp({
-        render: () =>
-          h(ApiActionError, {
-            error: new ApiError(
-              'invalid_lot_selection',
-              'The confirmed lot selection is no longer valid',
-              {},
-              'fixture-selection',
-              422,
-            ),
-            title: 'Selection re-solve failed',
-          }),
-      }),
-    );
-
-    expect(html).toContain('role="alert"');
-    expect(html).toContain('Selection re-solve failed');
-    expect(html).toContain('invalid_lot_selection');
-    expect(html).toContain('The confirmed lot selection is no longer valid');
-  });
 });

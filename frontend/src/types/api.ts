@@ -197,11 +197,6 @@ export type OptimizerExportMetadataResponse = {
   "optimizer_metrics"?: Record<string, JSONValue>;
 };
 
-export type OptimizerLotReviewIntentInput = {
-  "source_generation": number;
-  "broker_lot_ids": Array<string>;
-};
-
 export type OptimizerRecommendationsResponse = {
   "run_id": string;
   "status": string;
@@ -243,7 +238,6 @@ export type OptimizerRunInput = {
 
 export type OptimizerSelectionInput = {
   "selected_group_ids"?: Array<string>;
-  "selected_sell_lots"?: Record<string, Array<string>>;
 };
 
 export type PolicyDocument = {
@@ -717,23 +711,6 @@ export interface ApiOperations {
 };
     query: Record<never, never>;
     request: OptimizerSelectionInput;
-    responses: {
-      "200": OptimizerRecommendationsResponse;
-      "403": ErrorEnvelope;
-      "404": ErrorEnvelope;
-      "409": ErrorEnvelope;
-      "422": ErrorEnvelope;
-      "500": ErrorEnvelope;
-      "502": ErrorEnvelope;
-      "503": ErrorEnvelope;
-    };
-  };
-  "POST /api/v1/optimizer/runs/{run_id}/lot-review-intent": {
-    path: {
-  "run_id": string;
-};
-    query: Record<never, never>;
-    request: OptimizerLotReviewIntentInput;
     responses: {
       "200": OptimizerRecommendationsResponse;
       "403": ErrorEnvelope;

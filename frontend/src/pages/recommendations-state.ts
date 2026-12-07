@@ -133,70 +133,10 @@ export function groupLegs(
   });
 }
 
-export function groupSellLotIds(
-  run: OptimizerRecommendationsResponse,
-  group: RecommendationGroupResponse,
-): string[] {
-  return [
-    ...new Set(
-      groupLegs(run, group)
-        .filter((leg) => leg.side === 'SELL')
-        .flatMap((leg) => leg.selected_lots.map((lot) => lot.broker_lot_id)),
-    ),
-  ];
-}
-
-export function selectedSellLotIds(
-  run: OptimizerRecommendationsResponse,
-  group: RecommendationGroupResponse,
-): string[] {
-  return [
-    ...new Set(
-      groupLegs(run, group)
-        .filter((leg) => leg.side === 'SELL')
-        .flatMap((leg) =>
-          leg.selected_lots.filter((lot) => lot.selected).map((lot) => lot.broker_lot_id),
-        ),
-    ),
-  ];
-}
-
-/** Serialize only known, selected groups and their exact broker lot IDs. */
-export function buildSelectionPayload(
-  run: OptimizerRecommendationsResponse,
-  selectedGroupIds: Iterable<string>,
-  selectedLotsByGroup: Record<string, readonly string[]> = {},
-): OptimizerSelectionInput {
-  const requested = new Set(selectedGroupIds);
-  const selected_group_ids: string[] = [];
-  const selected_sell_lots: Record<string, string[]> = {};
-
-  for (const group of run.groups) {
-    if (!requested.has(group.group_id)) continue;
-    const knownLotIds = groupSellLotIds(run, group);
-    const requestedLotIds = Object.prototype.hasOwnProperty.call(
-      selectedLotsByGroup,
-      group.group_id,
-    )
-      ? (selectedLotsByGroup[group.group_id] ?? [])
-      : knownLotIds;
-    const known = new Set(knownLotIds);
-    const lotIds = [...new Set(requestedLotIds)].filter((lotId) => known.has(lotId));
-    // A group with no selected sell lot must be deselected, not sent as an empty group.
-    if (lotIds.length === 0) continue;
-    selected_group_ids.push(group.group_id);
-    selected_sell_lots[group.group_id] = lotIds;
-  }
-
-  return { selected_group_ids, selected_sell_lots };
-}
-
 export function selectionFromRun(run: OptimizerRecommendationsResponse): OptimizerSelectionInput {
-  return buildSelectionPayload(
-    run,
-    run.groups.filter((group) => group.selected).map((group) => group.group_id),
-    Object.fromEntries(run.groups.map((group) => [group.group_id, selectedSellLotIds(run, group)])),
-  );
+  return {
+    selected_group_ids: run.groups.filter((group) => group.selected).map((group) => group.group_id),
+  };
 }
 
 export function requestGroupSelection(
@@ -204,67 +144,17 @@ export function requestGroupSelection(
   groupId: string,
   selected: boolean,
 ): OptimizerSelectionInput {
-  const current = selectionFromRun(run);
-  const selectedGroups = new Set(current.selected_group_ids ?? []);
-  const selectedLots = { ...(current.selected_sell_lots ?? {}) };
-  const group = run.groups.find((item) => item.group_id === groupId);
-  if (!group) return current;
-  if (selected && !group.selected)
-    return { selected_group_ids: [...selectedGroups, groupId], selected_sell_lots: selectedLots };
-
-  if (selected) {
-    selectedGroups.add(groupId);
-    const allKnownLotIds = groupSellLotIds(run, group);
-    if (allKnownLotIds.length === 0) return current;
-    selectedLots[groupId] = allKnownLotIds;
-  } else {
-    selectedGroups.delete(groupId);
-    delete selectedLots[groupId];
-  }
-  return buildSelectionPayload(run, selectedGroups, selectedLots);
+  const selectedGroups = new Set(selectionFromRun(run).selected_group_ids ?? []);
+  if (!run.groups.some((group) => group.group_id === groupId)) return selectionFromRun(run);
+  if (selected) selectedGroups.add(groupId);
+  else selectedGroups.delete(groupId);
+  return { selected_group_ids: [...selectedGroups] };
 }
 
 export function requestAllGroupSelection(
   run: OptimizerRecommendationsResponse,
 ): OptimizerSelectionInput {
-  const selectedLots = Object.fromEntries(
-    run.groups
-      .filter((group) => group.selected)
-      .map((group) => [group.group_id, groupSellLotIds(run, group)] as const)
-      .filter(([, ids]) => ids.length > 0),
-  );
-  return {
-    selected_group_ids: run.groups.map((group) => group.group_id),
-    selected_sell_lots: selectedLots,
-  };
-}
-export function requestLotSelection(
-  run: OptimizerRecommendationsResponse,
-  groupId: string,
-  brokerLotId: string,
-  selected: boolean,
-): OptimizerSelectionInput {
-  const current = selectionFromRun(run);
-  const selectedGroups = new Set(current.selected_group_ids ?? []);
-  const selectedLots = { ...(current.selected_sell_lots ?? {}) };
-  const group = run.groups.find((item) => item.group_id === groupId);
-  if (!group || !groupSellLotIds(run, group).includes(brokerLotId)) return current;
-
-  const lotIds = new Set(selectedLots[groupId] ?? []);
-  if (selected) {
-    lotIds.add(brokerLotId);
-    selectedLots[groupId] = [...lotIds];
-    selectedGroups.add(groupId);
-  } else {
-    lotIds.delete(brokerLotId);
-    if (lotIds.size === 0) {
-      selectedGroups.delete(groupId);
-      delete selectedLots[groupId];
-    } else {
-      selectedLots[groupId] = [...lotIds];
-    }
-  }
-  return buildSelectionPayload(run, selectedGroups, selectedLots);
+  return { selected_group_ids: run.groups.map((group) => group.group_id) };
 }
 
 export function unlinkedLegs(run: OptimizerRecommendationsResponse): RecommendationLegResponse[] {

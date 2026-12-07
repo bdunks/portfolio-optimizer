@@ -186,7 +186,7 @@ For each sleeve $s$ with target $w_s^*$, drift band $\pm \delta_s$, and current 
 2. **Pass 2 — Exact joint solve on top-$K$ batch (`< 3s` target):** Select top candidates up to `max_sell_tickers_per_batch`, `max_sell_lots_per_batch`, and `max_total_orders_per_batch`; lock unselected securities to zero and solve jointly with replacement ETF buys across $T(S, L)$ affine regions.
 3. **Quantity repair & consolidation (`< 2s` target):** Keep exact per-lot SELL quantities within remaining-share/position caps (preferring full lot exits but allowing partial amounts), floor BUYs to 0.01-share increments, and repair the continuous solution against exact owner validation. Consolidate multi-lot sells of the same ticker into one `SELL` `recommendation_leg` with explicit `selected_lots`. This bounded repair is not an exhaustive share-quantity search.
 4. **Independent validation:** `app.domain.portfolio_accounting.evaluate_portfolio()` + `app.optimizer.validation` independently recompute exact rational/Decimal cash, tax netting, wash rules, drift bounds, and remaining lot quantities from the frozen `FinancialInputs` (never trusting solver totals). Never publish an unvalidated basket.
-5. **Subset re-solve:** For runs carrying `lot_quantity_authority: "remainingQty"` and the current quantity-rule version, toggling groups or lots (`selection` / `lot-review-intent`) re-runs Pass 2 + quantity repair on only the selected SELL lots to resize replacement BUY legs from frozen inputs, including E*TRADE candidate quotes, followed by independent validation. No quote request occurs during review. Pre-marker runs and runs from older quantity-rule versions remain historical read/export only; create a fresh run before basket changes.
+5. **Group re-solve:** For runs carrying `lot_quantity_authority: "remainingQty"` and the current quantity-rule version, selecting optimizer-produced recommendation groups re-runs Pass 2 + quantity repair using the exact source lots owned by those groups to resize replacement BUY legs from frozen inputs, including E*TRADE candidate quotes, followed by independent validation. Lots are not manually selectable. No quote request occurs during review. Pre-marker runs and runs from older quantity-rule versions remain historical read/export only; create a fresh run before basket changes.
 6. **Worker isolation & 10s deadline:** Computation runs in a supervised worker process (`ProcessSupervisor`, bounded concurrency) with a monotonic `10.0s` deadline passed into native solver time limits. Overrun workers are terminated and reaped; only the request owner writes to SQLite and rejects late/stale results. If the deadline expires without a validated basket, persist and return `status = "timeout"`.
 
 ## 7. Wash-sale implementation (`domain/wash.py`, `services/wash_sales.py`)
@@ -217,8 +217,7 @@ All routes live under `/api/v1` (except `/health`) and return the error envelope
 | `PUT /api/v1/policy` | Validates and atomically replaces singleton policy and sleeves; returns `200 {policy}` + `ETag`, or `422` with structured `details.errors` (zero writes on error) |
 | `POST /api/v1/optimizer/runs` | Runs 2-pass optimizer in supervised worker (`10s` budget); returns `201` with `OptimizerRecommendationsResponse` |
 | `GET /api/v1/optimizer/runs/{run_id}/recommendations` | Authoritative read of persisted run metrics, frozen context, groups, and consolidated legs (`selected_lots`) |
-| `POST /api/v1/optimizer/runs/{run_id}/selection` | Re-solves replacement BUY legs and revalidates for a selected group/lot subset |
-| `POST /api/v1/optimizer/runs/{run_id}/lot-review-intent` | Atomically validates and applies a complete generation-bound `broker_lot_ids` set (empty array clears); rejects stale/infeasible sets without mutating the confirmed basket |
+| `POST /api/v1/optimizer/runs/{run_id}/selection` | Re-solves replacement BUY legs and revalidates for selected optimizer-produced recommendation groups |
 | `GET /api/v1/optimizer/runs/{run_id}/export` | Downloads `json` or `csv` (`format` query) with run, policy, as-of, exact lot IDs, and warnings |
 | `GET /api/v1/wash-sales` | Managed-account wash history, active/proposed restrictions, and next eligible dates |
 | `GET /api/v1/activity` | Filterable audit history of sync, policy, run, and selection events |
@@ -231,7 +230,7 @@ All routes live under `/api/v1` (except `/health`) and return the error envelope
 - Built with Vue 3, shadcn-vue, and Tailwind CSS 4; Pinia stores manage API state, unsaved policy form edits, and run selection; `services/api.ts` is the sole typed HTTP layer.
 - `USAllocationTransition.vue` displays Current, Proposed Basket, and Policy Target states with explicit whole-portfolio vs. within-US labels.
 - `PolicyPage.vue` edits locally and submits the complete policy atomically to `PUT /api/v1/policy`, surfacing structured `422` field/sleeve errors inline.
-- `RecommendationsPage.vue` and `TaxLotsPage.vue` trigger backend re-solves for group/lot selections (never toggling BUY legs independently or merging lot deltas client-side) and keep staged intent, confirmed selection, and order approval strictly separate.
+- `RecommendationsPage.vue` triggers backend re-solves only for optimizer-produced recommendation group selection (never manual lot picks or independent BUY toggles). `TaxLotsPage.vue` is read-only for selection and may display which optimizer-selected lots appear in the loaded run.
 
 ## 10. Local boundary, logging, and operations
 

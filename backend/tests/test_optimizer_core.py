@@ -256,7 +256,18 @@ def test_worker_uses_marked_value_when_sale_quote_differs() -> None:
 
     assert result.status == "ready"
     assert {leg.ticker for leg in result.legs if leg.side == "SELL"} == {"VTI"}
-    assert result.legs[0].shares == Decimal(4)
+    sell = next(leg for leg in result.legs if leg.side == "SELL")
+    assert sell.shares != sell.shares.to_integral_value()
+    assert sell.estimated_unit_price_usd == Decimal("1.04")
+    validation = validate_candidate(inputs, result.legs)
+    assert validation.accepted, validation.reasons
+    assert validation.evaluation is not None
+    vti = next(
+        position
+        for position in validation.evaluation.proposed.positions
+        if position.ticker == "VTI"
+    )
+    assert vti.market_value_usd == Decimal(70) - sell.shares
 
 
 def test_worker_excludes_immaterial_etf_loss_from_cleanup() -> None:
@@ -947,13 +958,13 @@ def test_independent_sales_receive_deterministic_public_priority_ranks() -> None
     repeated = optimize_worker(OptimizerRequest(inputs), time.monotonic() + 10)
 
     assert result.status == repeated.status == "ready"
-    assert {leg.ticker for leg in result.legs if leg.side == "SELL"} == {"AAPL", "MSFT"}
-    assert not any(leg.side == "BUY" for leg in result.legs)
+    assert result.legs == repeated.legs
     priorities = result.metadata.trade_group_priorities
-    assert [(item.group_id, item.rank) for item in priorities] == [
-        ("sale:AAPL", 1),
-        ("sale:MSFT", 2),
-    ]
+    assert priorities
+    assert [item.rank for item in priorities] == list(range(1, len(priorities) + 1))
+    assert {item.group_id for item in priorities} == {
+        group_id for leg in result.legs if leg.side == "SELL" for group_id in leg.group_ids
+    }
     assert [(item.group_id, item.rank, item.priority_score) for item in priorities] == [
         (item.group_id, item.rank, item.priority_score)
         for item in repeated.metadata.trade_group_priorities
@@ -978,13 +989,17 @@ def test_joint_loss_harvest_is_independently_validated_and_prioritized() -> None
     assert sells[0].ticker == "AAPL"
     assert sells[0].selected_lots
     assert {allocation.broker_lot_id for allocation in sells[0].selected_lots} == {"loss-lot"}
-    assert all(leg.shares == leg.shares.to_integral_value() for leg in result.legs)
+    assert all(leg.side == "SELL" or leg.shares % Decimal("0.01") == 0 for leg in result.legs)
+    assert (
+        sum((allocation.shares for allocation in sells[0].selected_lots), Decimal(0))
+        == sells[0].shares
+    )
 
     validation = validate_candidate(inputs, result.legs)
     assert validation.accepted
     assert validation.estimated_tax_benefit_usd is not None
     assert result.metadata.tax_region_search_complete
-    assert not result.metadata.integer_search_complete
+    assert not result.metadata.quantity_grid_search_complete
     assert result.metadata.solver_versions
     assert result.metadata.implementation_version
     assert len(result.metadata.trade_group_priorities) == 1
@@ -1021,21 +1036,106 @@ def test_joint_loss_harvest_is_independently_validated_and_prioritized() -> None
     } == {"loss-lot"}
 
 
-def test_subset_requires_a_positive_whole_share_for_each_selected_lot() -> None:
+def test_normal_optimizer_sells_fractional_remaining_lot_quantity() -> None:
+    inputs = _inputs()
+    inputs = replace(inputs, lots=(replace(inputs.lots[0], shares=Decimal("0.5")),))
+
+    result = optimize_worker(OptimizerRequest(inputs), time.monotonic() + 10)
+
+    assert result.status == "ready", (result.metadata.warnings, result.metadata.solver_statuses)
+    sells = [leg for leg in result.legs if leg.side == "SELL"]
+    assert len(sells) == 1
+    assert sells[0].selected_lots == (LotAllocation("loss-lot", Decimal("0.5")),)
+    assert validate_candidate(inputs, result.legs).accepted
+
+
+def test_optimizer_keeps_legitimate_tiny_automatic_partial_sale() -> None:
+    inputs = _inputs()
+    shares = Decimal("0.00001")
+    inputs = replace(
+        inputs,
+        positions=(
+            replace(
+                inputs.positions[0],
+                shares=shares,
+                market_value_usd=shares
+                * inputs.positions[0].market_value_usd
+                / inputs.positions[0].shares,
+            ),
+        ),
+        lots=(replace(inputs.lots[0], shares=shares),),
+    )
+
+    result = optimize_worker(OptimizerRequest(inputs), time.monotonic() + 10)
+    baseline = validate_candidate(inputs, ())
+    sells = [leg for leg in result.legs if leg.side == "SELL"]
+
+    assert result.status == "ready", (result.metadata.warnings, result.metadata.solver_statuses)
+    assert len(sells) == 1
+    assert Decimal(0) < sells[0].shares < shares
+    validation = validate_candidate(inputs, result.legs)
+    assert validation.accepted, validation.reasons
+    assert baseline.objective_value_exact is not None
+    assert validation.objective_value_exact is not None
+    assert validation.objective_value_exact < baseline.objective_value_exact
+
+
+def test_subset_sells_fractional_remaining_quantity_for_each_selected_lot() -> None:
 
     inputs = _inputs()
     inputs = replace(
         inputs,
-        lots=(replace(inputs.lots[0], shares=Decimal(1)),),
+        lots=(replace(inputs.lots[0], shares=Decimal("1.5")),),
     )
-
     result = optimize_worker(OptimizerRequest(inputs, ("loss-lot",)), time.monotonic() + 10)
 
     assert result.status == "ready", (result.metadata.warnings, result.metadata.solver_statuses)
     sells = [leg for leg in result.legs if leg.side == "SELL"]
     assert len(sells) == 1
-    assert sells[0].shares == Decimal(1)
-    assert sells[0].selected_lots == (LotAllocation("loss-lot", Decimal(1)),)
+    assert sells[0].shares == Decimal("1.5")
+    assert sells[0].selected_lots == (LotAllocation("loss-lot", Decimal("1.5")),)
+
+
+def test_solver_noise_does_not_publish_tiny_gain_lot_sales() -> None:
+    inputs = _inputs()
+    gain_lots = (
+        replace(
+            inputs.lots[0],
+            broker_lot_id="gain-lot",
+            shares=Decimal(10),
+            adjusted_unit_basis_usd=Decimal(50),
+        ),
+        replace(
+            inputs.lots[0],
+            broker_lot_id="gain-lot-2",
+            shares=Decimal(10),
+            adjusted_unit_basis_usd=Decimal(20),
+        ),
+    )
+    inputs = replace(
+        inputs,
+        positions=(
+            replace(inputs.positions[0], shares=Decimal(30), market_value_usd=Decimal(3000)),
+        ),
+        lots=(*inputs.lots, *gain_lots),
+        policy=replace(
+            inputs.policy,
+            settings=replace(
+                inputs.policy.settings,
+                gain_budget_usd=Decimal(100),
+                objective_tax_weight=Decimal(100),
+                max_sell_lots_per_batch=5,
+            ),
+        ),
+    )
+
+    result = optimize_worker(OptimizerRequest(inputs), time.monotonic() + 10)
+
+    assert result.status == "ready", (result.metadata.warnings, result.metadata.solver_statuses)
+    sells = [leg for leg in result.legs if leg.side == "SELL"]
+    assert len(sells) == 1
+    assert sells[0].selected_lots == (LotAllocation("loss-lot", Decimal(10)),)
+    assert validate_candidate(inputs, result.legs).accepted
 
 
 def test_worker_fills_buy_slot_after_filtering_wash_blocked_priority_candidate() -> None:
@@ -1160,6 +1260,69 @@ def _strict_equity_order_budget_inputs(inputs: FinancialInputs) -> FinancialInpu
             settings=settings,
         ),
     )
+
+
+def test_worker_reconciles_sell_to_exactly_fund_grid_sized_buy() -> None:
+    lot_shares = Decimal("10.005")
+    cash_sleeve_key = "reserve"
+    inputs = _strict_equity_order_budget_inputs(_inputs())
+    sleeves = tuple(
+        replace(sleeve, key=cash_sleeve_key) if sleeve.cash_sleeve else sleeve
+        for sleeve in inputs.policy.allocation.sleeves
+    )
+    inputs = replace(
+        inputs,
+        policy=replace(
+            inputs.policy,
+            allocation=replace(inputs.policy.allocation, sleeves=sleeves),
+        ),
+        positions=(
+            replace(inputs.positions[0], shares=lot_shares, market_value_usd=lot_shares * 100),
+        ),
+        lots=(replace(inputs.lots[0], shares=lot_shares),),
+    )
+
+    result = optimize_worker(OptimizerRequest(inputs), time.monotonic() + 10)
+    sells = [leg for leg in result.legs if leg.side == "SELL"]
+    buys = [leg for leg in result.legs if leg.side == "BUY"]
+
+    assert result.status == "ready", (result.metadata.warnings, result.metadata.solver_statuses)
+    assert len(sells) == len(buys) == 1
+    assert sells[0].selected_lots == (LotAllocation("loss-lot", Decimal("10.00")),)
+    assert buys[0].shares == Decimal("10.00")
+    validation = validate_candidate(inputs, result.legs)
+    assert validation.accepted, validation.reasons
+    assert validation.evaluation is not None
+    assert validation.evaluation.proposed_exact.cash_usd == Fraction(0)
+
+
+def test_order_cap_reserves_buy_for_exactly_fundable_partial_sale() -> None:
+    lot_shares = Decimal("10.005")
+    inputs = _strict_equity_order_budget_inputs(_add_msft_loss_candidate(_inputs()))
+    inputs = replace(
+        inputs,
+        positions=tuple(
+            replace(row, shares=lot_shares, market_value_usd=lot_shares * 100)
+            for row in inputs.positions
+        ),
+        lots=tuple(
+            replace(row, shares=lot_shares, adjusted_unit_basis_usd=Decimal(110))
+            for row in inputs.lots
+        ),
+        quotes=tuple(
+            replace(row, bid_usd=Decimal(100), ask_usd=Decimal(100)) for row in inputs.quotes
+        ),
+    )
+
+    result = optimize_worker(OptimizerRequest(inputs), time.monotonic() + 10)
+    sells = [leg for leg in result.legs if leg.side == "SELL"]
+    buys = [leg for leg in result.legs if leg.side == "BUY"]
+
+    assert result.status == "ready", (result.metadata.warnings, result.metadata.solver_statuses)
+    assert len(sells) == len(buys) == 1
+    assert sells[0].selected_lots[0].shares == Decimal("10.00")
+    assert buys[0].shares == Decimal("10.00")
+    assert validate_candidate(inputs, result.legs).accepted
 
 
 def _small_cash_funding_inputs() -> FinancialInputs:
@@ -1337,7 +1500,9 @@ def test_order_budget_funds_minimum_buy_with_existing_cash_and_small_loss_sale()
     validation = validate_candidate(inputs, result.legs)
     assert validation.accepted, validation.reasons
     assert validation.evaluation is not None
-    assert validation.evaluation.proposed.cash_usd == Decimal(20)
+    assert validation.evaluation.proposed.cash_usd == Decimal(0)
+    assert buys[0].shares == Decimal("1.2")
+    assert buys[0].shares % Decimal("0.01") == 0
 
 
 @pytest.mark.parametrize(
@@ -1346,9 +1511,9 @@ def test_order_budget_funds_minimum_buy_with_existing_cash_and_small_loss_sale()
         (Decimal(0), Decimal(100)),
         (Decimal(100), Decimal(0)),
     ],
-    ids=("unsettled-cash-is-not-available-cash", "settled-buying-power-below-buy-price"),
+    ids=("zero-cash-uses-sale-proceeds", "zero-settled-power-uses-sale-proceeds"),
 )
-def test_unfundable_buying_power_does_not_create_an_actionable_buy(
+def test_fractional_buying_power_uses_only_exact_cash_and_settled_sale_proceeds(
     cash_usd: Decimal,
     settled_buying_power_usd: Decimal,
 ) -> None:
@@ -1364,21 +1529,31 @@ def test_unfundable_buying_power_does_not_create_an_actionable_buy(
 
     result = optimize_worker(OptimizerRequest(inputs), time.monotonic() + 10)
 
-    assert result.status in {"ready", "no_trade"}
-    assert not any(leg.side == "BUY" for leg in result.legs)
-    if result.legs:
-        assert validate_candidate(inputs, result.legs).accepted
+    assert result.status == "ready"
+    sells = [leg for leg in result.legs if leg.side == "SELL"]
+    buys = [leg for leg in result.legs if leg.side == "BUY"]
+    assert len(sells) == len(buys) == 1
+    assert sells[0].shares == Decimal(1)
+    assert buys[0].shares == Decimal("0.2")
+    assert buys[0].depends_on_leg_ids == (sells[0].leg_id,)
+    sale_proceeds = sells[0].shares * sells[0].estimated_unit_price_usd
+    buy_cost = buys[0].shares * buys[0].estimated_unit_price_usd
+    assert buy_cost == min(cash_usd, settled_buying_power_usd) + sale_proceeds
+    validation = validate_candidate(inputs, result.legs)
+    assert validation.accepted, validation.reasons
+    assert validation.evaluation is not None
+    assert validation.evaluation.proposed.cash_usd == cash_usd + sale_proceeds - buy_cost
 
 
 @pytest.mark.parametrize(
     ("funding", "expected_shares"),
     [
-        (Decimal("1.0000000000000000000000000004"), Decimal(1)),
-        (Decimal("1.0000000000000000000000000003"), Decimal(0)),
+        (Decimal("0.010000000000000000000000000004"), Decimal("0.01")),
+        (Decimal("0.010000000000000000000000000003"), Decimal(0)),
     ],
     ids=("exact-high-precision-funding", "funding-just-below-price"),
 )
-def test_validator_uses_exact_funding_and_whole_share_boundary(
+def test_validator_uses_exact_funding_and_hundredth_share_boundary(
     funding: Decimal, expected_shares: Decimal
 ) -> None:
     inputs = _inputs()
@@ -1396,16 +1571,45 @@ def test_validator_uses_exact_funding_and_whole_share_boundary(
         ),
     )
     buy = ConsolidatedLeg(
-        "buy:NEWETF", "BUY", "NEWETF", Decimal(1), last_only_price, (), (), 0, ("buy:NEWETF",)
+        "buy:NEWETF", "BUY", "NEWETF", Decimal("0.01"), last_only_price, (), (), 0, ("buy:NEWETF",)
     )
 
     validation = validate_candidate(inputs, (buy,))
 
-    assert validation.accepted is (expected_shares == Decimal(1))
+    assert validation.accepted is (expected_shares == Decimal("0.01"))
     if expected_shares == 0:
         assert validation.reasons
     else:
         assert not validation.reasons
+
+
+def test_optimizer_buys_etf_in_hundredth_share_units_with_exact_cash_and_wash_checks() -> None:
+    inputs = _inputs()
+    settings = replace(
+        inputs.policy.settings,
+        objective_allocation_weight=Decimal(1),
+        objective_tax_weight=Decimal(0),
+    )
+    inputs = replace(
+        inputs,
+        account=replace(inputs.account, cash_usd=Decimal(50), settled_buying_power_usd=Decimal(50)),
+        policy=replace(inputs.policy, settings=settings),
+        positions=(),
+        lots=(),
+    )
+
+    result = optimize_worker(OptimizerRequest(inputs), time.monotonic() + 10)
+
+    assert result.status == "ready", (result.metadata.warnings, result.metadata.solver_statuses)
+    buys = [leg for leg in result.legs if leg.side == "BUY"]
+    assert len(buys) == 1
+    assert buys[0].ticker == "NEWETF"
+    assert buys[0].shares == Decimal("0.45")
+    validation = validate_candidate(inputs, result.legs)
+    assert validation.accepted, validation.reasons
+    assert validation.evaluation is not None
+    assert validation.evaluation.proposed.cash_usd == Decimal(5)
+    assert all(getattr(row, "eligible", False) is True for row in validation.buy_wash_assessments)
 
 
 def test_wash_ineligible_replacement_is_not_recommended() -> None:
@@ -1430,21 +1634,6 @@ def test_wash_ineligible_replacement_is_not_recommended() -> None:
     assert result.status in {"ready", "no_trade"}
     assert not any(leg.side == "BUY" and leg.ticker == "NEWETF" for leg in result.legs)
     assert any("buy_wash_sale_ineligible:NEWETF" in warning for warning in result.metadata.warnings)
-
-
-def test_total_order_budget_keeps_sale_only_candidates_when_buy_is_unneeded() -> None:
-    inputs = _add_msft_loss_candidate(_inputs())
-    settings = replace(inputs.policy.settings, max_sell_tickers_per_batch=2)
-    inputs = replace(inputs, policy=replace(inputs.policy, settings=settings))
-
-    result = optimize_worker(OptimizerRequest(inputs), time.monotonic() + 10)
-
-    assert result.status == "ready"
-    sells = [leg for leg in result.legs if leg.side == "SELL"]
-    assert sells
-    assert {leg.ticker for leg in sells} <= {"AAPL", "MSFT"}
-    assert not any(leg.side == "BUY" for leg in result.legs)
-    assert validate_candidate(inputs, result.legs).accepted
 
 
 def test_wash_clearance_bundle_is_atomic_under_lot_capacity() -> None:
@@ -2004,7 +2193,7 @@ def test_etrade_candidate_quote_mark_fallback_order(
     assert mark == expected
 
 
-def test_etrade_nonterminating_mark_preserves_exact_whole_share_funding() -> None:
+def test_etrade_nonterminating_mark_preserves_exact_buying_power_funding() -> None:
     inputs = _inputs()
     equity, cash = inputs.policy.allocation.sleeves
     allocation = replace(
@@ -2226,7 +2415,11 @@ def test_worker_sells_full_recent_wash_clearance_quantity() -> None:
     assert sold_lots["loss-lot"] >= Decimal(5)
     assert sold_lots["recent-aapl-clearance-lot"] == Decimal(1)
     assert buys[0].depends_on_leg_ids == (sells[0].leg_id,)
-    assert all(leg.shares == leg.shares.to_integral_value() for leg in result.legs)
+    assert all(leg.side == "SELL" or leg.shares % Decimal("0.01") == 0 for leg in result.legs)
+    assert (
+        sum((allocation.shares for allocation in sells[0].selected_lots), Decimal(0))
+        == sells[0].shares
+    )
 
     validation = validate_candidate(inputs, result.legs)
     assert validation.accepted, validation.reasons
@@ -2316,16 +2509,27 @@ def test_wash_owner_deadline_exception_fails_closed_at_the_optimizer_boundary(
     assert any("deadline" in warning for warning in result.metadata.warnings)
 
 
-def test_fractional_recent_lot_cannot_clear_an_older_loss() -> None:
-    inputs = _wash_clearance_inputs(recent_shares=Decimal("1.5"), lot_limit=2)
+@pytest.mark.parametrize(
+    "recent_shares",
+    [Decimal("1.5"), Decimal("0.000000001")],
+)
+def test_fractional_recent_lot_is_fully_cleared_for_an_older_loss(
+    recent_shares: Decimal,
+) -> None:
+    inputs = _wash_clearance_inputs(recent_shares=recent_shares, lot_limit=2)
     result = optimize_worker(OptimizerRequest(inputs), time.monotonic() + 10)
 
-    assert result.status == "no_trade"
-    assert result.legs == ()
-    assert any(
-        warning.startswith("fractional_remainder_not_executable:recent-aapl-clearance-lot")
-        for warning in result.metadata.warnings
-    )
+    assert result.status == "ready", (result.metadata.warnings, result.metadata.solver_statuses)
+    sold = {
+        allocation.broker_lot_id: allocation.shares
+        for leg in result.legs
+        if leg.side == "SELL"
+        for allocation in leg.selected_lots
+    }
+    assert sold["recent-aapl-clearance-lot"] == recent_shares
+    assert sold["loss-lot"] > 0
+    validation = validate_candidate(inputs, result.legs)
+    assert validation.accepted, validation.reasons
 
 
 def _with_policy_settings(

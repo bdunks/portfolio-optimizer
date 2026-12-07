@@ -548,6 +548,11 @@ def test_basket_structure_lots_dependencies_and_funding_are_independently_valida
         evaluate_portfolio(inputs, (underfunded,))
     assert cash_limit.value.code == "insufficient_cash"
 
+    off_grid_buy = ConsolidatedLeg("buy-off-grid", "BUY", "NEWBUY", Decimal("0.005"), Decimal(100))
+    with pytest.raises(BasketValidationError) as off_grid:
+        evaluate_portfolio(inputs, (off_grid_buy,))
+    assert off_grid.value.code == "buy_shares_not_in_0_01_increments"
+
     duplicate_sales = (
         _sell(),
         ConsolidatedLeg(

@@ -25,6 +25,7 @@ from app.db.session import create_database_engine
 from app.domain.financial_inputs import FinancialInputs, LotInput
 from app.domain.portfolio_accounting import ConsolidatedLeg
 from app.optimizer.core import (
+    OPTIMIZER_IMPLEMENTATION_VERSION,
     OptimizerMetadata,
     OptimizerRequest,
     OptimizerResult,
@@ -162,6 +163,7 @@ def _service_outcome(
     core_group_id: str | None,
     status: str = "ready",
     trade_group_priorities: tuple[TradeGroupPriority, ...] | None = None,
+    implementation_version: str = OPTIMIZER_IMPLEMENTATION_VERSION,
 ) -> optimizer_service.ValidatedOptimizerCandidate:
     priority_rows = trade_group_priorities or (
         (
@@ -188,7 +190,7 @@ def _service_outcome(
         tax_regions_considered=1,
         tax_regions_solved=1,
         tax_region_search_complete=True,
-        integer_search_complete=True,
+        quantity_grid_search_complete=True,
         screened_lot_count=len(inputs.lots),
         selected_lot_ids=tuple(
             allocation.broker_lot_id
@@ -203,7 +205,7 @@ def _service_outcome(
         estimated_trading_cost_usd=None,
         rounding_attempts=0,
         warnings=(),
-        implementation_version="service-lifecycle-test",
+        implementation_version=implementation_version,
         trade_group_priorities=priority_rows,
     )
     candidate = OptimizerResult(status=status, legs=legs, metadata=metadata)
@@ -447,6 +449,52 @@ async def test_public_writer_preserves_group_identity_through_review_and_reselec
 
 
 @pytest.mark.asyncio
+async def test_previous_quantity_semantics_remain_readable_but_cannot_be_re_solved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, review_runtime: _ReviewRuntime
+) -> None:
+    supervisor, validation_executor = review_runtime
+    inputs, fixture_legs = _shared_funding_case()
+    old_outcome = _service_outcome(
+        inputs,
+        _coherent_candidate_legs(fixture_legs),
+        core_group_id="sale:AAPL",
+        implementation_version="t-0045-core-v1",
+    )
+    engine, session_factory, _, run_id = await _seed_real_writer_run(
+        tmp_path, inputs, old_outcome, monkeypatch, supervisor, validation_executor
+    )
+    try:
+        with session_factory() as session:
+            run = session.get(OptimizerRun, run_id)
+            assert run is not None
+            before = _recommendations(session, run)
+            fingerprint = run.input_fingerprint
+            assert run.solver_version == "t-0045-core-v1"
+
+        with pytest.raises(AppError) as failure, session_factory() as session:
+            await optimizer_service.apply_real_lot_review_intent(
+                session,
+                run_id,
+                OptimizerLotReviewIntentInput(
+                    source_generation=inputs.source_generation,
+                    broker_lot_ids=["loss-lot", "msft-loss-lot"],
+                ),
+                supervisor,
+                validation_executor,
+                correlation_id="reject-previous-quantity-semantics",
+            )
+        assert failure.value.code == "legacy_optimizer_run_requires_fresh_run"
+
+        with session_factory() as session:
+            run = session.get(OptimizerRun, run_id)
+            assert run is not None
+            assert _recommendations(session, run) == before
+            assert run.input_fingerprint == fingerprint
+    finally:
+        engine.dispose()
+
+
+@pytest.mark.asyncio
 async def test_public_writer_keeps_disjoint_lot_aliases_exclusive(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, review_runtime: _ReviewRuntime
 ) -> None:
@@ -460,13 +508,20 @@ async def test_public_writer_keeps_disjoint_lot_aliases_exclusive(
     extra_sell = replace(
         aapl_sell,
         leg_id="sell:AAPL-extra",
-        selected_lots=(replace(aapl_sell.selected_lots[0], broker_lot_id="aapl-extra-lot"),),
+        shares=Decimal("0.5"),
+        selected_lots=(
+            replace(
+                aapl_sell.selected_lots[0],
+                broker_lot_id="aapl-extra-lot",
+                shares=Decimal("0.5"),
+            ),
+        ),
         sequence=1,
         group_ids=("sale:AAPL",),
     )
     extra_buy = replace(
         shared_buy,
-        shares=Decimal(1),
+        shares=Decimal("0.5"),
         sequence=2,
         depends_on_leg_ids=(extra_sell.leg_id,),
         group_ids=("sale:AAPL",),
@@ -540,6 +595,15 @@ async def test_public_writer_keeps_disjoint_lot_aliases_exclusive(
             for lot in leg["selected_lots"]
         }
         assert selected_lots == {"aapl-extra-lot"}
+        selected_sell = next(
+            leg for leg in selected_output["consolidated_legs"] if leg["side"] == "SELL"
+        )
+        selected_buy = next(
+            leg for leg in selected_output["consolidated_legs"] if leg["side"] == "BUY"
+        )
+        assert selected_sell["shares"] == "0.5"
+        assert selected_sell["selected_lots"][0]["shares"] == "0.5"
+        assert selected_buy["shares"] == "0.5"
         universe = _optimizer_metrics(selected_output)["selection_universe"]
         extra_core_ids = [core_id for core_id, lots in universe.items() if "aapl-extra-lot" in lots]
         assert len(extra_core_ids) == 1

@@ -485,13 +485,6 @@ def validate_candidate(
     warnings: list[str] = []
     normalized_legs = tuple(legs)
     errors.extend(_frozen_leg_input_errors(inputs, normalized_legs))
-    for leg in normalized_legs:
-        if leg.shares != leg.shares.to_integral_value():
-            errors.append(f"fractional_{leg.side.lower()}_shares:{leg.ticker}")
-        if leg.side == "SELL":
-            for allocation in leg.selected_lots:
-                if allocation.shares != allocation.shares.to_integral_value():
-                    errors.append(f"fractional_sell_lot_shares:{allocation.broker_lot_id}")
     if deadline is not None and time.monotonic() >= deadline:
         errors.append("validation_deadline_exceeded")
     if errors:

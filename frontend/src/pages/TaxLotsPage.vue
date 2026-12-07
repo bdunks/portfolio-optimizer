@@ -105,18 +105,18 @@
             </Field>
 
             <Field>
-              <FieldLabel for="tax-lot-fractional">Fractional cleanup</FieldLabel>
+              <FieldLabel for="tax-lot-fractional">Fractional shares</FieldLabel>
               <Select
                 :model-value="filters.fractional || 'all'"
                 @update:model-value="setFractionalFilter"
               >
-                <SelectTrigger id="tax-lot-fractional" aria-label="Fractional cleanup">
+                <SelectTrigger id="tax-lot-fractional" aria-label="Fractional shares">
                   <SelectValue placeholder="All lots" />
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value="all">All lots</SelectItem>
-                  <SelectItem value="true">Unsupported fractional cleanup</SelectItem>
-                  <SelectItem value="false">No unsupported fractional cleanup</SelectItem>
+                  <SelectItem value="true">Has fractional shares</SelectItem>
+                  <SelectItem value="false">No fractional shares</SelectItem>
                 </SelectContent>
               </Select>
             </Field>

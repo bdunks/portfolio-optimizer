@@ -425,7 +425,7 @@ class LotResponse(StrictModel):
     quality_flags: list[str]
     small_lot_cleanup_candidate: bool
     position_cleanup_candidate: bool
-    fractional_cleanup_unsupported: bool
+    has_fractional_shares: bool
 
 
 class ExposureDimensionCoverageResponse(StrictModel):

@@ -115,11 +115,11 @@ def _recent_lot_issues(
         ):
             recent_lot_ids.add(lot.broker_lot_id)
 
-    group_sold_by_lot: dict[str, Decimal] = defaultdict(Decimal)
+    group_sold_by_lot: dict[str, Fraction] = defaultdict(Fraction)
     for index, group_sale in enumerate(group_sales):
         _check_deadline(deadline, index)
         if group_sale.ticker.upper() == sale.ticker.upper():
-            group_sold_by_lot[group_sale.broker_lot_id] += group_sale.shares
+            group_sold_by_lot[group_sale.broker_lot_id] += Fraction(group_sale.shares)
 
     for index, lot_id in enumerate(recent_lot_ids):
         _check_deadline(deadline, index)
@@ -132,17 +132,17 @@ def _recent_lot_issues(
                 transaction_keys.add(transaction.broker_transaction_key)
             continue
 
-        acquired_shares = Decimal(0)
+        acquired_shares = Fraction(0)
         for acquisition_index, transaction in enumerate(acquisitions):
             _check_deadline(deadline, acquisition_index)
-            acquired_shares += transaction.shares
-        if acquisitions and acquired_shares != lot.shares:
+            acquired_shares += Fraction(transaction.shares)
+        if acquisitions and acquired_shares != Fraction(lot.shares):
             reasons.add("recent_acquisition_quantity_mismatch")
             for acquisition_index, transaction in enumerate(acquisitions):
                 _check_deadline(deadline, acquisition_index)
                 transaction_keys.add(transaction.broker_transaction_key)
             continue
-        if group_sold_by_lot.get(lot_id, Decimal(0)) != lot.shares:
+        if group_sold_by_lot.get(lot_id, Fraction(0)) != Fraction(lot.shares):
             reasons.add("recent_acquisition_not_fully_disposed")
             for acquisition_index, transaction in enumerate(acquisitions):
                 _check_deadline(deadline, acquisition_index)

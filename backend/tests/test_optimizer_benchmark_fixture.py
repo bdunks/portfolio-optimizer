@@ -117,15 +117,23 @@ def test_optimizer_benchmark_scenario_emits_independently_validated_flat_bucket_
     assert buys
     assert buys[0].ticker == "VTI"
     assert all(
-        leg.shares > 0 and leg.shares == leg.shares.to_integral_value() for leg in result.legs
+        leg.shares > 0 and (leg.side == "SELL" or leg.shares % Decimal("0.01") == 0)
+        for leg in result.legs
+    )
+    assert all(
+        sum((allocation.shares for allocation in leg.selected_lots), Decimal(0)) == leg.shares
+        for leg in sells
     )
 
     if scenario == "replacement_buy":
         assert len(sells) == len(buys) == 1
         assert sells[0].ticker == "EQ000"
         assert buys[0].depends_on_leg_ids == (sells[0].leg_id,)
-        sold_lots = {allocation.broker_lot_id for allocation in sells[0].selected_lots}
-        assert sold_lots == {"EQ000-LOT-002"}
+        sold_lots = {
+            allocation.broker_lot_id: allocation.shares for allocation in sells[0].selected_lots
+        }
+        assert sold_lots["EQ000-LOT-002"] > 0
+        assert any(shares != shares.to_integral_value() for shares in sold_lots.values())
     else:
         assert len(sells) == len(buys) == 1
         assert sells[0].ticker == "EQ000"

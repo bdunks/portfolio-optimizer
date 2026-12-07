@@ -1,6 +1,6 @@
 # Portfolio Optimizer
 
-Local, single-user, **single-account**, tax-aware decision-support app for one managed E\*TRADE brokerage account. It produces ranked, small-batch, lot-specific SELL and whole-share BUY proposals for configurable allocations and gradual US direct-indexing-to-ETF consolidation. **Nothing trades automatically; live order placement is currently disabled.**
+Local, single-user, **single-account**, tax-aware decision-support app for one managed E\*TRADE brokerage account. It produces ranked, small-batch, lot-specific SELL proposals at exact full or partial remaining-lot quantities and BUY proposals in 0.01-share increments for configurable allocations and gradual US direct-indexing-to-ETF consolidation. **Nothing trades automatically; live order placement is currently disabled.**
 
 ## Prerequisites
 

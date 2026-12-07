@@ -5,7 +5,7 @@
 
 ## 1. Purpose and boundaries
 
-On demand, analyze the current portfolio in a **single managed E\*TRADE brokerage account** and recommend a **priority-ranked, small-batch basket of specific tax-lot SELLs and whole-share BUYs** that jointly:
+On demand, analyze the current portfolio in a **single managed E\*TRADE brokerage account** and recommend a **priority-ranked, small-batch basket of specific tax-lot SELLs and 0.01-share-increment BUYs** that jointly:
 
 1. Maintain configurable strategic allocations and risk/exposure bounds.
 2. Harvest economically worthwhile stock and ETF losses up to a configurable retained tax-loss target.
@@ -51,7 +51,7 @@ Wide desktop is primary, with usable tablet layouts, keyboard navigation, and cl
 | Screen | Required behavior |
 | --- | --- |
 | **Overview** | Header sync popover (as-of, status, coverage); headline KPIs (estimated tax benefit, realized ST/LT, position/lot counts, US transition progress); current, proposed-basket, and target allocations; Run Optimizer / Review Trades actions; compact ETF look-through footer with coverage/source date and manual click-only refresh for default canonical ITOT data (never auto-refreshed on startup, cache read, sync, or page load). |
-| **Recommendations** | Explicit Run Optimizer; priority-ranked open trade-group cards with display-only sleeve filter pills. Group or exact SELL-lot selection (including batch select-all/clear) triggers a backend re-solve only for runs marked `lot_quantity_authority: "remainingQty"`; pre-marker legacy runs remain historical read/export only and require a fresh run before basket changes. Replacement BUY legs are auto-sized inline and cannot be toggled independently. Bottom bar shows confirmed canonical basket totals; review modal shows execution dependencies, details, and CSV/JSON export. No order approval or placement. |
+| **Recommendations** | Explicit Run Optimizer; priority-ranked open trade-group cards with display-only sleeve filter pills. Group or exact SELL-lot selection (including batch select-all/clear) triggers a backend re-solve only for runs with the current quantity-rule version; pre-marker and older-version runs remain historical read/export only and require a fresh run before basket changes. Replacement BUY legs are auto-sized inline and cannot be toggled independently. Bottom bar shows confirmed canonical basket totals; review modal shows execution dependencies, details, and CSV/JSON export. No order approval or placement. |
 | **Tax Lots** | Server-driven account-wide search, filter, sort, security → lot grouping, and pagination showing broker lot ID, acquired date, remaining shares, total and per-share adjusted basis (flagged when approximate), quote-backed price and unrealized dollar/% P/L when available, or a visibly flagged same-generation position-value price/P&L estimate for quote-free E*TRADE syncs; ST/LT, cleanup, sleeve, and restriction flags. Explicitly submit a complete desired lot-ID set against the current sync generation (an explicit empty set clears it); never merge deltas or implicitly create runs. Keep staged intent, confirmed basket, and approval distinct.
 | **Allocation Policy** | Flat editable/reorderable/removable sleeves, explicit cash, US ETF/DI target split, compact ETF candidate editor with wash-sale warnings, 12 Tax & Batch fields, collapsed 6-field Advanced Optimizer drawer, and single atomic Save Policy with inline validation errors. |
 | **Wash Sales** | Managed-account acquisition/loss history, active and proposed security-specific restrictions, conflicting transactions, affected lots, and do-not-buy-through dates. |
@@ -61,8 +61,8 @@ Wide desktop is primary, with usable tablet layouts, keyboard navigation, and cl
 
 Groups reflect economic intent: stock loss harvest + ETF replacement, appreciated/small-lot consolidation within tax/gain budgets, ETF pair/triplet swap, or sleeve-drift / `0%`-target sleeve exit. Each run produces a small, self-contained batch honoring the configured ticker, lot, and total-order caps:
 
-- **Sell leg:** ticker, exact broker lot ID(s) with per-lot share breakdown (multiple lots of one ticker consolidate into one ticker SELL leg with explicit multi-lot attribution), acquired date, whole shares (or full legacy lot cleanup), adjusted basis, estimated price/as-of, ST/LT term, and realized P/L.
-- **Buy leg:** ticker, whole shares, estimated price/notional, policy sleeve, and exposure role.
+- **Sell leg:** ticker, exact broker lot ID(s) with per-lot share breakdown (multiple lots of one ticker consolidate into one ticker SELL leg with explicit multi-lot attribution), acquired date, exact full or partial remaining-lot shares (full exits preferred, not required), adjusted basis, estimated price/as-of, ST/LT term, and realized P/L.
+- **Buy leg:** ticker, shares in 0.01 increments, estimated price/notional, policy sleeve, and exposure role.
 - **Group:** priority and concise rationale (separate from execution dependency order), net tax impact, gain-budget usage, cash/drift/exposure effects, position and lot reduction, wash status, and execution dependencies.
 
 
@@ -77,7 +77,7 @@ Retain no-trade, infeasible, stale-data, and incomplete-tax-profile states hones
 Order preview and submission are currently disabled and will only be enabled when permitted by E\*TRADE terms/account capabilities and explicit owner authorization. When enabled:
 
 - Optimizing, selecting groups/lots, or saving policy never submits an order.
-- Each individual order requires a fresh broker preview and a separate, contemporaneous affirmative authorization identifying account, side, ticker, whole-share quantity, order terms, and exact sell lot IDs—no blanket group approval, unattended retry, or silent continuation.
+- Each individual order requires a fresh broker preview and a separate, contemporaneous affirmative authorization identifying account, side, ticker, exact BUY quantity in 0.01-share increments or exact SELL quantity, order terms, and exact sell lot IDs—no blanket group approval, unattended retry, or silent continuation.
 - Immediately before submission, recheck balances, quote freshness, broker-verified current lot quantities and lot IDs (`remainingQty` is only the optimizer planning ceiling, not broker-verified executable quantity or an order-reservation check), wash rules, and dependencies. Reconcile fills, partial fills, rejects, cancellations, and broker lot attribution, invalidating stale dependent recommendations.
 
 ## 6. Point-in-time workflow
@@ -86,8 +86,8 @@ Order preview and submission are currently disabled and will only be enabled whe
    If an individual position-lot detail read returns a non-auth HTTP/transport failure or no detail/lots, omit that holding and its lots from this refresh, continue reading the other positions, and warn in Overview that E*TRADE did not return tax lots and totals/analysis exclude the listed ticker(s). The next successful sync retries every listed holding and clears the warning when none are omitted; account-wide, authentication, malformed-lot, exact-basis, and reconciliation failures still preserve the prior complete snapshot.
 2. **Validate** saved policy, holding resolution, same-generation held-position marks, remaining lot quantities, wash history, cash, and restrictions.
 3. **Create a run** only on explicit optimizer request. For E*TRADE, use validated current-generation cached quotes for eligible unheld fund BUY candidates; Run Optimizer makes no broker requests and blocks with affected tickers plus a Sync Portfolio instruction when a required mark is unavailable. Other sources keep their existing price inputs.
-4. **Optimize** a small batch jointly within batch caps, IRS tax netting, retained TLH target, non-worsening drift bounds, cash, and wash-sale constraints; integerize to whole shares and independently validate in exact arithmetic.
-5. **Review** ranked groups and export CSV/JSON without placing orders. For runs marked `lot_quantity_authority: "remainingQty"`, adjust group/lot selection and re-solve replacement buys from frozen inputs without network access. Pre-marker legacy runs remain historical read/export only; create a fresh run before changing their baskets.
+4. **Optimize** a small batch jointly within batch caps, IRS tax netting, retained TLH target, non-worsening drift bounds, cash, and wash-sale constraints; choose exact full or partial SELL quantities up to each lot's remaining shares (preferring full exits) and BUY quantities in 0.01-share increments, then independently validate in exact arithmetic.
+5. **Review** ranked groups and export CSV/JSON without placing orders. For runs marked `lot_quantity_authority: "remainingQty"`, adjust group/lot selection and re-solve replacement buys from frozen inputs without network access. Pre-marker runs and runs from older quantity-rule versions remain historical read/export only; create a fresh run before changing their baskets.
 6. **Execute (when enabled)** individually approved orders one at a time, reconcile fills, re-sync, and run the next batch.
 
 ## 7. Failure behavior and verification
@@ -96,7 +96,7 @@ Order preview and submission are currently disabled and will only be enabled whe
 | --- | --- |
 | Invalid policy or unresolved noncash holding | Reject Save Policy with inline field errors and preserve prior saved policy. Block affected recommendations. |
 | Unclassified broker holding | Retain complete position/lot/value data in account totals (excluded from cash and ETF/DI exposure); block new runs and re-solves while current; keep historical runs readable. |
-| Legacy optimizer run without the remaining-quantity authority marker | Preserve its snapshot, fingerprint, and saved basket for history and export; reject basket changes/re-solving with a clear instruction to create a fresh run. |
+| Pre-marker optimizer run or run from an older quantity-rule version | Preserve its snapshot, fingerprint, and saved basket for history and export; reject basket changes/re-solving with a clear instruction to create a fresh run. |
 | Account-wide/incomplete or malformed E*TRADE sync, including auth/session failure, malformed returned lots, or lot reconciliation mismatch | Do not publish; preserve the previous complete generation. |
 | Individual E*TRADE lot detail unavailable (non-auth HTTP/transport failure or absent/empty detail) | Omit that holding and its lots for this complete sync only; warn with all omitted tickers, and state that totals/analysis exclude the holding(s). Retry all listed holdings on the next sync; no acknowledgment or downstream workflow warning is added. |
 | Missing/unusable same-generation planning mark | Publish the complete sync generation, but block recommendations and report affected tickers. Positive nonterminating exact ratios are usable. |

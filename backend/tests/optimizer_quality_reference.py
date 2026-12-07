@@ -1,8 +1,9 @@
-"""Exact bounded basket enumeration for tiny offline quality-reference cases.
+"""Exact bounded basket enumeration for tiny legacy whole-share quality-reference cases.
 
 This module deliberately uses enumeration, never the production screen/solver/repair search. Each
 canonical basket is passed to the owner validator for feasibility and its exact Decimal score. The
-result is exact only over the explicitly supplied finite universe and only when ``complete`` is true.
+result is exact only over the explicitly supplied finite whole-share universe and only when
+``complete`` is true; it does not cover t-0180's 0.01-share BUY grid or exact partial SELL quantities.
 """
 
 from __future__ import annotations

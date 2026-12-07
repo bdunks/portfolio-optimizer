@@ -685,7 +685,7 @@ def test_composed_sync_publishes_exact_generation_readback_and_restart(
             assert "broker_total_cost_usd" not in lot
             assert "broker_acquired_date_source" not in lot
             assert lot["remaining_shares"] == "3"
-            assert lot["fractional_cleanup_unsupported"] is False
+            assert lot["has_fractional_shares"] is False
             assert lot["adjusted_unit_basis_usd"] == "0.333333333333"
             assert lot["adjusted_total_basis_usd"] == "1"
             assert lot["current_price_usd"] == "33.416666666667"

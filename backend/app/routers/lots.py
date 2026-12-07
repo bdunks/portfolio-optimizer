@@ -44,7 +44,10 @@ def lots(
     session: Session = session_dependency,
     ticker: str | None = None,
     term: str | None = Query(default=None, pattern="^(ST|LT)$"),
-    fractional: bool | None = None,
+    fractional: bool | None = Query(
+        default=None,
+        description="Filter lots by whether remaining shares include a fractional share.",
+    ),
     search: str | None = Query(
         default=None,
         max_length=128,
@@ -209,11 +212,11 @@ def lots(
             "quality_flags": quality_flags,
             "small_lot_cleanup_candidate": shares < 1,
             "position_cleanup_candidate": position_lot_counts[security.id] == 1,
-            "fractional_cleanup_unsupported": lot.fractional_cleanup_unsupported,
+            "has_fractional_shares": shares != shares.to_integral_value(),
         }
         if term and lot_term != term:
             continue
-        if fractional is not None and lot_dict["fractional_cleanup_unsupported"] is not fractional:
+        if fractional is not None and lot_dict["has_fractional_shares"] is not fractional:
             continue
         if (
             search_text

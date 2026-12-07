@@ -63,6 +63,7 @@ from app.domain.portfolio_accounting import (
 from app.domain.trade_dates import resolve_proposed_trade_date
 from app.domain.wash import BuyWashSaleAssessment
 from app.optimizer.core import (
+    OPTIMIZER_IMPLEMENTATION_VERSION,
     OptimizerMetadata,
     OptimizerRequest,
     OptimizerResult,
@@ -822,7 +823,7 @@ def _search_evidence(metadata: OptimizerMetadata) -> dict[str, object]:
         "tax_regions_considered": metadata.tax_regions_considered,
         "tax_regions_solved": metadata.tax_regions_solved,
         "tax_region_search_complete": metadata.tax_region_search_complete,
-        "integer_search_complete": metadata.integer_search_complete,
+        "quantity_grid_search_complete": metadata.quantity_grid_search_complete,
         "solver_statuses": list(metadata.solver_statuses),
     }
 
@@ -880,7 +881,7 @@ def _optimizer_metrics(
         "tax_regions_considered": metadata.tax_regions_considered,
         "tax_regions_solved": metadata.tax_regions_solved,
         "tax_region_search_complete": metadata.tax_region_search_complete,
-        "integer_search_complete": metadata.integer_search_complete,
+        "quantity_grid_search_complete": metadata.quantity_grid_search_complete,
         "screened_lot_count": metadata.screened_lot_count,
         "selected_lot_ids": list(metadata.selected_lot_ids),
         "candidate_types": list(metadata.candidate_types),
@@ -1951,6 +1952,14 @@ def _run_state(session: Session, run_id: str) -> tuple[OptimizerRun, _RunState]:
             status_code=409,
             details={"basket_unchanged": True, "requires_fresh_run": True},
         )
+    if run.solver_version != OPTIMIZER_IMPLEMENTATION_VERSION:
+        raise AppError(
+            "legacy_optimizer_run_requires_fresh_run",
+            "This saved run uses older recommendation quantity rules and cannot be re-solved. "
+            "Create a fresh optimizer run to review the basket under current rules.",
+            status_code=409,
+            details={"basket_unchanged": True, "requires_fresh_run": True},
+        )
     raw_settings = run.batch_settings if isinstance(run.batch_settings, dict) else {}
     limits = {key: raw_settings.get(key) for key in _BATCH_LIMIT_KEYS}
     request = OptimizerRunInput(
@@ -2207,13 +2216,8 @@ def _validate_intent_lots(
     return tuple(request.broker_lot_ids)
 
 
-def _positive_whole_shares(value: object) -> TypeGuard[Decimal]:
-    return (
-        isinstance(value, Decimal)
-        and value.is_finite()
-        and value > 0
-        and value == value.to_integral_value()
-    )
+def _positive_finite_shares(value: object) -> TypeGuard[Decimal]:
+    return isinstance(value, Decimal) and value.is_finite() and value > 0
 
 
 def _sell_lot_intent_errors(
@@ -2253,12 +2257,12 @@ def _sell_lot_intent_errors(
             errors.add("invalid_trade_leg_side")
             continue
         leg_shares = leg.shares
-        if not _positive_whole_shares(leg_shares):
-            errors.add("sell_quantity_not_positive_whole_shares")
+        if not _positive_finite_shares(leg_shares):
+            errors.add("sell_quantity_not_positive_finite_shares")
         if not isinstance(allocations, tuple) or not allocations:
             errors.add("sell_leg_missing_lot_attribution")
             continue
-        allocated_shares = Decimal(0)
+        allocated_shares: list[Decimal] = []
         for allocation in allocations:
             if not isinstance(allocation, LotAllocation):
                 errors.add("malformed_sell_lot_attribution")
@@ -2280,10 +2284,10 @@ def _sell_lot_intent_errors(
                         or frozen_ticker.upper() != leg_ticker.upper()
                     ):
                         errors.add("sell_lot_ticker_mismatch")
-            if not _positive_whole_shares(quantity):
-                errors.add("sell_lot_quantity_not_positive_whole_shares")
+            if not _positive_finite_shares(quantity):
+                errors.add("sell_lot_quantity_not_positive_finite_shares")
             else:
-                allocated_shares += quantity
+                allocated_shares.append(quantity)
                 if isinstance(broker_lot_id, str) and broker_lot_id in frozen_lots:
                     remaining_shares = frozen_lots[broker_lot_id].shares
                     if (
@@ -2292,7 +2296,7 @@ def _sell_lot_intent_errors(
                         or quantity > remaining_shares
                     ):
                         errors.add("sell_lot_quantity_exceeds_frozen_remaining_shares")
-        if _positive_whole_shares(leg_shares) and allocated_shares != leg_shares:
+        if _positive_finite_shares(leg_shares) and exact_sum(allocated_shares) != leg_shares:
             errors.add("sell_quantity_does_not_match_lot_attributions")
     if set(actual_ids) != expected or len(actual_ids) != len(expected):
         errors.add("sell_lot_ids_do_not_match_intent")

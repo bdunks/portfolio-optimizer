@@ -174,22 +174,20 @@ function changeLotIntent(lot: LotResponse, requested: boolean | 'indeterminate')
             v-if="
               lot.small_lot_cleanup_candidate ||
               lot.position_cleanup_candidate ||
-              lot.fractional_cleanup_unsupported
+              lot.has_fractional_shares
             "
             class="mb-0! mt-2! list-disc pl-4 text-sm"
           >
             <li v-if="lot.small_lot_cleanup_candidate">Small-lot cleanup candidate</li>
             <li v-if="lot.position_cleanup_candidate">Only lot in position</li>
-            <li v-if="lot.fractional_cleanup_unsupported">
-              Fractional cleanup unsupported; not executable
-            </li>
+            <li v-if="lot.has_fractional_shares">Fractional shares present</li>
           </ul>
           <p
             v-if="
               !lot.quality_flags.length &&
               !lot.small_lot_cleanup_candidate &&
               !lot.position_cleanup_candidate &&
-              !lot.fractional_cleanup_unsupported
+              !lot.has_fractional_shares
             "
             class="mb-0! text-sm"
           >

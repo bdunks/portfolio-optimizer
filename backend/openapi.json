@@ -1088,8 +1088,8 @@
             ],
             "title": "Current Price Usd"
           },
-          "fractional_cleanup_unsupported": {
-            "title": "Fractional Cleanup Unsupported",
+          "has_fractional_shares": {
+            "title": "Has Fractional Shares",
             "type": "boolean"
           },
           "position_cleanup_candidate": {
@@ -1191,7 +1191,7 @@
           "quality_flags",
           "small_lot_cleanup_candidate",
           "position_cleanup_candidate",
-          "fractional_cleanup_unsupported"
+          "has_fractional_shares"
         ],
         "title": "LotResponse",
         "type": "object"
@@ -3749,6 +3749,7 @@
             }
           },
           {
+            "description": "Filter lots by whether remaining shares include a fractional share.",
             "in": "query",
             "name": "fractional",
             "required": false,
@@ -3761,6 +3762,7 @@
                   "type": "null"
                 }
               ],
+              "description": "Filter lots by whether remaining shares include a fractional share.",
               "title": "Fractional"
             }
           },

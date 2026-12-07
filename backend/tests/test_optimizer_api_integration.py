@@ -88,7 +88,7 @@ def _candidate_result(request: OptimizerRequest, status: str) -> OptimizerResult
         tax_regions_considered=2 if incomplete else 0,
         tax_regions_solved=1 if incomplete else 0,
         tax_region_search_complete=not incomplete,
-        integer_search_complete=not incomplete,
+        quantity_grid_search_complete=not incomplete,
         screened_lot_count=1 if incomplete else 0,
         selected_lot_ids=(),
         candidate_types=(),
@@ -234,7 +234,7 @@ def test_optimizer_http_stale_initial_run_is_not_published(
         assert saved["groups"] == []
         assert saved["consolidated_legs"] == []
         assert saved["optimizer_metrics"]["tax_region_search_complete"] is False
-        assert saved["optimizer_metrics"]["integer_search_complete"] is False
+        assert saved["optimizer_metrics"]["quantity_grid_search_complete"] is False
 
         def change_policy_revision(_request: OptimizerRequest) -> None:
             with app.state.runtime.session_factory.begin() as session:

@@ -67,7 +67,7 @@ def test_trial_defaults_to_baseline_and_forwards_scenario(
             tax_regions_considered=1,
             tax_regions_solved=1,
             tax_region_search_complete=True,
-            integer_search_complete=False,
+            quantity_grid_search_complete=False,
             screened_lot_count=0,
             selected_lot_ids=(),
             candidate_types=(),
@@ -98,7 +98,7 @@ def test_trial_defaults_to_baseline_and_forwards_scenario(
     assert default_row["accepted"] is True
     assert scenario_row["independently_validated"] is True
     assert scenario_row["accepted"] is True
-    assert scenario_row["remaining_lot_count"] == 2
+    assert scenario_row["remaining_lot_count"] == scenario_row["lot_count"]
     assert (
         scenario_row["repair_all_validation_rank_seconds"]
         >= scenario_row["repair_validate_rank_seconds"]
@@ -123,7 +123,7 @@ def test_path_coverage_requires_sell_dependent_buy_and_exact_recent_clearance() 
         leg_id="buy-1",
         side="BUY",
         ticker="VTI",
-        shares=Decimal(1),
+        shares=Decimal("0.45"),
         estimated_unit_price_usd=Decimal(1),
         depends_on_leg_ids=("sell-1",),
     )
@@ -131,5 +131,5 @@ def test_path_coverage_requires_sell_dependent_buy_and_exact_recent_clearance() 
     assert covered["path_covered"] is True
     sell_only = _path_coverage("replacement_buy", True, (sell,))
     assert sell_only["path_covered"] is False
-    assert sell_only["explicit_failure"] == "accepted_result_has_no_dependent_whole_share_buy"
+    assert sell_only["explicit_failure"] == "accepted_result_has_no_dependent_incremented_buy"
     assert _assess([{"accepted": False, "screening_seconds": 0.01}], "screening_seconds", 1) is None

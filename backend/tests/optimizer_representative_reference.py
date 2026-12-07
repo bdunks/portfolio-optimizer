@@ -1,9 +1,11 @@
 """Seeded, bounded whole-share reference search for representative optimizer review.
 
-This is a best-known heuristic, not an exact optimizer. It builds baskets independently of production
-search and rechecks each with the owner's exact Decimal validator. The shared validator is not
-independent proof of financial semantics; no finite-domain/global optimum or live-probability claim is
-made. Synthetic case frequency is not an estimate of live accounts or markets.
+This best-known heuristic is not an exact optimizer. Its SELL and BUY choices use whole shares,
+so it is not a completeness or quality reference for t-0180's exact partial SELLs and 0.01-share
+BUY increments. It builds baskets independently of production search and rechecks each with the
+owner's exact Decimal validator. The shared validator is not independent proof of financial
+semantics; no finite-domain/global optimum or live-probability claim is made. Synthetic case
+frequency is not an estimate of live accounts or markets.
 """
 
 from __future__ import annotations

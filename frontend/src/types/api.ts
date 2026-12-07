@@ -174,7 +174,7 @@ export type LotResponse = {
   "quality_flags": Array<string>;
   "small_lot_cleanup_candidate": boolean;
   "position_cleanup_candidate": boolean;
-  "fractional_cleanup_unsupported": boolean;
+  "has_fractional_shares": boolean;
 };
 
 export type OptimizerExportJSONResponse = {

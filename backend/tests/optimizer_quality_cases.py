@@ -308,9 +308,9 @@ def build_small_quality_case(family: str, seed: int) -> SmallQualityCase:
         universe=universe,
         description={
             "fee-consolidation": "Two named same-ticker lots plus another equity expose one-order fee and consolidation choices.",
-            "reserve-repair": "An unfunded frozen cash reserve requires a small whole-share sale to restore feasibility.",
+            "reserve-repair": "An unfunded frozen cash reserve requires a small sale in this legacy whole-share reference domain; production supports exact partial shares.",
             "loss-gain-offset": "Short- and long-term gain/loss lots plus frozen YTD realized values exercise tax netting.",
-            "tiny-replacement-buy": "A one-share $5 ETF candidate tests a small whole-share replacement purchase at the configured notional floor.",
+            "tiny-replacement-buy": "A one-share $5 ETF candidate tests the legacy whole-share reference domain; production BUYs use 0.01-share increments.",
             "sector-lookthrough": "Two-sector holdings and replacement ETFs exercise frozen sector look-through bands.",
         }[family],
     )

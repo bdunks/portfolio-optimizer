@@ -116,6 +116,11 @@ def test_openapi_has_named_phase_one_success_and_error_models() -> None:
 
     lots_operation = specification["paths"]["/api/v1/lots"]["get"]
     lot_parameters = {parameter["name"]: parameter for parameter in lots_operation["parameters"]}
+    assert "fractional" in lot_parameters
+    assert "fractional share" in lot_parameters["fractional"]["description"]
+    lot_properties = schemas["LotResponse"]["properties"]
+    assert "has_fractional_shares" in lot_properties
+    assert "fractional_cleanup_unsupported" not in lot_properties
     assert any(
         branch.get("type") == "string" and branch.get("maxLength") == 128
         for branch in lot_parameters["search"]["schema"]["anyOf"]

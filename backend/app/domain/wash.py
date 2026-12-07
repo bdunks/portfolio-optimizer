@@ -142,10 +142,7 @@ def _recent_lot_issues(
                 _check_deadline(deadline, acquisition_index)
                 transaction_keys.add(transaction.broker_transaction_key)
             continue
-        if (
-            group_sold_by_lot.get(lot_id, Decimal(0)) != lot.shares
-            or lot.available_shares != lot.shares
-        ):
+        if group_sold_by_lot.get(lot_id, Decimal(0)) != lot.shares:
             reasons.add("recent_acquisition_not_fully_disposed")
             for acquisition_index, transaction in enumerate(acquisitions):
                 _check_deadline(deadline, acquisition_index)

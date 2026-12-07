@@ -7,7 +7,6 @@ export const TAX_LOT_SORT_FIELDS = [
   'broker_lot_id',
   'acquired_date',
   'remaining_shares',
-  'available_shares',
   'adjusted_unit_basis_usd',
   'adjusted_total_basis_usd',
   'current_price_usd',

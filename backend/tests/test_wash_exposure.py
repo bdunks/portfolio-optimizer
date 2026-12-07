@@ -42,7 +42,6 @@ def _lot(
     *,
     acquired_date: date,
     shares: str = "10",
-    available_shares: str | None = None,
     ticker: str = "XYZ",
 ) -> LotInput:
     return LotInput(
@@ -50,7 +49,6 @@ def _lot(
         broker_lot_id=lot_id,
         acquired_date=acquired_date,
         shares=Decimal(shares),
-        available_shares=Decimal(available_shares if available_shares is not None else shares),
         adjusted_unit_basis_usd=Decimal(10),
         broker_wash_adjustment_usd=None,
         source="TEST",
@@ -289,7 +287,7 @@ def test_wash_action_dates_must_match_frozen_trade_date_and_proposed_losses_gate
     assert rounded_loss_assessment.reasons == ("proposed_loss_sale_restriction",)
 
 
-def test_recent_acquisition_is_excepted_only_by_full_available_same_group_disposal() -> None:
+def test_recent_acquisition_is_excepted_only_by_full_same_group_disposal() -> None:
     recent_lot = _lot("recent-lot", acquired_date=TRADE_DATE - timedelta(days=5))
     buy = _transaction(
         "buy-recent-lot", trade_date=TRADE_DATE - timedelta(days=5), lot_id="recent-lot"
@@ -315,16 +313,8 @@ def test_recent_acquisition_is_excepted_only_by_full_available_same_group_dispos
     assert "recent_acquisition_not_fully_disposed" in different_group.reasons
 
 
-def test_recent_acquisition_requires_full_lot_availability_and_quantity_match() -> None:
+def test_recent_acquisition_quantity_must_match_current_lot() -> None:
     buy = _transaction("buy-recent", trade_date=TRADE_DATE - timedelta(days=5), lot_id="recent-lot")
-    unavailable_lot = _lot(
-        "recent-lot", acquired_date=TRADE_DATE - timedelta(days=5), available_shares="9"
-    )
-    sale = _loss_sale("recent-lot", shares="10", realized_pl="0")
-    unavailable = assess_wash_sales(
-        _inputs(lots=(unavailable_lot,), transactions=(buy,)),
-        (_loss_sale(), sale),
-    )[0]
     mismatched = assess_wash_sales(
         _inputs(
             lots=(_lot("recent-lot", acquired_date=TRADE_DATE - timedelta(days=5), shares="8"),),
@@ -333,7 +323,6 @@ def test_recent_acquisition_requires_full_lot_availability_and_quantity_match() 
         (_loss_sale(), _loss_sale("recent-lot", shares="8", realized_pl="0")),
     )[0]
 
-    assert "recent_acquisition_not_fully_disposed" in unavailable.reasons
     assert "recent_acquisition_quantity_mismatch" in mismatched.reasons
 
 

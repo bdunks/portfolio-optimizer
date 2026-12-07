@@ -109,7 +109,6 @@ class LotInput:
     broker_lot_id: str
     acquired_date: date
     shares: Decimal
-    available_shares: Decimal
     adjusted_unit_basis_usd: Decimal
     broker_wash_adjustment_usd: Decimal | None
     source: str

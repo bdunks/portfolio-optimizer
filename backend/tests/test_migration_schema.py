@@ -22,7 +22,6 @@ from app.db.models import (
     BrokerTransaction,
     CurrentPosition,
     CurrentQuote,
-    CurrentTaxLot,
     OptimizerRun,
     Policy,
     PolicyAllowedSecurity,
@@ -116,12 +115,28 @@ def test_fresh_migration_schema_matches_current_sqlalchemy_metadata(tmp_path: Pa
         upgrade_database(migrated)
         Base.metadata.create_all(reference)
 
-        assert _schema_sql(migrated) == _schema_sql(reference)
+        migrated_schema = _schema_sql(migrated)
+        reference_schema = _schema_sql(reference)
+        migrated_schema.pop(("table", "current_tax_lot"))
+        reference_schema.pop(("table", "current_tax_lot"))
+        assert migrated_schema == reference_schema
         with migrated.connect() as connection:
             assert (
                 connection.scalar(text("SELECT version_num FROM alembic_version"))
-                == "0003_remove_group_annotations"
+                == "0004_remaining_lot_quantity"
             )
+            lot_columns = {
+                str(row[1])
+                for row in connection.exec_driver_sql("PRAGMA table_info(current_tax_lot)")
+            }
+            assert lot_columns == set(Base.metadata.tables["current_tax_lot"].columns.keys())
+            lot_schema = connection.scalar(
+                text(
+                    "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'current_tax_lot'"
+                )
+            )
+            assert isinstance(lot_schema, str)
+            assert "ck_lot_shares_positive" in lot_schema
             connection.execute(
                 text(
                     "INSERT INTO policy ("
@@ -236,18 +251,6 @@ def test_unclassified_asset_type_migration_preserves_security_dependents(tmp_pat
                         broker_position_id="synthetic-position-id",
                         broker_product_id='{"symbol":"SYN"}',
                     ),
-                    CurrentTaxLot(
-                        account_id=1,
-                        broker_lot_id="synthetic-lot-id",
-                        security_id=security.id,
-                        acquired_date=timestamp.date(),
-                        shares=Decimal(2),
-                        available_shares=Decimal(2),
-                        adjusted_unit_basis_usd=Decimal("10.25"),
-                        source="ETRADE",
-                        as_of=timestamp,
-                        sync_generation=1,
-                    ),
                     CurrentQuote(
                         security_id=security.id,
                         bid_usd=Decimal(12),
@@ -286,6 +289,16 @@ def test_unclassified_asset_type_migration_preserves_security_dependents(tmp_pat
                     ),
                 ]
             )
+            session.execute(
+                text(
+                    "INSERT INTO current_tax_lot (account_id, broker_lot_id, security_id, acquired_date, "
+                    "shares, available_shares, adjusted_unit_basis_usd, source, as_of, quality_flags, "
+                    "fractional_cleanup_unsupported, sync_generation) VALUES "
+                    "(1, 'synthetic-lot-id', :security_id, '2026-01-01', '2', '2', '10.25', "
+                    "'ETRADE', :as_of, '[]', 0, 1)"
+                ),
+                {"security_id": security.id, "as_of": timestamp},
+            )
 
         upgrade_database(engine)
         with engine.connect() as connection:
@@ -312,6 +325,117 @@ def test_unclassified_asset_type_migration_preserves_security_dependents(tmp_pat
 
         with Session(engine) as session, session.begin():
             session.add(Security(ticker="UNCLASSIFIED", asset_type="UNCLASSIFIED"))
+    finally:
+        engine.dispose()
+
+
+def test_remaining_quantity_migration_preserves_lots_and_audit_records(tmp_path: Path) -> None:
+    engine = create_database_engine(f"sqlite:///{tmp_path / 'remaining-quantity.sqlite3'}")
+    as_of = "2026-01-01 00:00:00"
+    frozen_json = (
+        '{"schema":"optimizer-run-input-v1","lots":[{"shares":"2.5",'
+        '"available_shares":"1.5","reserved_shares":"1.0"}]}'
+    )
+    try:
+        _upgrade_to_initial_schema(engine)
+        with engine.begin() as connection:
+            connection.execute(
+                text(
+                    "INSERT INTO account (id, broker_account_id_key, display_name, account_type, "
+                    "cash_usd, settled_buying_power_usd, source, as_of) "
+                    "VALUES (1, 'synthetic-account-key', 'Synthetic', 'INDIVIDUAL', '10', '10', "
+                    "'ETRADE', :as_of)"
+                ),
+                {"as_of": as_of},
+            )
+            connection.execute(
+                text(
+                    "INSERT INTO security (id, ticker, asset_type, is_completion_etf, tradable) "
+                    "VALUES (1, 'SYN', 'EQUITY', 0, 1)"
+                )
+            )
+            connection.execute(
+                text(
+                    "INSERT INTO current_tax_lot (account_id, broker_lot_id, security_id, "
+                    "acquired_date, shares, available_shares, adjusted_unit_basis_usd, source, "
+                    "as_of, quality_flags, fractional_cleanup_unsupported, sync_generation, "
+                    "broker_total_cost_usd, reserved_shares) VALUES "
+                    "(1, 'synthetic-lot', 1, '2025-01-01', '2.5', '2', '4', 'ETRADE', "
+                    ":as_of, '[]', 0, 1, '10', '0.5')"
+                ),
+                {"as_of": as_of},
+            )
+            connection.execute(
+                text(
+                    "INSERT INTO optimizer_run (id, policy_revision_id, source_generation, as_of, "
+                    "status, batch_settings, metrics, warnings, input_fingerprint, frozen_input_bundle) "
+                    "VALUES ('legacy-run', 'legacy-policy', 1, :as_of, 'COMPLETE', '{}', '{}', '[]', "
+                    "'legacy-fingerprint', :frozen_json)"
+                ),
+                {"as_of": as_of, "frozen_json": frozen_json},
+            )
+            connection.execute(
+                text(
+                    "INSERT INTO recommendation_group (id, run_id, rank, group_type, rationale, "
+                    "impact, dependencies, selected) VALUES "
+                    "('legacy-group', 'legacy-run', 1, 'optimizer_trade', 'Saved audit basket', "
+                    "'{}', '[]', 1)"
+                )
+            )
+            connection.execute(
+                text(
+                    "INSERT INTO recommendation_leg (id, group_id, account_id, security_id, side, "
+                    "shares, estimated_unit_price_usd, net_st_realized_usd, net_lt_realized_usd, "
+                    "sequence, details) VALUES ('legacy-leg', 'legacy-group', 1, 1, 'SELL', '2', "
+                    "'5', '0', '0', 0, '{}')"
+                )
+            )
+            connection.execute(
+                text(
+                    "INSERT INTO recommendation_group_leg (group_id, leg_id) "
+                    "VALUES ('legacy-group', 'legacy-leg')"
+                )
+            )
+            connection.execute(
+                text(
+                    "INSERT INTO recommendation_selected_lot (leg_id, broker_lot_id, shares, "
+                    "acquired_date, adjusted_basis_usd, st_lt_term, realized_pl_usd, selected) "
+                    "VALUES ('legacy-leg', 'synthetic-lot', '2', '2025-01-01', '8', 'LT', '2', 1)"
+                )
+            )
+
+        upgrade_database(engine)
+
+        with engine.connect() as connection:
+            columns = {
+                str(row[1])
+                for row in connection.exec_driver_sql("PRAGMA table_info(current_tax_lot)")
+            }
+            assert not {"available_shares", "reserved_shares"} & columns
+            lot_schema = connection.scalar(
+                text(
+                    "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'current_tax_lot'"
+                )
+            )
+            assert isinstance(lot_schema, str)
+            assert "ck_lot_available_nonnegative" not in lot_schema
+            assert connection.execute(
+                text(
+                    "SELECT broker_lot_id, shares, adjusted_unit_basis_usd, broker_total_cost_usd, "
+                    "fractional_cleanup_unsupported FROM current_tax_lot"
+                )
+            ).one() == ("synthetic-lot", "2.5", "4", "10", 1)
+            assert connection.execute(
+                text(
+                    "SELECT input_fingerprint, frozen_input_bundle FROM optimizer_run WHERE id = 'legacy-run'"
+                )
+            ).one() == ("legacy-fingerprint", frozen_json)
+            assert connection.execute(
+                text("SELECT id, selected FROM recommendation_group WHERE id = 'legacy-group'")
+            ).one() == ("legacy-group", 1)
+            assert connection.execute(
+                text("SELECT broker_lot_id, shares, selected FROM recommendation_selected_lot")
+            ).one() == ("synthetic-lot", "2", 1)
     finally:
         engine.dispose()
 
@@ -468,7 +592,7 @@ def test_alembic_cli_uses_private_protected_engine_and_environment_url(tmp_path:
             assert connection.scalar(text("PRAGMA busy_timeout")) == 5000
             assert (
                 connection.scalar(text("SELECT version_num FROM alembic_version"))
-                == "0003_remove_group_annotations"
+                == "0004_remaining_lot_quantity"
             )
     finally:
         engine.dispose()

@@ -69,7 +69,6 @@ class LotBalance:
     ticker: str
     broker_lot_id: str
     shares: Decimal
-    available_shares: Decimal
 
 
 @dataclass(frozen=True, slots=True)
@@ -108,8 +107,6 @@ class LotEffect:
     shares_before: Decimal
     shares_sold: Decimal
     shares_after: Decimal
-    available_shares_before: Decimal
-    available_shares_after: Decimal
     realized_pl_usd: Decimal
     term: Literal["ST", "LT"]
     lot_closed: bool
@@ -639,15 +636,10 @@ def evaluate_portfolio(
             raise _invalid(
                 "duplicate_or_empty_lot_id", "Broker lot IDs must be nonempty and unique"
             )
-        if (
-            not lot.shares.is_finite()
-            or not lot.available_shares.is_finite()
-            or lot.shares <= 0
-            or lot.available_shares < 0
-            or lot.available_shares > lot.shares
-        ):
+        if not lot.shares.is_finite() or lot.shares <= 0:
             raise _invalid(
-                "invalid_lot_balance", f"Broker lot {lot.broker_lot_id} has invalid share balances"
+                "invalid_lot_balance",
+                f"Broker lot {lot.broker_lot_id} has invalid remaining shares",
             )
         lots_by_id[lot.broker_lot_id] = lot
     lot_shares_by_ticker: dict[str, Decimal] = {}
@@ -707,10 +699,10 @@ def evaluate_portfolio(
                         "invalid_lot_allocation",
                         f"SELL leg {leg.leg_id} lot shares must be positive",
                     )
-                if allocation.shares > lot.available_shares or allocation.shares > lot.shares:
+                if allocation.shares > lot.shares:
                     raise _invalid(
                         "lot_oversell",
-                        f"SELL leg {leg.leg_id} exceeds available shares for {allocation.broker_lot_id}",
+                        f"SELL leg {leg.leg_id} exceeds remaining shares for {allocation.broker_lot_id}",
                     )
                 if allocation.broker_lot_id in lot_allocations:
                     raise _invalid(
@@ -791,8 +783,7 @@ def evaluate_portfolio(
     proposed_positions_exact = dict(current_positions_exact)
     proposed_assignments = dict(position_assignments)
     current_lots = {
-        lot_id: LotBalance(lot.ticker, lot_id, lot.shares, lot.available_shares)
-        for lot_id, lot in lots_by_id.items()
+        lot_id: LotBalance(lot.ticker, lot_id, lot.shares) for lot_id, lot in lots_by_id.items()
     }
     proposed_positions = dict(current_positions)
     proposed_lots = dict(current_lots)
@@ -871,7 +862,6 @@ def evaluate_portfolio(
     for lot_id, (leg, allocation) in lot_allocations.items():
         lot = lots_by_id[lot_id]
         shares_after = exact_difference(lot.shares, allocation.shares)
-        available_after = exact_difference(lot.available_shares, allocation.shares)
         realized_exact = lot_realized_pl_fraction(
             lot, allocation.shares, leg_prices_exact[leg.leg_id], sell_fee_by_lot_id[lot_id]
         )
@@ -886,7 +876,7 @@ def evaluate_portfolio(
         if shares_after == 0:
             proposed_lots.pop(lot_id, None)
         else:
-            proposed_lots[lot_id] = LotBalance(lot.ticker, lot_id, shares_after, available_after)
+            proposed_lots[lot_id] = LotBalance(lot.ticker, lot_id, shares_after)
         lot_effects.append(
             LotEffect(
                 lot.ticker,
@@ -894,8 +884,6 @@ def evaluate_portfolio(
                 lot.shares,
                 allocation.shares,
                 shares_after,
-                lot.available_shares,
-                available_after,
                 realized,
                 term,
                 shares_after == 0,

@@ -118,7 +118,6 @@ def _inputs(
                 "aaa-lot-1",
                 TRADE_DATE - timedelta(days=400),
                 Decimal(1),
-                Decimal(1),
                 Decimal(10),
                 None,
                 "SYNTHETIC_TEST",
@@ -131,7 +130,6 @@ def _inputs(
                 "AAA",
                 "aaa-lot-2",
                 TRADE_DATE - timedelta(days=400),
-                Decimal(1),
                 Decimal(1),
                 Decimal(10),
                 None,
@@ -236,7 +234,6 @@ def test_exact_reference_orders_sells_deterministically_by_proceeds() -> None:
                 base.lots[0],
                 broker_lot_id="aaa-lot",
                 shares=Decimal(1),
-                available_shares=Decimal(1),
                 adjusted_unit_basis_usd=Decimal(1),
             ),
             replace(
@@ -244,7 +241,6 @@ def test_exact_reference_orders_sells_deterministically_by_proceeds() -> None:
                 ticker="BBB",
                 broker_lot_id="bbb-lot",
                 shares=Decimal(1),
-                available_shares=Decimal(1),
                 adjusted_unit_basis_usd=Decimal(10),
             ),
         ),
@@ -323,7 +319,7 @@ def test_deadline_cutoff_is_never_reported_as_complete() -> None:
 
 
 def test_universe_bounds_must_respect_the_frozen_lot() -> None:
-    with pytest.raises(ValueError, match="exceeds whole available shares"):
+    with pytest.raises(ValueError, match="exceeds whole remaining shares"):
         enumerate_small_case(
             _inputs(),
             CandidateUniverse(sells=(SellLotBound("AAA", "aaa-lot-1", 2),)),

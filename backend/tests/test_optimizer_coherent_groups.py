@@ -236,7 +236,7 @@ async def _seed_real_writer_run(
             "max_sell_lots_per_batch": 2,
             "max_total_orders_per_batch": 3,
         },
-        frozen_input_bundle={"mode": "real_optimizer"},
+        frozen_input_bundle={"mode": "real_optimizer", "lot_quantity_authority": "remainingQty"},
         input_fingerprint="real-review-writer-fingerprint",
         policy_revision_id="1",
         source_generation=inputs.source_generation,
@@ -335,12 +335,11 @@ def _inputs_with_disjoint_aapl_lot(
     inputs: FinancialInputs,
 ) -> tuple[FinancialInputs, LotInput]:
     original_lot = next(lot for lot in inputs.lots if lot.broker_lot_id == "loss-lot")
-    loss_lot = replace(original_lot, shares=Decimal(9), available_shares=Decimal(9))
+    loss_lot = replace(original_lot, shares=Decimal(9))
     extra_lot = replace(
         original_lot,
         broker_lot_id="aapl-extra-lot",
         shares=Decimal(1),
-        available_shares=Decimal(1),
     )
     updated_inputs = replace(
         inputs,

@@ -53,7 +53,6 @@ def _apply_benchmark_scenario(inputs: FinancialInputs, scenario: str) -> Financi
                 lot,
                 acquired_date=date(2025, 10, 1),
                 shares=Decimal(20),
-                available_shares=Decimal(20),
                 adjusted_unit_basis_usd=price * Decimal(2),
             )
         elif scenario == "recent_loss" and lot.broker_lot_id == recent_lot_id:
@@ -61,11 +60,10 @@ def _apply_benchmark_scenario(inputs: FinancialInputs, scenario: str) -> Financi
                 lot,
                 acquired_date=recent_date,
                 shares=Decimal(1),
-                available_shares=Decimal(1),
                 adjusted_unit_basis_usd=price * Decimal("0.95"),
             )
         else:
-            lot = replace(lot, available_shares=Decimal(0))
+            lot = replace(lot, shares=Decimal("0.5"))
         lots.append(lot)
 
     target_pct = {
@@ -247,7 +245,6 @@ def build_optimizer_benchmark_inputs(
                     ticker,
                     lot_id,
                     acquired,
-                    shares,
                     shares,
                     price * basis_factor,
                     None,

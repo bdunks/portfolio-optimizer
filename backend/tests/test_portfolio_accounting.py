@@ -129,7 +129,6 @@ def _inputs() -> FinancialInputs:
             "AAPL-short",
             date(2026, 10, 1),
             Decimal(4),
-            Decimal(4),
             Decimal(50),
             None,
             "FAKE",
@@ -142,7 +141,6 @@ def _inputs() -> FinancialInputs:
             "AAPL",
             "AAPL-long",
             date(2024, 1, 1),
-            Decimal(6),
             Decimal(6),
             Decimal(80),
             None,
@@ -813,7 +811,6 @@ def test_terminating_total_overrides_disagreeing_unit_basis_for_gain() -> None:
         inputs.lots[0],
         broker_lot_id="AAPL-total",
         shares=Decimal(10),
-        available_shares=Decimal(10),
         adjusted_unit_basis_usd=Decimal(120),
         broker_total_cost_usd=Decimal(500),
     )

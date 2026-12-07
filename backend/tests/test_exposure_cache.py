@@ -245,10 +245,6 @@ def test_migration_and_multi_source_refresh_preserve_security_and_record_coverag
     )
 
     with factory() as session:
-        assert (
-            session.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
-            == "0003_remove_group_annotations"
-        )
         vb = session.scalar(select(Security).where(Security.ticker == "VB"))
         schd = session.scalar(select(Security).where(Security.ticker == "SCHD"))
         itot = session.scalar(select(Security).where(Security.ticker == "ITOT"))

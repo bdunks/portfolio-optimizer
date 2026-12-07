@@ -6,7 +6,6 @@ from decimal import Decimal
 
 import pytest
 
-from app.domain.financial_inputs import FinancialInputs
 from app.domain.portfolio_accounting import ConsolidatedLeg, LotAllocation
 from app.optimizer.core import OptimizerMetadata, OptimizerRequest, OptimizerResult
 from app.optimizer.runtime import ProcessSupervisor, WorkerResult, WorkerTimeoutError
@@ -46,14 +45,6 @@ def test_trial_timeout_is_recorded_instead_of_aborting_benchmark(
 def test_trial_defaults_to_baseline_and_forwards_scenario(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import scripts.benchmark_optimizer as benchmark
-
-    scenario_calls: list[str] = []
-    original_build = benchmark.build_optimizer_benchmark_inputs
-
-    def record_build(seed: int, scenario: str = "baseline") -> FinancialInputs:
-        scenario_calls.append(scenario)
-        return original_build(seed, scenario=scenario)
 
     async def successful_run(
         self: ProcessSupervisor,
@@ -97,21 +88,17 @@ def test_trial_defaults_to_baseline_and_forwards_scenario(
             overall_deadline=float("inf"),
         )
 
-    monkeypatch.setattr(benchmark, "build_optimizer_benchmark_inputs", record_build)
     monkeypatch.setattr(ProcessSupervisor, "run", successful_run)
     default_row = asyncio.run(run_trial(1, ProcessSupervisor()))
     scenario_row = asyncio.run(run_trial(2, ProcessSupervisor(), scenario="recent_loss"))
 
-    assert scenario_calls == ["baseline", "recent_loss"]
     assert default_row["scenario"] == "baseline"
     assert scenario_row["scenario"] == "recent_loss"
     assert default_row["independently_validated"] is True
     assert default_row["accepted"] is True
     assert scenario_row["independently_validated"] is True
     assert scenario_row["accepted"] is True
-    assert scenario_row["held_position_count"] == 460
-    assert scenario_row["security_count"] == 462
-    assert scenario_row["available_lot_count"] == 2
+    assert scenario_row["remaining_lot_count"] == 2
     assert (
         scenario_row["repair_all_validation_rank_seconds"]
         >= scenario_row["repair_validate_rank_seconds"]

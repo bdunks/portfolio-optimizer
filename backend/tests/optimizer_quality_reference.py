@@ -104,11 +104,11 @@ def _validate_universe(
         lot = lots.get(bound.broker_lot_id)
         if lot is None or lot.ticker.upper() != ticker:
             raise ValueError(f"sell bound does not identify a frozen lot for {ticker}")
-        if not lot.available_shares.is_finite() or lot.available_shares < 0:
-            raise ValueError(f"sell bound has invalid available shares for {bound.broker_lot_id}")
-        available_whole_shares = int(lot.available_shares.to_integral_value(rounding=ROUND_FLOOR))
-        if bound.max_shares > available_whole_shares:
-            raise ValueError(f"sell bound exceeds whole available shares for {bound.broker_lot_id}")
+        if not lot.shares.is_finite() or lot.shares < 0:
+            raise ValueError(f"sell bound has invalid remaining shares for {bound.broker_lot_id}")
+        remaining_whole_shares = int(lot.shares.to_integral_value(rounding=ROUND_FLOOR))
+        if bound.max_shares > remaining_whole_shares:
+            raise ValueError(f"sell bound exceeds whole remaining shares for {bound.broker_lot_id}")
         if ticker not in positions:
             raise ValueError(f"sell bound has no frozen position for {ticker}")
         seen_lots.add(bound.broker_lot_id)

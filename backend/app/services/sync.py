@@ -257,12 +257,6 @@ def validate_snapshot(snapshot: BrokerSnapshot) -> None:
                 "Open lots require a broker ID and positive shares",
                 status_code=422,
             )
-        if lot.available_shares < 0 or lot.available_shares > lot.shares:
-            raise AppError(
-                "invalid_lot_quantity",
-                "Lot available shares must be within its remaining quantity",
-                status_code=422,
-            )
         if lot.adjusted_unit_basis_usd < 0:
             raise AppError(
                 "invalid_lot_basis", "Adjusted lot basis cannot be negative", status_code=422
@@ -615,7 +609,7 @@ def sync_portfolio(
                 )
             for lot in snapshot.lots:
                 security = securities[lot.ticker]
-                fractional = lot.available_shares != lot.available_shares.to_integral_value()
+                fractional = lot.shares != lot.shares.to_integral_value()
                 session.add(
                     CurrentTaxLot(
                         account_id=1,
@@ -623,7 +617,6 @@ def sync_portfolio(
                         security_id=security.id,
                         acquired_date=lot.acquired_date,
                         shares=lot.shares,
-                        available_shares=lot.available_shares,
                         adjusted_unit_basis_usd=lot.adjusted_unit_basis_usd,
                         broker_wash_adjustment_usd=lot.broker_wash_adjustment_usd,
                         source=lot.source,
@@ -633,7 +626,6 @@ def sync_portfolio(
                         sync_generation=generation,
                         broker_total_cost_usd=lot.broker_total_cost_usd,
                         broker_total_cost_source_usd=lot.broker_total_cost_usd,
-                        reserved_shares=lot.reserved_shares,
                         broker_acquired_date_source=lot.broker_acquired_date_source,
                     )
                 )

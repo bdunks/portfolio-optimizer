@@ -36,7 +36,7 @@
         >
         <CardDescription>
           Adjusted unit basis is the adjusted cost per share; adjusted total basis is the basis for
-          the remaining lot. Broker lot IDs and available shares identify the specific position and
+          the remaining lot. Broker lot IDs and remaining shares identify the specific position and
           quantity reported for review.
         </CardDescription>
       </CardHeader>
@@ -154,7 +154,6 @@
                   <SelectItem value="broker_lot_id">Broker lot ID</SelectItem>
                   <SelectItem value="acquired_date">Acquired date</SelectItem>
                   <SelectItem value="remaining_shares">Remaining shares</SelectItem>
-                  <SelectItem value="available_shares">Available shares</SelectItem>
                   <SelectItem value="adjusted_unit_basis_usd">Unit basis</SelectItem>
                   <SelectItem value="adjusted_total_basis_usd">Total basis</SelectItem>
                   <SelectItem value="current_price_usd">Current price</SelectItem>

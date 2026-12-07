@@ -15,7 +15,6 @@ from app.schemas import (
     EtradeAuthStatusResponse,
     HealthResponse,
     LotPageResponse,
-    LotResponse,
     OptimizerLotReviewIntentInput,
     OptimizerRunInput,
     PolicyResponse,
@@ -126,7 +125,6 @@ def test_openapi_has_named_phase_one_success_and_error_models() -> None:
         "broker_lot_id",
         "acquired_date",
         "remaining_shares",
-        "available_shares",
         "adjusted_unit_basis_usd",
         "adjusted_total_basis_usd",
         "current_price_usd",
@@ -165,36 +163,6 @@ def test_openapi_has_named_phase_one_success_and_error_models() -> None:
     assert _schema_ref(disabled_schema).endswith("/ErrorEnvelope")
     exact_decimal = schemas["PolicySettingsInput"]["properties"]["target_retained_net_loss_usd"]
     assert exact_decimal["type"] == "string"
-
-
-def test_lot_response_preserves_the_exact_broker_lot_id() -> None:
-    lot = LotResponse.model_validate(
-        {
-            "ticker": "ABC",
-            "asset_type": "EQUITY",
-            "broker_lot_id": " LOT-1 ",
-            "acquired_date": "2025-01-01",
-            "remaining_shares": "1",
-            "available_shares": "1",
-            "adjusted_unit_basis_usd": "10.00",
-            "adjusted_total_basis_usd": "10.00",
-            "current_price_usd": None,
-            "unrealized_pl_usd": None,
-            "unrealized_pl_pct": None,
-            "source": "DEMO",
-            "as_of": "2026-11-05T00:00:00Z",
-            "term": "ST",
-            "sleeve_key": None,
-            "sub_sleeve_key": None,
-            "quality_flags": [],
-            "small_lot_cleanup_candidate": False,
-            "position_cleanup_candidate": True,
-            "whole_shares_available": "1",
-            "fractional_shares": "0",
-            "fractional_cleanup_unsupported": False,
-        }
-    )
-    assert lot.broker_lot_id == " LOT-1 "
 
 
 def test_unseeded_response_dtos_validate(app_factory: AppFactory, tmp_path: Path) -> None:

@@ -498,24 +498,24 @@ def _screen(
         if not (inputs.holding_row_is_current(position) and inputs.holding_row_is_current(lot)):
             warnings.append(f"stale_position_or_lot:{ticker}:{lot.broker_lot_id}")
             continue
-        whole_available = _whole_floor(lot.available_shares)
-        if whole_available <= 0:
-            if lot.available_shares > 0:
+        whole_remaining = _whole_floor(lot.shares)
+        if whole_remaining <= 0:
+            if lot.shares > 0:
                 warnings.append(f"fractional_remainder_not_executable:{lot.broker_lot_id}")
             continue
-        if lot.available_shares != whole_available:
+        if lot.shares != whole_remaining:
             warnings.append(f"fractional_remainder_not_executable:{lot.broker_lot_id}")
             if lot.fractional_cleanup_unsupported:
                 warnings.append(f"fractional_cleanup_unsupported:{lot.broker_lot_id}")
         if sell_price_exact <= 0:
             continue
         gain_total_exact = lot_realized_pl_fraction(
-            lot, whole_available, sell_price_exact, Decimal(0)
+            lot, whole_remaining, sell_price_exact, Decimal(0)
         )
-        gain_per_share_exact = gain_total_exact / Fraction(whole_available)
+        gain_per_share_exact = gain_total_exact / Fraction(whole_remaining)
         gain_per_share = fraction_to_decimal(gain_per_share_exact)
         is_equity, is_etf, _is_muni = _asset_flags(security.identity.asset_type)
-        sale_notional = fraction_to_decimal(sell_price_exact * Fraction(whole_available))
+        sale_notional = fraction_to_decimal(sell_price_exact * Fraction(whole_remaining))
         band_bonus, allocation_bonus = _current_overweight_rank(
             inputs, baseline, position, sale_notional
         )
@@ -526,7 +526,7 @@ def _screen(
         if gain_total_exact < 0:
             unrealized_loss_exact = -gain_total_exact
             unrealized_loss_pct_exact = (
-                unrealized_loss_exact * 100 / (sell_price_exact * Fraction(whole_available))
+                unrealized_loss_exact * 100 / (sell_price_exact * Fraction(whole_remaining))
             )
             meets_tlh_thresholds = (
                 min_tlh_loss_usd == _ZERO or unrealized_loss_exact >= Fraction(min_tlh_loss_usd)
@@ -557,7 +557,7 @@ def _screen(
         if gain_total_exact > 0 and not inputs_profile.tax_rates_complete:
             warnings.append(f"gain_candidate_blocked_incomplete_tax_rates:{lot.broker_lot_id}")
             continue
-        if lot.fractional_cleanup_unsupported and lot.available_shares < 1:
+        if lot.fractional_cleanup_unsupported and lot.shares < 1:
             continue
         quantity_gain = decimal_or_fraction(gain_total_exact)
         term = classify_holding_period(lot.acquired_date, inputs.proposed_trade_date)
@@ -569,7 +569,7 @@ def _screen(
             if tax_eval.incremental_tax_cost_exact_usd is not None
             else Fraction(0)
         )
-        mix_improvement = _us_mix_improvement_rank(inputs, baseline, position, whole_available)
+        mix_improvement = _us_mix_improvement_rank(inputs, baseline, position, whole_remaining)
         rank = sum(
             (
                 Fraction(config.weight("objective_tax_weight"))
@@ -588,7 +588,7 @@ def _screen(
         candidates.append(
             _SaleCandidate(
                 lot,
-                whole_available,
+                whole_remaining,
                 sell_price,
                 sell_price,
                 sell_price_exact,

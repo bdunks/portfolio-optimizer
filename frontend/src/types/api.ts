@@ -161,7 +161,6 @@ export type LotResponse = {
   "broker_lot_id": string;
   "acquired_date": string;
   "remaining_shares": string;
-  "available_shares": string;
   "adjusted_unit_basis_usd": string;
   "adjusted_total_basis_usd": string;
   "current_price_usd": string | null;
@@ -175,8 +174,6 @@ export type LotResponse = {
   "quality_flags": Array<string>;
   "small_lot_cleanup_candidate": boolean;
   "position_cleanup_candidate": boolean;
-  "whole_shares_available": string;
-  "fractional_shares": string;
   "fractional_cleanup_unsupported": boolean;
 };
 
@@ -612,7 +609,7 @@ export interface ApiOperations {
   "term"?: string | null;
   "fractional"?: boolean | null;
   "search"?: string | null;
-  "sort_by"?: "ticker" | "broker_lot_id" | "acquired_date" | "remaining_shares" | "available_shares" | "adjusted_unit_basis_usd" | "adjusted_total_basis_usd" | "current_price_usd" | "unrealized_pl_usd" | "unrealized_pl_pct" | "term" | "sleeve_key" | "sub_sleeve_key";
+  "sort_by"?: "ticker" | "broker_lot_id" | "acquired_date" | "remaining_shares" | "adjusted_unit_basis_usd" | "adjusted_total_basis_usd" | "current_price_usd" | "unrealized_pl_usd" | "unrealized_pl_pct" | "term" | "sleeve_key" | "sub_sleeve_key";
   "sort_direction"?: "asc" | "desc";
   "offset"?: number;
   "limit"?: number;

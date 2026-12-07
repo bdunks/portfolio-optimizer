@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 from datetime import UTC, datetime
-from decimal import Decimal, localcontext
+from decimal import Decimal
 from itertools import pairwise
 from urllib.parse import parse_qs, urlsplit
 
@@ -29,10 +29,9 @@ from tests.etrade_read_support import response as _response
 
 def test_configured_account_paginates_and_always_fetches_detail_lots() -> None:
     clock = FixedClock(datetime(2026, 11, 5, 16, 0, tzinfo=UTC))
-    inline = _lot(
+    exact_lot = _lot(
         "lot-exact-40",
         Decimal(40),
-        available=Decimal(0),
         total_cost=Decimal("255.87"),
         acquired_ms=1772168400000,
         price=Decimal("6.3967"),
@@ -40,6 +39,10 @@ def test_configured_account_paginates_and_always_fetches_detail_lots() -> None:
         adjPrice=Decimal(0),
         orderNo=0,
     )
+    inline: dict[str, object] = {
+        "positionLotId": "legacy-inline",
+        "positionLotQuantity": Decimal(40),
+    }
     page_one = _portfolio(
         [_position("AAA", "101", Decimal(40), inline_lots=[inline])],
         account_key="chosen-account",
@@ -51,15 +54,11 @@ def test_configured_account_paginates_and_always_fetches_detail_lots() -> None:
         account_key="chosen-account",
         totalNoOfPages=2,
     )
-    detail_one = _detail(inline)
-    detail_two = _detail(
-        _lot(
-            "lot-fractional",
-            Decimal("0.5"),
-            available=Decimal("0.25"),
-            total_cost=Decimal("1.2345"),
-        )
+    detail_one = _detail(exact_lot)
+    fractional_lot = _lot(
+        "lot-fractional", Decimal("0.5"), total_cost=Decimal("1.2345"), availableQty=Decimal(0)
     )
+    detail_two = {"PositionLotsResponse": {"PositionLot": fractional_lot}}
     reader, oauth, transport, clock = _adapter(
         [
             _response(
@@ -95,8 +94,6 @@ def test_configured_account_paginates_and_always_fetches_detail_lots() -> None:
     assert [lot.broker_lot_id for lot in result.lots] == ["lot-exact-40", "lot-fractional"]
     first, second = result.lots
     assert first.shares == Decimal(40)
-    assert first.available_shares == Decimal(0)
-    assert first.reserved_shares == Decimal(40)
     assert first.broker_total_cost_usd == Decimal("255.87")
     assert first.adjusted_unit_basis_usd == Decimal("6.39675")
     assert first.adjusted_unit_basis_usd * first.shares != Decimal("255.87") * Decimal("6.3967")
@@ -105,8 +102,6 @@ def test_configured_account_paginates_and_always_fetches_detail_lots() -> None:
     assert second.shares == Decimal("0.5")
     assert first.ticker == "AAA"
     assert second.ticker == "BBB"
-    assert second.available_shares == Decimal("0.25")
-    assert second.reserved_shares == Decimal("0.25")
     assert second.adjusted_unit_basis_usd == Decimal("2.469")
     assert all(isinstance(item, type(result.positions[0])) for item in result.positions)
     assert all(lot.source == "ETRADE" for lot in result.lots)
@@ -499,51 +494,6 @@ def test_partial_portfolio_fetch_failure_returns_no_partial_result() -> None:
     assert len(_api_calls(transport)) == 6
 
 
-def test_detail_lot_values_preserve_zero_availability_and_fractional_shares() -> None:
-    position = _position("AAA", "101", Decimal("0.125"), inline_lots=[])
-    lot = _lot(
-        "fractional-lot", Decimal("0.125"), available=Decimal(0), total_cost=Decimal("0.3125")
-    )
-    reader, _, _, _ = _adapter(
-        [
-            _response(_accounts(_account("one"))),
-            _response(_portfolio(position)),
-            _response({"PositionLotsResponse": {"PositionLot": lot}}),
-        ]
-    )
-
-    result = reader.fetch_portfolio_with_lots()
-
-    assert result.lots[0].shares == Decimal("0.125")
-    assert result.lots[0].available_shares == Decimal(0)
-    assert result.lots[0].reserved_shares == Decimal("0.125")
-    assert result.lots[0].available_shares == Decimal(0)
-    assert result.lots[0].adjusted_unit_basis_usd == Decimal("2.5")
-
-
-def test_reserved_quantity_subtraction_preserves_high_precision() -> None:
-    remaining = Decimal("1.0000000000000000000000000000000000000001")
-    available = Decimal("1.0000000000000000000000000000000000000000")
-    position = _position("AAA", "101", remaining, inline_lots=[])
-    reader, _, _, _ = _adapter(
-        [
-            _response(_accounts(_account("one"))),
-            _response(_portfolio(position)),
-            _response(
-                _detail(
-                    _lot("high-precision", remaining, available=available, total_cost=remaining)
-                )
-            ),
-        ]
-    )
-
-    with localcontext() as context:
-        context.prec = 3
-        result = reader.fetch_portfolio_with_lots()
-
-    assert result.lots[0].reserved_shares == Decimal("1E-40")
-
-
 def test_nonterminating_basis_conversion_preserves_authoritative_total_and_marks_report() -> None:
     position = _position("AAA", "101", Decimal(3), inline_lots=[])
     reader, _, _, _ = _adapter(
@@ -561,21 +511,10 @@ def test_nonterminating_basis_conversion_preserves_authoritative_total_and_marks
     assert lot.quality_flags == ["lot_unit_basis_approximate"]
 
 
-def test_missing_lot_fields_fail_closed_and_absent_detail_is_omitted(
+def test_missing_total_cost_fails_closed_and_absent_detail_is_omitted(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     position = _position("AAA", "101", Decimal(1), inline_lots=[])
-    missing_available = _lot("missing-available", Decimal(1))
-    del missing_available["availableQty"]
-    reader, _, _, _ = _adapter(
-        [
-            _response(_accounts(_account("one"))),
-            _response(_portfolio(position)),
-            _response(_detail(missing_available)),
-        ]
-    )
-
-    _raise_code(lambda: reader.fetch_portfolio_with_lots(), "etrade_read_field_missing")
 
     missing_total_cost = _lot("missing-total-cost", Decimal(1))
     del missing_total_cost["totalCost"]
@@ -663,7 +602,7 @@ def test_malformed_and_nonfinite_numeric_responses_are_sanitized(
         [
             _response(_accounts(_account("one"))),
             _response(_portfolio(position)),
-            _response(_detail(_lot("bad-quantity", Decimal(1), available=Decimal(2)))),
+            _response(_detail(_lot("bad-quantity", Decimal(0)))),
         ]
     )
     _raise_code(lambda: malformed.fetch_portfolio_with_lots(), "etrade_read_lot_invalid")
@@ -680,33 +619,6 @@ def test_upstream_redirect_is_not_followed_and_response_body_is_not_exposed() ->
     assert len(_api_calls(transport)) == 1
     assert _api_calls(transport)[0].url == "https://apisb.etrade.com/v1/accounts/list"
     assert "unexpected.example" not in str(_api_calls(transport)[0].url)
-
-
-def test_malformed_inline_lots_still_request_detail_and_never_invent_availability() -> None:
-    inline: dict[str, object] = {
-        "positionLotId": "legacy-inline",
-        "positionLotQuantity": Decimal(1),
-        "pricePaid": Decimal(8),
-        "dateAcquired": "2024-01-02",
-        "orderNo": 0,
-    }
-    position = _position("AAA", "101", Decimal(1), inline_lots=[inline])
-    missing_availability = _lot("detail-lot", Decimal(1), total_cost=Decimal(8))
-    del missing_availability["availableQty"]
-    reader, _, transport, _ = _adapter(
-        [
-            _response(_accounts(_account("one"))),
-            _response(_portfolio(position)),
-            _response(_detail(missing_availability)),
-        ]
-    )
-
-    _raise_code(lambda: reader.fetch_portfolio_with_lots(), "etrade_read_field_missing")
-
-    assert len(_api_calls(transport)) == 3
-    request_url = _api_calls(transport)[2].url
-    assert request_url is not None
-    assert request_url.endswith("/portfolio/101")
 
 
 def test_poc_wrapper_cannot_supply_the_position_lot_http_response() -> None:

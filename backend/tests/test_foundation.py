@@ -254,8 +254,7 @@ def test_orm_persistence_rejects_invalid_decimal_and_enum_values(tmp_path: Path)
         "broker_lot_id": "lot",
         "security_id": 1,
         "acquired_date": date(2025, 1, 1),
-        "shares": Decimal(1),
-        "available_shares": Decimal(-1),
+        "shares": Decimal(-1),
         "adjusted_unit_basis_usd": Decimal(1),
         "source": "TEST",
         "as_of": timestamp,
@@ -268,7 +267,6 @@ def test_orm_persistence_rejects_invalid_decimal_and_enum_values(tmp_path: Path)
                 **lot_values,
                 "broker_lot_id": "zero-lot",
                 "shares": Decimal(0),
-                "available_shares": Decimal(0),
             }
         )
     )

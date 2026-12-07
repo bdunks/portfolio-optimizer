@@ -1073,10 +1073,6 @@
             "title": "Asset Type",
             "type": "string"
           },
-          "available_shares": {
-            "title": "Available Shares",
-            "type": "string"
-          },
           "broker_lot_id": {
             "title": "Broker Lot Id",
             "type": "string"
@@ -1095,10 +1091,6 @@
           "fractional_cleanup_unsupported": {
             "title": "Fractional Cleanup Unsupported",
             "type": "boolean"
-          },
-          "fractional_shares": {
-            "title": "Fractional Shares",
-            "type": "string"
           },
           "position_cleanup_candidate": {
             "title": "Position Cleanup Candidate",
@@ -1178,10 +1170,6 @@
               }
             ],
             "title": "Unrealized Pl Usd"
-          },
-          "whole_shares_available": {
-            "title": "Whole Shares Available",
-            "type": "string"
           }
         },
         "required": [
@@ -1190,7 +1178,6 @@
           "broker_lot_id",
           "acquired_date",
           "remaining_shares",
-          "available_shares",
           "adjusted_unit_basis_usd",
           "adjusted_total_basis_usd",
           "current_price_usd",
@@ -1204,8 +1191,6 @@
           "quality_flags",
           "small_lot_cleanup_candidate",
           "position_cleanup_candidate",
-          "whole_shares_available",
-          "fractional_shares",
           "fractional_cleanup_unsupported"
         ],
         "title": "LotResponse",
@@ -3811,7 +3796,6 @@
                 "broker_lot_id",
                 "acquired_date",
                 "remaining_shares",
-                "available_shares",
                 "adjusted_unit_basis_usd",
                 "adjusted_total_basis_usd",
                 "current_price_usd",

@@ -85,7 +85,7 @@ function changeLotIntent(lot: LotResponse, requested: boolean | 'indeterminate')
         <TableHead scope="col">Intent</TableHead>
         <TableHead scope="col">Broker lot ID</TableHead>
         <TableHead scope="col">Acquired</TableHead>
-        <TableHead scope="col">Remaining / available shares</TableHead>
+        <TableHead scope="col">Remaining shares</TableHead>
         <TableHead scope="col">Adjusted basis (unit / total)</TableHead>
         <TableHead scope="col">Current price</TableHead>
         <TableHead scope="col">Unrealized P/L (USD / %)</TableHead>
@@ -120,13 +120,7 @@ function changeLotIntent(lot: LotResponse, requested: boolean | 'indeterminate')
           <BrokerLotIdentity :broker-lot-id="lot.broker_lot_id" />
         </TableHead>
         <TableCell>{{ lot.acquired_date }}</TableCell>
-        <TableCell class="whitespace-normal">
-          <span class="block">{{ lot.remaining_shares }} / {{ lot.available_shares }}</span>
-          <span class="mt-1! block text-xs text-muted-foreground">
-            Whole available {{ lot.whole_shares_available }} · fractional
-            {{ lot.fractional_shares }}
-          </span>
-        </TableCell>
+        <TableCell>{{ lot.remaining_shares }}</TableCell>
         <TableCell class="whitespace-normal">
           <span class="block"
             >{{ formatUsd(lot.adjusted_unit_basis_usd) }} /

@@ -75,14 +75,12 @@ class LotInput(StrictModel):
     broker_lot_id: str = Field(min_length=1, max_length=128)
     acquired_date: date
     shares: ExactDecimal
-    available_shares: ExactDecimal
     adjusted_unit_basis_usd: ExactDecimal
     broker_wash_adjustment_usd: ExactDecimal | None = None
     source: str = Field(min_length=1, max_length=40)
     as_of: datetime
     quality_flags: list[str] = Field(default_factory=list)
     broker_total_cost_usd: ExactDecimal | None = None
-    reserved_shares: ExactDecimal | None = None
     broker_acquired_date_source: str | None = None
 
     @field_validator("ticker")
@@ -414,7 +412,6 @@ class LotResponse(StrictModel):
     broker_lot_id: str
     acquired_date: date
     remaining_shares: str
-    available_shares: str
     adjusted_unit_basis_usd: str
     adjusted_total_basis_usd: str
     current_price_usd: str | None
@@ -428,8 +425,6 @@ class LotResponse(StrictModel):
     quality_flags: list[str]
     small_lot_cleanup_candidate: bool
     position_cleanup_candidate: bool
-    whole_shares_available: str
-    fractional_shares: str
     fractional_cleanup_unsupported: bool
 
 

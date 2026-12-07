@@ -242,15 +242,15 @@ def _build_pool(inputs: FinancialInputs, deadline: float) -> _PoolBuild:
             _check_deadline(deadline)
             scan_count += 1
             ticker = lot.ticker.upper()
-            available = lot.available_shares
+            remaining = lot.shares
             valid = (
                 lot.ticker == ticker
                 and lot.sync_generation == inputs.source_generation
                 and lot.as_of <= inputs.account.as_of
-                and available.is_finite()
-                and available > 0
+                and remaining.is_finite()
+                and remaining > 0
             )
-            if valid and _whole_floor(available) == 0:
+            if valid and _whole_floor(remaining) == 0:
                 fractional_count += 1
                 continue
             quote, security = quotes.get(ticker), securities.get(ticker)
@@ -266,7 +266,7 @@ def _build_pool(inputs: FinancialInputs, deadline: float) -> _PoolBuild:
                 ineligible_count += 1
                 continue
             price = _quote_mark(quote, inputs, ticker) or Decimal(0)
-            quantity = min(_whole_floor(available), remaining_caps[ticker])
+            quantity = min(_whole_floor(remaining), remaining_caps[ticker])
             if quantity <= 0 or price <= 0:
                 ineligible_count += 1
                 continue
@@ -342,7 +342,7 @@ def _build_pool(inputs: FinancialInputs, deadline: float) -> _PoolBuild:
             fractional_count,
             ineligible_count,
             True,
-            "SELL: whole shares from 1 through each frozen lot's available/position capacity; "
+            "SELL: whole shares from 1 through each frozen lot's remaining-share/position capacity; "
             "BUY: per-ticker maximum uses starting cash/settled buying power plus all eligible "
             "sale proceeds as an upper bound; coupled samples use starting buying power plus "
             "sampled gross sale proceeds",
@@ -495,11 +495,11 @@ def _draw_sells(
     for ticker in chosen_tickers:
         _check_deadline(deadline)
         options[ticker] = pool.sells_by_ticker[ticker]
-    available_lots = 0
+    sell_option_count = 0
     for rows in options.values():
         _check_deadline(deadline)
-        available_lots += len(rows)
-    lot_cap = min(pool.max_sell_lots, available_lots)
+        sell_option_count += len(rows)
+    lot_cap = min(pool.max_sell_lots, sell_option_count)
     if lot_cap < count:
         return None
     lot_count = rng.randint(count, lot_cap)

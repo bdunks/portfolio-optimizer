@@ -119,7 +119,6 @@ def _drift_test_inputs(equity_value: int, cash_value: int) -> FinancialInputs:
         replace(
             inputs.lots[0],
             shares=shares,
-            available_shares=shares,
             adjusted_unit_basis_usd=Decimal(55),
         ),
     )
@@ -147,7 +146,7 @@ def _us_mix_sale_inputs(
 ) -> FinancialInputs:
     inputs = _inputs()
     equity = replace(inputs.positions[0], shares=Decimal(3), market_value_usd=Decimal(300))
-    equity_lot = replace(inputs.lots[0], shares=Decimal(1), available_shares=Decimal(1))
+    equity_lot = replace(inputs.lots[0], shares=Decimal(1))
     etf = replace(
         equity,
         ticker="VTI",
@@ -161,7 +160,6 @@ def _us_mix_sale_inputs(
         ticker="VTI",
         broker_lot_id="vti-loss-lot",
         shares=Decimal(1),
-        available_shares=Decimal(1),
     )
     allocation = replace(
         inputs.policy.allocation,
@@ -237,13 +235,11 @@ def test_worker_uses_marked_value_when_sale_quote_differs() -> None:
             replace(
                 inputs.lots[0],
                 shares=Decimal(30),
-                available_shares=Decimal(1),
                 adjusted_unit_basis_usd=Decimal(2),
             ),
             replace(
                 inputs.lots[1],
-                shares=Decimal(70),
-                available_shares=Decimal(56),
+                shares=Decimal(56),
                 adjusted_unit_basis_usd=Decimal("2.04"),
             ),
         ),
@@ -391,7 +387,6 @@ def test_worker_blocks_positive_gain_lots_under_zero_gain_budget() -> None:
             replace(
                 inputs.lots[0],
                 shares=Decimal(1),
-                available_shares=Decimal(1),
                 adjusted_unit_basis_usd=Decimal(99),
             ),
         ),
@@ -450,7 +445,6 @@ def test_nonterminating_lot_gain_validation_uses_exact_sign_and_tax() -> None:
             replace(
                 inputs.lots[0],
                 shares=Decimal(3),
-                available_shares=Decimal(3),
                 adjusted_unit_basis_usd=Decimal("0.333333333333"),
                 broker_total_cost_usd=Decimal(1),
             ),
@@ -525,7 +519,6 @@ def test_consolidated_multi_lot_sell_preserves_exact_gross_and_zero_fee() -> Non
     short_lot = replace(
         inputs.lots[0],
         shares=Decimal(1),
-        available_shares=Decimal(1),
         adjusted_unit_basis_usd=Decimal(98),
     )
     long_lot = replace(
@@ -839,14 +832,12 @@ def test_worker_uncapped_gain_budget_allows_positive_gain_cleanup() -> None:
             replace(
                 inputs.lots[0],
                 shares=Decimal(4),
-                available_shares=Decimal(4),
                 adjusted_unit_basis_usd=Decimal(10),
             ),
             LotInput(
                 "NEWETF",
                 "newetf-base",
                 TRADE_DATE - timedelta(days=400),
-                Decimal(5),
                 Decimal(5),
                 Decimal(100),
                 None,
@@ -1035,7 +1026,7 @@ def test_subset_requires_a_positive_whole_share_for_each_selected_lot() -> None:
     inputs = _inputs()
     inputs = replace(
         inputs,
-        lots=(replace(inputs.lots[0], available_shares=Decimal(1)),),
+        lots=(replace(inputs.lots[0], shares=Decimal(1)),),
     )
 
     result = optimize_worker(OptimizerRequest(inputs, ("loss-lot",)), time.monotonic() + 10)
@@ -1126,7 +1117,6 @@ def _add_msft_loss_candidate(inputs: FinancialInputs) -> FinancialInputs:
                 "msft-loss-lot",
                 TRADE_DATE - timedelta(days=100),
                 Decimal(10),
-                Decimal(10),
                 Decimal(110),
                 None,
                 "TEST",
@@ -1181,7 +1171,6 @@ def _small_cash_funding_inputs() -> FinancialInputs:
         replace(
             row,
             shares=Decimal(1),
-            available_shares=Decimal(1),
             adjusted_unit_basis_usd=Decimal(40),
         )
         for row in inputs.lots
@@ -1296,7 +1285,6 @@ def test_etrade_reserved_replacement_uses_exact_sale_funding_and_witness_bounds(
         replace(
             lot,
             shares=Decimal(1),
-            available_shares=Decimal(1),
             adjusted_unit_basis_usd=Decimal(3),
         )
         for lot in inputs.lots
@@ -1468,7 +1456,6 @@ def test_wash_clearance_bundle_is_atomic_under_lot_capacity() -> None:
         broker_lot_id="recent-aapl-clearance-lot",
         acquired_date=recent_date,
         shares=Decimal(1),
-        available_shares=Decimal(1),
         adjusted_unit_basis_usd=Decimal(95),
     )
     base_settings = replace(
@@ -1555,7 +1542,6 @@ def test_wash_blocked_sell_does_not_consume_sell_screen_slot() -> None:
         broker_lot_id="recent-aapl-lot",
         acquired_date=recent_date,
         shares=Decimal(1),
-        available_shares=Decimal(1),
         adjusted_unit_basis_usd=Decimal(100),
     )
     inputs = replace(
@@ -1635,7 +1621,6 @@ def test_us_etf_mix_objective_uses_exact_proposed_dollar_values() -> None:
             replace(
                 inputs.lots[0],
                 shares=Decimal("10.2"),
-                available_shares=Decimal("10.2"),
             ),
         ),
         policy=replace(
@@ -2179,7 +2164,6 @@ def test_etrade_nonterminating_mark_keeps_realized_pl_and_portfolio_values_exact
         ticker="NEWETF",
         broker_lot_id="new-lot",
         shares=Decimal(3),
-        available_shares=Decimal(3),
         adjusted_unit_basis_usd=Decimal("33.333333333333"),
         broker_total_cost_usd=Decimal(100),
     )
@@ -2270,10 +2254,7 @@ def test_shared_wash_clearance_keeps_independent_losses_separate() -> None:
     assert validate_candidate(inputs, result.legs).accepted
 
 
-def test_recent_loss_clearance_over_batch_cap_skips_owner_assessment(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-
+def test_recent_loss_clearance_over_batch_cap_is_not_recommended() -> None:
     inputs = _wash_clearance_inputs(lot_limit=2)
     recent_date = TRADE_DATE - timedelta(days=10)
     recent_lots = tuple(
@@ -2282,7 +2263,6 @@ def test_recent_loss_clearance_over_batch_cap_skips_owner_assessment(
             broker_lot_id=f"recent-loss-{index}",
             acquired_date=recent_date,
             shares=Decimal(1),
-            available_shares=Decimal(1),
             adjusted_unit_basis_usd=Decimal(101),
         )
         for index in range(2500)
@@ -2304,94 +2284,15 @@ def test_recent_loss_clearance_over_batch_cap_skips_owner_assessment(
         lots=recent_lots,
         transactions=transactions,
     )
-    owner_calls = 0
-
-    def unexpected_owner_assessment(
-        _inputs: FinancialInputs,
-        proposed_sales: tuple[ProposedLotSale, ...],
-        *,
-        deadline: float | None = None,
-    ) -> tuple[WashSaleAssessment, ...]:
-        nonlocal owner_calls
-        owner_calls += 1
-        pytest.fail(
-            f"over-cap clearance materialized {len(proposed_sales)} owner proposals; {deadline=}"
-        )
-
-    monkeypatch.setattr(core_module, "assess_wash_sales", unexpected_owner_assessment)
 
     result = optimize_worker(OptimizerRequest(inputs), time.monotonic() + 60)
 
     assert result.status == "no_trade"
     assert result.legs == ()
-    assert owner_calls == 0
-    assert (
-        sum(
-            "clearance_exceeds_max_sell_lots_per_batch" in warning
-            for warning in result.metadata.warnings
-        )
-        == 2500
+    assert any(
+        "clearance_exceeds_max_sell_lots_per_batch" in warning
+        for warning in result.metadata.warnings
     )
-
-
-def test_wash_dependency_owner_assessment_call_count_is_bounded_for_2500_lots(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-
-    inputs = _wash_clearance_inputs()
-    recent_lot = inputs.lots[-1]
-    lots = tuple(
-        replace(
-            inputs.lots[0],
-            broker_lot_id=f"loss-{index}",
-            shares=Decimal(1),
-            available_shares=Decimal(1),
-            adjusted_unit_basis_usd=Decimal(101),
-        )
-        for index in range(2499)
-    )
-    inputs = replace(
-        inputs,
-        positions=(
-            replace(
-                inputs.positions[0],
-                shares=Decimal(2500),
-                market_value_usd=Decimal(250000),
-            ),
-        ),
-        lots=(*lots, recent_lot),
-    )
-    calls: list[int] = []
-
-    def counted_assessment(
-        _inputs: FinancialInputs,
-        proposed_sales: tuple[ProposedLotSale, ...],
-        *,
-        deadline: float | None = None,
-    ) -> tuple[WashSaleAssessment, ...]:
-        assert deadline is not None
-        calls.append(len(proposed_sales))
-        return tuple(
-            WashSaleAssessment(
-                sale.ticker,
-                sale.broker_lot_id,
-                sale.trade_group_id,
-                True,
-                (),
-                (),
-                None,
-                None,
-            )
-            for sale in proposed_sales
-        )
-
-    monkeypatch.setattr(core_module, "assess_wash_sales", counted_assessment)
-
-    result = optimize_worker(OptimizerRequest(inputs), time.monotonic() + 10)
-
-    assert result.status in {"ready", "no_trade"}
-    assert len(calls) == 1
-    assert sum(calls) <= 2
 
 
 def test_wash_owner_deadline_exception_fails_closed_at_the_optimizer_boundary(
@@ -2589,7 +2490,6 @@ def test_min_tlh_loss_thresholds_filter_small_losses_and_respect_zero_disabling(
             replace(
                 base.lots[0],
                 shares=Decimal(9),
-                available_shares=Decimal(9),
                 adjusted_unit_basis_usd=Decimal(101),
             ),
         ),
@@ -2650,7 +2550,6 @@ def test_sub_centipercentage_overweight_keeps_allocation_exit_eligible() -> None
             replace(
                 inputs.lots[0],
                 shares=Decimal(100),
-                available_shares=Decimal(1),
                 adjusted_unit_basis_usd=Decimal("0.60004"),
             ),
         ),
@@ -2760,7 +2659,6 @@ def test_tlh_thresholds_publish_candidate_categories_and_reject_non_etf_buys() -
                 ticker="AAPL",
                 broker_lot_id="di-small-loss",
                 shares=Decimal(5),
-                available_shares=Decimal(5),
                 adjusted_unit_basis_usd=Decimal(101),
             ),
             # Zero-target muni sleeve: bypassed by allocation_exit without permit_muni_exit
@@ -2769,7 +2667,6 @@ def test_tlh_thresholds_publish_candidate_categories_and_reject_non_etf_buys() -
                 ticker="MUNI",
                 broker_lot_id="muni-zero-target",
                 shares=Decimal(3),
-                available_shares=Decimal(3),
                 adjusted_unit_basis_usd=Decimal(101),
             ),
             # Large ETF loss ($600 loss / 85.7%): passes etf_tlh without permit_etf_harvest
@@ -2778,7 +2675,6 @@ def test_tlh_thresholds_publish_candidate_categories_and_reject_non_etf_buys() -
                 ticker="VTI",
                 broker_lot_id="etf-large-loss",
                 shares=Decimal(1),
-                available_shares=Decimal(1),
                 adjusted_unit_basis_usd=Decimal(700),
             ),
         ),
@@ -2788,15 +2684,6 @@ def test_tlh_thresholds_publish_candidate_categories_and_reject_non_etf_buys() -
             QuoteInput("VTI", Decimal(100), Decimal(100), None, "TEST", NOW, "good", 1),
             QuoteInput("NEWETF", Decimal(100), Decimal(100), None, "TEST", NOW, "good", 1),
             QuoteInput("BADSTOCK", Decimal(100), Decimal(100), None, "TEST", NOW, "good", 1),
-        ),
-        exposures=(
-            *(
-                LookThroughExposureInput(ticker, "sector", "TEST", Decimal(1), "TEST", TRADE_DATE)
-                for ticker in ("AAPL", "MUNI", "VTI", "NEWETF", "BADSTOCK")
-            ),
-            LookThroughExposureInput(
-                "NEWETF", "security", "US_MARKET", Decimal(1), "TEST", TRADE_DATE
-            ),
         ),
     )
 

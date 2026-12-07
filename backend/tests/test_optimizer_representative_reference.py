@@ -46,9 +46,9 @@ def _coupled_trade_inputs() -> FinancialInputs:
         for row in inputs.positions
     )
     lots = (
-        replace(inputs.lots[0], shares=Decimal(3), available_shares=Decimal(3)),
-        replace(inputs.lots[1], shares=Decimal(4), available_shares=Decimal(4)),
-        replace(inputs.lots[2], shares=Decimal(3), available_shares=Decimal(3)),
+        replace(inputs.lots[0], shares=Decimal(3)),
+        replace(inputs.lots[1], shares=Decimal(4)),
+        replace(inputs.lots[2], shares=Decimal(3)),
     )
 
     sleeves = tuple(
@@ -135,11 +135,7 @@ def test_coupled_sample_funding_uses_cash_settled_min_plus_sampled_proceeds() ->
             settled_buying_power_usd=Decimal(100),
         ),
         positions=(replace(inputs.positions[0], shares=Decimal(2), market_value_usd=Decimal(200)),),
-        lots=tuple(
-            replace(lot, shares=Decimal(1), available_shares=Decimal(1))
-            for lot in inputs.lots
-            if lot.ticker == "EQ1"
-        ),
+        lots=tuple(replace(lot, shares=Decimal(1)) for lot in inputs.lots if lot.ticker == "EQ1"),
         quotes=tuple(
             replace(quote, bid_usd=sale_price, ask_usd=sale_price, last_usd=sale_price)
             if quote.ticker in {"EQ1", "ETF_A", "ETF_B"}

@@ -88,6 +88,8 @@ from app.services.policy import validate_saved_policy
 from app.services.portfolio_presentation import present_portfolio_evaluation
 from app.services.sync import get_lot_cache_status
 
+LOT_QUANTITY_AUTHORITY = "remainingQty"
+
 
 def _assert_no_unclassified_current_holding(session: Session) -> None:
     current_position_id = session.scalar(
@@ -372,7 +374,8 @@ def _legacy_frozen_input_bundle(prepared: PreparedOptimizerRun) -> dict[str, obj
 
 def _run_inputs_match(run: OptimizerRun, prepared: PreparedOptimizerRun) -> bool:
     if (
-        run.source_generation != prepared.source_generation
+        run.frozen_input_bundle.get("lot_quantity_authority") != LOT_QUANTITY_AUTHORITY
+        or run.source_generation != prepared.source_generation
         or run.policy_revision_id != prepared.policy_revision_id
         or run.proposed_trade_date != prepared.proposed_trade_date
     ):
@@ -507,6 +510,7 @@ def prepare_optimizer_run(
         source_inputs, batch_limits if batch_limits is not None else request
     )
     bundle = optimizer_inputs.to_provenance()
+    bundle["lot_quantity_authority"] = LOT_QUANTITY_AUTHORITY
     bundle["batch_settings"] = effective_batch
 
     fingerprint = _fingerprint_bundle(bundle)
@@ -1924,6 +1928,7 @@ async def create_production_run(
 
 def _financial_inputs_for_saved_run(run: OptimizerRun) -> FinancialInputs:
     bundle = dict(run.frozen_input_bundle)
+    bundle.pop("lot_quantity_authority", None)
     bundle.pop("batch_settings", None)
     bundle.pop("input_fingerprint", None)
     return financial_inputs_from_provenance(bundle, proposed_trade_date=run.proposed_trade_date)
@@ -1937,6 +1942,14 @@ def _run_state(session: Session, run_id: str) -> tuple[OptimizerRun, _RunState]:
             "optimizer_run_not_editable",
             "Only completed optimizer runs can be reviewed",
             status_code=409,
+        )
+    if run.frozen_input_bundle.get("lot_quantity_authority") != LOT_QUANTITY_AUTHORITY:
+        raise AppError(
+            "legacy_optimizer_run_requires_fresh_run",
+            "This saved run uses legacy lot-availability semantics and cannot be re-solved. "
+            "Create a fresh optimizer run to review the basket using remaining lot quantities.",
+            status_code=409,
+            details={"basket_unchanged": True, "requires_fresh_run": True},
         )
     raw_settings = run.batch_settings if isinstance(run.batch_settings, dict) else {}
     limits = {key: raw_settings.get(key) for key in _BATCH_LIMIT_KEYS}
@@ -2184,21 +2197,12 @@ def _validate_intent_lots(
         )
     by_id = {lot.broker_lot_id: lot for lot in state.prepared.inputs.lots}
     missing = [lot_id for lot_id in request.broker_lot_ids if lot_id not in by_id]
-    unavailable = [
-        lot_id
-        for lot_id in request.broker_lot_ids
-        if lot_id in by_id and by_id[lot_id].available_shares <= 0
-    ]
-    if missing or unavailable:
+    if missing:
         raise AppError(
             "lot_review_intent_rejected",
             "Every requested lot must exist in the frozen current portfolio; no basket changes were applied",
             status_code=422,
-            details={
-                "missing_lot_ids": missing,
-                "unavailable_lot_ids": unavailable,
-                "basket_unchanged": True,
-            },
+            details={"missing_lot_ids": missing, "basket_unchanged": True},
         )
     return tuple(request.broker_lot_ids)
 
@@ -2281,13 +2285,13 @@ def _sell_lot_intent_errors(
             else:
                 allocated_shares += quantity
                 if isinstance(broker_lot_id, str) and broker_lot_id in frozen_lots:
-                    available_shares = frozen_lots[broker_lot_id].available_shares
+                    remaining_shares = frozen_lots[broker_lot_id].shares
                     if (
-                        not isinstance(available_shares, Decimal)
-                        or not available_shares.is_finite()
-                        or quantity > available_shares
+                        not isinstance(remaining_shares, Decimal)
+                        or not remaining_shares.is_finite()
+                        or quantity > remaining_shares
                     ):
-                        errors.add("sell_lot_quantity_exceeds_frozen_available_shares")
+                        errors.add("sell_lot_quantity_exceeds_frozen_remaining_shares")
         if _positive_whole_shares(leg_shares) and allocated_shares != leg_shares:
             errors.add("sell_quantity_does_not_match_lot_attributions")
     if set(actual_ids) != expected or len(actual_ids) != len(expected):

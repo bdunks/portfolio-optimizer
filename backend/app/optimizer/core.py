@@ -38,7 +38,7 @@ from app.domain.financial_inputs import (
     LotInput,
     PositionInput,
     QuoteInput,
-    configured_buy_candidates,
+    configured_buy_rank_candidates,
     lot_realized_pl_fraction,
 )
 from app.domain.portfolio_accounting import (
@@ -894,25 +894,19 @@ def _screen(
         Fraction(inputs.account.cash_usd) + potential_sale_proceeds,
         Fraction(inputs.account.settled_buying_power_usd) + potential_sale_proceeds,
     )
-    for candidate in configured_buy_candidates(inputs):
-        ticker = candidate.ticker
-        priority = candidate.priority
+    screened_loss_tickers = {
+        candidate.lot.ticker.upper()
+        for candidate in selected_sales
+        if candidate.gain_total_exact < 0
+    }
+    ranked_sleeves: set[str] = set()
+    for candidate in configured_buy_rank_candidates(inputs):
         if time.monotonic() >= deadline:
             warnings.append("deadline_during_buy_screening")
             break
-        planning_mark = _planning_mark(inputs, ticker)
-        if planning_mark is None:
-            continue
-        buy_price, buy_price_exact = planning_mark
-        sleeve_key = (candidate.assignment.sleeve_key,)
-        if buy_price_exact <= 0:
-            continue
-        if available_buying_power <= 0:
-            continue
-        max_shares = share_quantity_floor(
-            available_buying_power, buy_price_exact, BUY_SHARE_INCREMENT
-        )
-        if max_shares <= 0:
+        ticker = candidate.ticker
+        sleeve = candidate.assignment.sleeve_key
+        if sleeve in ranked_sleeves:
             continue
         buy_wash_assessments = assess_proposed_buys(
             inputs,
@@ -928,6 +922,23 @@ def _screen(
                 for reason in assessment.reasons
             )
             continue
+        if ticker in screened_loss_tickers:
+            continue
+        # Only wash ineligibility can give the next ticker its turn.
+        ranked_sleeves.add(sleeve)
+        if not security_by_ticker[ticker].tradable:
+            continue
+        planning_mark = _planning_mark(inputs, ticker)
+        if planning_mark is None:
+            continue
+        buy_price, buy_price_exact = planning_mark
+        if buy_price_exact <= 0 or available_buying_power <= 0:
+            continue
+        max_shares = share_quantity_floor(
+            available_buying_power, buy_price_exact, BUY_SHARE_INCREMENT
+        )
+        if max_shares <= 0:
+            continue
         buy_candidates.append(
             _BuyCandidate(
                 ticker,
@@ -935,8 +946,8 @@ def _screen(
                 buy_price,
                 buy_price,
                 buy_price_exact,
-                sleeve_key,
-                priority,
+                (sleeve,),
+                candidate.priority,
                 candidate.assignment.us_bucket,
             )
         )
@@ -1101,7 +1112,7 @@ def _screen(
     mandatory_clearance_shares = tuple(sorted(mandatory_clearance_shares_list))
     if time.monotonic() >= deadline:
         return None, ("deadline_during_sell_wash_screening",)
-    # A replacement BUY must be distinct from every source ticker in this basket.
+    # Filter against the final SELL set: a dropped gain trim can make room to BUY that ticker.
     buy_candidates = [
         candidate for candidate in buy_candidates if candidate.ticker not in selected_tickers
     ]

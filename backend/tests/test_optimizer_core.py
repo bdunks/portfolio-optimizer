@@ -56,6 +56,34 @@ TRADE_DATE = date(2026, 11, 13)
 NOW = datetime(2026, 11, 13, 16, 0, tzinfo=UTC)
 
 
+def _ranked_buy_inputs(cash_usd: Decimal) -> FinancialInputs:
+    inputs = _inputs()
+    allocation = replace(
+        inputs.policy.allocation,
+        allowed_securities=(
+            AllowedSecurity("NEWETF", "equity", 0),
+            AllowedSecurity("ALTETF", "equity", 1),
+        ),
+    )
+    settings = replace(
+        inputs.policy.settings,
+        objective_allocation_weight=Decimal(1),
+        objective_tax_weight=Decimal(0),
+    )
+    return replace(
+        inputs,
+        account=replace(inputs.account, cash_usd=cash_usd, settled_buying_power_usd=cash_usd),
+        policy=replace(inputs.policy, allocation=allocation, settings=settings),
+        securities=(*inputs.securities, SecurityInput(SecurityIdentity("ALTETF", "ETF"))),
+        positions=(),
+        lots=(),
+        quotes=(
+            *inputs.quotes,
+            QuoteInput("ALTETF", Decimal(10), Decimal(10), None, "TEST", NOW, "good", 1),
+        ),
+    )
+
+
 def _buy_only_components_case() -> FinancialInputs:
     inputs = _inputs()
     other_etf = SecurityInput(SecurityIdentity("OTHERETF", "ETF"))
@@ -1138,6 +1166,157 @@ def test_solver_noise_does_not_publish_tiny_gain_lot_sales() -> None:
     assert validate_candidate(inputs, result.legs).accepted
 
 
+@pytest.mark.parametrize("blocked_by", ["funding", "nontradable", "missing_mark"])
+def test_ordinary_buy_does_not_fall_through_to_fundable_lower_rank(blocked_by: str) -> None:
+    inputs = _ranked_buy_inputs(Decimal("0.50") if blocked_by == "funding" else Decimal(100))
+    if blocked_by == "nontradable":
+        inputs = replace(
+            inputs,
+            securities=tuple(
+                replace(security, tradable=False)
+                if security.identity.ticker == "NEWETF"
+                else security
+                for security in inputs.securities
+            ),
+        )
+    elif blocked_by == "missing_mark":
+        inputs = replace(
+            inputs, quotes=tuple(quote for quote in inputs.quotes if quote.ticker != "NEWETF")
+        )
+
+    result = optimize_worker(OptimizerRequest(inputs), time.monotonic() + 10)
+
+    assert result.status == "no_trade"
+    assert not result.legs
+
+
+def test_ordinary_buy_keeps_rank_even_when_lower_rank_could_improve_rounded_score() -> None:
+    # At the 90% target ($1.125), the preferred grid can invest $1.00 but cannot
+    # match a lower-ranked $1.10 buy or top up the $1.00 buy with a $0.10 alternative.
+    inputs = _ranked_buy_inputs(Decimal("1.25"))
+
+    result = optimize_worker(OptimizerRequest(inputs), time.monotonic() + 10)
+
+    assert result.status == "ready"
+    assert [(leg.side, leg.ticker, leg.shares) for leg in result.legs] == [
+        ("BUY", "NEWETF", Decimal("0.01"))
+    ]
+    assert validate_candidate(inputs, result.legs).accepted
+
+
+@pytest.mark.parametrize("basis", [Decimal(99), Decimal(110)], ids=["gain", "loss"])
+def test_fixed_preferred_sale_only_allows_rank_fallback_for_a_loss(basis: Decimal) -> None:
+    inputs = _ranked_buy_inputs(Decimal(0))
+    inputs = replace(
+        inputs,
+        policy=replace(
+            inputs.policy,
+            allocation=replace(
+                inputs.policy.allocation,
+                sleeves=tuple(
+                    replace(sleeve, drift_band_pp=Decimal(100))
+                    for sleeve in inputs.policy.allocation.sleeves
+                ),
+            ),
+            settings=replace(
+                inputs.policy.settings,
+                objective_cleanup_weight=Decimal(10),
+                gain_budget_usd=Decimal(100),
+                max_incremental_tax_cost_usd=Decimal(100),
+            ),
+        ),
+        positions=(
+            PositionInput(
+                "NEWETF",
+                "ETF",
+                False,
+                Decimal(1),
+                1,
+                NOW,
+                Decimal(100),
+                SleeveAssignment("equity", "etf"),
+            ),
+        ),
+        lots=(
+            replace(
+                _inputs().lots[0],
+                ticker="NEWETF",
+                broker_lot_id="preferred-lot",
+                shares=Decimal(1),
+                adjusted_unit_basis_usd=basis,
+            ),
+        ),
+    )
+
+    result = optimize_worker(OptimizerRequest(inputs, ("preferred-lot",)), time.monotonic() + 10)
+
+    assert result.status == "ready", (result.metadata.warnings, result.metadata.solver_statuses)
+    assert [leg.ticker for leg in result.legs if leg.side == "SELL"] == ["NEWETF"]
+    assert [leg.ticker for leg in result.legs if leg.side == "BUY"] == (
+        ["ALTETF"] if basis > 100 else []
+    )
+    assert validate_candidate(inputs, result.legs).accepted
+
+
+@pytest.mark.parametrize(("days_after_loss", "expected_ticker"), [(30, "ALTETF"), (31, "NEWETF")])
+def test_buy_preference_falls_back_at_day_30_and_resumes_at_day_31(
+    days_after_loss: int, expected_ticker: str
+) -> None:
+    inputs = _ranked_buy_inputs(Decimal(500))
+    trade_date = TRADE_DATE + timedelta(days=days_after_loss)
+    inputs = replace(
+        inputs,
+        proposed_trade_date=trade_date,
+        positions=(
+            PositionInput(
+                "ALTETF",
+                "ETF",
+                False,
+                Decimal(1),
+                1,
+                NOW,
+                Decimal(10),
+                SleeveAssignment("equity", "etf"),
+            ),
+        ),
+        lots=(
+            replace(
+                _inputs().lots[0],
+                ticker="ALTETF",
+                broker_lot_id="held-alternative",
+                shares=Decimal(1),
+                adjusted_unit_basis_usd=Decimal(10),
+            ),
+        ),
+        transactions=(
+            TransactionInput(
+                "preferred-etf-loss",
+                "NEWETF",
+                "SELL",
+                NOW,
+                TRADE_DATE,
+                Decimal(1),
+                Decimal(100),
+                False,
+                None,
+                "TEST",
+                Decimal(-1),
+            ),
+        ),
+        source_metadata=replace(
+            inputs.source_metadata,
+            transaction_history_start_date=TRADE_DATE,
+            transaction_history_end_date=trade_date,
+        ),
+    )
+
+    result = optimize_worker(OptimizerRequest(inputs), time.monotonic() + 10)
+
+    assert result.status == "ready", (result.metadata.warnings, result.metadata.solver_statuses)
+    assert [(leg.side, leg.ticker) for leg in result.legs] == [("BUY", expected_ticker)]
+    assert validate_candidate(inputs, result.legs).accepted
+
+
 def test_worker_fills_buy_slot_after_filtering_wash_blocked_priority_candidate() -> None:
 
     inputs = _inputs()
@@ -1381,6 +1560,43 @@ def test_total_order_cap_keeps_feasible_single_sell() -> None:
     assert len(sells) == 1
     assert len({leg.ticker for leg in sells}) == 1
     assert len(result.legs) <= 1
+    assert validate_candidate(inputs, result.legs).accepted
+
+
+def test_order_budget_can_buy_preferred_etf_after_dropping_its_gain_sale() -> None:
+    inputs = _strict_equity_order_budget_inputs(_inputs())
+    inputs = replace(
+        inputs,
+        policy=replace(
+            inputs.policy,
+            settings=replace(inputs.policy.settings, gain_budget_usd=Decimal(100)),
+        ),
+        positions=(
+            *inputs.positions,
+            replace(
+                inputs.positions[0],
+                ticker="NEWETF",
+                asset_type="ETF",
+                assignment=SleeveAssignment("equity", "etf"),
+            ),
+        ),
+        lots=(
+            *inputs.lots,
+            replace(
+                inputs.lots[0],
+                ticker="NEWETF",
+                broker_lot_id="preferred-etf-gain",
+                adjusted_unit_basis_usd=Decimal(99),
+            ),
+        ),
+    )
+
+    # The loss sale ranks ahead of the gain trim. At a 100% equity target with no
+    # drift allowance, it needs the preferred ETF BUY to avoid raising cash.
+    result = optimize_worker(OptimizerRequest(inputs), time.monotonic() + 10)
+
+    assert result.status == "ready", (result.metadata.warnings, result.metadata.solver_statuses)
+    assert [(leg.side, leg.ticker) for leg in result.legs] == [("SELL", "AAPL"), ("BUY", "NEWETF")]
     assert validate_candidate(inputs, result.legs).accepted
 
 

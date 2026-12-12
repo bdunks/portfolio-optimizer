@@ -27,8 +27,19 @@ export function optimizerOutcomeMessage(
       return `No trade was recommended.${reason ? ` ${reason}` : ''}`;
     case 'infeasible':
       return 'The confirmed optimizer run is infeasible.';
-    case 'search_incomplete':
+    case 'search_incomplete': {
+      const evidence = run.optimizer_metrics?.search_evidence;
+      if (
+        run.status === 'complete' &&
+        evidence &&
+        typeof evidence === 'object' &&
+        'feasibility_proven' in evidence &&
+        evidence.feasibility_proven === true
+      ) {
+        return 'The optimizer search was incomplete. The best validated basket found is shown below.';
+      }
       return 'The optimizer search was incomplete; feasibility is not established.';
+    }
     case 'deadline_exceeded':
     case 'timeout':
       return 'The optimizer exceeded its time limit.';

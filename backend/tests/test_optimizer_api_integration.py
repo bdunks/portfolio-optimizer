@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from uuid import uuid4
 
@@ -12,7 +13,7 @@ from sqlalchemy import func, select
 from app.db.migrate import upgrade_database
 from app.db.models import Account, OptimizerRun, Policy
 from app.db.session import create_database_engine, make_session_factory
-from app.optimizer.core import OptimizerMetadata, OptimizerRequest, OptimizerResult
+from app.optimizer.core import OptimizerMetadata, OptimizerRequest, OptimizerResult, optimize_worker
 from app.optimizer.runtime import (
     DEFAULT_TIMEOUT_SECONDS,
     DEFAULT_VALIDATION_RESERVE_SECONDS,
@@ -188,6 +189,46 @@ def test_optimizer_http_capacity_rejection_and_validation_timeout_persist_truthf
                 )
                 == 1
             )
+    app.state.runtime.engine.dispose()
+
+
+def test_optimizer_http_publishes_validated_incumbent_with_incomplete_search_evidence(
+    app_factory: AppFactory, tmp_path: Path
+) -> None:
+    app, client = _app(app_factory, tmp_path, "optimizer-incumbent.sqlite3")
+
+    def truncated(request: OptimizerRequest) -> OptimizerResult:
+        result = optimize_worker(request, time.monotonic() + 5)
+        assert result.status == "ready", result.metadata
+        return replace(
+            result,
+            status="search_incomplete",
+            metadata=replace(
+                result.metadata,
+                status="search_incomplete",
+                warnings=(*result.metadata.warnings, "etf_harvest_variants_truncated"),
+            ),
+        )
+
+    with client:
+        activate_test_policy(
+            client,
+            allocation_weight="1",
+            tax_weight="0",
+            allocation_targets=("100", "0"),
+        )
+        app.state.runtime.optimizer_supervisor = _InjectedOptimizerSupervisor(truncated)
+        initial = client.post(
+            "/api/v1/optimizer/runs", json={"proposed_trade_date": HISTORY_END.isoformat()}
+        )
+        assert initial.status_code == 201, initial.text
+        run_id = initial.json()["run_id"]
+        saved = client.get(f"/api/v1/optimizer/runs/{run_id}/recommendations").json()
+        assert saved["status"] == "complete"
+        assert saved["consolidated_legs"]
+        assert saved["optimizer_metrics"]["optimizer_status"] == "search_incomplete"
+        assert saved["optimizer_metrics"]["search_evidence"]["feasibility_proven"] is True
+        assert "etf_harvest_variants_truncated" in saved["optimizer_metrics"]["warnings"]
     app.state.runtime.engine.dispose()
 
 

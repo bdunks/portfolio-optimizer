@@ -331,6 +331,16 @@ describe('recommendations selection state', () => {
     ).toContain('feasibility is not established');
     expect(
       optimizerOutcomeMessage({
+        status: 'complete',
+        optimizer_metrics: {
+          optimizer_status: 'search_incomplete',
+          search_evidence: { feasibility_proven: true },
+        },
+        no_trade_reason: null,
+      }),
+    ).toBe('The optimizer search was incomplete. The best validated basket found is shown below.');
+    expect(
+      optimizerOutcomeMessage({
         status: 'infeasible',
         optimizer_metrics: { optimizer_status: 'infeasible' },
         no_trade_reason: null,

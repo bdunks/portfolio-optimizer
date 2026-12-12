@@ -661,7 +661,10 @@ async def run_validated_candidate(
             status_code=502,
             details={"basket_unchanged": True},
         )
-    if (status == "ready" and not candidate.legs) or (status != "ready" and candidate.legs):
+    has_incumbent = sell_lot_ids is None and status == "search_incomplete" and bool(candidate.legs)
+    if (status == "ready" and not candidate.legs) or (
+        status != "ready" and candidate.legs and not has_incumbent
+    ):
         raise AppError(
             "optimizer_core_contract_error",
             "The optimizer worker returned legs inconsistent with its terminal status",
@@ -680,7 +683,7 @@ async def run_validated_candidate(
         )
 
     validation: CandidateValidation | None = None
-    if status in {"ready", "no_trade"}:
+    if status in {"ready", "no_trade"} or has_incumbent:
         raw_validation = await validation_executor.run(
             validate_candidate, inputs, candidate.legs, deadline=worker_result.overall_deadline
         )
@@ -710,7 +713,7 @@ async def run_validated_candidate(
     if time.monotonic() >= worker_result.overall_deadline:
         raise WorkerTimeoutError("optimizer validation missed the shared deadline")
     return ValidatedOptimizerCandidate(
-        candidate, validation, worker_result.overall_deadline, status
+        candidate, validation, worker_result.overall_deadline, "ready" if has_incumbent else status
     )
 
 
@@ -869,7 +872,7 @@ def _optimizer_metrics(
         )
     metrics: dict[str, object] = {
         "engine": "production_optimizer",
-        "optimizer_status": result.status,
+        "optimizer_status": candidate.status,
         "solver": metadata.solver,
         "implementation_version": metadata.implementation_version,
         "solver_versions": dict(metadata.solver_versions),
@@ -933,8 +936,11 @@ def _optimizer_metrics(
         "selection_universe": {},
         "basket_revision": 0,
     }
-    if result.status == "search_incomplete":
-        metrics["search_evidence"] = _search_evidence(metadata)
+    if candidate.status == "search_incomplete":
+        metrics["search_evidence"] = {
+            **_search_evidence(metadata),
+            "feasibility_proven": validation is not None and validation.accepted,
+        }
     return metrics
 
 
@@ -2377,7 +2383,6 @@ def real_run_summary(run: OptimizerRun, session: Session) -> dict[str, object]:
         "infeasible": "infeasible",
         "deadline_exceeded": "timeout",
         "configuration_required": "failed",
-        "search_incomplete": "failed",
     }.get(optimizer_status, run.status.lower())
     return {
         "run_id": run.id,

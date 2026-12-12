@@ -35,6 +35,7 @@ min-severity = "warn"
 output-format = "min-text"
 
 [tool.pytest.ini_options]
+asyncio_default_fixture_loop_scope = "fixture-scope"
 pythonpath = ["."]
 
 [tool.ruff]

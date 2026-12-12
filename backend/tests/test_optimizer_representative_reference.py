@@ -72,7 +72,14 @@ def _coupled_trade_inputs() -> FinancialInputs:
         ),
         policy=replace(
             inputs.policy,
-            allocation=replace(inputs.policy.allocation, sleeves=sleeves),
+            allocation=replace(
+                inputs.policy.allocation,
+                sleeves=sleeves,
+                allowed_securities=tuple(
+                    replace(row, priority=0 if row.ticker == "ETF_B" else 1)
+                    for row in inputs.policy.allocation.allowed_securities
+                ),
+            ),
         ),
         positions=positions,
         lots=lots,

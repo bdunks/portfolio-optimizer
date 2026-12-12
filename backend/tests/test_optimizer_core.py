@@ -232,8 +232,146 @@ def _us_mix_sale_inputs(
     )
 
 
+@pytest.mark.parametrize(
+    ("case", "reason"),
+    [
+        ("gain_sale", "buy_not_highest_ranked_eligible:equity:ALTETF:NEWETF"),
+        ("nontradable", "buy_not_highest_ranked_eligible:equity:ALTETF:NEWETF"),
+        ("missing_mark", "buy_not_highest_ranked_eligible:equity:ALTETF:NEWETF"),
+        ("missing_security", "buy_not_highest_ranked_eligible:equity:ALTETF:NEWETF"),
+        ("unfundable", "buy_not_highest_ranked_eligible:equity:ALTETF:NEWETF"),
+        ("unsold_loss_lot", "buy_not_highest_ranked_eligible:equity:ALTETF:NEWETF"),
+        ("split", "multiple_buy_tickers_in_sleeve:equity"),
+        ("orphan_harvest", "etf_tlh_replacement_missing:NEWETF:ALTETF"),
+    ],
+)
+def test_owner_rejects_rank_split_and_orphan_violations(case: str, reason: str) -> None:
+    cash = Decimal(1 if case == "unfundable" else 100)
+    inputs = _ranked_buy_inputs(cash)
+    lower_buy = ConsolidatedLeg(
+        "buy:ALTETF", "BUY", "ALTETF", Decimal("0.01"), Decimal(10), sequence=1
+    )
+    legs = (lower_buy,)
+    if case in {"gain_sale", "orphan_harvest", "unsold_loss_lot"}:
+        base = _inputs()
+        lot = replace(
+            base.lots[0],
+            ticker="NEWETF",
+            adjusted_unit_basis_usd=Decimal(99 if case == "gain_sale" else 110),
+        )
+        inputs = replace(
+            inputs,
+            lots=(lot,),
+            positions=(
+                replace(
+                    base.positions[0],
+                    ticker="NEWETF",
+                    asset_type="ETF",
+                    assignment=SleeveAssignment("equity", "etf"),
+                ),
+            ),
+            policy=replace(
+                inputs.policy,
+                settings=replace(
+                    inputs.policy.settings,
+                    gain_budget_usd=Decimal(1),
+                    max_incremental_tax_cost_usd=Decimal(1),
+                ),
+            ),
+        )
+        if case != "unsold_loss_lot":
+            quantity = Decimal("0.01")
+            sale = ConsolidatedLeg(
+                "sell:NEWETF",
+                "SELL",
+                "NEWETF",
+                quantity,
+                Decimal(100),
+                (LotAllocation(lot.broker_lot_id, quantity),),
+            )
+            if case == "gain_sale":
+                legs = (sale, lower_buy)
+            else:
+                legs = (sale,)
+                # The same actual partial loss unlocks its ranked replacement.
+                replaced = validate_candidate(inputs, (sale, lower_buy))
+                assert replaced.accepted, replaced.reasons
+    elif case in {"nontradable", "missing_security"}:
+        inputs = replace(
+            inputs,
+            securities=tuple(
+                replace(row, tradable=False) if row.identity.ticker == "NEWETF" else row
+                for row in inputs.securities
+                if case != "missing_security" or row.identity.ticker != "NEWETF"
+            ),
+        )
+    elif case == "missing_mark":
+        inputs = replace(
+            inputs, quotes=tuple(row for row in inputs.quotes if row.ticker != "NEWETF")
+        )
+    elif case == "unfundable":
+        price = Decimal("100.01")
+        inputs = replace(
+            inputs,
+            quotes=tuple(
+                replace(row, bid_usd=price, ask_usd=price) if row.ticker == "NEWETF" else row
+                for row in inputs.quotes
+            ),
+        )
+    elif case == "split":
+        legs = (
+            ConsolidatedLeg("buy:NEWETF", "BUY", "NEWETF", Decimal("0.01"), Decimal(100)),
+            lower_buy,
+        )
+
+    validation = validate_candidate(inputs, legs)
+    assert not validation.accepted
+    assert reason in validation.reasons
+
+
+def test_direct_index_etf_cleanup_loss_needs_no_harvest_replacement() -> None:
+    inputs = _inputs()
+    lot = replace(inputs.lots[0], ticker="VB")
+    inputs = replace(
+        inputs,
+        securities=(
+            *inputs.securities,
+            SecurityInput(SecurityIdentity("VB", "ETF", is_completion_etf=True)),
+        ),
+        positions=(
+            replace(inputs.positions[0], ticker="VB", asset_type="ETF", is_completion_etf=True),
+        ),
+        lots=(lot,),
+        quotes=(*inputs.quotes, replace(inputs.quotes[0], ticker="VB")),
+    )
+    sale = ConsolidatedLeg(
+        "sell:VB",
+        "SELL",
+        "VB",
+        Decimal(1),
+        Decimal(100),
+        (LotAllocation(lot.broker_lot_id, Decimal(1)),),
+    )
+    validation = validate_candidate(inputs, (sale,))
+    assert validation.accepted, validation.reasons
+
+
 def test_worker_selects_eligible_sale_improving_us_etf_mix() -> None:
-    result = optimize_worker(OptimizerRequest(_us_mix_sale_inputs()), time.monotonic() + 10)
+    inputs = _us_mix_sale_inputs()
+    allocation = inputs.policy.allocation
+    inputs = replace(
+        inputs,
+        policy=replace(
+            inputs.policy,
+            allocation=replace(
+                allocation,
+                sleeves=tuple(
+                    replace(sleeve, drift_band_pp=Decimal(5)) for sleeve in allocation.sleeves
+                ),
+            ),
+        ),
+    )
+    result = optimize_worker(OptimizerRequest(inputs), time.monotonic() + 10)
 
     assert result.status == "ready"
     assert {leg.ticker for leg in result.legs if leg.side == "SELL"} == {"VTI"}
@@ -248,8 +386,8 @@ def test_worker_uses_marked_value_when_sale_quote_differs() -> None:
     allocation = replace(
         inputs.policy.allocation,
         sleeves=(
-            replace(equity, target_pct=Decimal(100)),
-            replace(cash, target_pct=Decimal(0)),
+            replace(equity, target_pct=Decimal(90), drift_band_pp=Decimal(5)),
+            replace(cash, target_pct=Decimal(10), drift_band_pp=Decimal(5)),
         ),
     )
     inputs = replace(

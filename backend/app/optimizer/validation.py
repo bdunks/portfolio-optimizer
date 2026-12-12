@@ -13,6 +13,7 @@ from decimal import Decimal
 from fractions import Fraction
 
 from app.domain.decimal_math import (
+    BUY_SHARE_INCREMENT,
     exact_sum,
     fraction_to_decimal,
     fraction_to_decimal_preserving_sign,
@@ -32,6 +33,7 @@ from app.domain.wash import (
     ProposedLotSale,
     WashAssessmentDeadlineError,
     WashSaleAssessment,
+    assess_proposed_buys,
     assess_wash_sales,
 )
 
@@ -338,12 +340,11 @@ def _cash_and_limits(
     return reasons
 
 
-def _wash_validation(
+def _proposed_sales_from_evaluation(
     inputs: FinancialInputs,
     legs: Sequence[ConsolidatedLeg],
     evaluation: PortfolioEvaluation,
-    deadline: float | None = None,
-) -> tuple[list[str], tuple[WashSaleAssessment, ...], tuple[object, ...]]:
+) -> tuple[ProposedLotSale, ...]:
     sales: list[ProposedLotSale] = []
     group_by_lot = {
         allocation.broker_lot_id: (leg, allocation)
@@ -364,6 +365,15 @@ def _wash_validation(
                 realized_pl_exact_usd=effect.realized_pl_exact_usd,
             )
         )
+    return tuple(sales)
+
+
+def _wash_validation(
+    inputs: FinancialInputs,
+    legs: Sequence[ConsolidatedLeg],
+    sales: tuple[ProposedLotSale, ...],
+    deadline: float | None = None,
+) -> tuple[list[str], tuple[WashSaleAssessment, ...], tuple[object, ...]]:
     buys = tuple(
         ProposedBuy(
             ticker=leg.ticker,
@@ -374,7 +384,7 @@ def _wash_validation(
         for leg in legs
         if leg.side == "BUY"
     )
-    sale_assessments = assess_wash_sales(inputs, tuple(sales), buys, deadline=deadline)
+    sale_assessments = assess_wash_sales(inputs, sales, buys, deadline=deadline)
     reasons = [
         f"wash_sale_ineligible:{assessment.ticker}:{assessment.broker_lot_id}:{reason}"
         for assessment in sale_assessments
@@ -391,7 +401,7 @@ def _wash_validation(
         if not callable(assess_buys):
             reasons.append("buy_wash_validation_unavailable")
         else:
-            buy_assessments = tuple(assess_buys(inputs, buys, tuple(sales)))
+            buy_assessments = tuple(assess_buys(inputs, buys, sales))
             for assessment in buy_assessments:
                 if getattr(assessment, "eligible", False) is not True:
                     ticker = getattr(assessment, "ticker", "unknown")
@@ -404,6 +414,108 @@ def _wash_validation(
                     else:
                         reasons.append(f"buy_wash_sale_ineligible:{ticker}")
     return reasons, sale_assessments, buy_assessments
+
+
+def _buy_preference_errors(
+    inputs: FinancialInputs,
+    legs: Sequence[ConsolidatedLeg],
+    evaluation: PortfolioEvaluation,
+    sales: tuple[ProposedLotSale, ...],
+    deadline: float | None,
+) -> list[str]:
+    allocation = inputs.policy.allocation
+    sleeve_by_ticker = {row.ticker.upper(): row.sleeve_key for row in allocation.allowed_securities}
+    buys_by_sleeve: dict[str, set[str]] = {}
+    for leg in legs:
+        ticker = leg.ticker.upper()
+        if leg.side == "BUY" and ticker in sleeve_by_ticker:
+            buys_by_sleeve.setdefault(sleeve_by_ticker[ticker], set()).add(ticker)
+
+    errors: list[str] = []
+    harvests: dict[str, str] = {}
+    if sales:
+        direct_index_sleeves = {
+            sleeve.key for sleeve in allocation.sleeves if sleeve.direct_index_container
+        }
+        assignments = {row.ticker.upper(): row.assignment for row in inputs.positions}
+        funds = {
+            row.identity.ticker.upper()
+            for row in inputs.securities
+            if row.identity.asset_type.upper() in {"ETF", "MUTUAL_FUND"}
+            or row.identity.is_completion_etf
+        }
+        targets = {key: (target, band) for key, target, band in _target_rows(inputs, evaluation)}
+        total = evaluation.current_exact.portfolio_total_usd
+        values = dict(evaluation.current_exact.sleeve_values_usd)
+        etf_values = dict(evaluation.current_exact.us_etf_values_usd)
+        for sale in sales:
+            if deadline is not None and time.monotonic() >= deadline:
+                raise WashAssessmentDeadlineError("ETF preference validation deadline exceeded")
+            ticker = sale.ticker.upper()
+            realized = sale.realized_pl_exact_usd
+            if realized is None:
+                realized = Fraction(sale.realized_pl_usd)
+            if ticker not in funds or realized >= 0:
+                continue
+            assignment = assignments[ticker]
+            if assignment is None:
+                errors.append(f"etf_tlh_replacement_unavailable:{ticker}")
+                continue
+            key = assignment.sleeve_key
+            target, band = targets[key]
+            sleeve_value = values.get(key, Fraction(0))
+            # Without a separate cleanup reason, an ETF loss sale is a harvest.
+            if target == 0 or sleeve_value * 100 > total * (Fraction(target) + Fraction(band)):
+                continue
+            if (
+                key in direct_index_sleeves
+                and assignment.us_bucket == "direct_index"
+                and (
+                    (sleeve_value - etf_values.get(key, Fraction(0))) * 100
+                    > sleeve_value * (100 - Fraction(allocation.us_etf_target_pct))
+                )
+            ):
+                continue
+            harvests[ticker] = key
+
+    needed_sleeves = buys_by_sleeve.keys() | set(harvests.values())
+    preferred_by_sleeve: dict[str, str] = {}
+    if needed_sleeves:
+        # Rank the saved list, not the set that happens to have usable security inputs or marks.
+        for row in sorted(
+            allocation.allowed_securities, key=lambda row: (row.priority, row.ticker.upper())
+        ):
+            if deadline is not None and time.monotonic() >= deadline:
+                raise WashAssessmentDeadlineError("ETF preference validation deadline exceeded")
+            if row.sleeve_key not in needed_sleeves:
+                continue
+            ticker = row.ticker.upper()
+            probe = ProposedBuy(
+                ticker, BUY_SHARE_INCREMENT, f"rank:{ticker}", inputs.proposed_trade_date
+            )
+            (assessment,) = assess_proposed_buys(inputs, (probe,), sales)
+            if assessment.eligible:
+                preferred_by_sleeve[row.sleeve_key] = ticker
+                needed_sleeves.remove(row.sleeve_key)
+                if not needed_sleeves:
+                    break
+
+    for key, tickers in buys_by_sleeve.items():
+        preferred = preferred_by_sleeve.get(key)
+        if len(tickers) > 1:
+            errors.append(f"multiple_buy_tickers_in_sleeve:{key}")
+        elif preferred is not None and preferred not in tickers:
+            errors.append(
+                f"buy_not_highest_ranked_eligible:{key}:{next(iter(tickers))}:{preferred}"
+            )
+    for ticker, key in harvests.items():
+        # The actual loss already excludes the harvested fund from wash eligibility.
+        preferred = preferred_by_sleeve.get(key)
+        if preferred is None:
+            errors.append(f"etf_tlh_replacement_unavailable:{ticker}")
+        elif preferred not in buys_by_sleeve.get(key, ()):
+            errors.append(f"etf_tlh_replacement_missing:{ticker}:{preferred}")
+    return errors
 
 
 def _objective(
@@ -554,9 +666,12 @@ def validate_candidate(
             estimated_trading_cost_usd=None,
         )
     try:
+        sales = _proposed_sales_from_evaluation(inputs, normalized_legs, evaluation)
         wash_errors, wash_assessments, buy_wash_assessments = _wash_validation(
-            inputs, normalized_legs, evaluation, deadline
+            inputs, normalized_legs, sales, deadline
         )
+        errors.extend(wash_errors)
+        errors.extend(_buy_preference_errors(inputs, normalized_legs, evaluation, sales, deadline))
     except WashAssessmentDeadlineError:
         return CandidateValidation(
             accepted=False,
@@ -570,7 +685,6 @@ def validate_candidate(
             estimated_trading_cost_usd=None,
             buy_wash_assessments=(),
         )
-    errors.extend(wash_errors)
 
     if deadline is not None and time.monotonic() >= deadline:
         errors.append("validation_deadline_exceeded")

@@ -78,6 +78,7 @@ _ZERO = Decimal(0)
 _ONE = Decimal(1)
 _HUNDRED = Decimal(100)
 _SOLVER_ROUNDING_TOLERANCE = Decimal("1e-5")
+_SUBSET_MIN_SELL_SHARES = Decimal("0.001")
 _QUANTITY_GRID_SEARCH_INCOMPLETE = (
     "share_quantity_grid_search_incomplete_continuous_relaxation_repaired"
 )
@@ -1153,11 +1154,26 @@ def _screen(
         buy_candidates = [
             candidate for candidate in buy_candidates if candidate.ticker not in selected_tickers
         ]
-        if reserved_buy_ticker is not None or replacements:
+        harvest_sleeves = {
+            position.assignment.sleeve_key
+            for sale in selected_sales
+            if sale.gain_total_exact < 0
+            and "etf_tlh" in sale.categories
+            and "allocation_exit" not in sale.categories
+            and "gain_aware_stock_cleanup" not in sale.categories
+            and (position := position_by_ticker.get(sale.lot.ticker.upper())) is not None
+            and position.assignment is not None
+        }
+        prioritized_buys = set(replacements) | {
+            candidate.ticker
+            for candidate in buy_candidates
+            if harvest_sleeves.intersection(candidate.sleeve_key)
+        }
+        if reserved_buy_ticker is not None or prioritized_buys:
             buy_candidates.sort(
                 key=lambda candidate: (
                     candidate.ticker != reserved_buy_ticker
-                    and candidate.ticker not in replacements,
+                    and candidate.ticker not in prioritized_buys,
                     candidate.priority,
                     candidate.ticker,
                 )
@@ -1277,8 +1293,8 @@ def _model_region(
         lot_id = candidate.lot.broker_lot_id
         minimum = mandatory_clearance_shares.get(lot_id, _ZERO)
         if request.sell_lot_ids is not None and lot_id in request.sell_lot_ids:
-            # Keep the one-share floor for lots explicitly selected by the group re-solve.
-            minimum = max(minimum, min(_ONE, candidate.maximum_shares))
+            # Enforce the minimum positive lot sale floor for lots selected in group re-solve.
+            minimum = max(minimum, min(_SUBSET_MIN_SELL_SHARES, candidate.maximum_shares))
         if minimum > _ZERO:
             constraints.append(variable >= _cp_float(minimum))
     for variable, candidate in zip(buy_vars, screen.buys, strict=True):
@@ -2326,7 +2342,7 @@ def optimize_worker(request: OptimizerRequest, computation_deadline: float) -> O
         sale_limits = tuple(
             max(
                 mandatory_clearance_shares.get(candidate.lot.broker_lot_id, _ZERO),
-                min(_ONE, candidate.maximum_shares)
+                min(_SUBSET_MIN_SELL_SHARES, candidate.maximum_shares)
                 if candidate.lot.broker_lot_id in requested_lot_ids
                 else _ZERO,
             )

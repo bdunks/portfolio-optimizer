@@ -21,7 +21,19 @@ from app.db.models import (
     Security,
 )
 from app.db.session import create_database_engine
-from app.domain.financial_inputs import FinancialInputs
+from app.domain.allocation import (
+    AllocationSleeve,
+    AllowedSecurity,
+    SecurityIdentity,
+    SleeveAssignment,
+)
+from app.domain.financial_inputs import (
+    FinancialInputs,
+    LookThroughExposureInput,
+    PositionInput,
+    QuoteInput,
+    SecurityInput,
+)
 from app.domain.portfolio_accounting import ConsolidatedLeg
 from app.optimizer.core import (
     OPTIMIZER_IMPLEMENTATION_VERSION,
@@ -38,6 +50,8 @@ from app.schemas import (
 )
 from app.services import optimizer_service
 from app.services.errors import AppError
+from tests.optimizer_test_support import NOW, TRADE_DATE
+from tests.optimizer_test_support import inputs as _base_inputs
 from tests.optimizer_test_support import shared_funding_case as _shared_funding_case
 
 
@@ -558,3 +572,221 @@ async def test_public_writer_rolls_back_after_post_flush_transaction_failure(
         assert _recommendations(session, run) == before_result
         assert run.metrics == before_metrics
     engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_service_subset_review_enforces_strict_etf_preference_and_empty_subset(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class _DirectWorkerSupervisor:
+        def __init__(self) -> None:
+            self.seen_sell_lot_ids: list[tuple[str, ...] | None] = []
+
+        async def run(
+            self,
+            request: OptimizerRequest,
+            worker: Callable[[OptimizerRequest, float], OptimizerResult],
+        ) -> WorkerResult[OptimizerResult]:
+            self.seen_sell_lot_ids.append(request.sell_lot_ids)
+            now = time.monotonic()
+            result = worker(request, now + 30)
+            return WorkerResult(result, now + 30, now + 60)
+
+        async def aclose(self) -> None:
+            return None
+
+    base = _base_inputs()
+    _equity, cash = base.policy.allocation.sleeves
+    allocation = replace(
+        base.policy.allocation,
+        sleeves=(
+            AllocationSleeve("alpha", target_pct=Decimal(45), drift_band_pp=Decimal(20)),
+            AllocationSleeve("beta", target_pct=Decimal(45), drift_band_pp=Decimal(20)),
+            replace(cash, target_pct=Decimal(10), drift_band_pp=Decimal(20)),
+        ),
+        allowed_securities=(
+            AllowedSecurity("A1", "alpha", 0),
+            AllowedSecurity("B1", "beta", 1),
+            AllowedSecurity("B2", "beta", 2),
+        ),
+    )
+    settings = replace(
+        base.policy.settings,
+        objective_band_weight=Decimal(0),
+        objective_allocation_weight=Decimal(1),
+        objective_tax_weight=Decimal(1),
+        objective_cleanup_weight=Decimal(0),
+        max_sell_tickers_per_batch=1,
+        max_sell_lots_per_batch=1,
+        max_total_orders_per_batch=2,
+    )
+    inputs = replace(
+        base,
+        account=replace(base.account, cash_usd=Decimal(600), settled_buying_power_usd=Decimal(600)),
+        policy=replace(base.policy, allocation=allocation, settings=settings),
+        securities=(
+            SecurityInput(SecurityIdentity("A1", "ETF")),
+            SecurityInput(SecurityIdentity("B1", "ETF")),
+            SecurityInput(SecurityIdentity("B2", "ETF")),
+        ),
+        positions=(
+            PositionInput(
+                "A1", "ETF", False, Decimal(9), 1, NOW, Decimal(900), SleeveAssignment("alpha")
+            ),
+            PositionInput(
+                "B1", "ETF", False, Decimal(5), 1, NOW, Decimal(500), SleeveAssignment("beta")
+            ),
+        ),
+        lots=(
+            replace(
+                base.lots[0],
+                ticker="B1",
+                broker_lot_id="b1-loss-lot",
+                shares=Decimal(5),
+                adjusted_unit_basis_usd=Decimal(110),
+            ),
+        ),
+        quotes=(
+            QuoteInput("A1", Decimal(100), Decimal(100), None, "TEST", NOW, "good", 1),
+            QuoteInput("B1", Decimal(100), Decimal(100), None, "TEST", NOW, "good", 1),
+            QuoteInput("B2", Decimal(100), Decimal(100), None, "TEST", NOW, "good", 1),
+        ),
+        exposures=(
+            LookThroughExposureInput("A1", "security", "US_MARKET", Decimal(1), "TEST", TRADE_DATE),
+            LookThroughExposureInput("A1", "sector", "TEST", Decimal(1), "TEST", TRADE_DATE),
+            LookThroughExposureInput("B1", "security", "US_MARKET", Decimal(1), "TEST", TRADE_DATE),
+            LookThroughExposureInput("B1", "sector", "TEST", Decimal(1), "TEST", TRADE_DATE),
+            LookThroughExposureInput("B2", "security", "US_MARKET", Decimal(1), "TEST", TRADE_DATE),
+            LookThroughExposureInput("B2", "sector", "TEST", Decimal(1), "TEST", TRADE_DATE),
+        ),
+    )
+
+    direct_supervisor = _DirectWorkerSupervisor()
+    supervisor = cast(ProcessSupervisor, direct_supervisor)
+    validation_executor = BoundedValidationExecutor()
+    engine = create_database_engine(f"sqlite:///{tmp_path / 'subset-preference.db'}")
+    try:
+        Base.metadata.create_all(engine)
+        session_factory = sessionmaker(bind=engine, expire_on_commit=False, autoflush=False)
+        now = datetime.now(UTC)
+        prepared = optimizer_service.PreparedOptimizerRun(
+            inputs=inputs,
+            batch_settings={
+                "max_sell_tickers_per_batch": 1,
+                "max_sell_lots_per_batch": 1,
+                "max_total_orders_per_batch": 2,
+            },
+            frozen_input_bundle={
+                "mode": "real_optimizer",
+                "lot_quantity_authority": "remainingQty",
+            },
+            input_fingerprint="subset-preference-fingerprint",
+            policy_revision_id="1",
+            source_generation=inputs.source_generation,
+            as_of=inputs.account.as_of,
+            proposed_trade_date=inputs.proposed_trade_date,
+        )
+        with session_factory.begin() as session:
+            session.add(Policy(id=1, saved_at=now))
+            session.add(
+                Account(
+                    id=inputs.account.local_account_id,
+                    broker_account_id_key="subset-preference-account",
+                    display_name="Subset preference account",
+                    cash_usd=inputs.account.cash_usd,
+                    settled_buying_power_usd=inputs.account.settled_buying_power_usd,
+                    as_of=inputs.account.as_of,
+                )
+            )
+            session.add_all(
+                [
+                    Security(
+                        id=index,
+                        ticker=security.identity.ticker,
+                        asset_type=security.identity.asset_type,
+                    )
+                    for index, security in enumerate(inputs.securities, start=1)
+                ]
+            )
+
+        def prepared_again(
+            _session: Session,
+            _request: OptimizerRunInput,
+            *,
+            proposed_trade_date: date | None = None,
+            batch_limits: Mapping[str, object] | None = None,
+        ) -> optimizer_service.PreparedOptimizerRun:
+            del proposed_trade_date, batch_limits
+            return prepared
+
+        def current_again(
+            _session: Session,
+            _prepared: optimizer_service.PreparedOptimizerRun,
+            *,
+            deadline: float | None = None,
+        ) -> None:
+            del deadline
+
+        monkeypatch.setattr(optimizer_service, "prepare_optimizer_run", prepared_again)
+        monkeypatch.setattr(optimizer_service, "assert_optimizer_run_current", current_again)
+
+        with session_factory() as session:
+            run = await optimizer_service.create_production_run(
+                session,
+                OptimizerRunInput(proposed_trade_date=prepared.proposed_trade_date),
+                supervisor,
+                validation_executor,
+                correlation_id="initial-harvest-run",
+            )
+            initial_rec = _recommendations(session, run)
+
+        assert [
+            leg["ticker"] for leg in initial_rec["consolidated_legs"] if leg["side"] == "BUY"
+        ] == ["B2"]
+        assert len(initial_rec["groups"]) == 1
+        harvest_group_id = initial_rec["groups"][0]["group_id"]
+
+        # Deselecting all groups passes explicit empty SELL subset () -> buy-only preferred ETF.
+        with session_factory() as session:
+            await optimizer_service.apply_real_selection(
+                session,
+                run.id,
+                OptimizerSelectionInput(selected_group_ids=[]),
+                supervisor,
+                validation_executor,
+                correlation_id="empty-subset-review",
+            )
+            run_empty = session.get(OptimizerRun, run.id)
+            assert run_empty is not None
+            empty_rec = _recommendations(session, run_empty)
+
+        assert not any(leg["side"] == "SELL" for leg in empty_rec["consolidated_legs"])
+        assert [
+            leg["ticker"] for leg in empty_rec["consolidated_legs"] if leg["side"] == "BUY"
+        ] == ["B1"]
+
+        # Re-selecting the harvest group reproduces the ranked replacement (B2).
+        with session_factory() as session:
+            await optimizer_service.apply_real_selection(
+                session,
+                run.id,
+                OptimizerSelectionInput(selected_group_ids=[harvest_group_id]),
+                supervisor,
+                validation_executor,
+                correlation_id="reselect-harvest-group",
+            )
+            run_reselected = session.get(OptimizerRun, run.id)
+            assert run_reselected is not None
+            reselected_rec = _recommendations(session, run_reselected)
+
+        assert [
+            leg["ticker"] for leg in reselected_rec["consolidated_legs"] if leg["side"] == "SELL"
+        ] == ["B1"]
+        assert [
+            leg["ticker"] for leg in reselected_rec["consolidated_legs"] if leg["side"] == "BUY"
+        ] == ["B2"]
+        assert direct_supervisor.seen_sell_lot_ids == [None, (), ("b1-loss-lot",)]
+    finally:
+        await validation_executor.aclose()
+        await direct_supervisor.aclose()
+        engine.dispose()

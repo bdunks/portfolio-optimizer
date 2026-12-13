@@ -2,7 +2,7 @@
 
 ## Product & safety boundaries
 
-Local, single-user, **single-account** tax-aware decision-support app for a single managed E\*TRADE brokerage account. It produces ranked, explainable, small-batch tax-lot-level SELL and whole-share BUY recommendations.
+Local, single-user, **single-account** tax-aware decision-support app for a single managed E\*TRADE brokerage account. It produces ranked, explainable, small-batch tax-lot SELLs at exact full or partial remaining-lot quantities and BUYs in 0.01-share increments.
 
 - Never implement unattended trading, multi-account routing, or multi-year projection workflows.
 - Live broker writes/order placement remain disabled without explicit owner release authorization (Backlog `d-0004`).

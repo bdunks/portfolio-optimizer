@@ -10,14 +10,12 @@ from app.dependencies import AppRuntime, get_runtime, get_session
 from app.routers.responses import API_ERROR_RESPONSES
 from app.schemas import (
     OptimizerExportJSONResponse,
-    OptimizerLotReviewIntentInput,
     OptimizerRecommendationsResponse,
     OptimizerRunInput,
     OptimizerSelectionInput,
     WashSalesResponse,
 )
 from app.services.optimizer_service import (
-    apply_real_lot_review_intent,
     apply_real_selection,
     create_production_run,
     get_run,
@@ -86,34 +84,6 @@ async def optimizer_run_selection(
     runtime: AppRuntime = runtime_dependency,
 ) -> dict[str, Any]:
     run = await apply_real_selection(
-        session,
-        run_id,
-        payload,
-        runtime.optimizer_supervisor,
-        runtime.optimizer_validation_executor,
-        correlation_id=request.state.correlation_id,
-    )
-    return real_run_recommendations(session, get_run(session, run.id))
-
-
-@router.post(
-    "/api/v1/optimizer/runs/{run_id}/lot-review-intent",
-    response_model=OptimizerRecommendationsResponse,
-    responses=API_ERROR_RESPONSES,
-    description=(
-        "Atomically replace the real optimizer basket with the requested broker lots. "
-        "The source generation must match; requests are rejected without mutation when unsupported "
-        "or infeasible. This request does not approve or place orders."
-    ),
-)
-async def optimizer_run_lot_review_intent(
-    run_id: str,
-    payload: OptimizerLotReviewIntentInput,
-    request: Request,
-    session: Session = session_dependency,
-    runtime: AppRuntime = runtime_dependency,
-) -> dict[str, Any]:
-    run = await apply_real_lot_review_intent(
         session,
         run_id,
         payload,

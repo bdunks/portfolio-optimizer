@@ -148,7 +148,6 @@ class CurrentTaxLot(Base):
         UniqueConstraint("account_id", "broker_lot_id", name="uq_lot_account_broker_id"),
         Index("ix_lot_account_security", "account_id", "security_id"),
         Index("ix_lot_account_broker_id", "account_id", "broker_lot_id"),
-        CheckConstraint("available_shares NOT LIKE '-%'", name="ck_lot_available_nonnegative"),
         CheckConstraint("shares NOT LIKE '-%' AND shares <> '0'", name="ck_lot_shares_positive"),
     )
 
@@ -160,7 +159,6 @@ class CurrentTaxLot(Base):
     security_id: Mapped[int] = mapped_column(ForeignKey("security.id"), nullable=False)
     acquired_date: Mapped[date] = mapped_column(Date, nullable=False)
     shares: Mapped[Decimal] = mapped_column(DecimalText(), nullable=False)
-    available_shares: Mapped[Decimal] = mapped_column(DecimalText(), nullable=False)
     adjusted_unit_basis_usd: Mapped[Decimal] = mapped_column(DecimalText(), nullable=False)
     broker_wash_adjustment_usd: Mapped[Decimal | None] = mapped_column(DecimalText())
     source: Mapped[str] = mapped_column(String(40), nullable=False)
@@ -173,7 +171,6 @@ class CurrentTaxLot(Base):
 
     broker_total_cost_usd: Mapped[Decimal | None] = mapped_column(DecimalText())
     broker_total_cost_source_usd: Mapped[Decimal | None] = mapped_column(DecimalText())
-    reserved_shares: Mapped[Decimal | None] = mapped_column(DecimalText())
     broker_acquired_date_source: Mapped[str | None] = mapped_column(Text)
 
 

@@ -99,7 +99,6 @@ def _inputs(*, objective_settings: bool = True) -> FinancialInputs:
                 "loss-lot",
                 TRADE_DATE - timedelta(days=100),
                 Decimal(10),
-                Decimal(10),
                 Decimal(110),
                 None,
                 "TEST",
@@ -160,7 +159,6 @@ def _shared_funding_case() -> tuple[FinancialInputs, tuple[ConsolidatedLeg, ...]
         "MSFT",
         "msft-loss-lot",
         TRADE_DATE - timedelta(days=100),
-        Decimal(10),
         Decimal(10),
         Decimal(110),
         None,
@@ -227,7 +225,6 @@ def _shared_funding_case() -> tuple[FinancialInputs, tuple[ConsolidatedLeg, ...]
 def _wash_clearance_inputs(
     *,
     recent_shares: Decimal = Decimal(1),
-    recent_available_shares: Decimal | None = None,
     add_second_loss: bool = False,
     lot_limit: int = 2,
 ) -> FinancialInputs:
@@ -238,9 +235,6 @@ def _wash_clearance_inputs(
         broker_lot_id="recent-aapl-clearance-lot",
         acquired_date=recent_date,
         shares=recent_shares,
-        available_shares=(
-            recent_shares if recent_available_shares is None else recent_available_shares
-        ),
         adjusted_unit_basis_usd=Decimal(95),
     )
     settings = replace(
@@ -260,7 +254,6 @@ def _wash_clearance_inputs(
                 inputs.lots[0],
                 broker_lot_id="older-aapl-loss-b",
                 shares=Decimal(1),
-                available_shares=Decimal(1),
                 adjusted_unit_basis_usd=Decimal(101),
             ),
         )

@@ -31,6 +31,7 @@ from app.schemas import (
     BrokerSnapshot,
     CoverageInput,
     LotInput,
+    LotResponse,
     PositionInput,
     QuoteInput,
     TransactionInput,
@@ -199,21 +200,22 @@ def test_lot_paging_keeps_exact_ties_and_loader_includes_transactions(
             transaction_history_end_date=TEST_TRADE_DATE,
         ),
         positions=[
-            PositionInput(ticker="AAA", asset_type="EQUITY", shares=2, market_value_usd=200)
+            PositionInput(
+                ticker="AAA", asset_type="EQUITY", shares=Decimal("2.5"), market_value_usd=200
+            )
         ],
         lots=[
             LotInput(
                 ticker="AAA",
                 broker_lot_id=lot_id,
                 acquired_date=date(2025, 1, 1),
-                shares=1,
-                available_shares=1,
+                shares=Decimal("0.5") if lot_id == "LOT-B" else Decimal(1),
                 adjusted_unit_basis_usd=50,
                 broker_total_cost_usd=50,
                 source="ETRADE",
                 as_of=as_of,
             )
-            for lot_id in ("LOT-B", "LOT-A")
+            for lot_id in ("LOT-B", "LOT-A", "LOT-C")
         ],
         quotes=[QuoteInput(ticker="AAA", last_usd=100, source="ETRADE", as_of=as_of)],
         transactions=[
@@ -243,15 +245,24 @@ def test_lot_paging_keeps_exact_ties_and_loader_includes_transactions(
     with TestClient(app, base_url="http://localhost") as client:
         assert client.post("/api/v1/portfolio/sync").status_code == 200
         first = client.get(
-            "/api/v1/lots?sort_by=available_shares&sort_direction=desc&limit=1"
+            "/api/v1/lots?sort_by=remaining_shares&sort_direction=desc&limit=1"
         ).json()
         second = client.get(
-            "/api/v1/lots?sort_by=available_shares&sort_direction=desc&offset=1&limit=1"
+            "/api/v1/lots?sort_by=remaining_shares&sort_direction=desc&offset=1&limit=1"
         ).json()
         assert [first["items"][0]["broker_lot_id"], second["items"][0]["broker_lot_id"]] == [
             "LOT-A",
-            "LOT-B",
+            "LOT-C",
         ]
+        fractional = client.get("/api/v1/lots?fractional=true").json()
+        assert [
+            (lot["broker_lot_id"], lot["has_fractional_shares"]) for lot in fractional["items"]
+        ] == [("LOT-B", True)]
+        integral = client.get("/api/v1/lots?fractional=false").json()
+        assert [lot["broker_lot_id"] for lot in integral["items"]] == ["LOT-A", "LOT-C"]
+        exact_id = " LOT-B "
+        lot = LotResponse.model_validate({**fractional["items"][0], "broker_lot_id": exact_id})
+        assert lot.broker_lot_id == exact_id
         with app.state.runtime.session_factory() as session:
             account = session.get(Account, 1)
             sync_state = session.get(SyncState, 1)

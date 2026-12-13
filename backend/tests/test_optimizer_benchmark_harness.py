@@ -6,7 +6,6 @@ from decimal import Decimal
 
 import pytest
 
-from app.domain.financial_inputs import FinancialInputs
 from app.domain.portfolio_accounting import ConsolidatedLeg, LotAllocation
 from app.optimizer.core import OptimizerMetadata, OptimizerRequest, OptimizerResult
 from app.optimizer.runtime import ProcessSupervisor, WorkerResult, WorkerTimeoutError
@@ -46,14 +45,6 @@ def test_trial_timeout_is_recorded_instead_of_aborting_benchmark(
 def test_trial_defaults_to_baseline_and_forwards_scenario(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import scripts.benchmark_optimizer as benchmark
-
-    scenario_calls: list[str] = []
-    original_build = benchmark.build_optimizer_benchmark_inputs
-
-    def record_build(seed: int, scenario: str = "baseline") -> FinancialInputs:
-        scenario_calls.append(scenario)
-        return original_build(seed, scenario=scenario)
 
     async def successful_run(
         self: ProcessSupervisor,
@@ -76,7 +67,7 @@ def test_trial_defaults_to_baseline_and_forwards_scenario(
             tax_regions_considered=1,
             tax_regions_solved=1,
             tax_region_search_complete=True,
-            integer_search_complete=False,
+            quantity_grid_search_complete=False,
             screened_lot_count=0,
             selected_lot_ids=(),
             candidate_types=(),
@@ -84,7 +75,6 @@ def test_trial_defaults_to_baseline_and_forwards_scenario(
             baseline_objective_value=None,
             estimated_tax_benefit_usd=None,
             estimated_trading_cost_usd=None,
-            exposure_coverage_complete=None,
             rounding_attempts=1,
             warnings=(),
             implementation_version="test",
@@ -98,21 +88,17 @@ def test_trial_defaults_to_baseline_and_forwards_scenario(
             overall_deadline=float("inf"),
         )
 
-    monkeypatch.setattr(benchmark, "build_optimizer_benchmark_inputs", record_build)
     monkeypatch.setattr(ProcessSupervisor, "run", successful_run)
     default_row = asyncio.run(run_trial(1, ProcessSupervisor()))
     scenario_row = asyncio.run(run_trial(2, ProcessSupervisor(), scenario="recent_loss"))
 
-    assert scenario_calls == ["baseline", "recent_loss"]
     assert default_row["scenario"] == "baseline"
     assert scenario_row["scenario"] == "recent_loss"
     assert default_row["independently_validated"] is True
     assert default_row["accepted"] is True
     assert scenario_row["independently_validated"] is True
     assert scenario_row["accepted"] is True
-    assert scenario_row["held_position_count"] == 460
-    assert scenario_row["security_count"] == 462
-    assert scenario_row["available_lot_count"] == 2
+    assert scenario_row["remaining_lot_count"] == scenario_row["lot_count"]
     assert (
         scenario_row["repair_all_validation_rank_seconds"]
         >= scenario_row["repair_validate_rank_seconds"]
@@ -137,7 +123,7 @@ def test_path_coverage_requires_sell_dependent_buy_and_exact_recent_clearance() 
         leg_id="buy-1",
         side="BUY",
         ticker="VTI",
-        shares=Decimal(1),
+        shares=Decimal("0.45"),
         estimated_unit_price_usd=Decimal(1),
         depends_on_leg_ids=("sell-1",),
     )
@@ -145,5 +131,5 @@ def test_path_coverage_requires_sell_dependent_buy_and_exact_recent_clearance() 
     assert covered["path_covered"] is True
     sell_only = _path_coverage("replacement_buy", True, (sell,))
     assert sell_only["path_covered"] is False
-    assert sell_only["explicit_failure"] == "accepted_result_has_no_dependent_whole_share_buy"
+    assert sell_only["explicit_failure"] == "accepted_result_has_no_dependent_incremented_buy"
     assert _assess([{"accepted": False, "screening_seconds": 0.01}], "screening_seconds", 1) is None

@@ -109,7 +109,6 @@ class LotInput:
     broker_lot_id: str
     acquired_date: date
     shares: Decimal
-    available_shares: Decimal
     adjusted_unit_basis_usd: Decimal
     broker_wash_adjustment_usd: Decimal | None
     source: str
@@ -283,6 +282,16 @@ class FinancialInputs:
     def uses_etrade_candidate_marks(self) -> bool:
         return self.uses_etrade_candidate_quotes or self.uses_etrade_sync_candidate_quotes
 
+    def holding_row_is_current(self, row: PositionInput | LotInput) -> bool:
+        cutoff = self.account.as_of
+        if (
+            self.uses_etrade_sync_candidate_quotes
+            and self.source_metadata.sync_completed_at is not None
+        ):
+            # E*TRADE reads positions and lots after the balance, within the same sync.
+            cutoff = self.source_metadata.sync_completed_at
+        return row.sync_generation == self.source_generation and row.as_of <= cutoff
+
     def position_for(self, ticker: str) -> PositionInput | None:
         return next((row for row in self.positions if row.ticker.upper() == ticker.upper()), None)
 
@@ -328,7 +337,6 @@ class FinancialInputs:
 class ConfiguredBuyCandidate:
     ticker: str
     priority: int
-    security: SecurityInput
     assignment: SleeveAssignment
 
 
@@ -337,8 +345,18 @@ def configured_buy_candidates(inputs: FinancialInputs) -> tuple[ConfiguredBuyCan
     return configured_buy_candidates_from(inputs.policy.allocation, inputs.securities)
 
 
+def configured_buy_rank_candidates(inputs: FinancialInputs) -> tuple[ConfiguredBuyCandidate, ...]:
+    """Return configured fund candidates for wash filtering and rank selection."""
+    return configured_buy_candidates_from(
+        inputs.policy.allocation, inputs.securities, tradable_only=False
+    )
+
+
 def configured_buy_candidates_from(
-    allocation: AllocationPolicy, securities: tuple[SecurityInput, ...]
+    allocation: AllocationPolicy,
+    securities: tuple[SecurityInput, ...],
+    *,
+    tradable_only: bool = True,
 ) -> tuple[ConfiguredBuyCandidate, ...]:
     priorities: dict[str, int] = {}
     for row in allocation.allowed_securities:
@@ -348,7 +366,7 @@ def configured_buy_candidates_from(
     result: list[ConfiguredBuyCandidate] = []
     for ticker, priority in sorted(priorities.items(), key=lambda item: (item[1], item[0])):
         security = securities_by_ticker.get(ticker)
-        if security is None or not security.tradable:
+        if security is None or (tradable_only and not security.tradable):
             continue
         asset_type = security.identity.asset_type.upper()
         if asset_type == "UNCLASSIFIED" or not (
@@ -357,7 +375,7 @@ def configured_buy_candidates_from(
             continue
         assignment = resolve_holding(allocation, security.identity).assignment
         if assignment is not None:
-            result.append(ConfiguredBuyCandidate(ticker, priority, security, assignment))
+            result.append(ConfiguredBuyCandidate(ticker, priority, assignment))
     return tuple(result)
 
 

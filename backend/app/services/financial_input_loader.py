@@ -356,7 +356,6 @@ def load_financial_inputs(
             broker_lot_id=row.broker_lot_id,
             acquired_date=row.acquired_date,
             shares=row.shares,
-            available_shares=row.available_shares,
             adjusted_unit_basis_usd=row.adjusted_unit_basis_usd,
             broker_total_cost_usd=row.broker_total_cost_usd,
             broker_wash_adjustment_usd=row.broker_wash_adjustment_usd,

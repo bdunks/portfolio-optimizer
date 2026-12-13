@@ -63,6 +63,7 @@ from app.domain.portfolio_accounting import (
 from app.domain.trade_dates import resolve_proposed_trade_date
 from app.domain.wash import BuyWashSaleAssessment
 from app.optimizer.core import (
+    OPTIMIZER_IMPLEMENTATION_VERSION,
     OptimizerMetadata,
     OptimizerRequest,
     OptimizerResult,
@@ -78,7 +79,6 @@ from app.optimizer.runtime import (
 )
 from app.optimizer.validation import CandidateValidation, validate_candidate
 from app.schemas import (
-    OptimizerLotReviewIntentInput,
     OptimizerRunInput,
     OptimizerSelectionInput,
 )
@@ -87,6 +87,8 @@ from app.services.financial_input_loader import load_financial_inputs
 from app.services.policy import validate_saved_policy
 from app.services.portfolio_presentation import present_portfolio_evaluation
 from app.services.sync import get_lot_cache_status
+
+LOT_QUANTITY_AUTHORITY = "remainingQty"
 
 
 def _assert_no_unclassified_current_holding(session: Session) -> None:
@@ -372,7 +374,8 @@ def _legacy_frozen_input_bundle(prepared: PreparedOptimizerRun) -> dict[str, obj
 
 def _run_inputs_match(run: OptimizerRun, prepared: PreparedOptimizerRun) -> bool:
     if (
-        run.source_generation != prepared.source_generation
+        run.frozen_input_bundle.get("lot_quantity_authority") != LOT_QUANTITY_AUTHORITY
+        or run.source_generation != prepared.source_generation
         or run.policy_revision_id != prepared.policy_revision_id
         or run.proposed_trade_date != prepared.proposed_trade_date
     ):
@@ -507,6 +510,7 @@ def prepare_optimizer_run(
         source_inputs, batch_limits if batch_limits is not None else request
     )
     bundle = optimizer_inputs.to_provenance()
+    bundle["lot_quantity_authority"] = LOT_QUANTITY_AUTHORITY
     bundle["batch_settings"] = effective_batch
 
     fingerprint = _fingerprint_bundle(bundle)
@@ -657,7 +661,10 @@ async def run_validated_candidate(
             status_code=502,
             details={"basket_unchanged": True},
         )
-    if (status == "ready" and not candidate.legs) or (status != "ready" and candidate.legs):
+    has_incumbent = sell_lot_ids is None and status == "search_incomplete" and bool(candidate.legs)
+    if (status == "ready" and not candidate.legs) or (
+        status != "ready" and candidate.legs and not has_incumbent
+    ):
         raise AppError(
             "optimizer_core_contract_error",
             "The optimizer worker returned legs inconsistent with its terminal status",
@@ -676,7 +683,7 @@ async def run_validated_candidate(
         )
 
     validation: CandidateValidation | None = None
-    if status in {"ready", "no_trade"}:
+    if status in {"ready", "no_trade"} or has_incumbent:
         raw_validation = await validation_executor.run(
             validate_candidate, inputs, candidate.legs, deadline=worker_result.overall_deadline
         )
@@ -706,7 +713,7 @@ async def run_validated_candidate(
     if time.monotonic() >= worker_result.overall_deadline:
         raise WorkerTimeoutError("optimizer validation missed the shared deadline")
     return ValidatedOptimizerCandidate(
-        candidate, validation, worker_result.overall_deadline, status
+        candidate, validation, worker_result.overall_deadline, "ready" if has_incumbent else status
     )
 
 
@@ -810,27 +817,6 @@ def _wash_assessment_payload(
     return sale_rows, buy_rows
 
 
-def _exposure_coverage_payload(
-    validation: CandidateValidation | None,
-) -> dict[str, object] | None:
-    coverage = validation.exposure_coverage if validation is not None else None
-    if coverage is None:
-        return None
-    return {
-        "complete": coverage.complete,
-        "as_of_date": coverage.as_of_date.isoformat() if coverage.as_of_date else None,
-        "missing_tickers": list(coverage.missing_tickers),
-        "stale_tickers": list(coverage.stale_tickers),
-        "conflicting_tickers": list(coverage.conflicting_tickers),
-        "invalid_tickers": list(coverage.invalid_tickers),
-        "duplicate_rows_removed": coverage.duplicate_rows_removed,
-        "sources": [
-            {"provider": source.provider, "as_of_date": source.as_of_date.isoformat()}
-            for source in coverage.sources
-        ],
-    }
-
-
 def _search_evidence(metadata: OptimizerMetadata) -> dict[str, object]:
     """Expose incomplete-search diagnostics without presenting infeasibility as proven."""
     return {
@@ -839,7 +825,7 @@ def _search_evidence(metadata: OptimizerMetadata) -> dict[str, object]:
         "tax_regions_considered": metadata.tax_regions_considered,
         "tax_regions_solved": metadata.tax_regions_solved,
         "tax_region_search_complete": metadata.tax_region_search_complete,
-        "integer_search_complete": metadata.integer_search_complete,
+        "quantity_grid_search_complete": metadata.quantity_grid_search_complete,
         "solver_statuses": list(metadata.solver_statuses),
     }
 
@@ -886,7 +872,7 @@ def _optimizer_metrics(
         )
     metrics: dict[str, object] = {
         "engine": "production_optimizer",
-        "optimizer_status": result.status,
+        "optimizer_status": candidate.status,
         "solver": metadata.solver,
         "implementation_version": metadata.implementation_version,
         "solver_versions": dict(metadata.solver_versions),
@@ -897,7 +883,7 @@ def _optimizer_metrics(
         "tax_regions_considered": metadata.tax_regions_considered,
         "tax_regions_solved": metadata.tax_regions_solved,
         "tax_region_search_complete": metadata.tax_region_search_complete,
-        "integer_search_complete": metadata.integer_search_complete,
+        "quantity_grid_search_complete": metadata.quantity_grid_search_complete,
         "screened_lot_count": metadata.screened_lot_count,
         "selected_lot_ids": list(metadata.selected_lot_ids),
         "candidate_types": list(metadata.candidate_types),
@@ -915,14 +901,12 @@ def _optimizer_metrics(
             if validation is not None
             else {}
         ),
-        "exposure_coverage_complete": metadata.exposure_coverage_complete,
         "rounding_attempts": metadata.rounding_attempts,
         "warnings": warnings,
         "trade_group_priorities": priorities,
         "tax_assessment": tax,
         "sale_wash_assessments": sale_wash,
         "buy_wash_assessments": buy_wash,
-        "exposure_coverage": _exposure_coverage_payload(validation),
         "portfolio_effects": portfolio,
         "cash_before_usd": str(prepared.inputs.account.cash_usd),
         "cash_after_usd": str(evaluation.proposed.cash_usd) if evaluation is not None else None,
@@ -952,8 +936,11 @@ def _optimizer_metrics(
         "selection_universe": {},
         "basket_revision": 0,
     }
-    if result.status == "search_incomplete":
-        metrics["search_evidence"] = _search_evidence(metadata)
+    if candidate.status == "search_incomplete":
+        metrics["search_evidence"] = {
+            **_search_evidence(metadata),
+            "feasibility_proven": validation is not None and validation.accepted,
+        }
     return metrics
 
 
@@ -1315,15 +1302,11 @@ def _prepare_candidate_publication(
     outcome: ValidatedOptimizerCandidate,
     *,
     selected_groups: Mapping[str, bool] | None = None,
-    expected_universe: Mapping[str, list[str]] | None = None,
 ) -> _CandidatePublicationPlan:
     candidate = outcome.candidate
     metadata = candidate.metadata
     legs: tuple[ConsolidatedLeg, ...] = candidate.legs
     old_universe, old_selected, _old_selected_lots = _existing_group_state(session, run)
-    universe = {key: list(value) for key, value in old_universe.items()}
-    for key, value in (expected_universe or {}).items():
-        universe[key] = list(dict.fromkeys((*universe.get(key, ()), *value)))
 
     old_groups = session.scalars(
         select(RecommendationGroup)
@@ -1391,18 +1374,13 @@ def _prepare_candidate_publication(
         priority = group_priorities.pop(old_core_id, None)
         if priority is not None:
             group_priorities[owner_key] = priority
+    universe = {key: list(value) for key, value in old_universe.items()}
     alias_keys = set(universe) | set(old_selected)
     sources_by_core: dict[str, set[str]] = {core_id: {core_id} for core_id in active_group_ids}
     assigned_aliases: set[str] = set()
     if outcome.status != "search_incomplete":
         for alias in sorted(alias_keys):
-            alias_lots = (
-                set(old_universe.get(alias, ()))
-                if alias in old_universe
-                else set((expected_universe or {}).get(alias, ()))
-                if alias not in old_selected
-                else set()
-            )
+            alias_lots = set(old_universe.get(alias, ()))
             matches = [
                 (core_id, len(alias_lots.intersection(lot_ids)))
                 for core_id, lot_ids in sell_lots_by_core.items()
@@ -1487,9 +1465,6 @@ def _prepare_candidate_publication(
         for source, selected_value in selected_groups.items():
             if selected_value:
                 selected_source_lots.update(old_universe.get(source, ()))
-    expected_selected_lots = {
-        lot_id for lot_ids in (expected_universe or {}).values() for lot_id in lot_ids
-    }
     for core_group_id in group_ids:
         source_keys = sorted(
             sources_by_group[core_group_id],
@@ -1508,7 +1483,6 @@ def _prepare_candidate_publication(
             selected_by_core[core_group_id] = (
                 any(selected_values)
                 or bool(active_lots.intersection(selected_source_lots))
-                or bool(active_lots.intersection(expected_selected_lots))
                 or (not selected_values and core_group_id in active_group_ids)
             )
         else:
@@ -1555,7 +1529,6 @@ def _persist_candidate(
     outcome: ValidatedOptimizerCandidate,
     *,
     selected_groups: Mapping[str, bool] | None = None,
-    expected_universe: Mapping[str, list[str]] | None = None,
 ) -> None:
     plan = _prepare_candidate_publication(
         session,
@@ -1563,7 +1536,6 @@ def _persist_candidate(
         prepared,
         outcome,
         selected_groups=selected_groups,
-        expected_universe=expected_universe,
     )
     _update_persisted_run(run, prepared, outcome, outcome.candidate.metadata, plan.metrics)
     _clear_run_recommendations(session, run)
@@ -1947,6 +1919,7 @@ async def create_production_run(
 
 def _financial_inputs_for_saved_run(run: OptimizerRun) -> FinancialInputs:
     bundle = dict(run.frozen_input_bundle)
+    bundle.pop("lot_quantity_authority", None)
     bundle.pop("batch_settings", None)
     bundle.pop("input_fingerprint", None)
     return financial_inputs_from_provenance(bundle, proposed_trade_date=run.proposed_trade_date)
@@ -1960,6 +1933,22 @@ def _run_state(session: Session, run_id: str) -> tuple[OptimizerRun, _RunState]:
             "optimizer_run_not_editable",
             "Only completed optimizer runs can be reviewed",
             status_code=409,
+        )
+    if run.frozen_input_bundle.get("lot_quantity_authority") != LOT_QUANTITY_AUTHORITY:
+        raise AppError(
+            "legacy_optimizer_run_requires_fresh_run",
+            "This saved run uses legacy lot-availability semantics and cannot be re-solved. "
+            "Create a fresh optimizer run to review the basket using remaining lot quantities.",
+            status_code=409,
+            details={"basket_unchanged": True, "requires_fresh_run": True},
+        )
+    if run.solver_version != OPTIMIZER_IMPLEMENTATION_VERSION:
+        raise AppError(
+            "legacy_optimizer_run_requires_fresh_run",
+            "This saved run uses older recommendation quantity rules and cannot be re-solved. "
+            "Create a fresh optimizer run to review the basket under current rules.",
+            status_code=409,
+            details={"basket_unchanged": True, "requires_fresh_run": True},
         )
     raw_settings = run.batch_settings if isinstance(run.batch_settings, dict) else {}
     limits = {key: raw_settings.get(key) for key in _BATCH_LIMIT_KEYS}
@@ -2125,7 +2114,6 @@ def _selection_payload_lots(
 ) -> tuple[tuple[str, ...], dict[str, bool]]:
     by_public_id = {str(row["id"]): row for row in state.group_rows}
     unknown_groups = set(request.selected_group_ids) - set(by_public_id)
-    unknown_groups.update(set(request.selected_sell_lots) - set(by_public_id))
     if unknown_groups:
         raise AppError(
             "unknown_recommendation_group",
@@ -2133,39 +2121,16 @@ def _selection_payload_lots(
             status_code=422,
             details={"unknown_group_ids": sorted(unknown_groups), "basket_unchanged": True},
         )
-    unselected_groups = set(request.selected_sell_lots) - set(request.selected_group_ids)
-    if unselected_groups:
-        raise AppError(
-            "invalid_group_lot_selection",
-            "Sell-lot selections may only be supplied for selected trade groups",
-            status_code=422,
-            details={"unselected_group_ids": sorted(unselected_groups), "basket_unchanged": True},
-        )
     selected_core_ids: set[str] = set()
-    requested_lots: list[str] = []
+    selected_lots: list[str] = []
     seen_lots: set[str] = set()
     for public_id in request.selected_group_ids:
         row = by_public_id[public_id]
         core_id = str(row["core_group_id"])
         allowed = set(state.selection_universe.get(core_id, ()))
-        if public_id in request.selected_sell_lots:
-            lot_ids = request.selected_sell_lots[public_id]
-        elif row["selected"]:
-            lot_ids = _unique_strings(row.get("selected_sell_lot_ids"))
-        else:
-            lot_ids = list(allowed)
-        invalid = set(lot_ids) - allowed
-        if invalid:
-            raise AppError(
-                "invalid_group_lot_selection",
-                "Selected broker lots do not belong to this saved trade group",
-                status_code=422,
-                details={
-                    "group_id": public_id,
-                    "unknown_lot_ids": sorted(invalid),
-                    "basket_unchanged": True,
-                },
-            )
+        lot_ids = (
+            _unique_strings(row.get("selected_sell_lot_ids")) if row["selected"] else list(allowed)
+        )
         if not allowed or not lot_ids:
             raise AppError(
                 "group_has_no_sell_lots",
@@ -2173,69 +2138,41 @@ def _selection_payload_lots(
                 status_code=422,
                 details={"group_id": public_id, "basket_unchanged": True},
             )
+        invalid_lots = set(lot_ids) - allowed
+        if invalid_lots:
+            raise AppError(
+                "invalid_group_lot_selection",
+                "Selected broker lots do not belong to this saved trade group",
+                status_code=422,
+                details={
+                    "group_id": public_id,
+                    "unknown_lot_ids": sorted(invalid_lots),
+                    "basket_unchanged": True,
+                },
+            )
+        duplicates = set(lot_ids) & seen_lots
+        if duplicates:
+            raise AppError(
+                "duplicate_selected_lot",
+                "A broker lot may be selected only once",
+                status_code=422,
+                details={"broker_lot_ids": sorted(duplicates), "basket_unchanged": True},
+            )
+        seen_lots.update(lot_ids)
         selected_core_ids.add(core_id)
-        for lot_id in lot_ids:
-            if lot_id in seen_lots:
-                raise AppError(
-                    "duplicate_selected_lot",
-                    "A broker lot may be selected only once",
-                    status_code=422,
-                    details={"broker_lot_id": lot_id, "basket_unchanged": True},
-                )
-            seen_lots.add(lot_id)
-            requested_lots.append(lot_id)
+        selected_lots.extend(lot_ids)
     selected = {
         str(row["core_group_id"]): str(row["core_group_id"]) in selected_core_ids
         for row in state.group_rows
     }
-    return tuple(requested_lots), selected
+    return tuple(selected_lots), selected
 
 
-def _validate_intent_lots(
-    state: _RunState, request: OptimizerLotReviewIntentInput
-) -> tuple[str, ...]:
-    if request.source_generation != state.source_generation:
-        raise AppError(
-            "stale_lot_review_intent",
-            "The requested broker lots belong to a different source generation",
-            status_code=409,
-            details={
-                "requested_source_generation": request.source_generation,
-                "run_source_generation": state.source_generation,
-                "basket_unchanged": True,
-            },
-        )
-    by_id = {lot.broker_lot_id: lot for lot in state.prepared.inputs.lots}
-    missing = [lot_id for lot_id in request.broker_lot_ids if lot_id not in by_id]
-    unavailable = [
-        lot_id
-        for lot_id in request.broker_lot_ids
-        if lot_id in by_id and by_id[lot_id].available_shares <= 0
-    ]
-    if missing or unavailable:
-        raise AppError(
-            "lot_review_intent_rejected",
-            "Every requested lot must exist in the frozen current portfolio; no basket changes were applied",
-            status_code=422,
-            details={
-                "missing_lot_ids": missing,
-                "unavailable_lot_ids": unavailable,
-                "basket_unchanged": True,
-            },
-        )
-    return tuple(request.broker_lot_ids)
+def _positive_finite_shares(value: object) -> TypeGuard[Decimal]:
+    return isinstance(value, Decimal) and value.is_finite() and value > 0
 
 
-def _positive_whole_shares(value: object) -> TypeGuard[Decimal]:
-    return (
-        isinstance(value, Decimal)
-        and value.is_finite()
-        and value > 0
-        and value == value.to_integral_value()
-    )
-
-
-def _sell_lot_intent_errors(
+def _sell_lot_selection_errors(
     prepared: PreparedOptimizerRun,
     outcome: ValidatedOptimizerCandidate,
     selected_lot_ids: tuple[str, ...],
@@ -2251,9 +2188,9 @@ def _sell_lot_intent_errors(
     actual_ids: list[str] = []
     errors: set[str] = set()
     if len(expected_ids) != len(expected):
-        errors.add("duplicate_requested_lot_ids")
+        errors.add("duplicate_selected_lot_ids")
     if expected and outcome.status != "ready":
-        errors.add("nonempty_intent_requires_ready_result")
+        errors.add("nonempty_selection_requires_ready_result")
     legs = outcome.candidate.legs
     if not isinstance(legs, tuple):
         errors.add("malformed_candidate_legs")
@@ -2272,12 +2209,12 @@ def _sell_lot_intent_errors(
             errors.add("invalid_trade_leg_side")
             continue
         leg_shares = leg.shares
-        if not _positive_whole_shares(leg_shares):
-            errors.add("sell_quantity_not_positive_whole_shares")
+        if not _positive_finite_shares(leg_shares):
+            errors.add("sell_quantity_not_positive_finite_shares")
         if not isinstance(allocations, tuple) or not allocations:
             errors.add("sell_leg_missing_lot_attribution")
             continue
-        allocated_shares = Decimal(0)
+        allocated_shares: list[Decimal] = []
         for allocation in allocations:
             if not isinstance(allocation, LotAllocation):
                 errors.add("malformed_sell_lot_attribution")
@@ -2299,26 +2236,26 @@ def _sell_lot_intent_errors(
                         or frozen_ticker.upper() != leg_ticker.upper()
                     ):
                         errors.add("sell_lot_ticker_mismatch")
-            if not _positive_whole_shares(quantity):
-                errors.add("sell_lot_quantity_not_positive_whole_shares")
+            if not _positive_finite_shares(quantity):
+                errors.add("sell_lot_quantity_not_positive_finite_shares")
             else:
-                allocated_shares += quantity
+                allocated_shares.append(quantity)
                 if isinstance(broker_lot_id, str) and broker_lot_id in frozen_lots:
-                    available_shares = frozen_lots[broker_lot_id].available_shares
+                    remaining_shares = frozen_lots[broker_lot_id].shares
                     if (
-                        not isinstance(available_shares, Decimal)
-                        or not available_shares.is_finite()
-                        or quantity > available_shares
+                        not isinstance(remaining_shares, Decimal)
+                        or not remaining_shares.is_finite()
+                        or quantity > remaining_shares
                     ):
-                        errors.add("sell_lot_quantity_exceeds_frozen_available_shares")
-        if _positive_whole_shares(leg_shares) and allocated_shares != leg_shares:
+                        errors.add("sell_lot_quantity_exceeds_frozen_remaining_shares")
+        if _positive_finite_shares(leg_shares) and exact_sum(allocated_shares) != leg_shares:
             errors.add("sell_quantity_does_not_match_lot_attributions")
     if set(actual_ids) != expected or len(actual_ids) != len(expected):
-        errors.add("sell_lot_ids_do_not_match_intent")
+        errors.add("sell_lot_ids_do_not_match_selection")
     if not errors:
         return None
     return {
-        "intent_errors": sorted(errors),
+        "selection_errors": sorted(errors),
         "expected_sell_lot_ids": expected_ids,
         "actual_sell_lot_ids": actual_ids,
     }
@@ -2336,7 +2273,6 @@ async def _recompute_real_basket(
     correlation_id: str,
     event_type: str,
     event_details: dict[str, object],
-    expected_universe: Mapping[str, list[str]] | None = None,
 ) -> OptimizerRun:
     with session.begin():
         assert_optimizer_run_current(session, state.prepared)
@@ -2367,15 +2303,15 @@ async def _recompute_real_basket(
             status_code=422 if outcome.status != "deadline_exceeded" else 504,
             details=details,
         )
-    intent_errors = _sell_lot_intent_errors(state.prepared, outcome, selected_lot_ids)
-    if intent_errors is not None:
+    selection_errors = _sell_lot_selection_errors(state.prepared, outcome, selected_lot_ids)
+    if selection_errors is not None:
         raise AppError(
             "optimizer_subset_rejected",
-            "The optimizer result did not exactly satisfy the requested SELL-lot intent; the saved basket is unchanged",
+            "The optimizer result did not exactly satisfy the selected SELL-lot set; the saved basket is unchanged",
             status_code=422,
             details={
                 "optimizer_status": outcome.status,
-                **intent_errors,
+                **selection_errors,
                 "basket_unchanged": True,
             },
         )
@@ -2392,7 +2328,6 @@ async def _recompute_real_basket(
             state.prepared,
             outcome,
             selected_groups=selected_groups,
-            expected_universe=expected_universe,
         )
         details = {
             "run_id": run.id,
@@ -2429,42 +2364,6 @@ async def apply_real_selection(
     )
 
 
-async def apply_real_lot_review_intent(
-    session: Session,
-    run_id: str,
-    request: OptimizerLotReviewIntentInput,
-    supervisor: ProcessSupervisor,
-    validation_executor: BoundedValidationExecutor,
-    *,
-    correlation_id: str,
-) -> OptimizerRun:
-    with session.begin():
-        _run, state = _run_state(session, run_id)
-        selected_lots = _validate_intent_lots(state, request)
-        selected_groups: dict[str, bool] = dict.fromkeys(state.selection_universe, False)
-        for lot_id in selected_lots:
-            lot = next(lot for lot in state.prepared.inputs.lots if lot.broker_lot_id == lot_id)
-            fallback = f"sale:{lot.ticker.upper()}"
-            selected_groups[fallback] = True
-        intent_universe: dict[str, list[str]] = {}
-        for lot_id in selected_lots:
-            lot = next(lot for lot in state.prepared.inputs.lots if lot.broker_lot_id == lot_id)
-            intent_universe.setdefault(f"sale:{lot.ticker.upper()}", []).append(lot_id)
-    return await _recompute_real_basket(
-        session,
-        run_id,
-        state,
-        selected_lots,
-        selected_groups,
-        supervisor,
-        validation_executor,
-        correlation_id=correlation_id,
-        event_type="production_lot_review_intent",
-        event_details={"source_generation": request.source_generation},
-        expected_universe=intent_universe,
-    )
-
-
 def _group_warnings(group: RecommendationGroup) -> list[str]:
     return _unique_strings(group.impact.get("warnings") if isinstance(group.impact, dict) else None)
 
@@ -2484,7 +2383,6 @@ def real_run_summary(run: OptimizerRun, session: Session) -> dict[str, object]:
         "infeasible": "infeasible",
         "deadline_exceeded": "timeout",
         "configuration_required": "failed",
-        "search_incomplete": "failed",
     }.get(optimizer_status, run.status.lower())
     return {
         "run_id": run.id,

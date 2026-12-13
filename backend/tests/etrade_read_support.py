@@ -236,7 +236,6 @@ def _lot(
     lot_id: str,
     shares: Decimal,
     *,
-    available: Decimal | None = None,
     total_cost: Decimal = Decimal(20),
     acquired_ms: int = 0,
     **extra: object,
@@ -244,7 +243,6 @@ def _lot(
     row: dict[str, object] = {
         "positionLotId": lot_id,
         "remainingQty": shares,
-        "availableQty": shares if available is None else available,
         "totalCost": total_cost,
         "acquiredDate": acquired_ms,
         **extra,

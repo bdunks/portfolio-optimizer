@@ -1081,30 +1081,26 @@ class EtradeReadAdapter:
     ) -> LotInput:
         lot_id = _identifier(row.get("positionLotId"), "lot ID", maximum=128)
         remaining = _decimal(row.get("remainingQty"), "remaining quantity")
-        available = _decimal(row.get("availableQty"), "available quantity")
         total_cost = _decimal(row.get("totalCost"), "total cost")
         acquired_value, acquired_source = _acquired_date(row)
-        if remaining <= 0 or available < 0 or available > remaining or total_cost < 0:
+        if remaining <= 0 or total_cost < 0:
             _fail("etrade_read_lot_invalid", "E*TRADE returned an invalid lot quantity or cost.")
         unit_basis = _exact_unit_basis(total_cost, remaining)
         basis_approximate = not fraction_is_decimal_terminating(
             Fraction(total_cost) / Fraction(remaining)
         )
-        reserved = exact_sum((remaining, available.copy_negate()))
         try:
             return LotInput(
                 ticker=position.ticker,
                 broker_lot_id=lot_id,
                 acquired_date=acquired_value,
                 shares=remaining,
-                available_shares=available,
                 adjusted_unit_basis_usd=unit_basis,
                 broker_wash_adjustment_usd=None,
                 source="ETRADE",
                 as_of=as_of,
                 broker_total_cost_usd=total_cost,
                 quality_flags=["lot_unit_basis_approximate"] if basis_approximate else [],
-                reserved_shares=reserved,
                 broker_acquired_date_source=_encode_acquired_date_source(acquired_source),
             )
         except ValidationError, ValueError:

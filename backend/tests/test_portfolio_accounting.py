@@ -129,7 +129,6 @@ def _inputs() -> FinancialInputs:
             "AAPL-short",
             date(2026, 10, 1),
             Decimal(4),
-            Decimal(4),
             Decimal(50),
             None,
             "FAKE",
@@ -142,7 +141,6 @@ def _inputs() -> FinancialInputs:
             "AAPL",
             "AAPL-long",
             date(2024, 1, 1),
-            Decimal(6),
             Decimal(6),
             Decimal(80),
             None,
@@ -550,6 +548,11 @@ def test_basket_structure_lots_dependencies_and_funding_are_independently_valida
         evaluate_portfolio(inputs, (underfunded,))
     assert cash_limit.value.code == "insufficient_cash"
 
+    off_grid_buy = ConsolidatedLeg("buy-off-grid", "BUY", "NEWBUY", Decimal("0.005"), Decimal(100))
+    with pytest.raises(BasketValidationError) as off_grid:
+        evaluate_portfolio(inputs, (off_grid_buy,))
+    assert off_grid.value.code == "buy_shares_not_in_0_01_increments"
+
     duplicate_sales = (
         _sell(),
         ConsolidatedLeg(
@@ -813,7 +816,6 @@ def test_terminating_total_overrides_disagreeing_unit_basis_for_gain() -> None:
         inputs.lots[0],
         broker_lot_id="AAPL-total",
         shares=Decimal(10),
-        available_shares=Decimal(10),
         adjusted_unit_basis_usd=Decimal(120),
         broker_total_cost_usd=Decimal(500),
     )

@@ -161,7 +161,6 @@ export type LotResponse = {
   "broker_lot_id": string;
   "acquired_date": string;
   "remaining_shares": string;
-  "available_shares": string;
   "adjusted_unit_basis_usd": string;
   "adjusted_total_basis_usd": string;
   "current_price_usd": string | null;
@@ -175,9 +174,7 @@ export type LotResponse = {
   "quality_flags": Array<string>;
   "small_lot_cleanup_candidate": boolean;
   "position_cleanup_candidate": boolean;
-  "whole_shares_available": string;
-  "fractional_shares": string;
-  "fractional_cleanup_unsupported": boolean;
+  "has_fractional_shares": boolean;
 };
 
 export type OptimizerExportJSONResponse = {
@@ -198,11 +195,6 @@ export type OptimizerExportMetadataResponse = {
   "warnings": Array<string>;
   "frozen_display_context": FrozenRunDisplayContextResponse;
   "optimizer_metrics"?: Record<string, JSONValue>;
-};
-
-export type OptimizerLotReviewIntentInput = {
-  "source_generation": number;
-  "broker_lot_ids": Array<string>;
 };
 
 export type OptimizerRecommendationsResponse = {
@@ -246,7 +238,6 @@ export type OptimizerRunInput = {
 
 export type OptimizerSelectionInput = {
   "selected_group_ids"?: Array<string>;
-  "selected_sell_lots"?: Record<string, Array<string>>;
 };
 
 export type PolicyDocument = {
@@ -612,7 +603,7 @@ export interface ApiOperations {
   "term"?: string | null;
   "fractional"?: boolean | null;
   "search"?: string | null;
-  "sort_by"?: "ticker" | "broker_lot_id" | "acquired_date" | "remaining_shares" | "available_shares" | "adjusted_unit_basis_usd" | "adjusted_total_basis_usd" | "current_price_usd" | "unrealized_pl_usd" | "unrealized_pl_pct" | "term" | "sleeve_key" | "sub_sleeve_key";
+  "sort_by"?: "ticker" | "broker_lot_id" | "acquired_date" | "remaining_shares" | "adjusted_unit_basis_usd" | "adjusted_total_basis_usd" | "current_price_usd" | "unrealized_pl_usd" | "unrealized_pl_pct" | "term" | "sleeve_key" | "sub_sleeve_key";
   "sort_direction"?: "asc" | "desc";
   "offset"?: number;
   "limit"?: number;
@@ -720,23 +711,6 @@ export interface ApiOperations {
 };
     query: Record<never, never>;
     request: OptimizerSelectionInput;
-    responses: {
-      "200": OptimizerRecommendationsResponse;
-      "403": ErrorEnvelope;
-      "404": ErrorEnvelope;
-      "409": ErrorEnvelope;
-      "422": ErrorEnvelope;
-      "500": ErrorEnvelope;
-      "502": ErrorEnvelope;
-      "503": ErrorEnvelope;
-    };
-  };
-  "POST /api/v1/optimizer/runs/{run_id}/lot-review-intent": {
-    path: {
-  "run_id": string;
-};
-    query: Record<never, never>;
-    request: OptimizerLotReviewIntentInput;
     responses: {
       "200": OptimizerRecommendationsResponse;
       "403": ErrorEnvelope;

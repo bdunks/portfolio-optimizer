@@ -217,13 +217,11 @@ def _financial_signature(factory: sessionmaker[Session]) -> tuple[object, ...]:
                 row.broker_lot_id,
                 row.acquired_date,
                 row.shares,
-                row.available_shares,
                 row.adjusted_unit_basis_usd,
                 row.as_of,
                 row.sync_generation,
                 row.broker_total_cost_usd,
                 row.broker_total_cost_source_usd,
-                row.reserved_shares,
                 row.broker_acquired_date_source,
             )
             for row in session.scalars(select(CurrentTaxLot).order_by(CurrentTaxLot.id)).all()
@@ -399,7 +397,6 @@ def test_nonposition_snapshot_rows_do_not_promote_absent_unclassified_securities
                 broker_lot_id=f"lot-{t}",
                 acquired_date=HISTORY_START,
                 shares=Decimal(1),
-                available_shares=Decimal(1),
                 adjusted_unit_basis_usd=Decimal("10.25"),
                 broker_total_cost_usd=Decimal("10.25"),
                 source="ETRADE",
@@ -547,7 +544,7 @@ def test_unclassified_position_is_published_but_blocks_recommendations_and_recov
             assert blocked_run.json()["code"] == "unclassified_holdings_present"
             blocked_selection = client.post(
                 f"/api/v1/optimizer/runs/{run_id}/selection",
-                json={"selected_group_ids": [], "selected_sell_lots": {}},
+                json={"selected_group_ids": []},
             )
             assert blocked_selection.status_code == 409
             assert blocked_selection.json()["code"] == "stale_run_source"
@@ -571,7 +568,7 @@ def test_sync_omits_unavailable_holding_atomically_and_reports_ticker(
     product["cusip"] = "987654321"
     first_cycle = _http_responses(
         position_rows=(initial_bbb,),
-        lot_rows=(_lot(shares=Decimal(1), available=Decimal(1), total_cost=Decimal(12)),),
+        lot_rows=(_lot(shares=Decimal(1), total_cost=Decimal(12)),),
         transaction_rows=(_transaction(account_id=ACCOUNT_ID),),
     )
     second_cycle = [
@@ -580,7 +577,7 @@ def test_sync_omits_unavailable_holding_atomically_and_reports_ticker(
                 _position(ticker="AAA", position_id="101"),
                 _position(ticker="BBB", position_id="202"),
             ),
-            lot_rows=(_lot(shares=Decimal(1), available=Decimal(1), total_cost=Decimal(10)),),
+            lot_rows=(_lot(shares=Decimal(1), total_cost=Decimal(10)),),
             transaction_rows=(_transaction(account_id=ACCOUNT_ID),),
         ),
         _response({"private": "synthetic-detail-failure"}, status=503),
@@ -626,7 +623,7 @@ def test_composed_sync_publishes_exact_generation_readback_and_restart(
                 },
             ),
         ),
-        lot_rows=(_lot(shares=Decimal(3), available=Decimal("2.75"), total_cost=Decimal(1)),),
+        lot_rows=(_lot(shares=Decimal(3), total_cost=Decimal(1)),),
     )
     second_cycle = _successful_cycle(
         account_rows=(_account("other-account", ACCOUNT_ID + 1), _account()),
@@ -687,9 +684,8 @@ def test_composed_sync_publishes_exact_generation_readback_and_restart(
             assert lot["broker_lot_id"] == "lot-aaa-1"
             assert "broker_total_cost_usd" not in lot
             assert "broker_acquired_date_source" not in lot
-            assert "reserved_shares" not in lot
             assert lot["remaining_shares"] == "3"
-            assert lot["available_shares"] == "2.75"
+            assert lot["has_fractional_shares"] is False
             assert lot["adjusted_unit_basis_usd"] == "0.333333333333"
             assert lot["adjusted_total_basis_usd"] == "1"
             assert lot["current_price_usd"] == "33.416666666667"
@@ -730,7 +726,6 @@ def test_composed_sync_publishes_exact_generation_readback_and_restart(
                 assert position_row.as_of == NOW
                 assert lot_row.broker_total_cost_usd == Decimal(1)
                 assert lot_row.broker_total_cost_source_usd == Decimal(1)
-                assert lot_row.reserved_shares == Decimal("0.25")
                 assert (
                     lot_row.broker_acquired_date_source
                     == '{"type":"integer","value":"1772168400000"}'
@@ -808,7 +803,6 @@ def test_composed_sync_publishes_exact_generation_readback_and_restart(
                 assert position_row.as_of == NOW
                 assert lot_row.broker_total_cost_usd == Decimal("255.87")
                 assert lot_row.broker_total_cost_source_usd == Decimal("255.87")
-                assert lot_row.reserved_shares == Decimal("0.25")
                 assert lot_row.broker_acquired_date_source == (
                     '{"type":"integer","value":"1772168400000"}'
                 )
@@ -1095,7 +1089,7 @@ def test_etrade_sync_quotes_only_unheld_candidates_and_fails_atomically(
         product["securitySubType"] = "ETF"
         responses = _successful_cycle(
             position_rows=(position,),
-            lot_rows=(_lot(shares=Decimal(3), available=Decimal(3)),),
+            lot_rows=(_lot(shares=Decimal(3)),),
         )
     elif case == "missing_last_trade":
         quote = _quote("VTI", timestamp=_epoch_seconds(NOW), last=None)
@@ -1352,7 +1346,7 @@ def test_quote_free_lot_percentage_handles_large_and_tiny_exact_estimates(
     position["marketValue"] = position_value
     cycle = _successful_cycle(
         position_rows=(position,),
-        lot_rows=(_lot(shares=Decimal(3), available=Decimal(3), total_cost=total_cost),),
+        lot_rows=(_lot(shares=Decimal(3), total_cost=total_cost),),
     )
     app, engine, _, _, _ = _publication_app(app_factory, tmp_path, cycle)
     try:
@@ -1378,8 +1372,9 @@ def test_optimizer_run_freezes_unheld_candidate_quotes_and_reuses_them(
     responses = [
         *_http_responses(
             position_rows=(_position(shares=Decimal(3)),),
-            lot_rows=(_lot(shares=Decimal(3), available=Decimal(3)),),
-            balance_source=int(NOW.timestamp() * 1000),
+            lot_rows=({**_lot(shares=Decimal(3)), "availableQty": Decimal(0)},),
+            # The broker balance can predate the holdings read in the same sync.
+            balance_source=int((NOW - timedelta(seconds=1)).timestamp() * 1000),
             balance_cash_usd=Decimal(0),
             balance_settled_cash_usd=Decimal(0),
         ),
@@ -1400,26 +1395,7 @@ def test_optimizer_run_freezes_unheld_candidate_quotes_and_reuses_them(
             )
             synced = client.post("/api/v1/portfolio/sync")
             assert synced.status_code == 200, synced.text
-            with factory.begin() as session:
-                state = session.get(SyncState, 1)
-                assert state is not None
-                securities = {row.ticker: row.id for row in session.scalars(select(Security))}
-                session.add_all(
-                    SecurityExposure(
-                        security_id=securities[ticker],
-                        dimension=dimension,
-                        exposure_key=exposure_key,
-                        weight=Decimal(1),
-                        provider="manual_csv",
-                        as_of_date=HISTORY_END,
-                    )
-                    for ticker, dimension, exposure_key in (
-                        ("ITOT", "security", "US_MARKET"),
-                        ("ITOT", "sector", "Synthetic sector"),
-                        ("AAA", "sector", "Synthetic sector"),
-                    )
-                )
-                state.coverage = {**state.coverage, "lookthrough": True}
+            assert synced.json()["coverage"]["lookthrough"] is False
 
             oauth_services[0].close()
             assert client.get("/api/v1/auth/etrade/status").json()["authenticated"] is False
@@ -1428,11 +1404,14 @@ def test_optimizer_run_freezes_unheld_candidate_quotes_and_reuses_them(
                 "/api/v1/optimizer/runs", json={"proposed_trade_date": str(HISTORY_END)}
             )
             assert created.status_code == 201, created.text
+            assert len(transport.calls) == calls_after_sync
             result = created.json()
             sell = next(leg for leg in result["consolidated_legs"] if leg["side"] == "SELL")
             buy = next(leg for leg in result["consolidated_legs"] if leg["side"] == "BUY")
             assert sell["estimated_notional_usd"] == "100.25"
             assert [lot["broker_lot_id"] for lot in sell["selected_lots"]] == ["lot-aaa-1"]
+            assert sell["shares"] == "3"
+            assert sell["selected_lots"][0]["shares"] == "3"
             assert sell["leg_id"] in buy["dependencies"]
             assert (buy["ticker"], buy["estimated_unit_price_usd"]) == ("ITOT", "10.02")
             with factory() as session:
@@ -1455,22 +1434,6 @@ def test_optimizer_run_freezes_unheld_candidate_quotes_and_reuses_them(
                     "10.02",
                 )
 
-            reviewed = client.post(
-                f"/api/v1/optimizer/runs/{result['run_id']}/lot-review-intent",
-                json={
-                    "source_generation": result["source_generation"],
-                    "broker_lot_ids": ["lot-aaa-1"],
-                },
-            )
-            assert reviewed.status_code == 200, reviewed.text
-            reviewed_buy = next(
-                leg for leg in reviewed.json()["consolidated_legs"] if leg["side"] == "BUY"
-            )
-            assert (reviewed_buy["ticker"], reviewed_buy["estimated_unit_price_usd"]) == (
-                "ITOT",
-                "10.02",
-            )
-            assert len(transport.calls) == calls_after_sync
     finally:
         engine.dispose()
 

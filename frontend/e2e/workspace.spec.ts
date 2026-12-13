@@ -325,8 +325,8 @@ test('tax-lot filters apply deliberately and refresh keeps the last applied quer
   const initialCount = requests.length;
 
   await page.getByRole('searchbox', { name: 'Search all account lots' }).fill(' VTI ');
-  await page.getByRole('combobox', { name: 'Fractional cleanup' }).click();
-  await page.getByRole('option', { name: 'No unsupported fractional cleanup' }).click();
+  await page.getByRole('combobox', { name: 'Fractional shares' }).click();
+  await page.getByRole('option', { name: 'No fractional shares' }).click();
   expect(requests).toHaveLength(initialCount);
 
   const sorted = page.waitForResponse((response) => isLotsUrl(response.url()));

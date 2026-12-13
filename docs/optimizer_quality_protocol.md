@@ -4,7 +4,10 @@ This protocol defines how offline optimizer quality comparisons are recorded and
 
 ## Reference boundary
 
-`backend/tests/optimizer_quality_reference.py` enumerates every whole-share SELL allocation and BUY quantity in the caller-supplied finite `CandidateUniverse`, including the no-trade vector. It consolidates selected lots into one canonical SELL leg per ticker and records explicit assignment, canonical-basket, and feasible-basket counts. The assignment and time limits are mandatory; a cutoff means `complete: false`, and a best observed basket is not an optimum. An exact optimum is claimed only after every distinct basket in that finite universe was owner-validated.
+`backend/tests/optimizer_quality_reference.py` enumerates only whole-share SELL allocations and BUY quantities in the caller-supplied finite `CandidateUniverse`, including the no-trade vector. It consolidates selected lots into one canonical SELL leg per ticker and records explicit assignment, canonical-basket, and feasible-basket counts. The assignment and time limits are mandatory; a cutoff means `complete: false`, and a best observed basket is not an optimum. An exact optimum is claimed only after every distinct basket in that finite universe was owner-validated.
+
+
+This legacy reference domain is narrower than t-0180 production quantities: BUYs may use 0.01-share increments and SELLs may use exact partial-lot quantities. A complete whole-share enumeration therefore does not establish quality coverage for fractional baskets. Keep fractional behavior evidence separate and bounded in focused production tests; benchmark coverage checks only verify a positive dependent BUY lies on the 0.01-share grid.
 
 The reference uses the owner's `validate_candidate` for feasibility and exact Decimal financial evaluation/objective scoring. This avoids production search reuse, but the validator is shared with production and therefore is not an independent proof that the tax, accounting, or other financial semantics are correct. The reference does not establish an optimum outside its explicit universe. Larger reference searches, if later added, must be labeled best-known unless complete enumeration proves otherwise.
 

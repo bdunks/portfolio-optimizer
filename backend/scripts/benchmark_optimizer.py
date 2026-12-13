@@ -19,6 +19,7 @@ from typing import Any
 
 import cvxpy
 
+from app.domain.decimal_math import BUY_SHARE_INCREMENT, is_multiple_of_increment
 from app.domain.financial_inputs import FinancialInputs
 from app.domain.portfolio_accounting import ConsolidatedLeg
 from app.optimizer.core import OptimizerRequest, OptimizerResult, optimize_worker
@@ -93,7 +94,7 @@ def _fixture_dimensions(inputs: FinancialInputs) -> dict[str, Any]:
         "held_position_count": len(inputs.positions),
         "security_count": len(inputs.securities),
         "lot_count": len(inputs.lots),
-        "available_lot_count": sum(lot.available_shares > 0 for lot in inputs.lots),
+        "remaining_lot_count": sum(lot.shares > 0 for lot in inputs.lots),
         "controlled_restrictions": {
             "max_sell_tickers_per_batch": settings.max_sell_tickers_per_batch,
             "max_sell_lots_per_batch": settings.max_sell_lots_per_batch,
@@ -107,8 +108,8 @@ def _path_coverage(
 ) -> dict[str, bool | str | None]:
     sells = [leg for leg in legs if leg.side == "SELL"]
     buys = [leg for leg in legs if leg.side == "BUY"]
-    dependent_whole_share_buy = any(
-        buy.shares == buy.shares.to_integral_value()
+    dependent_incremented_buy = any(
+        is_multiple_of_increment(buy.shares, BUY_SHARE_INCREMENT)
         and any(sell.leg_id in buy.depends_on_leg_ids for sell in sells)
         for buy in buys
     )
@@ -116,7 +117,7 @@ def _path_coverage(
         "path_covered": False,
         "explicit_failure": None,
         "sell_present": bool(sells),
-        "dependent_whole_share_buy_present": dependent_whole_share_buy,
+        "dependent_incremented_buy_present": dependent_incremented_buy,
         "required_recent_loss_lots_present": None,
     }
     if scenario == "baseline":
@@ -133,8 +134,8 @@ def _path_coverage(
         coverage["explicit_failure"] = "result_not_accepted"
     elif not sells:
         coverage["explicit_failure"] = "accepted_result_has_no_sell"
-    elif not coverage["dependent_whole_share_buy_present"]:
-        coverage["explicit_failure"] = "accepted_result_has_no_dependent_whole_share_buy"
+    elif not coverage["dependent_incremented_buy_present"]:
+        coverage["explicit_failure"] = "accepted_result_has_no_dependent_incremented_buy"
     elif coverage["required_recent_loss_lots_present"] is False:
         coverage["explicit_failure"] = "required_recent_loss_lot_clearance_missing"
     else:
@@ -211,7 +212,7 @@ async def run_trial(
                 "tax_regions_considered": metadata.tax_regions_considered,
                 "tax_regions_solved": metadata.tax_regions_solved,
                 "region_search_complete": metadata.tax_region_search_complete,
-                "integer_search_complete": metadata.integer_search_complete,
+                "quantity_grid_search_complete": metadata.quantity_grid_search_complete,
                 "rounding_attempts": metadata.rounding_attempts,
                 "candidate_types": list(metadata.candidate_types),
                 "implementation_version": metadata.implementation_version,
@@ -269,14 +270,14 @@ async def run_benchmark(trials: int, seed: int, scenario: str = "baseline") -> d
             "held_positions": records[0].get("held_position_count") if records else None,
             "securities": records[0].get("security_count") if records else None,
             "lots": records[0].get("lot_count") if records else None,
-            "available_lots": records[0].get("available_lot_count") if records else None,
+            "remaining_lots": records[0].get("remaining_lot_count") if records else None,
             "controlled_restrictions": records[0].get("controlled_restrictions")
             if records
             else None,
             "seed_start": seed,
             "trial_count": trials,
             "seed_variants_change_basis_data": True,
-            "description": "Synthetic one-account taxable portfolio; scenario restrictions and available-lot counts (available_shares > 0) are disclosed per trial; actual optimizer eligibility counts are not measured. No broker, database, or network access.",
+            "description": "Synthetic one-account taxable portfolio; scenario restrictions and counts of lots with positive remaining shares are disclosed per trial; actual optimizer eligibility counts are not measured. No broker, database, or network access.",
         },
         "environment": {
             "platform": platform.platform(),

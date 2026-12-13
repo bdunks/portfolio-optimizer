@@ -6,40 +6,10 @@ from decimal import Decimal
 
 import pytest
 
-from app.domain.exposure import aggregate_lookthrough_exposure
 from app.domain.portfolio_accounting import evaluate_portfolio
 from app.optimizer.core import OptimizerRequest, optimize_worker
 from app.optimizer.validation import validate_candidate
 from tests.optimizer_benchmark_fixture import build_optimizer_benchmark_inputs
-
-
-def test_optimizer_benchmark_sector_fixture_is_complete_and_assessable() -> None:
-    inputs = build_optimizer_benchmark_inputs(seed=17)
-    sector_keys = {"technology", "healthcare", "other"}
-    itot_exposure = aggregate_lookthrough_exposure(inputs, tickers=("ITOT",), dimension="sector")
-    assert itot_exposure.coverage.complete is True
-    assert {row.exposure_key for row in itot_exposure.values} == sector_keys
-    assert sum((row.value_usd for row in itot_exposure.values), start=Decimal(0)) == Decimal(1)
-
-    held_and_candidate_tickers = {position.ticker for position in inputs.positions} | {
-        "VTI",
-        "VXUS",
-    }
-    for ticker in sorted(held_and_candidate_tickers):
-        exposure = aggregate_lookthrough_exposure(inputs, tickers=(ticker,), dimension="sector")
-        assert exposure.coverage.complete is True, ticker
-        assert {row.exposure_key for row in exposure.values} <= sector_keys
-        expected_value = next(
-            (
-                position.market_value_usd
-                for position in inputs.positions
-                if position.ticker == ticker
-            ),
-            Decimal(1),
-        )
-        assert (
-            sum((row.value_usd for row in exposure.values), start=Decimal(0)) == expected_value
-        ), ticker
 
 
 def test_optimizer_benchmark_fixture_is_deterministic_complete_and_full_sized() -> None:
@@ -147,15 +117,23 @@ def test_optimizer_benchmark_scenario_emits_independently_validated_flat_bucket_
     assert buys
     assert buys[0].ticker == "VTI"
     assert all(
-        leg.shares > 0 and leg.shares == leg.shares.to_integral_value() for leg in result.legs
+        leg.shares > 0 and (leg.side == "SELL" or leg.shares % Decimal("0.01") == 0)
+        for leg in result.legs
+    )
+    assert all(
+        sum((allocation.shares for allocation in leg.selected_lots), Decimal(0)) == leg.shares
+        for leg in sells
     )
 
     if scenario == "replacement_buy":
         assert len(sells) == len(buys) == 1
         assert sells[0].ticker == "EQ000"
         assert buys[0].depends_on_leg_ids == (sells[0].leg_id,)
-        sold_lots = {allocation.broker_lot_id for allocation in sells[0].selected_lots}
-        assert sold_lots == {"EQ000-LOT-002"}
+        sold_lots = {
+            allocation.broker_lot_id: allocation.shares for allocation in sells[0].selected_lots
+        }
+        assert sold_lots["EQ000-LOT-002"] > 0
+        assert any(shares != shares.to_integral_value() for shares in sold_lots.values())
     else:
         assert len(sells) == len(buys) == 1
         assert sells[0].ticker == "EQ000"

@@ -35,7 +35,7 @@ uv run uvicorn app.main:app --host 127.0.0.1 --port 8000 --env-file .env
 1. Save a complete policy atomically via `PUT /api/v1/policy` (sleeve targets must sum to exact `100`).
 2. Authorize E\*TRADE OAuth (`/api/v1/auth/etrade/start` → `verify`) and sync via `POST /api/v1/portfolio/sync`.
 3. Run the optimizer via `POST /api/v1/optimizer/runs` with `{}` (or optional batch overrides).
-4. Review recommendations, adjust group/lot selections (`selection` / `lot-review-intent`), or export CSV/JSON.
+4. Review recommendations, select optimizer-produced groups through `selection`, or export CSV/JSON. Lots are read-only.
 
 ## Tests, lint, and typecheck
 

@@ -281,7 +281,6 @@
             :sleeve-label="group.sleeve_key ? sleeveLabel(group.sleeve_key) : 'Unavailable'"
             :can-change-selection="canChangeSelection"
             @group-selection="changeGroupSelection"
-            @lot-selection="changeLotSelection"
           />
         </div>
       </section>
@@ -371,7 +370,6 @@ import { isNegativeExactUsd, isZeroExactUsd, sumExactUsd } from '@/utils/exact-u
 import {
   groupLegs,
   requestGroupSelection,
-  requestLotSelection,
   requestAllGroupSelection,
   extractNoTradeReason,
   hasValidRunLinkage,
@@ -510,18 +508,6 @@ function changeGroupSelection({ groupId, selected }: { groupId: string; selected
   if (!canChangeSelection.value || !currentRun.value) return;
   void recalculate(requestGroupSelection(currentRun.value, groupId, selected));
 }
-function changeLotSelection({
-  groupId,
-  brokerLotId,
-  selected,
-}: {
-  groupId: string;
-  brokerLotId: string;
-  selected: boolean;
-}): void {
-  if (!canChangeSelection.value || !currentRun.value) return;
-  void recalculate(requestLotSelection(currentRun.value, groupId, brokerLotId, selected));
-}
 function selectAll(): void {
   const run = currentRun.value;
   if (!canChangeSelection.value || !run) return;
@@ -530,7 +516,7 @@ function selectAll(): void {
 }
 function clearSelection(): void {
   if (!canChangeSelection.value) return;
-  void recalculate({ selected_group_ids: [], selected_sell_lots: {} });
+  void recalculate({ selected_group_ids: [] });
 }
 onMounted(() => {
   void store.ensureInitialWorkspace();

@@ -62,7 +62,6 @@ def _snapshot_with_values(cash: str, market_value: str) -> BrokerSnapshot:
                 broker_lot_id="LOT-1",
                 acquired_date=date(2024, 1, 1),
                 shares=1,
-                available_shares=1,
                 adjusted_unit_basis_usd=50,
                 broker_total_cost_usd=50,
                 source="ETRADE",

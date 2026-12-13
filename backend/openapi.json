@@ -1073,10 +1073,6 @@
             "title": "Asset Type",
             "type": "string"
           },
-          "available_shares": {
-            "title": "Available Shares",
-            "type": "string"
-          },
           "broker_lot_id": {
             "title": "Broker Lot Id",
             "type": "string"
@@ -1092,13 +1088,9 @@
             ],
             "title": "Current Price Usd"
           },
-          "fractional_cleanup_unsupported": {
-            "title": "Fractional Cleanup Unsupported",
+          "has_fractional_shares": {
+            "title": "Has Fractional Shares",
             "type": "boolean"
-          },
-          "fractional_shares": {
-            "title": "Fractional Shares",
-            "type": "string"
           },
           "position_cleanup_candidate": {
             "title": "Position Cleanup Candidate",
@@ -1178,10 +1170,6 @@
               }
             ],
             "title": "Unrealized Pl Usd"
-          },
-          "whole_shares_available": {
-            "title": "Whole Shares Available",
-            "type": "string"
           }
         },
         "required": [
@@ -1190,7 +1178,6 @@
           "broker_lot_id",
           "acquired_date",
           "remaining_shares",
-          "available_shares",
           "adjusted_unit_basis_usd",
           "adjusted_total_basis_usd",
           "current_price_usd",
@@ -1204,9 +1191,7 @@
           "quality_flags",
           "small_lot_cleanup_candidate",
           "position_cleanup_candidate",
-          "whole_shares_available",
-          "fractional_shares",
-          "fractional_cleanup_unsupported"
+          "has_fractional_shares"
         ],
         "title": "LotResponse",
         "type": "object"
@@ -1323,33 +1308,6 @@
           "frozen_display_context"
         ],
         "title": "OptimizerExportMetadataResponse",
-        "type": "object"
-      },
-      "OptimizerLotReviewIntentInput": {
-        "additionalProperties": false,
-        "description": "Generation-bound desired sell-lot basket; this is not order approval.",
-        "properties": {
-          "broker_lot_ids": {
-            "description": "Complete desired SELL-lot set for the saved optimizer basket; an empty list clears it.",
-            "items": {
-              "type": "string"
-            },
-            "maxItems": 500,
-            "title": "Broker Lot Ids",
-            "type": "array"
-          },
-          "source_generation": {
-            "description": "Source sync generation the requested lots were reviewed against.",
-            "minimum": 0.0,
-            "title": "Source Generation",
-            "type": "integer"
-          }
-        },
-        "required": [
-          "source_generation",
-          "broker_lot_ids"
-        ],
-        "title": "OptimizerLotReviewIntentInput",
         "type": "object"
       },
       "OptimizerRecommendationsResponse": {
@@ -1647,16 +1605,6 @@
             "maxItems": 100,
             "title": "Selected Group Ids",
             "type": "array"
-          },
-          "selected_sell_lots": {
-            "additionalProperties": {
-              "items": {
-                "type": "string"
-              },
-              "type": "array"
-            },
-            "title": "Selected Sell Lots",
-            "type": "object"
           }
         },
         "title": "OptimizerSelectionInput",
@@ -3764,6 +3712,7 @@
             }
           },
           {
+            "description": "Filter lots by whether remaining shares include a fractional share.",
             "in": "query",
             "name": "fractional",
             "required": false,
@@ -3776,6 +3725,7 @@
                   "type": "null"
                 }
               ],
+              "description": "Filter lots by whether remaining shares include a fractional share.",
               "title": "Fractional"
             }
           },
@@ -3811,7 +3761,6 @@
                 "broker_lot_id",
                 "acquired_date",
                 "remaining_shares",
-                "available_shares",
                 "adjusted_unit_basis_usd",
                 "adjusted_total_basis_usd",
                 "current_price_usd",
@@ -4343,116 +4292,6 @@
           }
         },
         "summary": "Export Optimizer Run"
-      }
-    },
-    "/api/v1/optimizer/runs/{run_id}/lot-review-intent": {
-      "post": {
-        "description": "Atomically replace the real optimizer basket with the requested broker lots. The source generation must match; requests are rejected without mutation when unsupported or infeasible. This request does not approve or place orders.",
-        "operationId": "optimizer_run_lot_review_intent_api_v1_optimizer_runs__run_id__lot_review_intent_post",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "run_id",
-            "required": true,
-            "schema": {
-              "title": "Run Id",
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/OptimizerLotReviewIntentInput"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/OptimizerRecommendationsResponse"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            },
-            "description": "Consistent API error envelope"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            },
-            "description": "Consistent API error envelope"
-          },
-          "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            },
-            "description": "Consistent API error envelope"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            },
-            "description": "Consistent API error envelope"
-          },
-          "500": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            },
-            "description": "Consistent API error envelope"
-          },
-          "502": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            },
-            "description": "Consistent API error envelope"
-          },
-          "503": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            },
-            "description": "Consistent API error envelope"
-          }
-        },
-        "summary": "Optimizer Run Lot Review Intent"
       }
     },
     "/api/v1/optimizer/runs/{run_id}/recommendations": {

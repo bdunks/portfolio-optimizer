@@ -201,14 +201,12 @@ def _lot(
     *,
     lot_id: str = "lot-aaa-1",
     shares: Decimal = Decimal(1),
-    available: Decimal = Decimal("0.75"),
     total_cost: Decimal = Decimal("255.87"),
     acquired_ms: int = 1_772_168_400_000,
 ) -> dict[str, object]:
     return {
         "positionLotId": lot_id,
         "remainingQty": shares,
-        "availableQty": available,
         "totalCost": total_cost,
         "acquiredDate": acquired_ms,
     }

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections import Counter
-from decimal import ROUND_DOWN, ROUND_HALF_EVEN, Decimal, localcontext
+from decimal import ROUND_HALF_EVEN, Decimal, localcontext
 from fractions import Fraction
 from typing import Any, Literal
 
@@ -44,7 +44,10 @@ def lots(
     session: Session = session_dependency,
     ticker: str | None = None,
     term: str | None = Query(default=None, pattern="^(ST|LT)$"),
-    fractional: bool | None = None,
+    fractional: bool | None = Query(
+        default=None,
+        description="Filter lots by whether remaining shares include a fractional share.",
+    ),
     search: str | None = Query(
         default=None,
         max_length=128,
@@ -55,7 +58,6 @@ def lots(
         "broker_lot_id",
         "acquired_date",
         "remaining_shares",
-        "available_shares",
         "adjusted_unit_basis_usd",
         "adjusted_total_basis_usd",
         "current_price_usd",
@@ -189,14 +191,12 @@ def lots(
         sleeve = assignments.get(security.id)
         lot_term = classify_holding_period(lot.acquired_date, proposed_trade_date)
         shares = lot.shares
-        available = lot.available_shares
         lot_dict = {
             "ticker": security.ticker,
             "asset_type": security.asset_type,
             "broker_lot_id": lot.broker_lot_id,
             "acquired_date": lot.acquired_date,
             "remaining_shares": str(shares),
-            "available_shares": str(available),
             "adjusted_unit_basis_usd": str(unit_basis),
             "adjusted_total_basis_usd": str(basis_total),
             "current_price_usd": str(price) if price is not None else None,
@@ -212,11 +212,11 @@ def lots(
             "quality_flags": quality_flags,
             "small_lot_cleanup_candidate": shares < 1,
             "position_cleanup_candidate": position_lot_counts[security.id] == 1,
-            **_whole_share_fields(available),
+            "has_fractional_shares": shares != shares.to_integral_value(),
         }
         if term and lot_term != term:
             continue
-        if fractional is not None and lot_dict["fractional_cleanup_unsupported"] is not fractional:
+        if fractional is not None and lot_dict["has_fractional_shares"] is not fractional:
             continue
         if (
             search_text
@@ -230,7 +230,6 @@ def lots(
     sortable_rows = [row for row in filtered if row[sort_by] is not None]
     numeric_sort_fields = {
         "remaining_shares",
-        "available_shares",
         "adjusted_unit_basis_usd",
         "adjusted_total_basis_usd",
         "current_price_usd",
@@ -268,12 +267,3 @@ def _percent(value: Decimal | Fraction | None, denominator: Decimal) -> str | No
             context.rounding = ROUND_HALF_EVEN
             return format(reported, ".2f")
     return str(percentage(value, denominator))
-
-
-def _whole_share_fields(shares: Decimal) -> dict[str, Any]:
-    whole = shares.to_integral_value(rounding=ROUND_DOWN)
-    return {
-        "whole_shares_available": str(whole),
-        "fractional_shares": str(exact_difference(shares, whole)),
-        "fractional_cleanup_unsupported": shares != whole,
-    }

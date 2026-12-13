@@ -132,10 +132,6 @@
                 / {{ frozenSetting('target_retained_net_loss_usd') }}
               </dd>
             </div>
-            <div>
-              <dt class="text-muted-foreground">API exposure coverage</dt>
-              <dd class="m-0! font-medium tabular-nums">{{ exposureCoverageLabel }}</dd>
-            </div>
           </dl>
         </section>
 
@@ -360,12 +356,6 @@ const stateMessage = computed(() => {
     return 'Run provenance could not be verified. Orders and totals are withheld.';
   }
   return 'No recommendation run is loaded. Orders and totals are unavailable.';
-});
-const exposureCoverageLabel = computed(() => {
-  const coverage = metricRecord(props.run?.optimizer_metrics?.exposure_coverage);
-  if (!coverage) return 'Unavailable (not returned by API)';
-  if (typeof coverage.complete === 'boolean') return coverage.complete ? 'Complete' : 'Incomplete';
-  return 'Coverage details returned; completion unavailable';
 });
 
 function validApiUsd(value: string | null | undefined): string | null {

@@ -29,7 +29,7 @@
         <Table class="min-w-[820px]">
           <TableHeader
             ><TableRow
-              ><TableHead>Select</TableHead><TableHead>Side</TableHead
+              ><TableHead>Selection</TableHead><TableHead>Side</TableHead
               ><TableHead>Security</TableHead><TableHead>Exact lot</TableHead
               ><TableHead>Qty</TableHead><TableHead>Realized P/L and ST/LT</TableHead
               ><TableHead>Purpose</TableHead></TableRow
@@ -42,15 +42,8 @@
                   v-for="lot in leg.selected_lots"
                   :key="`${leg.leg_id}:${lot.broker_lot_id}`"
                 >
-                  <TableCell
-                    ><Checkbox
-                      :model-value="lot.selected"
-                      :disabled="!canChangeSelection"
-                      :aria-label="`SELL lot ${lot.broker_lot_id}`"
-                      @update:model-value="
-                        changeLotSelection(lot.broker_lot_id, $event)
-                      " /></TableCell
-                  ><TableCell><Badge variant="negative">SELL</Badge></TableCell>
+                  <TableCell>{{ lot.selected ? 'Included' : 'Not selected' }}</TableCell>
+                  <TableCell><Badge variant="negative">SELL</Badge></TableCell>
                   <TableCell>{{ leg.ticker ?? 'Unavailable' }}</TableCell><TableCell>{{
                     lot.broker_lot_id
                   }}</TableCell
@@ -136,7 +129,7 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
-import type { GroupSelectionIntent, LotSelectionIntent } from '@/components/trade-review-types';
+import type { GroupSelectionIntent } from '@/components/trade-review-types';
 import type { RecommendationGroupResponse, RecommendationLegResponse } from '@/types/api';
 import { formatUsd } from '@/utils/display-values';
 import { isNegativeExactUsd, isZeroExactUsd, sumExactUsd } from '@/utils/exact-usd';
@@ -148,7 +141,6 @@ const props = defineProps<{
 }>();
 const emit = defineEmits<{
   groupSelection: [intent: GroupSelectionIntent];
-  lotSelection: [intent: LotSelectionIntent];
 }>();
 const sellLots = computed(() =>
   props.legs.flatMap((leg) => (leg.side === 'SELL' ? leg.selected_lots : [])),
@@ -161,11 +153,7 @@ const selectedCount = computed(
 const totalCount = computed(
   () => sellLots.value.length + props.legs.filter((leg) => leg.side === 'BUY').length,
 );
-const groupChecked = computed(() => {
-  if (!sellLots.value.length) return false;
-  const selected = sellLots.value.filter((lot) => lot.selected).length;
-  return selected === 0 ? false : selected === sellLots.value.length ? true : 'indeterminate';
-});
+const groupChecked = computed(() => props.group.selected);
 const realizedTotal = computed(() => {
   const impact = props.group.impact;
   const total = sumExactUsd([impact?.realized_st_usd, impact?.realized_lt_usd]);
@@ -189,10 +177,6 @@ const humanizedType = computed(() =>
 function changeGroupSelection(value: boolean | 'indeterminate'): void {
   if (value === 'indeterminate') return;
   emit('groupSelection', { groupId: props.group.group_id, selected: value });
-}
-function changeLotSelection(lotId: string, value: boolean | 'indeterminate'): void {
-  if (value === 'indeterminate') return;
-  emit('lotSelection', { groupId: props.group.group_id, brokerLotId: lotId, selected: value });
 }
 
 function usdTone(value: string | null | undefined): string {

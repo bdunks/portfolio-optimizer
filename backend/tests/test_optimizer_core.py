@@ -1611,6 +1611,76 @@ def test_single_order_cap_allows_independent_etf_loss_cleanup() -> None:
     assert validate_candidate(inputs, result.legs).accepted
 
 
+@pytest.mark.parametrize(
+    ("other", "basis", "orders", "expected_sales"),
+    [
+        ("AAPL", 120, 2, {"NEWETF", "AAPL"}),
+        ("ALTETF", 90, 5, {"NEWETF"}),
+    ],
+)
+def test_zero_target_cleanup_does_not_require_a_replacement(
+    other: str, basis: int, orders: int, expected_sales: set[str]
+) -> None:
+    inputs = _harvest_inputs(
+        (("NEWETF", "equity", 120), (other, "equity", basis)), (("NEWETF", "ALTETF"),)
+    )
+    allocation = inputs.policy.allocation
+    equity, cash = allocation.sleeves
+    allocation = replace(
+        allocation,
+        sleeves=(replace(equity, target_pct=Decimal(0)), replace(cash, target_pct=Decimal(100))),
+    )
+    inputs = replace(inputs, policy=replace(inputs.policy, allocation=allocation))
+    inputs = _with_policy_settings(
+        inputs, max_total_orders_per_batch=orders, gain_budget_usd=Decimal(5000)
+    )
+
+    result = optimize_worker(OptimizerRequest(inputs), time.monotonic() + 10)
+
+    assert result.status == "ready", result.metadata
+    assert {leg.ticker for leg in result.legs if leg.side == "SELL"} == expected_sales
+
+
+def test_drift_reserve_pairs_lower_rank_harvest_with_preferred_buy() -> None:
+    inputs = _harvest_inputs(
+        (("ALTETF", "equity", 130), ("AAPL", "equity", 110)), (("NEWETF", "ALTETF"),)
+    )
+    inputs = _with_policy_settings(inputs, max_total_orders_per_batch=2)
+
+    result = optimize_worker(OptimizerRequest(inputs), time.monotonic() + 10)
+
+    assert [(leg.side, leg.ticker) for leg in result.legs] == [
+        ("SELL", "ALTETF"),
+        ("BUY", "NEWETF"),
+    ]
+    assert validate_candidate(inputs, result.legs).accepted
+
+
+def test_many_harvest_sleeves_with_tight_order_cap_reach_the_solver() -> None:
+    tickers = tuple(f"ETF{i:02}" for i in range(36))
+    inputs = _harvest_inputs(
+        tuple((ticker, ticker, 120) for ticker in tickers),
+        tuple((ticker, f"{ticker}X") for ticker in tickers),
+    )
+    allocation = inputs.policy.allocation
+    allocation = replace(
+        allocation,
+        sleeves=tuple(
+            replace(sleeve, target_pct=Decimal(1) if sleeve.cash_sleeve else Decimal("2.75"))
+            for sleeve in allocation.sleeves
+        ),
+    )
+    inputs = replace(inputs, policy=replace(inputs.policy, allocation=allocation))
+    inputs = _with_policy_settings(inputs, max_total_orders_per_batch=len(tickers))
+
+    result = optimize_worker(OptimizerRequest(inputs), time.monotonic() + 10)
+
+    assert result.status == "search_incomplete", result.metadata
+    assert "etf_harvest_variants_truncated" in result.metadata.warnings
+    assert result.legs
+    assert validate_candidate(inputs, result.legs).accepted
+
+
 def test_harvest_variant_cap_preserves_valid_incumbent() -> None:
     inputs = _harvest_inputs(
         (("FIRST", "first", 120), ("SECOND", "second", 120), ("THIRD", "third", 120)),

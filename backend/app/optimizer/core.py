@@ -84,6 +84,8 @@ _QUANTITY_GRID_SEARCH_INCOMPLETE = (
 )
 _DOWNSTREAM_TIME_RESERVE_SECONDS = 1.0
 _DOWNSTREAM_TIME_RESERVE_FRACTION = 0.2
+type _HarvestDepth = tuple[tuple[str, ...], frozenset[str], str | None]
+
 _HARVEST_VARIANT_LIMIT = 4
 _HARVEST_VARIANTS_TRUNCATED = "etf_harvest_variants_truncated"
 OPTIMIZER_IMPLEMENTATION_VERSION = "t-0180-core-v1"
@@ -197,6 +199,17 @@ class _RegionSolve:
     buy_variables: tuple[cp.Variable, ...]
     solver: str
     status: str
+
+
+def _repairable_drift(reasons: tuple[str, ...], sell: str, buy: str) -> set[str]:
+    """A sale-only probe can also lack the very replacement being tested."""
+    sleeves: set[str] = set()
+    for reason in reasons:
+        if reason.startswith("sleeve_drift_worsened:"):
+            sleeves.add(reason.partition(":")[2])
+        elif reason != f"etf_tlh_replacement_missing:{sell}:{buy}":
+            return set()
+    return sleeves
 
 
 def _replacement_witness_shares(
@@ -1029,18 +1042,14 @@ def _screen(
                     (f"sale:{candidate.lot.ticker.upper()}",),
                 )
                 validation = validate_candidate(inputs, (sale_leg,), deadline)
-                if (
-                    not validation.reasons
-                    or not all(
-                        reason.startswith("sleeve_drift_worsened:") for reason in validation.reasons
-                    )
-                    or validation.evaluation is None
-                ):
+                if validation.evaluation is None or not validation.reasons:
                     continue
-                violated_sleeves = {
-                    reason.partition(":")[2] for reason in validation.reasons if ":" in reason
-                }
                 for buy in potential_buys:
+                    violated_sleeves = _repairable_drift(
+                        validation.reasons, sale_leg.ticker, buy.ticker
+                    )
+                    if not violated_sleeves:
+                        continue
                     if time.monotonic() >= deadline:
                         return None, ("deadline_during_sell_buy_capacity_screening",)
                     if fundable_notional <= 0:
@@ -1072,20 +1081,12 @@ def _screen(
                         partial_validation = validate_candidate(inputs, (partial_sale,), deadline)
                         if time.monotonic() >= deadline:
                             return None, ("deadline_during_sell_buy_capacity_screening",)
-                        if (
-                            partial_validation.reasons
-                            and all(
-                                reason.startswith("sleeve_drift_worsened:")
-                                for reason in partial_validation.reasons
-                            )
-                            and partial_validation.evaluation is not None
-                        ):
+                        partial_drift = _repairable_drift(
+                            partial_validation.reasons, sale_leg.ticker, buy.ticker
+                        )
+                        if partial_drift and partial_validation.evaluation is not None:
                             witness_evaluation = partial_validation.evaluation
-                            witness_violated_sleeves = {
-                                reason.partition(":")[2]
-                                for reason in partial_validation.reasons
-                                if ":" in reason
-                            }
+                            witness_violated_sleeves = partial_drift
                     witness_shares = _replacement_witness_shares(
                         inputs,
                         witness_evaluation,
@@ -1209,12 +1210,13 @@ def _screen(
         if sale.gain_total_exact < 0
         and ("allocation_exit" in sale.categories or "gain_aware_stock_cleanup" in sale.categories)
     }
-    depths: list[list[tuple[tuple[str, ...], frozenset[str], str | None]]] = []
+    plans: list[tuple[int, tuple[_HarvestDepth, ...]]] = [(order_limit, ())]
+    truncated = False
     if request.sell_lot_ids is None:
         for ranks in ranked_buys.values():
             if ranks[0][0] not in initial_losses:
                 continue
-            options: list[tuple[tuple[str, ...], frozenset[str], str | None]] = []
+            options: list[_HarvestDepth] = []
             prefix: list[str] = []
             for index, (ticker, buy) in enumerate(ranks):
                 if not prefix or buy is not None:
@@ -1229,15 +1231,25 @@ def _screen(
                     break
                 prefix.append(ticker)
             # Independent cleanup does not need a replacement.
-            if set(prefix) <= cleanup_losses and (
-                order_limit == 1 or len(prefix) == len(ranks) or ranks[len(prefix)][1] is None
-            ):
+            if set(prefix) <= cleanup_losses:
                 options.append(((), frozenset(), None))
-            depths.append(options[::-1])
+
+            # Every prefix can extend with depth zero. Keep only the first four feasible
+            # prefixes so rejected combinations cannot exhaust the deadline before solving.
+            extended: list[tuple[int, tuple[_HarvestDepth, ...]]] = []
+            for (remaining, plan), option in product(plans, reversed(options)):
+                required = len(option[0]) + int(option[2] is not None)
+                if required > remaining:
+                    continue
+                if len(extended) == _HARVEST_VARIANT_LIMIT:
+                    truncated = True
+                    break
+                extended.append((remaining - required, (*plan, option)))
+            plans = extended
 
     screens: list[_Screen] = []
-    for combination in product(*depths):
-        if depths and time.monotonic() >= deadline:
+    for _, combination in plans:
+        if combination and time.monotonic() >= deadline:
             return tuple(screens), (_HARVEST_VARIANTS_TRUNCATED,)
         excluded_losses = frozenset(
             candidate.lot.broker_lot_id
@@ -1256,14 +1268,12 @@ def _screen(
             return tuple(screens), (_HARVEST_VARIANTS_TRUNCATED,)
         screen, errors = finish_screen(*selection, excluded_losses, replacements)
         if errors:
-            if depths and time.monotonic() >= deadline:
+            if combination and time.monotonic() >= deadline:
                 return tuple(screens), (_HARVEST_VARIANTS_TRUNCATED,)
             return None, errors
         if screen is not None:
-            if len(screens) == _HARVEST_VARIANT_LIMIT:
-                return tuple(screens), (_HARVEST_VARIANTS_TRUNCATED,)
             screens.append(screen)
-    return tuple(screens), ()
+    return tuple(screens), (_HARVEST_VARIANTS_TRUNCATED,) if truncated else ()
 
 
 def _cp_float(value: Decimal) -> float:

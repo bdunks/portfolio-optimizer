@@ -2211,23 +2211,20 @@ def optimize_worker(request: OptimizerRequest, computation_deadline: float) -> O
     screens, screen_errors = _screen(request, config, computation_deadline)
     variants_truncated = _HARVEST_VARIANTS_TRUNCATED in screen_errors
     solve_started = time.monotonic()
-    if not screens:
-        status = (
-            "search_incomplete"
-            if variants_truncated
-            else (
-                "deadline_exceeded"
-                if any("deadline" in error for error in screen_errors)
-                else (
-                    "configuration_required"
-                    if any(
-                        "configuration_required:" in error or "invalid_configuration:" in error
-                        for error in screen_errors
-                    )
-                    else "infeasible"
-                )
-            )
-        )
+    if not screens or solve_started >= computation_deadline:
+        if solve_started >= computation_deadline or any(
+            "deadline" in error for error in screen_errors
+        ):
+            status = "deadline_exceeded"
+        elif variants_truncated:
+            status = "search_incomplete"
+        elif any(
+            "configuration_required:" in error or "invalid_configuration:" in error
+            for error in screen_errors
+        ):
+            status = "configuration_required"
+        else:
+            status = "infeasible"
         meta = _metadata(
             inputs,
             status,
@@ -2259,14 +2256,18 @@ def optimize_worker(request: OptimizerRequest, computation_deadline: float) -> O
         or baseline_result.objective_value is None
         or baseline_result.objective_value_exact is None
     ):
+        if time.monotonic() >= computation_deadline:
+            status = "deadline_exceeded"
+        elif any(
+            "configuration_required" in reason or "invalid_configuration" in reason
+            for reason in baseline_result.reasons
+        ):
+            status = "configuration_required"
+        else:
+            status = "infeasible"
         meta = _metadata(
             inputs,
-            "configuration_required"
-            if any(
-                "configuration_required" in reason or "invalid_configuration" in reason
-                for reason in baseline_result.reasons
-            )
-            else "infeasible",
+            status,
             None,
             (),
             started,
@@ -2506,11 +2507,9 @@ def optimize_worker(request: OptimizerRequest, computation_deadline: float) -> O
 
     if not best_legs:
         observed_statuses = tuple(status.rsplit(":", 1)[-1] for status in solver_statuses)
-        if variants_truncated:
-            status = "search_incomplete"
-        elif time.monotonic() >= computation_deadline:
+        if time.monotonic() >= computation_deadline:
             status = "deadline_exceeded"
-        elif not region_complete:
+        elif variants_truncated or not region_complete:
             status = "search_incomplete"
         elif observed_statuses and all(value == cp.INFEASIBLE for value in observed_statuses):
             status = "infeasible"

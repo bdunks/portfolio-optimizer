@@ -2981,6 +2981,27 @@ def test_etrade_nonterminating_mark_keeps_realized_pl_and_portfolio_values_exact
     assert evaluation.proposed_exact.portfolio_total_usd == Fraction(100)
 
 
+@pytest.mark.parametrize(
+    ("remaining", "expected"), [(0.0, "deadline_exceeded"), (0.5, "search_incomplete")]
+)
+def test_harvest_without_incumbent_distinguishes_expiry_from_reserve(
+    monkeypatch: pytest.MonkeyPatch, remaining: float, expected: str
+) -> None:
+    inputs = _harvest_inputs((("FIRST", "first", 120),), (("FIRST", "FIRSTALT"),))
+    deadline = time.monotonic() + 10
+
+    def stop_solver(_problem: object, **_options: object) -> None:
+        monkeypatch.setattr(time, "monotonic", lambda: deadline - remaining)
+        raise core_module.cp.error.SolverError
+
+    monkeypatch.setattr(core_module.cp.Problem, "solve", stop_solver)
+    result = optimize_worker(OptimizerRequest(inputs), deadline)
+
+    assert result.status == result.metadata.status == expected
+    assert not result.legs
+    assert "etf_harvest_variants_truncated" in result.metadata.warnings
+
+
 def test_expired_deadline_returns_no_legs() -> None:
 
     result = optimize_worker(OptimizerRequest(_inputs()), time.monotonic() - 1)

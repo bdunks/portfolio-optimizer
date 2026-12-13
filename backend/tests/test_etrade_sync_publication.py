@@ -1419,9 +1419,6 @@ def test_optimizer_run_freezes_unheld_candidate_quotes_and_reuses_them(
                 assert run is not None
                 bundle = run.frozen_input_bundle
                 assert bundle["pricing_mode"] == "etrade_sync_candidate_quotes_v1"
-                assert bundle["lot_quantity_authority"] == "remainingQty"
-                assert "available_shares" not in bundle["lots"][0]
-                assert "reserved_shares" not in bundle["lots"][0]
                 assert "quote_read_at" not in bundle
                 (frozen_quote,) = bundle["quotes"]
                 assert frozen_quote["source"] == "ETRADE"

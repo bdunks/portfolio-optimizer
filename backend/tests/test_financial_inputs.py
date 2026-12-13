@@ -201,7 +201,7 @@ def test_lot_paging_keeps_exact_ties_and_loader_includes_transactions(
         ),
         positions=[
             PositionInput(
-                ticker="AAA", asset_type="EQUITY", shares=Decimal("1.5"), market_value_usd=200
+                ticker="AAA", asset_type="EQUITY", shares=Decimal("2.5"), market_value_usd=200
             )
         ],
         lots=[
@@ -215,7 +215,7 @@ def test_lot_paging_keeps_exact_ties_and_loader_includes_transactions(
                 source="ETRADE",
                 as_of=as_of,
             )
-            for lot_id in ("LOT-B", "LOT-A")
+            for lot_id in ("LOT-B", "LOT-A", "LOT-C")
         ],
         quotes=[QuoteInput(ticker="AAA", last_usd=100, source="ETRADE", as_of=as_of)],
         transactions=[
@@ -252,16 +252,16 @@ def test_lot_paging_keeps_exact_ties_and_loader_includes_transactions(
         ).json()
         assert [first["items"][0]["broker_lot_id"], second["items"][0]["broker_lot_id"]] == [
             "LOT-A",
-            "LOT-B",
+            "LOT-C",
         ]
         fractional = client.get("/api/v1/lots?fractional=true").json()
         assert [
             (lot["broker_lot_id"], lot["has_fractional_shares"]) for lot in fractional["items"]
         ] == [("LOT-B", True)]
         integral = client.get("/api/v1/lots?fractional=false").json()
-        assert [lot["broker_lot_id"] for lot in integral["items"]] == ["LOT-A"]
+        assert [lot["broker_lot_id"] for lot in integral["items"]] == ["LOT-A", "LOT-C"]
         exact_id = " LOT-B "
-        lot = LotResponse.model_validate({**second["items"][0], "broker_lot_id": exact_id})
+        lot = LotResponse.model_validate({**fractional["items"][0], "broker_lot_id": exact_id})
         assert lot.broker_lot_id == exact_id
         with app.state.runtime.session_factory() as session:
             account = session.get(Account, 1)

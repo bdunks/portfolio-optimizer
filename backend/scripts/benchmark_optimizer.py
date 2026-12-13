@@ -277,7 +277,7 @@ async def run_benchmark(trials: int, seed: int, scenario: str = "baseline") -> d
             "seed_start": seed,
             "trial_count": trials,
             "seed_variants_change_basis_data": True,
-            "description": "Synthetic one-account taxable portfolio; scenario restrictions and counts of lots with at least one whole remaining share are disclosed per trial; actual optimizer eligibility counts are not measured. No broker, database, or network access.",
+            "description": "Synthetic one-account taxable portfolio; scenario restrictions and counts of lots with positive remaining shares are disclosed per trial; actual optimizer eligibility counts are not measured. No broker, database, or network access.",
         },
         "environment": {
             "platform": platform.platform(),

@@ -275,7 +275,7 @@ function groupSleeve(group: RecommendationGroupResponse): string {
     ? frozenRunSleeveLabel(displayContext.value, group.sleeve_key)
     : 'Unavailable';
 }
-function groupSelectionValue(group: RecommendationGroupResponse): boolean | 'indeterminate' {
+function groupSelectionValue(group: RecommendationGroupResponse): boolean {
   return group.selected;
 }
 function toggleGroup(groupId: string, value: boolean | 'indeterminate'): void {

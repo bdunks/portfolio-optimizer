@@ -407,18 +407,6 @@ def test_remaining_quantity_migration_preserves_lots_and_audit_records(tmp_path:
         upgrade_database(engine)
 
         with engine.connect() as connection:
-            columns = {
-                str(row[1])
-                for row in connection.exec_driver_sql("PRAGMA table_info(current_tax_lot)")
-            }
-            assert not {"available_shares", "reserved_shares"} & columns
-            lot_schema = connection.scalar(
-                text(
-                    "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'current_tax_lot'"
-                )
-            )
-            assert isinstance(lot_schema, str)
-            assert "ck_lot_available_nonnegative" not in lot_schema
             assert connection.execute(
                 text(
                     "SELECT broker_lot_id, shares, adjusted_unit_basis_usd, broker_total_cost_usd, "

@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import csv
+import io
+import json
 import time
 from collections.abc import AsyncIterator, Callable, Mapping
 from dataclasses import replace
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import TypedDict, cast
@@ -24,7 +27,7 @@ from app.db.session import create_database_engine
 from app.domain.financial_inputs import (
     FinancialInputs,
 )
-from app.domain.portfolio_accounting import ConsolidatedLeg
+from app.domain.portfolio_accounting import ConsolidatedLeg, LotAllocation
 from app.optimizer.core import (
     OPTIMIZER_IMPLEMENTATION_VERSION,
     OptimizerMetadata,
@@ -40,6 +43,7 @@ from app.schemas import (
 )
 from app.services import optimizer_service
 from app.services.errors import AppError
+from app.services.run_export import export_run
 from tests.optimizer_test_support import shared_funding_case as _shared_funding_case
 
 
@@ -84,6 +88,7 @@ class _RecommendationGroup(TypedDict):
     selected: bool
     dependencies: list[str]
     impact: _RecommendationImpact | None
+    wash_history_reviews: list[dict[str, object]]
 
 
 class _Recommendations(TypedDict):
@@ -233,7 +238,7 @@ async def _seed_real_writer_run(
             "max_sell_lots_per_batch": 2,
             "max_total_orders_per_batch": 3,
         },
-        frozen_input_bundle={"mode": "real_optimizer", "lot_quantity_authority": "remainingQty"},
+        frozen_input_bundle={**inputs.to_provenance(), "lot_quantity_authority": "remainingQty"},
         input_fingerprint="real-review-writer-fingerprint",
         policy_revision_id="1",
         source_generation=inputs.source_generation,
@@ -293,6 +298,108 @@ async def _seed_real_writer_run(
             correlation_id="create-real-writer-test-run",
         )
     return engine, session_factory, prepared, run.id
+
+
+@pytest.mark.asyncio
+async def test_wash_review_uses_exact_sell_lots_and_shared_buy_funding_groups(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, review_runtime: _ReviewRuntime
+) -> None:
+    supervisor, validation_executor = review_runtime
+    inputs, (aapl, msft, buy) = _shared_funding_case()
+    loss_lot, msft_lot = inputs.lots
+    trade_date = inputs.proposed_trade_date
+    start, end = trade_date - timedelta(days=25), trade_date - timedelta(days=3)
+    inputs = replace(
+        inputs,
+        lots=(
+            replace(loss_lot, shares=Decimal(8)),
+            replace(loss_lot, broker_lot_id="second-loss", shares=Decimal(1)),
+            replace(
+                loss_lot,
+                broker_lot_id="flat-lot",
+                shares=Decimal(1),
+                adjusted_unit_basis_usd=Decimal(100),
+            ),
+            replace(msft_lot, adjusted_unit_basis_usd=Decimal(100)),
+        ),
+        policy=replace(
+            inputs.policy, settings=replace(inputs.policy.settings, max_sell_lots_per_batch=4)
+        ),
+        source_metadata=replace(
+            inputs.source_metadata,
+            transaction_history_start_date=start,
+            transaction_history_end_date=end,
+        ),
+    )
+    aapl = replace(
+        aapl,
+        shares=Decimal(3),
+        selected_lots=(
+            *aapl.selected_lots,
+            LotAllocation("second-loss", Decimal(1)),
+            LotAllocation("flat-lot", Decimal(1)),
+        ),
+    )
+    # An extra membership has no funding SELL and must not inherit the BUY notice.
+    buy = replace(buy, group_ids=(*buy.group_ids, "unrelated"))
+    initial = _service_outcome(inputs, (aapl, msft, buy), core_group_id="sale:AAPL")
+    engine, session_factory, _, run_id = await _seed_real_writer_run(
+        tmp_path, inputs, initial, monkeypatch, supervisor, validation_executor
+    )
+    try:
+        with session_factory() as session:
+            run = session.get(OptimizerRun, run_id)
+            assert run is not None
+            saved = _recommendations(session, run)
+            _, exported = export_run(session, run, "csv")
+        aapl_leg, msft_leg, buy_leg = (
+            next(leg for leg in saved["consolidated_legs"] if leg["ticker"] == ticker)
+            for ticker in ("AAPL", "MSFT", "NEWETF")
+        )
+        aapl_id, msft_id = (leg["group_ids"][0] for leg in (aapl_leg, msft_leg))
+        by_group = {group["group_id"]: group["wash_history_reviews"] for group in saved["groups"]}
+        assert len(by_group) == 3
+        assert all(
+            not reviews for key, reviews in by_group.items() if key not in {aapl_id, msft_id}
+        )
+        (buy_notice,) = by_group[msft_id]
+        assert buy_notice["leg_id"] == buy_leg["leg_id"]
+        assert buy_notice["broker_lot_ids"] == []
+        (sell_notice,) = [notice for notice in by_group[aapl_id] if notice != buy_notice]
+        assert buy_notice in by_group[aapl_id]
+        assert sell_notice["leg_id"] == aapl_leg["leg_id"]
+        assert sell_notice["broker_lot_ids"] == ["loss-lot", "second-loss"]
+        assert sell_notice["verified_interval"] == [start.isoformat(), end.isoformat()]
+        assert sell_notice["missing_intervals"] == [
+            [
+                (trade_date - timedelta(days=30)).isoformat(),
+                (start - timedelta(days=1)).isoformat(),
+            ],
+            [(end + timedelta(days=1)).isoformat(), trade_date.isoformat()],
+        ]
+
+        (buy_row,) = [row for row in csv.DictReader(io.StringIO(exported)) if row["side"] == "BUY"]
+        csv_notices = json.loads(buy_row["wash_history_reviews_json"])
+        assert sorted(csv_notices, key=lambda notice: notice["group_id"]) == [
+            {**buy_notice, "group_id": group_id} for group_id in sorted((aapl_id, msft_id))
+        ]
+
+        subset = _service_outcome(inputs, (msft,), core_group_id="sale:MSFT")
+        _set_candidates(supervisor, {frozenset({"msft-loss-lot"}): subset})
+        with session_factory() as session:
+            run = await optimizer_service.apply_real_selection(
+                session,
+                run_id,
+                OptimizerSelectionInput(selected_group_ids=[msft_id]),
+                supervisor,
+                validation_executor,
+                correlation_id="select-msft-only",
+            )
+            revised = _recommendations(session, run)
+            assert [leg["leg_id"] for leg in revised["consolidated_legs"]] == [msft_leg["leg_id"]]
+            assert all(not group["wash_history_reviews"] for group in revised["groups"])
+    finally:
+        engine.dispose()
 
 
 def _coherent_candidate_legs(
@@ -412,6 +519,12 @@ async def test_previous_quantity_semantics_remain_readable_but_cannot_be_re_solv
             run = session.get(OptimizerRun, run_id)
             assert run is not None
             before = _recommendations(session, run)
+            (group,) = before["groups"]
+            assert group["wash_history_reviews"] == []
+            _, exported = export_run(session, run, "json")
+            (exported_group,) = json.loads(exported)["run"]["groups"]
+            assert exported_group["group_id"] == group["group_id"]
+            assert exported_group["wash_history_reviews"] == []
             fingerprint = run.input_fingerprint
             assert run.solver_version == "t-0045-core-v1"
 

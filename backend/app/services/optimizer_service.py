@@ -64,7 +64,7 @@ from app.domain.portfolio_accounting import (
     planning_mark_fraction_from_inputs,
 )
 from app.domain.trade_dates import resolve_proposed_trade_date
-from app.domain.wash import BuyWashSaleAssessment
+from app.domain.wash import BuyWashSaleAssessment, WashHistoryReview
 from app.optimizer.core import (
     OPTIMIZER_IMPLEMENTATION_VERSION,
     OptimizerMetadata,
@@ -85,6 +85,7 @@ from app.optimizer.validation import CandidateValidation, validate_candidate
 from app.schemas import (
     OptimizerRunInput,
     OptimizerSelectionInput,
+    WashHistoryReviewResponse,
 )
 from app.services.errors import AppError
 from app.services.financial_input_loader import load_financial_inputs
@@ -1754,6 +1755,70 @@ def _persist_legs(
         )
 
 
+def _group_wash_history_reviews(
+    run: OptimizerRun, legs: Sequence[ConsolidatedLeg], validation: CandidateValidation | None
+) -> dict[str, list[WashHistoryReviewResponse]]:
+    if validation is None or not validation.wash_history_reviews:
+        return {}
+
+    legs_by_id = {leg.leg_id: leg for leg in legs}
+    group_ids_by_leg = {
+        leg.leg_id: leg.group_ids or (f"{leg.side.lower()}:{leg.ticker.upper()}",) for leg in legs
+    }
+    sell_lot_owners = {
+        (leg.leg_id, lot.broker_lot_id): group_id
+        for leg in legs
+        if leg.side == "SELL"
+        for lot in leg.selected_lots
+        for group_id in group_ids_by_leg[leg.leg_id]
+    }
+    lots_by_notice: dict[tuple[str, str, WashHistoryReview], set[str]] = {}
+    for evidence in validation.wash_history_reviews:
+        leg = legs_by_id[evidence.leg_id]
+        lot_id = evidence.broker_lot_id
+        if lot_id is not None:
+            group_id = sell_lot_owners[leg.leg_id, lot_id]
+            lots_by_notice.setdefault((group_id, leg.leg_id, evidence.history), set()).add(lot_id)
+        else:
+            # A shared BUY belongs to its actual funding groups, not every linked group label.
+            owners = (
+                {
+                    group_id
+                    for dependency_id in leg.depends_on_leg_ids
+                    for group_id in group_ids_by_leg[dependency_id]
+                }
+                if leg.depends_on_leg_ids
+                else group_ids_by_leg[leg.leg_id]
+            )
+            for group_id in sorted(owners):
+                lots_by_notice.setdefault((group_id, leg.leg_id, evidence.history), set())
+
+    reviews: dict[str, list[WashHistoryReviewResponse]] = {}
+    for (group_id, leg_id, history), lot_ids in lots_by_notice.items():
+        leg = legs_by_id[leg_id]
+        reviews.setdefault(group_id, []).append(
+            WashHistoryReviewResponse(
+                leg_id=_stable_id(run.id, "leg", leg_id),
+                ticker=leg.ticker.upper(),
+                side=leg.side,
+                broker_lot_ids=sorted(lot_ids),
+                reason=cast(
+                    Literal["incomplete_acquisition_history", "incomplete_executed_loss_history"],
+                    history.reason,
+                ),
+                proposed_trade_date=history.proposed_trade_date,
+                verified_interval=history.verified_interval,
+                missing_intervals=list(history.missing_intervals),
+                verification_instruction=(
+                    "Verify acquisitions of substantially identical securities on the uncovered dates."
+                    if leg.side == "SELL"
+                    else "Verify executed loss sales of substantially identical securities on the uncovered dates."
+                ),
+            )
+        )
+    return reviews
+
+
 def _persist_groups(
     session: Session,
     run: OptimizerRun,
@@ -1772,6 +1837,7 @@ def _persist_groups(
     validated_lot_effects = plan.validated_lot_effects
     metrics = plan.metrics
     persisted_group_ids = plan.persisted_group_ids
+    wash_reviews_by_group = _group_wash_history_reviews(run, legs, outcome.validation)
 
     def exact_notional(leg: ConsolidatedLeg) -> Fraction:
         mark = planning_mark_fraction_from_inputs(prepared.inputs, leg.ticker)
@@ -1820,8 +1886,13 @@ def _persist_groups(
         exclusive_buys = [leg for leg in group_buys if len(leg.group_ids) == 1]
         buy_is_fully_attributed = len(exclusive_buys) == len(group_buys)
         rationale = priority.rationale if priority is not None else ()
+        wash_reviews = wash_reviews_by_group.get(core_group_id, [])
         wash_status = (
-            "validated" if group_sells and outcome.validation is not None else "not_applicable"
+            "manual_review"
+            if wash_reviews
+            else "validated"
+            if group_sells and outcome.validation is not None
+            else "not_applicable"
         )
         impact: dict[str, object] = {
             "wash_status": wash_status,
@@ -1856,6 +1927,10 @@ def _persist_groups(
             if any(len(leg.group_ids) > 1 for leg in group_buys)
             else "",
         }
+        if wash_reviews:
+            impact["wash_history_reviews"] = [
+                review.model_dump(mode="json") for review in wash_reviews
+            ]
         sleeve_key: str | None = None
         for leg in group_sells:
             security = prepared.inputs.security_for(leg.ticker)
@@ -2129,6 +2204,17 @@ def _run_state(session: Session, run_id: str) -> tuple[OptimizerRun, _RunState]:
             status_code=409,
             details={"basket_unchanged": True},
         )
+    # Current inputs authorize the edit; the saved inputs supply the re-solve evidence.
+    try:
+        saved_inputs = saved_inputs or _financial_inputs_for_saved_run(run)
+    except (TypeError, ValueError) as exc:
+        raise AppError(
+            "stale_run_source",
+            "The saved optimizer inputs are unavailable; create a fresh optimizer run",
+            status_code=409,
+            details={"basket_unchanged": True, "requires_fresh_run": True},
+        ) from exc
+    prepared = replace(prepared, inputs=saved_inputs)
     universe, _selected_by_core, current_selected_lots = _existing_group_state(session, run)
     metrics = run.metrics if isinstance(run.metrics, dict) else {}
     state = _RunState(
@@ -2559,6 +2645,7 @@ def real_run_recommendations(session: Session, run: OptimizerRun) -> dict[str, o
                 "selected": group.selected,
                 "leg_ids": leg_ids_by_group.get(group.id, []),
                 "warnings": _group_warnings(group),
+                "wash_history_reviews": group.impact.get("wash_history_reviews", []),
             }
         )
     legs = session.scalars(

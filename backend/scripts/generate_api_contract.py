@@ -37,6 +37,11 @@ def _schema_type(schema: dict[str, Any] | bool | None) -> str:
         variants = [{**schema, "type": item} for item in schema_type]
         return " | ".join(dict.fromkeys(_schema_type(item) for item in variants))
     if schema_type == "array":
+        prefix_items = schema.get("prefixItems")
+        if isinstance(prefix_items, list) and schema.get("minItems") == schema.get(
+            "maxItems"
+        ) == len(prefix_items):
+            return "[" + ", ".join(_schema_type(item) for item in prefix_items) + "]"
         return f"Array<{_schema_type(schema.get('items'))}>"
     if schema_type == "object":
         properties = schema.get("properties", {})

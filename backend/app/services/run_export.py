@@ -90,6 +90,7 @@ def export_run(session: Session, run: OptimizerRun, file_format: str) -> tuple[s
         "estimated_tax_benefit_status",
         "warnings",
         "optimizer_metrics_json",
+        "wash_history_reviews_json",
     ]
     writer = csv.DictWriter(output, fieldnames=fields)
     writer.writeheader()
@@ -131,6 +132,12 @@ def export_run(session: Session, run: OptimizerRun, file_format: str) -> tuple[s
         else set()
     )
     groups_by_id = {group["group_id"]: group for group in export_groups}
+    reviews_by_leg: dict[object, list[dict[str, object]]] = {}
+    for group in export_groups:
+        for review in cast(list[dict[str, object]], group["wash_history_reviews"]):
+            reviews_by_leg.setdefault(review["leg_id"], []).append(
+                {**review, "group_id": group["group_id"]}
+            )
     for leg in export_legs:
         group_ids = cast(list[str], leg["group_ids"])
         linked_groups = [groups_by_id[group_id] for group_id in group_ids]
@@ -138,6 +145,12 @@ def export_run(session: Session, run: OptimizerRun, file_format: str) -> tuple[s
             cast(list[dict[str, object]], leg["selected_lots"]) if leg["side"] == "SELL" else [None]
         )
         for lot in lot_rows:
+            reviews = [
+                review
+                for review in reviews_by_leg.get(leg["leg_id"], [])
+                if lot is None or lot["broker_lot_id"] in cast(list[str], review["broker_lot_ids"])
+            ]
+
             writer.writerow(
                 {
                     **{key: metadata.get(key) for key in fields if key in metadata},
@@ -149,6 +162,9 @@ def export_run(session: Session, run: OptimizerRun, file_format: str) -> tuple[s
                     "selected": leg["selected"],
                     "leg_id": leg["leg_id"],
                     "side": leg["side"],
+                    "wash_history_reviews_json": json.dumps(reviews, separators=(",", ":"))
+                    if reviews
+                    else "",
                     "ticker": leg["ticker"],
                     "shares": leg["shares"],
                     "estimated_notional_usd": leg["estimated_notional_usd"],

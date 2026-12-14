@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import csv
+import io
+import json
 import time
 from collections.abc import Callable
 from dataclasses import replace
@@ -16,6 +19,7 @@ from sqlalchemy import func, select
 from app.db.migrate import upgrade_database
 from app.db.models import Account, OptimizerRun, Policy
 from app.db.session import create_database_engine, make_session_factory
+from app.domain.portfolio_accounting import ConsolidatedLeg, LotAllocation
 from app.optimizer.core import OptimizerMetadata, OptimizerRequest, OptimizerResult, optimize_worker
 from app.optimizer.diagnostics import DIAGNOSTICS_KEY
 from app.optimizer.runtime import (
@@ -203,6 +207,108 @@ def test_optimizer_http_capacity_rejection_and_validation_timeout_persist_truthf
             assert evidence["final_objective"] is None
             assert evidence["variants"] is None
             assert run.status == "TIMEOUT"
+    app.state.runtime.engine.dispose()
+
+
+def test_optimizer_http_persists_wash_notices_for_reopen_and_export(
+    app_factory: AppFactory, tmp_path: Path
+) -> None:
+    app, client = _app(
+        app_factory,
+        tmp_path,
+        "optimizer-wash-review.sqlite3",
+        lots=(
+            lot(lot_id="synthetic-loss", shares=Decimal("0.5"), total_cost=Decimal(100)),
+            lot(lot_id="synthetic-gain", shares=Decimal("0.5"), total_cost=Decimal(40)),
+        ),
+    )
+    trade_date = HISTORY_END + timedelta(days=7)
+
+    def proposed_basket(request: OptimizerRequest) -> OptimizerResult:
+        if request.sell_lot_ids is not None:
+            return _candidate_result(request, "search_incomplete")
+        return replace(
+            _candidate_result(request, "ready"),
+            legs=(
+                ConsolidatedLeg(
+                    "sell:VTI",
+                    "SELL",
+                    "VTI",
+                    Decimal(1),
+                    Decimal("100.25"),
+                    (
+                        LotAllocation("synthetic-loss", Decimal("0.5")),
+                        LotAllocation("synthetic-gain", Decimal("0.5")),
+                    ),
+                    sequence=0,
+                    group_ids=("sale:VTI",),
+                ),
+                ConsolidatedLeg(
+                    "buy:ITOT",
+                    "BUY",
+                    "ITOT",
+                    Decimal("10.10"),
+                    Decimal("10.02"),
+                    depends_on_leg_ids=("sell:VTI",),
+                    sequence=1,
+                    group_ids=("sale:VTI",),
+                ),
+            ),
+        )
+
+    with client:
+        activate_test_policy(client, replacement_ticker="ITOT")
+        app.state.runtime.optimizer_supervisor = _InjectedOptimizerSupervisor(proposed_basket)
+        created = client.post(
+            "/api/v1/optimizer/runs", json={"proposed_trade_date": trade_date.isoformat()}
+        )
+        assert created.status_code == 201, created.text
+        basket = created.json()
+        path = f"/api/v1/optimizer/runs/{basket['run_id']}"
+        (group,) = basket["groups"]
+        assert group["impact"]["wash_status"] == "manual_review"
+        notices = {notice["side"]: notice for notice in group["wash_history_reviews"]}
+        assert set(notices) == {"BUY", "SELL"}
+        for side, reason, ticker, instruction in (
+            ("BUY", "incomplete_executed_loss_history", "ITOT", "executed loss sales"),
+            ("SELL", "incomplete_acquisition_history", "VTI", "acquisitions"),
+        ):
+            notice = notices[side]
+            assert notice["reason"] == reason
+            assert notice["ticker"] == ticker
+            assert notice["proposed_trade_date"] == trade_date.isoformat()
+            assert notice["verified_interval"] == [
+                HISTORY_START.isoformat(),
+                HISTORY_END.isoformat(),
+            ]
+            assert notice["missing_intervals"] == [
+                [(HISTORY_END + timedelta(days=1)).isoformat(), trade_date.isoformat()]
+            ]
+            assert instruction in notice["verification_instruction"]
+            assert reason not in basket["warnings"]
+
+        failed = client.post(f"{path}/selection", json={"selected_group_ids": [group["group_id"]]})
+        assert failed.status_code == 422, failed.text
+        assert failed.json()["code"] == "optimizer_subset_rejected"
+
+    with client:
+        reopened = client.get(f"{path}/recommendations")
+        assert reopened.json() == basket
+        exported = client.get(f"{path}/export?format=json")
+        assert exported.json()["run"]["groups"] == basket["groups"]
+        csv_export = client.get(f"{path}/export?format=csv")
+        assert csv_export.is_success
+        rows = list(csv.DictReader(io.StringIO(csv_export.text)))
+        assert len(rows) == 4
+        assert rows[0]["wash_history_reviews_json"] == ""
+        trades = {(row["side"], row["broker_lot_id"]): row for row in rows[1:]}
+        assert trades["SELL", "synthetic-gain"]["wash_history_reviews_json"] == ""
+        for side, lot_id in (("SELL", "synthetic-loss"), ("BUY", "")):
+            row = trades[side, lot_id]
+            assert json.loads(row["wash_history_reviews_json"]) == [
+                {**notices[side], "group_id": group["group_id"]}
+            ]
+            assert row["leg_id"] == notices[side]["leg_id"]
     app.state.runtime.engine.dispose()
 
 

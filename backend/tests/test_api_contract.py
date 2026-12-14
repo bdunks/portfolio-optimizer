@@ -209,3 +209,12 @@ def test_checked_in_contract_artifacts_are_current() -> None:
         text=True,
     )
     assert checked.returncode == 0, checked.stdout + checked.stderr
+
+
+def test_generated_wash_review_intervals_are_date_string_pairs() -> None:
+    root = Path(__file__).resolve().parents[2]
+    generated = (root / "frontend" / "src" / "types" / "api.ts").read_text(encoding="utf-8")
+    _, _, review = generated.partition("export type WashHistoryReviewResponse = {")
+    fields = review.partition("\n};")[0].splitlines()
+    assert '  "verified_interval": [string, string];' in fields
+    assert '  "missing_intervals": Array<[string, string]>;' in fields

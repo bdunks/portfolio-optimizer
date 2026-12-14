@@ -379,6 +379,7 @@ export type RecommendationGroupResponse = {
   "selected": boolean;
   "leg_ids": Array<string>;
   "warnings": Array<string>;
+  "wash_history_reviews"?: Array<WashHistoryReviewResponse>;
 };
 
 export type RecommendationLegResponse = {
@@ -488,6 +489,18 @@ export type WashAcquisitionResponse = {
   "source": string;
   "is_acquisition": boolean;
   "lookback_window_end_date": string;
+};
+
+export type WashHistoryReviewResponse = {
+  "leg_id": string;
+  "ticker": string;
+  "side": "BUY" | "SELL";
+  "broker_lot_ids": Array<string>;
+  "reason": "incomplete_acquisition_history" | "incomplete_executed_loss_history";
+  "proposed_trade_date": string;
+  "verified_interval": [string, string];
+  "missing_intervals": Array<[string, string]>;
+  "verification_instruction": string;
 };
 
 export type WashRestrictionResponse = {

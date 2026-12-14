@@ -79,6 +79,7 @@ from app.optimizer.diagnostics import (
 from app.optimizer.validation import (
     CandidateValidation,
     ObjectivePolicy,
+    WashHistoryReviewEvidence,
     read_objective_policy,
     validate_candidate,
 )
@@ -150,6 +151,7 @@ class OptimizerResult:
     status: str
     legs: tuple[ConsolidatedLeg, ...]
     metadata: OptimizerMetadata
+    wash_history_reviews: tuple[WashHistoryReviewEvidence, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -765,7 +767,8 @@ def _screen(
                 break
         if representative_assessment is None:
             return None, ("sell_wash_owner_assessment_mismatch",)
-        if not representative_assessment.eligible:
+        wash_reasons = representative_assessment.blocking_reasons
+        if wash_reasons:
             for index, candidate in enumerate(loss_candidates):
                 if index % 64 == 0 and time.monotonic() >= deadline:
                     return None, ("deadline_during_sell_wash_screening",)
@@ -780,8 +783,8 @@ def _screen(
                         "ticker": ticker,
                         "lot_id": lot_id,
                         "reasons": bounded(
-                            representative_assessment.reasons,
-                            len(representative_assessment.reasons),
+                            wash_reasons,
+                            len(wash_reasons),
                         ),
                     }
                     if counts.wash_blocks.has_room
@@ -789,7 +792,7 @@ def _screen(
                 )
                 warnings.extend(
                     f"sell_wash_sale_ineligible:{ticker}:{lot_id}:{reason}"
-                    for reason in representative_assessment.reasons
+                    for reason in wash_reasons
                 )
         elif recent_ids:
             # The owner assessment establishes that these available lots, at their maximum
@@ -1032,32 +1035,27 @@ def _screen(
         ticker = candidate.ticker
         sleeve = candidate.assignment.sleeve_key
         counts.record("examined", "BUY", ticker, sleeve, ("ranked_etf",))
-        buy_wash_assessments = assess_proposed_buys(
+        (buy_wash_assessment,) = assess_proposed_buys(
             inputs,
             (ProposedBuy(ticker, _ONE, f"screen-buy:{ticker}", inputs.proposed_trade_date),),
         )
         if time.monotonic() >= deadline:
             return None, ("deadline_during_buy_screening",)
-        if not all(assessment.eligible for assessment in buy_wash_assessments):
+        wash_reasons = buy_wash_assessment.blocking_reasons
+        if wash_reasons:
             counts.record("wash_excluded", "BUY", ticker, sleeve, ("ranked_etf",))
             counts.wash_blocks.add(
                 {
                     "side": "BUY",
                     "ticker": ticker,
                     "sleeve": sleeve,
-                    "reasons": bounded(
-                        reason
-                        for assessment in buy_wash_assessments
-                        for reason in assessment.reasons
-                    ),
+                    "reasons": bounded(wash_reasons),
                 }
                 if counts.wash_blocks.has_room
                 else None
             )
             warnings.extend(
-                f"buy_wash_sale_ineligible:{ticker}:{reason}"
-                for assessment in buy_wash_assessments
-                for reason in assessment.reasons
+                f"buy_wash_sale_ineligible:{ticker}:{reason}" for reason in wash_reasons
             )
             continue
         # Retain unavailable ranks: only wash ineligibility can give the next ticker its turn.
@@ -3075,7 +3073,7 @@ def _optimize(
             warnings=timeout_warnings,
         )
         return OptimizerResult("deadline_exceeded", (), meta)
-    return OptimizerResult(status, best_legs, meta)
+    return OptimizerResult(status, best_legs, meta, best_validation.wash_history_reviews)
 
 
 def resolve_subset(

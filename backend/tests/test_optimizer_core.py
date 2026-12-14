@@ -3490,10 +3490,12 @@ def test_objective_policy_normalizes_four_core_weights() -> None:
         ),
     ],
 )
+@pytest.mark.parametrize("history_gap", [False, True], ids=["covered", "review"])
 def test_subset_harvest_and_empty_subset_enforce_strict_preference_under_tight_buy_slots(
     allowed: tuple[AllowedSecurity, ...],
     expected_replacement: str,
     expected_empty_buy: str,
+    history_gap: bool,
 ) -> None:
     inputs = _inputs()
     _equity, cash = inputs.policy.allocation.sleeves
@@ -3563,24 +3565,154 @@ def test_subset_harvest_and_empty_subset_enforce_strict_preference_under_tight_b
         ),
     )
 
-    fresh = optimize_worker(OptimizerRequest(inputs, sell_lot_ids=None), time.monotonic() + 10)
-    assert fresh.status == "ready", (fresh.metadata.warnings, fresh.metadata.solver_statuses)
-    assert fresh.metadata.selected_lot_ids == ("b1-loss-lot",)
-    assert [leg.ticker for leg in fresh.legs if leg.side == "BUY"] == [expected_replacement]
-    assert validate_candidate(inputs, fresh.legs).accepted
+    if history_gap:
+        inputs = _with_verified_wash_gap(inputs)
+    request = OptimizerRequest(inputs)
+    fresh = optimize_worker(request, time.monotonic() + 10)
+    subset = resolve_subset(request, ("b1-loss-lot",), time.monotonic() + 10)
+    empty_subset = resolve_subset(request, (), time.monotonic() + 10)
 
-    subset = resolve_subset(OptimizerRequest(inputs), ("b1-loss-lot",), time.monotonic() + 10)
-    assert subset.status == "ready", (subset.metadata.warnings, subset.metadata.solver_statuses)
-    assert subset.metadata.selected_lot_ids == ("b1-loss-lot",)
-    assert [leg.ticker for leg in subset.legs if leg.side == "BUY"] == [expected_replacement]
-    assert validate_candidate(inputs, subset.legs).accepted
+    for result, expected_lots, expected_buy in (
+        (fresh, ("b1-loss-lot",), expected_replacement),
+        (subset, ("b1-loss-lot",), expected_replacement),
+        (empty_subset, (), expected_empty_buy),
+    ):
+        assert result.status == "ready", (result.metadata.warnings, result.metadata.solver_statuses)
+        assert result.metadata.selected_lot_ids == expected_lots
+        assert [leg.ticker for leg in result.legs if leg.side == "BUY"] == [expected_buy]
+        exact = validate_candidate(inputs, result.legs)
+        assert exact.accepted, exact.reasons
+        assert result.wash_history_reviews == exact.wash_history_reviews
+        assert [row.broker_lot_id for row in exact.wash_history_reviews] == (
+            [*expected_lots, None] if history_gap else []
+        )
+    assert all(leg.side == "BUY" for leg in empty_subset.legs)
 
-    empty_subset = resolve_subset(OptimizerRequest(inputs), (), time.monotonic() + 10)
-    assert empty_subset.status == "ready", (
-        empty_subset.metadata.warnings,
-        empty_subset.metadata.solver_statuses,
+    if history_gap:
+        sell, buy = subset.legs
+        orphan = validate_candidate(inputs, (sell,))
+        assert f"etf_tlh_replacement_missing:B1:{expected_replacement}" in orphan.reasons
+        # A screened but unsold loss cannot authorize falling through to a lower rank.
+        if expected_replacement != expected_empty_buy:
+            unrelated_buy = replace(empty_subset.legs[0], ticker=buy.ticker)
+            wrong_rank = validate_candidate(inputs, (unrelated_buy,))
+            assert (
+                f"buy_not_highest_ranked_eligible:beta:{expected_replacement}:{expected_empty_buy}"
+                in wrong_rank.reasons
+            )
+            conflicting_buy = replace(buy, ticker=sell.ticker)
+            conflict = validate_candidate(inputs, (sell, conflicting_buy))
+            assert "accounting:buy_sell_same_ticker" in conflict.reasons
+            assert not conflict.wash_history_reviews
+
+
+def _with_verified_wash_gap(inputs: FinancialInputs) -> FinancialInputs:
+    return replace(
+        inputs,
+        source_metadata=replace(
+            inputs.source_metadata,
+            transaction_history_end_date=inputs.proposed_trade_date - timedelta(days=7),
+        ),
     )
-    assert not any(leg.side == "SELL" for leg in empty_subset.legs)
-    assert empty_subset.metadata.selected_lot_ids == ()
-    assert [leg.ticker for leg in empty_subset.legs if leg.side == "BUY"] == [expected_empty_buy]
-    assert validate_candidate(inputs, empty_subset.legs).accepted
+
+
+def test_planning_gap_preserves_full_disposal_and_review_only_for_selected_loss_lot() -> None:
+    inputs = _with_verified_wash_gap(_fee_safety_inputs())
+    request = OptimizerRequest(inputs)
+    result = optimize_worker(request, time.monotonic() + 10)
+    assert result.status == "ready", result.metadata.warnings
+    sell, buy = result.legs
+    assert (sell.ticker, buy.ticker) == ("AAPL", "NEWETF")
+    assert LotAllocation("recent-aapl-clearance-lot", Decimal(1)) in sell.selected_lots
+    assert buy.depends_on_leg_ids == (sell.leg_id,)
+
+    exact = validate_candidate(inputs, result.legs)
+    assert exact.accepted, exact.reasons
+    assert result.wash_history_reviews == exact.wash_history_reviews
+    assert [
+        (row.leg_id, row.ticker, row.broker_lot_id, row.history.reason)
+        for row in exact.wash_history_reviews
+    ] == [
+        (sell.leg_id, "AAPL", "loss-lot", "incomplete_acquisition_history"),
+        (buy.leg_id, "NEWETF", None, "incomplete_executed_loss_history"),
+    ]
+    for row in exact.wash_history_reviews:
+        assert row.history.proposed_trade_date == TRADE_DATE
+        assert row.history.verified_interval == (
+            TRADE_DATE - timedelta(days=30),
+            TRADE_DATE - timedelta(days=7),
+        )
+        assert row.history.missing_intervals == ((TRADE_DATE - timedelta(days=6), TRADE_DATE),)
+        assert not any(row.history.reason in warning for warning in result.metadata.warnings)
+
+    incomplete_sale = replace(
+        sell,
+        shares=sell.shares - Decimal(1),
+        selected_lots=tuple(lot for lot in sell.selected_lots if lot.broker_lot_id == "loss-lot"),
+    )
+    blocked = validate_candidate(inputs, (incomplete_sale, buy))
+    assert not blocked.accepted
+    assert any(
+        reason.startswith("wash_sale_ineligible:AAPL:loss-lot:") for reason in blocked.reasons
+    )
+    assert not blocked.wash_history_reviews
+    subset = resolve_subset(request, ("loss-lot",), time.monotonic() + 10)
+    assert not subset.legs
+    assert not subset.wash_history_reviews
+    assert "selected_lot_not_eligible:loss-lot" in subset.metadata.warnings
+
+
+@pytest.mark.parametrize(
+    ("history_verified", "realized_pl", "blocker", "fallback"),
+    [
+        (True, Decimal(-1), "executed_loss_restriction", "ALTETF"),
+        (True, None, "executed_loss_attribution_unknown", "ALTETF"),
+        (False, Decimal(1), "incomplete_executed_loss_history", None),
+    ],
+    ids=["known-loss", "unknown-attribution", "unverified-history"],
+)
+def test_buy_planning_gap_cannot_override_an_independent_blocker(
+    history_verified: bool,
+    realized_pl: Decimal | None,
+    blocker: str,
+    fallback: str | None,
+) -> None:
+    inputs = _with_verified_wash_gap(_ranked_buy_inputs(Decimal(100)))
+    inputs = replace(
+        inputs,
+        source_metadata=replace(
+            inputs.source_metadata, transaction_history_complete=history_verified
+        ),
+        transactions=(
+            TransactionInput(
+                "executed-preferred-sale",
+                "NEWETF",
+                "SELL",
+                NOW - timedelta(days=10),
+                TRADE_DATE - timedelta(days=10),
+                Decimal(1),
+                Decimal(100),
+                False,
+                "executed-preferred-lot",
+                "TEST",
+                realized_pl,
+            ),
+        ),
+    )
+    preferred = ConsolidatedLeg("preferred", "BUY", "NEWETF", Decimal("0.01"), Decimal(100))
+    exact = validate_candidate(inputs, (preferred,))
+    assert not exact.accepted
+    assert not exact.wash_history_reviews
+    reason = f"buy_wash_sale_ineligible:NEWETF:{blocker}"
+    assert reason in exact.reasons
+
+    result = optimize_worker(OptimizerRequest(inputs), time.monotonic() + 10)
+    assert reason in result.metadata.warnings
+    assert [leg.ticker for leg in result.legs] == ([fallback] if fallback else [])
+    assert [review.ticker for review in result.wash_history_reviews] == (
+        [fallback] if fallback else []
+    )
+    if fallback:
+        fallback_exact = validate_candidate(inputs, result.legs)
+        assert fallback_exact.accepted, fallback_exact.reasons
+        assert fallback_exact.wash_history_reviews == result.wash_history_reviews

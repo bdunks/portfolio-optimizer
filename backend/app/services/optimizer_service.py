@@ -10,12 +10,15 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import subprocess
 import time
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import date, datetime
 from decimal import Decimal
 from fractions import Fraction
+from functools import cache
+from pathlib import Path
 from typing import Any, Literal, TypeGuard, cast
 from uuid import UUID, uuid4, uuid5
 
@@ -70,6 +73,7 @@ from app.optimizer.core import (
     TradeGroupPriority,
     optimize_worker,
 )
+from app.optimizer.diagnostics import DIAGNOSTICS_KEY, exact_text, objective
 from app.optimizer.runtime import (
     BoundedValidationExecutor,
     ProcessSupervisor,
@@ -841,6 +845,23 @@ def _approximate_unit_basis_lot_ids(
     ]
 
 
+@cache
+def _application_git_revision() -> str:
+    try:
+        prefix, revision = subprocess.check_output(
+            ["git", "rev-parse", "--show-prefix", "HEAD"],
+            cwd=Path(__file__).resolve().parents[3],
+            stderr=subprocess.DEVNULL,
+            timeout=0.2,
+            text=True,
+        ).splitlines()
+        if not prefix and len(revision) in {40, 64}:
+            return revision
+    except IndexError, OSError, ValueError, subprocess.SubprocessError:
+        pass
+    return "unknown"
+
+
 def _optimizer_metrics(
     prepared: PreparedOptimizerRun, result: ValidatedOptimizerCandidate
 ) -> dict[str, object]:
@@ -1167,6 +1188,53 @@ def _update_persisted_run(
     run.input_fingerprint = prepared.input_fingerprint
     run.frozen_input_bundle = prepared.frozen_input_bundle
     run.batch_settings = prepared.batch_settings
+    diagnostics = metadata.decision_diagnostics
+    if diagnostics is not None:
+        validation = outcome.validation
+        final = objective(validation)
+        baseline = diagnostics.get("no_trade_objective")
+        delta = None
+        if final is not None and isinstance(baseline, dict):
+            before = baseline["components_exact"]
+            after = final["components_exact"]
+            if (
+                isinstance(after, dict)
+                and isinstance(before, dict)
+                and before.keys() == after.keys()
+            ):
+                delta = {
+                    key: exact_text(Fraction(value) - Fraction(before[key]))
+                    if isinstance(value, str) and isinstance(before[key], str)
+                    else None
+                    for key, value in after.items()
+                }
+        capacity = None
+        if validation is not None and validation.accepted and validation.evaluation is not None:
+            settings = prepared.inputs.policy.settings
+            legs = outcome.candidate.legs
+            used = {
+                "sell_tickers": sum(leg.side == "SELL" for leg in legs),
+                "sell_lots": validation.evaluation.selected_lots_count,
+                "total_orders": len(legs),
+            }
+            caps = {
+                "sell_tickers": settings.max_sell_tickers_per_batch,
+                "sell_lots": settings.max_sell_lots_per_batch,
+                "total_orders": settings.max_total_orders_per_batch,
+            }
+            capacity = {
+                "used": used,
+                "slack": {
+                    key: cap - used[key] if cap is not None else None for key, cap in caps.items()
+                },
+            }
+        metrics[DIAGNOSTICS_KEY] = {
+            **diagnostics,
+            "application_git_revision": _application_git_revision(),
+            "final_objective": final,
+            "final_minus_no_trade_exact": delta,
+            "final_capacity": capacity,
+        }
     run.metrics = metrics
     run_warnings = list(metadata.warnings)
     if outcome.validation is not None:
@@ -1848,6 +1916,19 @@ def _persist_initial_timeout(
             "engine": "production_optimizer",
             "optimizer_status": "deadline_exceeded",
             "timeout_message": "The production optimizer did not finish and validate within its shared deadline",
+            DIAGNOSTICS_KEY: {
+                "version": 1,
+                "worker_status": "unavailable",
+                "reason": "shared_deadline_timeout",
+                "application_git_revision": _application_git_revision(),
+                "solver_versions": None,
+                "screening": None,
+                "variants": None,
+                "no_trade_objective": None,
+                "final_objective": None,
+                "final_minus_no_trade_exact": None,
+                "final_capacity": None,
+            },
             "basket_revision": 0,
             "selection_universe": {},
             "estimated_realized_st_usd": "0",
@@ -2410,7 +2491,9 @@ def real_run_summary(run: OptimizerRun, session: Session) -> dict[str, object]:
         "no_trade_reason": metrics.get("no_trade_reason"),
         "warnings": list(run.warnings or []),
         "tax_profile_configured": bool(metrics.get("tax_profile_configured", False)),
-        "optimizer_metrics": metrics,
+        "optimizer_metrics": {
+            key: value for key, value in metrics.items() if key != DIAGNOSTICS_KEY
+        },
         "frozen_display_context": _run_display_context(run),
     }
 

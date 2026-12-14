@@ -3,9 +3,12 @@ from __future__ import annotations
 import time
 from collections.abc import Callable
 from dataclasses import replace
+from datetime import timedelta
+from decimal import Decimal
 from pathlib import Path
 from uuid import uuid4
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select
@@ -14,6 +17,7 @@ from app.db.migrate import upgrade_database
 from app.db.models import Account, OptimizerRun, Policy
 from app.db.session import create_database_engine, make_session_factory
 from app.optimizer.core import OptimizerMetadata, OptimizerRequest, OptimizerResult, optimize_worker
+from app.optimizer.diagnostics import DIAGNOSTICS_KEY
 from app.optimizer.runtime import (
     DEFAULT_TIMEOUT_SECONDS,
     DEFAULT_VALIDATION_RESERVE_SECONDS,
@@ -28,10 +32,12 @@ from tests.etrade_snapshot_support import (
     NOW,
     adapter,
     http_responses,
+    lot,
     position,
     quote,
     quote_response,
     response,
+    transaction,
 )
 from tests.policy_fixture import activate_test_policy
 from tests.test_support import AppFactory
@@ -103,12 +109,21 @@ def _candidate_result(request: OptimizerRequest, status: str) -> OptimizerResult
     return OptimizerResult(status, (), metadata)
 
 
-def _app(app_factory: AppFactory, tmp_path: Path, name: str) -> tuple[FastAPI, TestClient]:
+def _app(
+    app_factory: AppFactory,
+    tmp_path: Path,
+    name: str,
+    *,
+    transactions: tuple[dict[str, object], ...] = (),
+    lots: tuple[dict[str, object], ...] | None = None,
+) -> tuple[FastAPI, TestClient]:
     engine = create_database_engine(f"sqlite:///{tmp_path / name}")
     upgrade_database(engine)
     broker, _, _ = adapter(
         [
-            *http_responses(position_rows=(position("VTI"),)),
+            *http_responses(
+                position_rows=(position("VTI"),), lot_rows=lots, transaction_rows=transactions
+            ),
             response(
                 quote_response(
                     quote("ITOT", timestamp=int(NOW.timestamp())),
@@ -179,16 +194,15 @@ def test_optimizer_http_capacity_rejection_and_validation_timeout_persist_truthf
         assert recommendations["groups"] == []
         assert recommendations["consolidated_legs"] == []
         assert recommendations["optimizer_metrics"]["orders_count"] == 0
+        assert DIAGNOSTICS_KEY not in recommendations["optimizer_metrics"]
         with app.state.runtime.session_factory() as session:
-            saved_run = session.get(OptimizerRun, run_id)
-            assert saved_run is not None
-            assert saved_run.status == "TIMEOUT"
-            assert (
-                session.scalar(
-                    select(func.count()).select_from(OptimizerRun).where(OptimizerRun.id == run_id)
-                )
-                == 1
-            )
+            run = session.get(OptimizerRun, run_id)
+            assert run is not None
+            evidence = run.metrics[DIAGNOSTICS_KEY]
+            assert evidence["worker_status"] == "unavailable"
+            assert evidence["final_objective"] is None
+            assert evidence["variants"] is None
+            assert run.status == "TIMEOUT"
     app.state.runtime.engine.dispose()
 
 
@@ -244,6 +258,11 @@ def test_optimizer_http_selection_search_incomplete_preserves_recommendations(
         assert initial.status_code == 201
         run_id = initial.json()["run_id"]
         before = client.get(f"/api/v1/optimizer/runs/{run_id}/recommendations").json()
+        with app.state.runtime.session_factory() as session:
+            legacy = session.get(OptimizerRun, run_id)
+            assert legacy is not None
+            assert DIAGNOSTICS_KEY not in legacy.metrics
+        assert before["status"] == "complete"
 
         app.state.runtime.optimizer_supervisor = _InjectedOptimizerSupervisor(
             lambda request: _candidate_result(request, "search_incomplete")
@@ -296,6 +315,79 @@ def test_optimizer_http_stale_initial_run_is_not_published(
             client.get(f"/api/v1/optimizer/runs/{incomplete_run_id}/recommendations").json()
             == saved
         )
+    app.state.runtime.engine.dispose()
+
+
+@pytest.mark.parametrize("recent_acquisition", [False, True], ids=["tight-cap", "wash-conflict"])
+def test_optimizer_diagnostics_persist_privately_and_distinguish_wash_from_capacity(
+    app_factory: AppFactory,
+    tmp_path: Path,
+    recent_acquisition: bool,
+) -> None:
+    app, client = _app(
+        app_factory,
+        tmp_path,
+        "optimizer-diagnostics.sqlite3",
+        transactions=(transaction(ticker="VTI", trade_date=HISTORY_END - timedelta(days=7)),)
+        if recent_acquisition
+        else (),
+        lots=tuple(
+            lot(lot_id=f"synthetic-{i}", shares=Decimal("0.25"), total_cost=Decimal(cost))
+            for i, cost in enumerate((60, 45, 40, 35))
+        ),
+    )
+    with client:
+        activate_test_policy(
+            client,
+            replacement_ticker="ITOT",
+            allocation_weight="1",
+            tax_weight="0",
+            allocation_targets=("100", "0"),
+        )
+        created = client.post(
+            "/api/v1/optimizer/runs", json={"proposed_trade_date": HISTORY_END.isoformat()}
+        )
+        assert created.status_code == 201, created.text
+        run_id = created.json()["run_id"]
+    with client:
+        reopened = client.get(f"/api/v1/optimizer/runs/{run_id}/recommendations")
+        assert reopened.json() == created.json()
+        for payload in (
+            created,
+            reopened,
+            *(
+                client.get(f"/api/v1/optimizer/runs/{run_id}/export?format={fmt}")
+                for fmt in ("json", "csv")
+            ),
+        ):
+            assert payload.is_success
+            assert DIAGNOSTICS_KEY not in payload.text
+        with app.state.runtime.session_factory() as session:
+            run = session.get(OptimizerRun, run_id)
+            assert run is not None
+            evidence = run.metrics[DIAGNOSTICS_KEY]
+            assert evidence["version"] == 1
+            assert evidence["application_git_revision"]
+            assert evidence["solver_versions"] == run.metrics["solver_versions"]
+            blocks = evidence["screening"]["wash_blocks"]
+            assert evidence["final_minus_no_trade_exact"] is not None
+            lot_cap_pruned = any(
+                variant.get("sell_pass", {})
+                .get("pruned_units", {})
+                .get("sell_lot_cap", {})
+                .get("count", 0)
+                for variant in evidence["variants"]
+            )
+            if recent_acquisition:
+                assert blocks["count"] > 0
+                assert any(
+                    row["side"] == "SELL" and row["ticker"] == "VTI" for row in blocks["rows"]
+                )
+                assert not lot_cap_pruned
+            else:
+                assert blocks["count"] == 0
+                assert lot_cap_pruned
+                assert evidence["winning_region"] is not None
     app.state.runtime.engine.dispose()
 
 

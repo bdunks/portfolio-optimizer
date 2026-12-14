@@ -1658,10 +1658,6 @@ def test_worker_fills_buy_slot_after_filtering_wash_blocked_priority_candidate()
     assert result.status == "ready"
     assert any(leg.side == "BUY" and leg.ticker == "ALTETF" for leg in result.legs)
     assert not any(leg.side == "BUY" and leg.ticker == "NEWETF" for leg in result.legs)
-    assert any(
-        "buy_wash_sale_ineligible:NEWETF:executed_loss_restriction" in warning
-        for warning in result.metadata.warnings
-    )
     assert validate_candidate(inputs, result.legs).accepted
 
 
@@ -2130,7 +2126,6 @@ def test_wash_ineligible_replacement_is_not_recommended() -> None:
 
     assert result.status in {"ready", "no_trade"}
     assert not any(leg.side == "BUY" and leg.ticker == "NEWETF" for leg in result.legs)
-    assert any("buy_wash_sale_ineligible:NEWETF" in warning for warning in result.metadata.warnings)
 
 
 def test_wash_clearance_bundle_is_atomic_under_lot_capacity() -> None:
@@ -2258,10 +2253,6 @@ def test_wash_blocked_sell_does_not_consume_sell_screen_slot() -> None:
 
     assert result.status == "ready"
     assert {leg.ticker for leg in result.legs if leg.side == "SELL"} == {"MSFT"}
-    assert any(
-        warning.startswith("sell_wash_sale_ineligible:AAPL:loss-lot:")
-        for warning in result.metadata.warnings
-    )
     assert validate_candidate(inputs, result.legs).accepted
 
     inputs = _drift_test_inputs(700, 300)
@@ -3003,10 +2994,8 @@ def test_recent_loss_clearance_over_batch_cap_is_not_recommended() -> None:
 
     assert result.status == "no_trade"
     assert result.legs == ()
-    assert any(
-        "clearance_exceeds_max_sell_lots_per_batch" in warning
-        for warning in result.metadata.warnings
-    )
+    assert result.metadata.no_trade_message is not None
+    assert "more clearance lots than the batch allows" in result.metadata.no_trade_message
 
 
 def test_wash_owner_deadline_exception_fails_closed_at_the_optimizer_boundary(
@@ -3707,7 +3696,6 @@ def test_buy_planning_gap_cannot_override_an_independent_blocker(
     assert reason in exact.reasons
 
     result = optimize_worker(OptimizerRequest(inputs), time.monotonic() + 10)
-    assert reason in result.metadata.warnings
     assert [leg.ticker for leg in result.legs] == ([fallback] if fallback else [])
     assert [review.ticker for review in result.wash_history_reviews] == (
         [fallback] if fallback else []

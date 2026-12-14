@@ -144,6 +144,7 @@ class OptimizerMetadata:
     trade_group_priorities: tuple[TradeGroupPriority, ...] = ()
     repair_validate_rank_seconds: float = 0.0
     decision_diagnostics: dict[str, object] | None = None
+    no_trade_message: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -549,7 +550,6 @@ def _screen(
             continue
         if not (inputs.holding_row_is_current(position) and inputs.holding_row_is_current(lot)):
             counts.record("stale", "SELL", ticker, sleeve)
-            warnings.append(f"stale_position_or_lot:{ticker}:{lot.broker_lot_id}")
             continue
         maximum_shares = lot.shares
         if sell_price_exact <= 0:
@@ -605,7 +605,6 @@ def _screen(
 
         if gain_total_exact > 0 and not inputs_profile.tax_rates_complete:
             counts.record("incomplete_tax_rates", "SELL", ticker, sleeve, types)
-            warnings.append(f"gain_candidate_blocked_incomplete_tax_rates:{lot.broker_lot_id}")
             continue
         quantity_gain = decimal_or_fraction(gain_total_exact)
         term = classify_holding_period(lot.acquired_date, inputs.proposed_trade_date)
@@ -727,10 +726,6 @@ def _screen(
                     counts.record(
                         "clearance_lot_cap", "SELL", ticker, candidate.sleeve, candidate.categories
                     )
-                    warnings.append(
-                        f"sell_wash_sale_ineligible:{ticker}:{lot_id}:"
-                        "clearance_exceeds_max_sell_lots_per_batch"
-                    )
             loss_candidates = tuple(feasible_losses)
             if not loss_candidates:
                 continue
@@ -789,10 +784,6 @@ def _screen(
                     }
                     if counts.wash_blocks.has_room
                     else None
-                )
-                warnings.extend(
-                    f"sell_wash_sale_ineligible:{ticker}:{lot_id}:{reason}"
-                    for reason in wash_reasons
                 )
         elif recent_ids:
             # The owner assessment establishes that these available lots, at their maximum
@@ -1053,9 +1044,6 @@ def _screen(
                 }
                 if counts.wash_blocks.has_room
                 else None
-            )
-            warnings.extend(
-                f"buy_wash_sale_ineligible:{ticker}:{reason}" for reason in wash_reasons
             )
             continue
         # Retain unavailable ranks: only wash ineligibility can give the next ticker its turn.
@@ -2981,6 +2969,17 @@ def _optimize(
             solve_seconds=solve_seconds,
             repair_validate_rank_seconds=repair_validate_rank_seconds,
         )
+        if (
+            status == "no_trade"
+            and request.sell_lot_ids is None
+            and not any(row.sales or row.buys for row in screens)
+        ):
+            message = "No SELL lots or BUY candidates remained after screening the frozen inputs."
+            if counts.wash_blocks.count:
+                message += " Wash-sale checks excluded candidates."
+            if ("clearance_lot_cap", "SELL", None, None) in counts.rows:
+                message += " Some loss sales require more clearance lots than the batch allows."
+            meta = replace(meta, no_trade_message=message)
         return OptimizerResult(status, (), meta)
     final_counts = ScreeningCounts()
     emitted_buys = {leg.ticker for leg in best_legs if leg.side == "BUY"}

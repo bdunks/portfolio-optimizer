@@ -950,7 +950,8 @@ def _optimizer_metrics(
         "no_trade_reason": (
             {
                 "code": "no_trade",
-                "message": "The optimizer returned no trades for the frozen inputs.",
+                "message": metadata.no_trade_message
+                or "The optimizer returned no trades for the frozen inputs.",
             }
             if result.status == "no_trade"
             else None
@@ -970,6 +971,24 @@ def _unique_strings(values: object) -> list[str]:
     if not isinstance(values, (list, tuple)):
         return []
     return list(dict.fromkeys(value for value in values if isinstance(value, str) and value))
+
+
+def _saved_run_warnings(values: object) -> list[str]:
+    # Historical runs mixed candidate-screening details into both warning lists.
+    candidate_prefixes = (
+        "stale_position_or_lot:",
+        "gain_candidate_blocked_incomplete_tax_rates:",
+        "sell_wash_sale_ineligible:",
+        "buy_wash_sale_ineligible:",
+        "fractional_remainder_not_executable:",
+        "fractional_cleanup_unsupported:",
+        "buy_exposure_incomplete:",
+        "buy_sector_exposure_incomplete:",
+        "buy_sector_exposure_not_configured:",
+    )
+    return [
+        warning for warning in _unique_strings(values) if not warning.startswith(candidate_prefixes)
+    ]
 
 
 def _core_group_ids(legs: Sequence[ConsolidatedLeg]) -> list[str]:
@@ -2575,10 +2594,12 @@ def real_run_summary(run: OptimizerRun, session: Session) -> dict[str, object]:
         "portfolio_effects": metrics.get("portfolio_effects"),
         "constraints_satisfied": metrics.get("constraints_satisfied"),
         "no_trade_reason": metrics.get("no_trade_reason"),
-        "warnings": list(run.warnings or []),
+        "warnings": _saved_run_warnings(run.warnings),
         "tax_profile_configured": bool(metrics.get("tax_profile_configured", False)),
         "optimizer_metrics": {
-            key: value for key, value in metrics.items() if key != DIAGNOSTICS_KEY
+            key: _saved_run_warnings(value) if key == "warnings" else value
+            for key, value in metrics.items()
+            if key != DIAGNOSTICS_KEY
         },
         "frozen_display_context": _run_display_context(run),
     }

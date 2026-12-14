@@ -349,6 +349,8 @@ def test_optimizer_http_publishes_validated_incumbent_with_incomplete_search_evi
         assert saved["optimizer_metrics"]["optimizer_status"] == "search_incomplete"
         assert saved["optimizer_metrics"]["search_evidence"]["feasibility_proven"] is True
         assert "etf_harvest_variants_truncated" in saved["optimizer_metrics"]["warnings"]
+        assert "etf_harvest_variants_truncated" in initial.json()["warnings"]
+        assert saved["warnings"] == initial.json()["warnings"]
     app.state.runtime.engine.dispose()
 
 
@@ -380,6 +382,10 @@ def test_optimizer_http_selection_search_incomplete_preserves_recommendations(
         assert selection.status_code == 422, selection.text
         assert selection.json()["code"] == "optimizer_subset_rejected"
         assert selection.json()["details"]["basket_unchanged"] is True
+        assert selection.json()["details"]["warnings"] == [
+            "tax_region_search_incomplete_deadline_or_solver",
+            "search_incomplete_no_feasibility_claim",
+        ]
         assert client.get(f"/api/v1/optimizer/runs/{run_id}/recommendations").json() == before
     app.state.runtime.engine.dispose()
 
@@ -494,6 +500,108 @@ def test_optimizer_diagnostics_persist_privately_and_distinguish_wash_from_capac
                 assert blocks["count"] == 0
                 assert lot_cap_pruned
                 assert evidence["winning_region"] is not None
+    app.state.runtime.engine.dispose()
+
+
+def test_optimizer_http_explains_fully_excluded_run_without_publishing_lot_diagnostics(
+    app_factory: AppFactory, tmp_path: Path
+) -> None:
+    lot_count = 250
+    recent = HISTORY_END - timedelta(days=7)
+    app, client = _app(
+        app_factory,
+        tmp_path,
+        "optimizer-excluded.sqlite3",
+        lots=tuple(
+            lot(lot_id=f"excluded-{i}", shares=Decimal("0.004"), total_cost=Decimal(1))
+            for i in range(lot_count)
+        ),
+        transactions=(
+            transaction(ticker="VTI", trade_date=recent),
+            {
+                **transaction(ticker="VTI", trade_date=recent, transaction_type="Sold"),
+                "transactionId": "blocked-buy",
+                "amount": Decimal("10.25"),
+            },
+        ),
+    )
+    with client:
+        created = client.post(
+            "/api/v1/optimizer/runs", json={"proposed_trade_date": HISTORY_END.isoformat()}
+        )
+        assert created.status_code == 201, created.text
+        run = created.json()
+        assert run["optimizer_metrics"]["optimizer_status"] == "no_trade"
+        assert run["groups"] == run["consolidated_legs"] == []
+        assert "No SELL lots or BUY candidates remained" in run["no_trade_reason"]["message"]
+        assert "Wash-sale checks" in run["no_trade_reason"]["message"]
+        assert "wash_sale_ineligible:" not in created.text
+        assert "excluded-" not in created.text
+        reopened = client.get(f"/api/v1/optimizer/runs/{run['run_id']}/recommendations")
+        assert reopened.json() == run
+
+    with app.state.runtime.session_factory() as session:
+        saved = session.get(OptimizerRun, run["run_id"])
+        assert saved is not None
+        assert saved.warnings == run["warnings"]
+        assert saved.metrics["warnings"] == run["optimizer_metrics"]["warnings"]
+        blocks = saved.metrics[DIAGNOSTICS_KEY]["screening"]["wash_blocks"]
+        assert blocks["count"] == lot_count + 1
+        assert 0 < len(blocks["rows"]) < lot_count
+        assert blocks["omitted"] == blocks["count"] - len(blocks["rows"])
+    app.state.runtime.engine.dispose()
+
+
+def test_optimizer_http_projects_legacy_warnings_without_rewriting_the_saved_run(
+    app_factory: AppFactory, tmp_path: Path
+) -> None:
+    app, client = _app(app_factory, tmp_path, "optimizer-legacy-warnings.sqlite3")
+    run_id = str(uuid4())
+    run_warnings = ["tax_region_search_incomplete_deadline_or_solver", "legacy_run_warning"]
+    mixed = [
+        *run_warnings,
+        *(
+            f"sell_wash_sale_ineligible:VTI:legacy-{i}:incomplete_acquisition_history"
+            for i in range(250)
+        ),
+        "buy_wash_sale_ineligible:ITOT:incomplete_executed_loss_history",
+        "stale_position_or_lot:VTI:legacy-stale",
+        "gain_candidate_blocked_incomplete_tax_rates:legacy-gain",
+        "fractional_remainder_not_executable:legacy-fractional",
+        "fractional_cleanup_unsupported:legacy-cleanup",
+        "buy_exposure_incomplete:ITOT",
+        "buy_sector_exposure_incomplete:ITOT",
+        "buy_sector_exposure_not_configured:ITOT",
+    ]
+    metrics = {"optimizer_status": "search_incomplete", "warnings": mixed}
+    with app.state.runtime.session_factory.begin() as session:
+        session.add(
+            OptimizerRun(
+                id=run_id,
+                policy_revision_id=str(uuid4()),
+                source_generation=1,
+                as_of=NOW,
+                status="FAILED",
+                metrics=metrics,
+                warnings=mixed,
+            )
+        )
+
+    with client:
+        path = f"/api/v1/optimizer/runs/{run_id}"
+        reopened = client.get(f"{path}/recommendations")
+        assert reopened.is_success, reopened.text
+        run = reopened.json()
+        assert run["warnings"] == run["optimizer_metrics"]["warnings"] == run_warnings
+        exported = client.get(f"{path}/export?format=json")
+        assert exported.is_success, exported.text
+        assert exported.json()["run"] == run
+
+    with app.state.runtime.session_factory() as session:
+        saved = session.get(OptimizerRun, run_id)
+        assert saved is not None
+        assert saved.warnings == mixed
+        assert saved.metrics == metrics
     app.state.runtime.engine.dispose()
 
 

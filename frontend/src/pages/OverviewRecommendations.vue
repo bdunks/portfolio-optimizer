@@ -105,6 +105,7 @@
             </TableBody>
           </Table>
         </div>
+        <WashHistoryReview v-for="group in displayedGroups" :key="group.group_id" :group="group" />
         <footer
           class="flex min-w-0 flex-wrap items-center justify-between gap-3 border-t border-border pt-3"
         >
@@ -135,6 +136,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
 import ReviewTradesModal from '@/components/ReviewTradesModal.vue';
+import WashHistoryReview from '@/components/WashHistoryReview.vue';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';

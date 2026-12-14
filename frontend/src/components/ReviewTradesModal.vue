@@ -213,7 +213,10 @@
               <span class="text-warning" v-if="group.warnings.length">
                 · {{ group.warnings.join('; ') }}</span
               >
-              <span v-else> · No group warnings returned</span>
+              <span v-else-if="!group.wash_history_reviews?.length">
+                · No group warnings returned</span
+              >
+              <WashHistoryReview class="mt-2" :group="group" />
             </li>
           </ul>
         </section>
@@ -262,6 +265,7 @@ import {
   DialogTrigger,
 } from '@/components/ui/dialog';
 import ApiActionError from '@/components/ApiActionError.vue';
+import WashHistoryReview from '@/components/WashHistoryReview.vue';
 import WorkspaceEmptyState from '@/components/WorkspaceEmptyState.vue';
 import { useWorkspaceStore } from '@/stores/workspace-store';
 import type { OptimizerRecommendationsResponse, RecommendationLegResponse } from '@/types/api';

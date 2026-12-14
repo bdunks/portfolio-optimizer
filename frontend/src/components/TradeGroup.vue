@@ -110,6 +110,7 @@
         Selection changes request an API re-solve; they do not approve or place trades. BUY
         quantities are auto-sized on re-solve.
       </p>
+      <WashHistoryReview :group="group" />
       <ul v-if="group.warnings.length" class="m-0 list-disc pl-5 text-sm text-warning">
         <li v-for="warning in group.warnings" :key="warning">{{ warning }}</li>
       </ul>
@@ -118,6 +119,7 @@
 </template>
 <script setup lang="ts">
 import { computed } from 'vue';
+import WashHistoryReview from '@/components/WashHistoryReview.vue';
 import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Checkbox } from '@/components/ui/checkbox';

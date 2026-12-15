@@ -2406,6 +2406,14 @@
             },
             "title": "Warnings",
             "type": "array"
+          },
+          "wash_history_reviews": {
+            "description": "Saved manual checks only; empty does not imply clearance.",
+            "items": {
+              "$ref": "#/components/schemas/WashHistoryReviewResponse"
+            },
+            "title": "Wash History Reviews",
+            "type": "array"
           }
         },
         "required": [
@@ -3022,6 +3030,99 @@
           "lookback_window_end_date"
         ],
         "title": "WashAcquisitionResponse",
+        "type": "object"
+      },
+      "WashHistoryReviewResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "broker_lot_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Broker Lot Ids",
+            "type": "array"
+          },
+          "leg_id": {
+            "title": "Leg Id",
+            "type": "string"
+          },
+          "missing_intervals": {
+            "items": {
+              "maxItems": 2,
+              "minItems": 2,
+              "prefixItems": [
+                {
+                  "format": "date",
+                  "type": "string"
+                },
+                {
+                  "format": "date",
+                  "type": "string"
+                }
+              ],
+              "type": "array"
+            },
+            "title": "Missing Intervals",
+            "type": "array"
+          },
+          "proposed_trade_date": {
+            "format": "date",
+            "title": "Proposed Trade Date",
+            "type": "string"
+          },
+          "reason": {
+            "enum": [
+              "incomplete_acquisition_history",
+              "incomplete_executed_loss_history"
+            ],
+            "title": "Reason",
+            "type": "string"
+          },
+          "side": {
+            "enum": [
+              "BUY",
+              "SELL"
+            ],
+            "title": "Side",
+            "type": "string"
+          },
+          "ticker": {
+            "title": "Ticker",
+            "type": "string"
+          },
+          "verification_instruction": {
+            "title": "Verification Instruction",
+            "type": "string"
+          },
+          "verified_interval": {
+            "maxItems": 2,
+            "minItems": 2,
+            "prefixItems": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "format": "date",
+                "type": "string"
+              }
+            ],
+            "title": "Verified Interval",
+            "type": "array"
+          }
+        },
+        "required": [
+          "leg_id",
+          "ticker",
+          "side",
+          "broker_lot_ids",
+          "reason",
+          "proposed_trade_date",
+          "verified_interval",
+          "missing_intervals",
+          "verification_instruction"
+        ],
+        "title": "WashHistoryReviewResponse",
         "type": "object"
       },
       "WashRestrictionResponse": {

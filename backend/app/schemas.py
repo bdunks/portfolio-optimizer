@@ -573,6 +573,18 @@ class RecommendationLegResponse(StrictModel):
     details: dict[str, JSONValue]
 
 
+class WashHistoryReviewResponse(StrictModel):
+    leg_id: str
+    ticker: str
+    side: Literal["BUY", "SELL"]
+    broker_lot_ids: list[str]
+    reason: Literal["incomplete_acquisition_history", "incomplete_executed_loss_history"]
+    proposed_trade_date: date
+    verified_interval: tuple[date, date]
+    missing_intervals: list[tuple[date, date]]
+    verification_instruction: str
+
+
 class RecommendationGroupResponse(StrictModel):
     group_id: str
     rank: int
@@ -585,6 +597,10 @@ class RecommendationGroupResponse(StrictModel):
     selected: bool
     leg_ids: list[str]
     warnings: list[str]
+    wash_history_reviews: list[WashHistoryReviewResponse] = Field(
+        default_factory=list,
+        description="Saved manual checks only; empty does not imply clearance.",
+    )
 
 
 class RunPolicySleeveResponse(StrictModel):

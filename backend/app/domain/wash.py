@@ -41,38 +41,77 @@ class ProposedBuy:
 
 
 @dataclass(frozen=True, slots=True)
-class WashSaleAssessment:
-    ticker: str
-    broker_lot_id: str
-    trade_group_id: str
-    eligible: bool
-    reasons: tuple[str, ...]
-    conflicting_transaction_keys: tuple[str, ...]
-    no_buy_through: date | None
-    next_eligible_purchase_date: date | None
+class WashHistoryReview:
+    """Verified coverage and uncovered dates, all expressed as inclusive intervals."""
+
+    reason: str
+    proposed_trade_date: date
+    verified_interval: tuple[date, date]
+    missing_intervals: tuple[tuple[date, date], ...]
 
 
 @dataclass(frozen=True, slots=True)
-class BuyWashSaleAssessment:
+class _WashAssessment:
     ticker: str
     trade_group_id: str
-    eligible: bool
-    reasons: tuple[str, ...]
+    blocking_reasons: tuple[str, ...]
     conflicting_transaction_keys: tuple[str, ...]
     no_buy_through: date | None
     next_eligible_purchase_date: date | None
+    history_review: WashHistoryReview | None
+
+    @property
+    def planning_eligible(self) -> bool:
+        return not self.blocking_reasons
+
+    @property
+    def eligible(self) -> bool:
+        """Conservative eligibility for consumers not yet using planning review."""
+        return self.planning_eligible and self.history_review is None
+
+    @property
+    def reasons(self) -> tuple[str, ...]:
+        """Conservative reasons for consumers not yet using planning review."""
+        if self.history_review is None:
+            return self.blocking_reasons
+        return tuple(sorted((*self.blocking_reasons, self.history_review.reason)))
 
 
-def _has_required_history(inputs: FinancialInputs, sale_date: date) -> bool:
+@dataclass(frozen=True, slots=True)
+class WashSaleAssessment(_WashAssessment):
+    broker_lot_id: str
+
+
+@dataclass(frozen=True, slots=True)
+class BuyWashSaleAssessment(_WashAssessment):
+    pass
+
+
+def _assess_history_coverage(
+    inputs: FinancialInputs, trade_date: date, reason: str
+) -> tuple[set[str], WashHistoryReview | None]:
     metadata = inputs.source_metadata
-    required_start = sale_date - timedelta(days=30)
-    return (
-        metadata.transaction_history_complete is True
-        and metadata.transaction_history_start_date is not None
-        and metadata.transaction_history_start_date <= required_start
-        and metadata.transaction_history_end_date is not None
-        and metadata.transaction_history_end_date >= sale_date
-    )
+    start = metadata.transaction_history_start_date
+    end = metadata.transaction_history_end_date
+    if (
+        metadata.sync_complete is False
+        or metadata.transaction_history_complete is not True
+        or start is None
+        or end is None
+        or start > end
+    ):
+        return {reason}, None
+
+    one_day = timedelta(days=1)
+    required_start = trade_date - timedelta(days=30)
+    missing: list[tuple[date, date]] = []
+    if start > required_start:
+        missing.append((required_start, min(trade_date, start - one_day)))
+    if end < trade_date:
+        missing.append((max(required_start, end + one_day), trade_date))
+    return set(), WashHistoryReview(
+        reason, trade_date, (start, end), tuple(missing)
+    ) if missing else None
 
 
 def _is_recent_buy(transaction: TransactionInput, ticker: str, sale_date: date) -> bool:
@@ -178,8 +217,8 @@ def assess_wash_sales(
     """Check same-security 30-day wash rules on exact proposed lot sales and basket buys.
 
     A recent acquisition is cleared only when its currently retained shares are fully
-    available and sold in the same trade group as the loss sale. History must explicitly
-    cover the complete lookback interval and the proposed trade date; unknown coverage fails closed.
+    available and sold in the same trade group as the loss sale. Verified date gaps
+    require planning review; unknown coverage fails closed.
 
     When supplied, ``deadline`` is an absolute monotonic deadline shared with the optimizer
     and owner validation. Expiration raises :class:`WashAssessmentDeadlineError`; no partial
@@ -197,38 +236,35 @@ def assess_wash_sales(
         ) >= 0:
             assessments.append(
                 WashSaleAssessment(
-                    ticker,
-                    sale.broker_lot_id,
-                    sale.trade_group_id,
-                    True,
-                    (),
-                    (),
-                    None,
-                    None,
+                    ticker=ticker,
+                    broker_lot_id=sale.broker_lot_id,
+                    trade_group_id=sale.trade_group_id,
+                    blocking_reasons=(),
+                    conflicting_transaction_keys=(),
+                    no_buy_through=None,
+                    next_eligible_purchase_date=None,
+                    history_review=None,
                 )
             )
             continue
 
-        reasons: set[str] = set()
-        transaction_keys: set[str] = set()
-        if not _has_required_history(inputs, sale.sale_date):
-            reasons.add("incomplete_acquisition_history")
-        else:
-            recent_buys: list[TransactionInput] = []
-            for transaction_index, transaction in enumerate(inputs.transactions):
-                _check_deadline(deadline, transaction_index)
-                if _is_recent_buy(transaction, ticker, sale.sale_date):
-                    recent_buys.append(transaction)
-            same_group_sales: list[ProposedLotSale] = []
-            for proposal_index, candidate in enumerate(proposed_sales):
-                _check_deadline(deadline, proposal_index)
-                if candidate.trade_group_id == sale.trade_group_id:
-                    same_group_sales.append(candidate)
-            acquisition_reasons, acquisition_keys = _recent_lot_issues(
-                inputs, sale, same_group_sales, recent_buys, deadline
-            )
-            reasons.update(acquisition_reasons)
-            transaction_keys.update(acquisition_keys)
+        reasons, history_review = _assess_history_coverage(
+            inputs, sale.sale_date, "incomplete_acquisition_history"
+        )
+        recent_buys: list[TransactionInput] = []
+        for transaction_index, transaction in enumerate(inputs.transactions):
+            _check_deadline(deadline, transaction_index)
+            if _is_recent_buy(transaction, ticker, sale.sale_date):
+                recent_buys.append(transaction)
+        same_group_sales: list[ProposedLotSale] = []
+        for proposal_index, candidate in enumerate(proposed_sales):
+            _check_deadline(deadline, proposal_index)
+            if candidate.trade_group_id == sale.trade_group_id:
+                same_group_sales.append(candidate)
+        acquisition_reasons, transaction_keys = _recent_lot_issues(
+            inputs, sale, same_group_sales, recent_buys, deadline
+        )
+        reasons.update(acquisition_reasons)
 
         no_buy_through = sale.sale_date + timedelta(days=30)
         next_eligible = no_buy_through + timedelta(days=1)
@@ -247,11 +283,11 @@ def assess_wash_sales(
                 ticker=ticker,
                 broker_lot_id=sale.broker_lot_id,
                 trade_group_id=sale.trade_group_id,
-                eligible=not reasons,
-                reasons=sorted_reasons,
+                blocking_reasons=sorted_reasons,
                 conflicting_transaction_keys=sorted_transaction_keys,
                 no_buy_through=no_buy_through,
                 next_eligible_purchase_date=next_eligible,
+                history_review=history_review,
             )
         )
     _check_deadline(deadline)
@@ -265,19 +301,18 @@ def assess_proposed_buys(
 ) -> tuple[BuyWashSaleAssessment, ...]:
     """Check buy eligibility against frozen executed losses and proposed loss sales.
 
-    Transaction realized P/L must be explicitly attributed. A recent SELL with absent P/L,
-    or transaction history that does not cover the required window, fails closed rather than
-    treating unknown attribution as a gain.
+    Unknown attribution or unverified history fails closed. Verified date gaps require
+    planning review rather than clearing or blocking an otherwise eligible buy.
     """
     _validate_action_dates(inputs, proposed_sales, proposed_buys)
     assessments: list[BuyWashSaleAssessment] = []
     for buy in proposed_buys:
         ticker = buy.ticker.upper()
-        reasons: set[str] = set()
+        reasons, history_review = _assess_history_coverage(
+            inputs, buy.buy_date, "incomplete_executed_loss_history"
+        )
         transaction_keys: set[str] = set()
         no_buy_through: date | None = None
-        if not _has_required_history(inputs, buy.buy_date):
-            reasons.add("incomplete_executed_loss_history")
 
         lookback_start = buy.buy_date - timedelta(days=30)
         for transaction in inputs.transactions:
@@ -327,11 +362,11 @@ def assess_proposed_buys(
             BuyWashSaleAssessment(
                 ticker=ticker,
                 trade_group_id=buy.trade_group_id,
-                eligible=not reasons,
-                reasons=tuple(sorted(reasons)),
+                blocking_reasons=tuple(sorted(reasons)),
                 conflicting_transaction_keys=tuple(sorted(transaction_keys)),
                 no_buy_through=no_buy_through,
                 next_eligible_purchase_date=next_eligible,
+                history_review=history_review,
             )
         )
     return tuple(assessments)

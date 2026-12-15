@@ -188,7 +188,7 @@ def test_executed_loss_blocks_buy_through_day_30_but_not_day_31(
         assert assessment.next_eligible_purchase_date is None
 
 
-def test_executed_loss_buy_check_requires_explicit_attribution_and_complete_history() -> None:
+def test_executed_loss_buy_check_requires_explicit_attribution() -> None:
     buy = ProposedBuy("XYZ", Decimal(1), "replacement", TRADE_DATE)
     unknown_sale = _transaction(
         "unknown-loss",
@@ -213,10 +213,6 @@ def test_executed_loss_buy_check_requires_explicit_attribution_and_complete_hist
     known_gain = assess_proposed_buys(_inputs(transactions=(gain_sale,)), (buy,))[0]
     assert known_gain.eligible
     assert not known_gain.reasons
-
-    incomplete = assess_proposed_buys(_inputs(metadata=InputSourceMetadata()), (buy,))[0]
-    assert not incomplete.eligible
-    assert incomplete.reasons == ("incomplete_executed_loss_history",)
 
 
 @pytest.mark.parametrize("order_level_pl", ["10", "0"])
@@ -272,9 +268,14 @@ def test_wash_action_dates_must_match_frozen_trade_date_and_proposed_losses_gate
         assess_proposed_buys(inputs, (wrong_date_buy,))
 
     buy = ProposedBuy("XYZ", Decimal(1), "replacement", TRADE_DATE)
-    assessment = assess_proposed_buys(inputs, (buy,), (_loss_sale(),))[0]
-    assert not assessment.eligible
-    assert assessment.reasons == ("proposed_loss_sale_restriction",)
+    inputs_with_gap = _inputs(metadata=_metadata(history_end=TRADE_DATE - timedelta(days=7)))
+    sell_assessment = assess_wash_sales(inputs_with_gap, (_loss_sale(),), (buy,))[0]
+    assert not sell_assessment.planning_eligible
+    assert sell_assessment.blocking_reasons == ("proposed_same_security_buy",)
+
+    assessment = assess_proposed_buys(inputs_with_gap, (buy,), (_loss_sale(),))[0]
+    assert not assessment.planning_eligible
+    assert assessment.blocking_reasons == ("proposed_loss_sale_restriction",)
     assert assessment.no_buy_through == TRADE_DATE + timedelta(days=30)
     assert assessment.next_eligible_purchase_date == TRADE_DATE + timedelta(days=31)
 
@@ -297,7 +298,11 @@ def test_recent_acquisition_is_excepted_only_by_full_same_group_disposal() -> No
     )
     loss_sale = _loss_sale()
     full_disposal = _loss_sale("recent-lot", shares="1.5", realized_pl="0")
-    inputs = _inputs(lots=(recent_lot,), transactions=(buy,))
+    inputs = _inputs(
+        lots=(recent_lot,),
+        transactions=(buy,),
+        metadata=_metadata(history_end=TRADE_DATE - timedelta(days=1)),
+    )
 
     same_group = assess_wash_sales(inputs, (loss_sale, full_disposal))[0]
     partial = assess_wash_sales(
@@ -315,11 +320,12 @@ def test_recent_acquisition_is_excepted_only_by_full_same_group_disposal() -> No
         ),
     )[0]
 
-    assert same_group.eligible
-    assert not partial.eligible
-    assert "recent_acquisition_not_fully_disposed" in partial.reasons
-    assert not different_group.eligible
-    assert "recent_acquisition_not_fully_disposed" in different_group.reasons
+    assert same_group.planning_eligible
+    assert same_group.history_review is not None
+    assert not partial.planning_eligible
+    assert partial.blocking_reasons == ("recent_acquisition_not_fully_disposed",)
+    assert not different_group.planning_eligible
+    assert different_group.blocking_reasons == ("recent_acquisition_not_fully_disposed",)
 
 
 def test_recent_acquisition_quantity_must_match_current_lot() -> None:
@@ -347,14 +353,124 @@ def test_recent_acquisition_quantity_must_match_current_lot() -> None:
     assert "recent_acquisition_quantity_mismatch" in mismatched.reasons
 
 
-def test_unknown_or_incomplete_history_fails_closed_for_loss_sales() -> None:
-    inputs = _inputs(metadata=InputSourceMetadata())
+@pytest.mark.parametrize(
+    ("start_offset", "end_offset", "missing_offsets"),
+    [
+        (-30, 0, ()),
+        (-37, -7, ((-6, 0),)),
+        (-25, -7, ((-30, -26), (-6, 0))),
+        (-70, -40, ((-30, 0),)),
+        (2, 12, ((-30, 0),)),
+    ],
+)
+def test_verified_history_dates_distinguish_review_from_blocking(
+    start_offset: int, end_offset: int, missing_offsets: tuple[tuple[int, int], ...]
+) -> None:
+    start = TRADE_DATE + timedelta(days=start_offset)
+    end = TRADE_DATE + timedelta(days=end_offset)
+    inputs = _inputs(metadata=_metadata(history_start=start, history_end=end))
+    buy = ProposedBuy("XYZ", Decimal(1), "replacement", TRADE_DATE)
 
-    assessment = assess_wash_sales(inputs, (_loss_sale(),))[0]
+    loss, breakeven = assess_wash_sales(
+        inputs, (_loss_sale(), _loss_sale("breakeven-lot", realized_pl="0"))
+    )
+    (purchase,) = assess_proposed_buys(inputs, (buy,))
 
-    assert not assessment.eligible
-    assert assessment.reasons == ("incomplete_acquisition_history",)
-    assert assess_wash_sales(inputs, (_loss_sale(realized_pl="0"),))[0].eligible
+    for assessment, gap_reason in (
+        (loss, "incomplete_acquisition_history"),
+        (purchase, "incomplete_executed_loss_history"),
+    ):
+        assert assessment.planning_eligible
+        assert not assessment.blocking_reasons
+        assert not assessment.conflicting_transaction_keys
+        assert assessment.eligible is (not missing_offsets)
+        review = assessment.history_review
+        if missing_offsets:
+            assert assessment.reasons == (gap_reason,)
+            assert review is not None
+            assert review.reason == gap_reason
+            assert review.proposed_trade_date == TRADE_DATE
+            assert review.verified_interval == (start, end)
+            assert review.missing_intervals == tuple(
+                (TRADE_DATE + timedelta(days=first), TRADE_DATE + timedelta(days=last))
+                for first, last in missing_offsets
+            )
+        else:
+            assert review is None
+            assert not assessment.reasons
+    assert purchase.no_buy_through is None
+    assert purchase.next_eligible_purchase_date is None
+    assert breakeven.eligible
+    assert breakeven.history_review is None
+
+
+@pytest.mark.parametrize(
+    "metadata",
+    [
+        InputSourceMetadata(),
+        _metadata(history_complete=False, history_end=TRADE_DATE - timedelta(days=7)),
+        _metadata(history_start=None),
+        _metadata(history_start=TRADE_DATE, history_end=TRADE_DATE - timedelta(days=7)),
+        replace(_metadata(history_end=TRADE_DATE - timedelta(days=7)), sync_complete=False),
+    ],
+)
+def test_unverified_history_fails_closed_without_claiming_a_date_gap(
+    metadata: InputSourceMetadata,
+) -> None:
+    inputs = _inputs(metadata=metadata)
+    loss = assess_wash_sales(inputs, (_loss_sale(),))[0]
+    buy = ProposedBuy("XYZ", Decimal(1), "replacement", TRADE_DATE)
+    purchase = assess_proposed_buys(inputs, (buy,))[0]
+
+    assert loss.blocking_reasons == ("incomplete_acquisition_history",)
+    assert purchase.blocking_reasons == ("incomplete_executed_loss_history",)
+    for assessment in (loss, purchase):
+        assert not assessment.eligible
+        assert not assessment.planning_eligible
+        assert assessment.history_review is None
+
+
+@pytest.mark.parametrize("attributed", [True, False])
+def test_available_history_blocks_both_actions_despite_a_verified_date_gap(
+    attributed: bool,
+) -> None:
+    event_date = TRADE_DATE - timedelta(days=8)
+    acquisition = _transaction(
+        "recent-buy", trade_date=event_date, lot_id="recent-lot" if attributed else None
+    )
+    executed_sale = _transaction(
+        "recent-sale",
+        trade_date=event_date,
+        lot_id="sold-lot" if attributed else None,
+        ticker="ABC",
+        kind="SELL",
+        is_acquisition=False,
+        realized_pl_usd="-5" if attributed else None,
+    )
+    inputs = _inputs(
+        transactions=(acquisition, executed_sale),
+        metadata=_metadata(history_end=TRADE_DATE - timedelta(days=7)),
+    )
+    loss = assess_wash_sales(inputs, (_loss_sale(),))[0]
+    buy = ProposedBuy("ABC", Decimal(1), "replacement", TRADE_DATE)
+    purchase = assess_proposed_buys(inputs, (buy,))[0]
+
+    assert loss.blocking_reasons == (
+        "recent_acquisition_not_fully_disposed"
+        if attributed
+        else "unattributed_recent_acquisition",
+    )
+    assert purchase.blocking_reasons == (
+        "executed_loss_restriction" if attributed else "executed_loss_attribution_unknown",
+    )
+    assert loss.conflicting_transaction_keys == ("recent-buy",)
+    assert purchase.conflicting_transaction_keys == ("recent-sale",)
+    assert purchase.no_buy_through == event_date + timedelta(days=30)
+    assert purchase.next_eligible_purchase_date == event_date + timedelta(days=31)
+    for assessment in (loss, purchase):
+        assert not assessment.planning_eligible
+        assert not assessment.eligible
+        assert assessment.history_review is not None
 
 
 def test_assess_wash_sales_without_deadline_keeps_legacy_results() -> None:

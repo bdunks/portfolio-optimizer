@@ -10,12 +10,15 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import subprocess
 import time
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import date, datetime
 from decimal import Decimal
 from fractions import Fraction
+from functools import cache
+from pathlib import Path
 from typing import Any, Literal, TypeGuard, cast
 from uuid import UUID, uuid4, uuid5
 
@@ -61,7 +64,7 @@ from app.domain.portfolio_accounting import (
     planning_mark_fraction_from_inputs,
 )
 from app.domain.trade_dates import resolve_proposed_trade_date
-from app.domain.wash import BuyWashSaleAssessment
+from app.domain.wash import BuyWashSaleAssessment, WashHistoryReview
 from app.optimizer.core import (
     OPTIMIZER_IMPLEMENTATION_VERSION,
     OptimizerMetadata,
@@ -70,6 +73,7 @@ from app.optimizer.core import (
     TradeGroupPriority,
     optimize_worker,
 )
+from app.optimizer.diagnostics import DIAGNOSTICS_KEY, exact_text, objective
 from app.optimizer.runtime import (
     BoundedValidationExecutor,
     ProcessSupervisor,
@@ -81,6 +85,7 @@ from app.optimizer.validation import CandidateValidation, validate_candidate
 from app.schemas import (
     OptimizerRunInput,
     OptimizerSelectionInput,
+    WashHistoryReviewResponse,
 )
 from app.services.errors import AppError
 from app.services.financial_input_loader import load_financial_inputs
@@ -783,8 +788,16 @@ def _wash_assessment_payload(
                 "ticker": assessment.ticker,
                 "broker_lot_id": assessment.broker_lot_id,
                 "trade_group_id": assessment.trade_group_id,
-                "eligible": assessment.eligible,
-                "reasons": list(assessment.reasons),
+                "planning_eligible": assessment.planning_eligible,
+                "blocking_reasons": list(assessment.blocking_reasons),
+                "manual_review_required": (
+                    assessment.planning_eligible and assessment.history_review is not None
+                ),
+                "review_reasons": (
+                    [assessment.history_review.reason]
+                    if assessment.history_review is not None
+                    else []
+                ),
                 "conflicting_transaction_keys": list(assessment.conflicting_transaction_keys),
                 "no_buy_through": assessment.no_buy_through.isoformat()
                 if assessment.no_buy_through
@@ -809,9 +822,25 @@ def _wash_assessment_payload(
             {
                 "ticker": assessment.ticker,
                 "trade_group_id": assessment.trade_group_id,
-                "eligible": assessment.eligible,
-                "reasons": list(assessment.reasons),
+                "planning_eligible": assessment.planning_eligible,
+                "blocking_reasons": list(assessment.blocking_reasons),
+                "manual_review_required": (
+                    assessment.planning_eligible and assessment.history_review is not None
+                ),
+                "review_reasons": (
+                    [assessment.history_review.reason]
+                    if assessment.history_review is not None
+                    else []
+                ),
                 "conflicting_transaction_keys": list(assessment.conflicting_transaction_keys),
+                "no_buy_through": assessment.no_buy_through.isoformat()
+                if assessment.no_buy_through
+                else None,
+                "next_eligible_purchase_date": (
+                    assessment.next_eligible_purchase_date.isoformat()
+                    if assessment.next_eligible_purchase_date
+                    else None
+                ),
             }
         )
     return sale_rows, buy_rows
@@ -839,6 +868,23 @@ def _approximate_unit_basis_lot_ids(
         for lot in inputs.lots
         if lot.broker_lot_id in selected and lot_basis_ratio_is_approximate(lot)
     ]
+
+
+@cache
+def _application_git_revision() -> str:
+    try:
+        prefix, revision = subprocess.check_output(
+            ["git", "rev-parse", "--show-prefix", "HEAD"],
+            cwd=Path(__file__).resolve().parents[3],
+            stderr=subprocess.DEVNULL,
+            timeout=0.2,
+            text=True,
+        ).splitlines()
+        if not prefix and len(revision) in {40, 64}:
+            return revision
+    except IndexError, OSError, ValueError, subprocess.SubprocessError:
+        pass
+    return "unknown"
 
 
 def _optimizer_metrics(
@@ -928,7 +974,8 @@ def _optimizer_metrics(
         "no_trade_reason": (
             {
                 "code": "no_trade",
-                "message": "The optimizer returned no trades for the frozen inputs.",
+                "message": metadata.no_trade_message
+                or "The optimizer returned no trades for the frozen inputs.",
             }
             if result.status == "no_trade"
             else None
@@ -948,6 +995,24 @@ def _unique_strings(values: object) -> list[str]:
     if not isinstance(values, (list, tuple)):
         return []
     return list(dict.fromkeys(value for value in values if isinstance(value, str) and value))
+
+
+def _saved_run_warnings(values: object) -> list[str]:
+    # Historical runs mixed candidate-screening details into both warning lists.
+    candidate_prefixes = (
+        "stale_position_or_lot:",
+        "gain_candidate_blocked_incomplete_tax_rates:",
+        "sell_wash_sale_ineligible:",
+        "buy_wash_sale_ineligible:",
+        "fractional_remainder_not_executable:",
+        "fractional_cleanup_unsupported:",
+        "buy_exposure_incomplete:",
+        "buy_sector_exposure_incomplete:",
+        "buy_sector_exposure_not_configured:",
+    )
+    return [
+        warning for warning in _unique_strings(values) if not warning.startswith(candidate_prefixes)
+    ]
 
 
 def _core_group_ids(legs: Sequence[ConsolidatedLeg]) -> list[str]:
@@ -1167,6 +1232,53 @@ def _update_persisted_run(
     run.input_fingerprint = prepared.input_fingerprint
     run.frozen_input_bundle = prepared.frozen_input_bundle
     run.batch_settings = prepared.batch_settings
+    diagnostics = metadata.decision_diagnostics
+    if diagnostics is not None:
+        validation = outcome.validation
+        final = objective(validation)
+        baseline = diagnostics.get("no_trade_objective")
+        delta = None
+        if final is not None and isinstance(baseline, dict):
+            before = baseline["components_exact"]
+            after = final["components_exact"]
+            if (
+                isinstance(after, dict)
+                and isinstance(before, dict)
+                and before.keys() == after.keys()
+            ):
+                delta = {
+                    key: exact_text(Fraction(value) - Fraction(before[key]))
+                    if isinstance(value, str) and isinstance(before[key], str)
+                    else None
+                    for key, value in after.items()
+                }
+        capacity = None
+        if validation is not None and validation.accepted and validation.evaluation is not None:
+            settings = prepared.inputs.policy.settings
+            legs = outcome.candidate.legs
+            used = {
+                "sell_tickers": sum(leg.side == "SELL" for leg in legs),
+                "sell_lots": validation.evaluation.selected_lots_count,
+                "total_orders": len(legs),
+            }
+            caps = {
+                "sell_tickers": settings.max_sell_tickers_per_batch,
+                "sell_lots": settings.max_sell_lots_per_batch,
+                "total_orders": settings.max_total_orders_per_batch,
+            }
+            capacity = {
+                "used": used,
+                "slack": {
+                    key: cap - used[key] if cap is not None else None for key, cap in caps.items()
+                },
+            }
+        metrics[DIAGNOSTICS_KEY] = {
+            **diagnostics,
+            "application_git_revision": _application_git_revision(),
+            "final_objective": final,
+            "final_minus_no_trade_exact": delta,
+            "final_capacity": capacity,
+        }
     run.metrics = metrics
     run_warnings = list(metadata.warnings)
     if outcome.validation is not None:
@@ -1686,6 +1798,70 @@ def _persist_legs(
         )
 
 
+def _group_wash_history_reviews(
+    run: OptimizerRun, legs: Sequence[ConsolidatedLeg], validation: CandidateValidation | None
+) -> dict[str, list[WashHistoryReviewResponse]]:
+    if validation is None or not validation.wash_history_reviews:
+        return {}
+
+    legs_by_id = {leg.leg_id: leg for leg in legs}
+    group_ids_by_leg = {
+        leg.leg_id: leg.group_ids or (f"{leg.side.lower()}:{leg.ticker.upper()}",) for leg in legs
+    }
+    sell_lot_owners = {
+        (leg.leg_id, lot.broker_lot_id): group_id
+        for leg in legs
+        if leg.side == "SELL"
+        for lot in leg.selected_lots
+        for group_id in group_ids_by_leg[leg.leg_id]
+    }
+    lots_by_notice: dict[tuple[str, str, WashHistoryReview], set[str]] = {}
+    for evidence in validation.wash_history_reviews:
+        leg = legs_by_id[evidence.leg_id]
+        lot_id = evidence.broker_lot_id
+        if lot_id is not None:
+            group_id = sell_lot_owners[leg.leg_id, lot_id]
+            lots_by_notice.setdefault((group_id, leg.leg_id, evidence.history), set()).add(lot_id)
+        else:
+            # A shared BUY belongs to its actual funding groups, not every linked group label.
+            owners = (
+                {
+                    group_id
+                    for dependency_id in leg.depends_on_leg_ids
+                    for group_id in group_ids_by_leg[dependency_id]
+                }
+                if leg.depends_on_leg_ids
+                else group_ids_by_leg[leg.leg_id]
+            )
+            for group_id in sorted(owners):
+                lots_by_notice.setdefault((group_id, leg.leg_id, evidence.history), set())
+
+    reviews: dict[str, list[WashHistoryReviewResponse]] = {}
+    for (group_id, leg_id, history), lot_ids in lots_by_notice.items():
+        leg = legs_by_id[leg_id]
+        reviews.setdefault(group_id, []).append(
+            WashHistoryReviewResponse(
+                leg_id=_stable_id(run.id, "leg", leg_id),
+                ticker=leg.ticker.upper(),
+                side=leg.side,
+                broker_lot_ids=sorted(lot_ids),
+                reason=cast(
+                    Literal["incomplete_acquisition_history", "incomplete_executed_loss_history"],
+                    history.reason,
+                ),
+                proposed_trade_date=history.proposed_trade_date,
+                verified_interval=history.verified_interval,
+                missing_intervals=list(history.missing_intervals),
+                verification_instruction=(
+                    "Verify acquisitions of substantially identical securities on the uncovered dates."
+                    if leg.side == "SELL"
+                    else "Verify executed loss sales of substantially identical securities on the uncovered dates."
+                ),
+            )
+        )
+    return reviews
+
+
 def _persist_groups(
     session: Session,
     run: OptimizerRun,
@@ -1704,6 +1880,7 @@ def _persist_groups(
     validated_lot_effects = plan.validated_lot_effects
     metrics = plan.metrics
     persisted_group_ids = plan.persisted_group_ids
+    wash_reviews_by_group = _group_wash_history_reviews(run, legs, outcome.validation)
 
     def exact_notional(leg: ConsolidatedLeg) -> Fraction:
         mark = planning_mark_fraction_from_inputs(prepared.inputs, leg.ticker)
@@ -1752,8 +1929,13 @@ def _persist_groups(
         exclusive_buys = [leg for leg in group_buys if len(leg.group_ids) == 1]
         buy_is_fully_attributed = len(exclusive_buys) == len(group_buys)
         rationale = priority.rationale if priority is not None else ()
+        wash_reviews = wash_reviews_by_group.get(core_group_id, [])
         wash_status = (
-            "validated" if group_sells and outcome.validation is not None else "not_applicable"
+            "manual_review"
+            if wash_reviews
+            else "validated"
+            if group_sells and outcome.validation is not None
+            else "not_applicable"
         )
         impact: dict[str, object] = {
             "wash_status": wash_status,
@@ -1788,6 +1970,10 @@ def _persist_groups(
             if any(len(leg.group_ids) > 1 for leg in group_buys)
             else "",
         }
+        if wash_reviews:
+            impact["wash_history_reviews"] = [
+                review.model_dump(mode="json") for review in wash_reviews
+            ]
         sleeve_key: str | None = None
         for leg in group_sells:
             security = prepared.inputs.security_for(leg.ticker)
@@ -1848,6 +2034,19 @@ def _persist_initial_timeout(
             "engine": "production_optimizer",
             "optimizer_status": "deadline_exceeded",
             "timeout_message": "The production optimizer did not finish and validate within its shared deadline",
+            DIAGNOSTICS_KEY: {
+                "version": 1,
+                "worker_status": "unavailable",
+                "reason": "shared_deadline_timeout",
+                "application_git_revision": _application_git_revision(),
+                "solver_versions": None,
+                "screening": None,
+                "variants": None,
+                "no_trade_objective": None,
+                "final_objective": None,
+                "final_minus_no_trade_exact": None,
+                "final_capacity": None,
+            },
             "basket_revision": 0,
             "selection_universe": {},
             "estimated_realized_st_usd": "0",
@@ -2048,6 +2247,17 @@ def _run_state(session: Session, run_id: str) -> tuple[OptimizerRun, _RunState]:
             status_code=409,
             details={"basket_unchanged": True},
         )
+    # Current inputs authorize the edit; the saved inputs supply the re-solve evidence.
+    try:
+        saved_inputs = saved_inputs or _financial_inputs_for_saved_run(run)
+    except (TypeError, ValueError) as exc:
+        raise AppError(
+            "stale_run_source",
+            "The saved optimizer inputs are unavailable; create a fresh optimizer run",
+            status_code=409,
+            details={"basket_unchanged": True, "requires_fresh_run": True},
+        ) from exc
+    prepared = replace(prepared, inputs=saved_inputs)
     universe, _selected_by_core, current_selected_lots = _existing_group_state(session, run)
     metrics = run.metrics if isinstance(run.metrics, dict) else {}
     state = _RunState(
@@ -2408,9 +2618,13 @@ def real_run_summary(run: OptimizerRun, session: Session) -> dict[str, object]:
         "portfolio_effects": metrics.get("portfolio_effects"),
         "constraints_satisfied": metrics.get("constraints_satisfied"),
         "no_trade_reason": metrics.get("no_trade_reason"),
-        "warnings": list(run.warnings or []),
+        "warnings": _saved_run_warnings(run.warnings),
         "tax_profile_configured": bool(metrics.get("tax_profile_configured", False)),
-        "optimizer_metrics": metrics,
+        "optimizer_metrics": {
+            key: _saved_run_warnings(value) if key == "warnings" else value
+            for key, value in metrics.items()
+            if key != DIAGNOSTICS_KEY
+        },
         "frozen_display_context": _run_display_context(run),
     }
 
@@ -2476,6 +2690,7 @@ def real_run_recommendations(session: Session, run: OptimizerRun) -> dict[str, o
                 "selected": group.selected,
                 "leg_ids": leg_ids_by_group.get(group.id, []),
                 "warnings": _group_warnings(group),
+                "wash_history_reviews": group.impact.get("wash_history_reviews", []),
             }
         )
     legs = session.scalars(

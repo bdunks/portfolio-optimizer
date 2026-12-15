@@ -221,6 +221,12 @@ async def run_trial(
             }
         )
         row["path_coverage"] = _path_coverage(scenario, row["accepted"], result.legs)
+        if metadata.decision_diagnostics is not None:
+            serialization_started = time.perf_counter()
+            row["worker_diagnostics_json_bytes"] = len(
+                json.dumps(metadata.decision_diagnostics).encode()
+            )
+            row["worker_diagnostics_json_seconds"] = time.perf_counter() - serialization_started
     except Exception as error:  # noqa: BLE001 — persist per-trial failures instead of aborting the run.
         row["path_coverage"] = {
             "path_covered": False,

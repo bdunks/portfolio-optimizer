@@ -29,9 +29,11 @@ from app.domain.portfolio_accounting import (
 )
 from app.domain.tax import TaxEvaluation, TaxProfile, evaluate_tax
 from app.domain.wash import (
+    BuyWashSaleAssessment,
     ProposedBuy,
     ProposedLotSale,
     WashAssessmentDeadlineError,
+    WashHistoryReview,
     WashSaleAssessment,
     assess_proposed_buys,
     assess_wash_sales,
@@ -56,6 +58,16 @@ class ObjectivePolicy:
 
 
 @dataclass(frozen=True, slots=True)
+class WashHistoryReviewEvidence:
+    """A selected action requiring review; group ownership comes from the final leg."""
+
+    leg_id: str
+    ticker: str
+    broker_lot_id: str | None  # None for a BUY.
+    history: WashHistoryReview
+
+
+@dataclass(frozen=True, slots=True)
 class CandidateValidation:
     accepted: bool
     reasons: tuple[str, ...]
@@ -66,10 +78,11 @@ class CandidateValidation:
     objective_value: Decimal | None
     estimated_tax_benefit_usd: Decimal | None
     estimated_trading_cost_usd: Decimal | None
-    buy_wash_assessments: tuple[object, ...] = ()
+    buy_wash_assessments: tuple[BuyWashSaleAssessment, ...] = ()
     objective_components: tuple[tuple[str, Decimal], ...] = ()
     objective_value_exact: Fraction | None = None
     objective_components_exact: tuple[tuple[str, Fraction], ...] = ()
+    wash_history_reviews: tuple[WashHistoryReviewEvidence, ...] = ()
 
 
 def read_objective_policy(
@@ -372,8 +385,8 @@ def _wash_validation(
     inputs: FinancialInputs,
     legs: Sequence[ConsolidatedLeg],
     sales: tuple[ProposedLotSale, ...],
-    deadline: float | None = None,
-) -> tuple[list[str], tuple[WashSaleAssessment, ...], tuple[object, ...]]:
+    deadline: float | None,
+) -> tuple[list[str], tuple[WashSaleAssessment, ...], tuple[BuyWashSaleAssessment, ...]]:
     buys = tuple(
         ProposedBuy(
             ticker=leg.ticker,
@@ -388,31 +401,14 @@ def _wash_validation(
     reasons = [
         f"wash_sale_ineligible:{assessment.ticker}:{assessment.broker_lot_id}:{reason}"
         for assessment in sale_assessments
-        if not assessment.eligible
-        for reason in assessment.reasons
+        for reason in assessment.blocking_reasons
     ]
-    buy_assessments: tuple[object, ...] = ()
-    if buys:
-        # The supplemental domain API is deliberately required; never infer historical realized
-        # losses from transaction proceeds or silently accept an unchecked buy-only basket.
-        from app.domain import wash as wash_module
-
-        assess_buys = getattr(wash_module, "assess_proposed_buys", None)
-        if not callable(assess_buys):
-            reasons.append("buy_wash_validation_unavailable")
-        else:
-            buy_assessments = tuple(assess_buys(inputs, buys, sales))
-            for assessment in buy_assessments:
-                if getattr(assessment, "eligible", False) is not True:
-                    ticker = getattr(assessment, "ticker", "unknown")
-                    assessment_reasons = getattr(assessment, "reasons", ())
-                    if assessment_reasons:
-                        reasons.extend(
-                            f"buy_wash_sale_ineligible:{ticker}:{reason}"
-                            for reason in assessment_reasons
-                        )
-                    else:
-                        reasons.append(f"buy_wash_sale_ineligible:{ticker}")
+    buy_assessments = assess_proposed_buys(inputs, buys, sales) if buys else ()
+    reasons.extend(
+        f"buy_wash_sale_ineligible:{assessment.ticker}:{reason}"
+        for assessment in buy_assessments
+        for reason in assessment.blocking_reasons
+    )
     return reasons, sale_assessments, buy_assessments
 
 
@@ -494,7 +490,7 @@ def _buy_preference_errors(
                 ticker, BUY_SHARE_INCREMENT, f"rank:{ticker}", inputs.proposed_trade_date
             )
             (assessment,) = assess_proposed_buys(inputs, (probe,), sales)
-            if assessment.eligible:
+            if assessment.planning_eligible:
                 preferred_by_sleeve[row.sleeve_key] = ticker
                 needed_sleeves.remove(row.sleeve_key)
                 if not needed_sleeves:
@@ -580,12 +576,34 @@ def _objective(
     )
 
 
+def _selected_wash_history_reviews(
+    legs: Sequence[ConsolidatedLeg],
+    sales: tuple[WashSaleAssessment, ...],
+    buys: tuple[BuyWashSaleAssessment, ...],
+) -> tuple[WashHistoryReviewEvidence, ...]:
+    leg_ids = {(leg.side, leg.ticker.strip().upper()): leg.leg_id for leg in legs}
+    return (
+        *(
+            WashHistoryReviewEvidence(
+                leg_ids["SELL", sale.ticker.strip()], sale.ticker, sale.broker_lot_id, history
+            )
+            for sale in sales
+            if (history := sale.history_review) is not None
+        ),
+        *(
+            WashHistoryReviewEvidence(leg_ids["BUY", buy.ticker.strip()], buy.ticker, None, history)
+            for buy in buys
+            if (history := buy.history_review) is not None
+        ),
+    )
+
+
 def validate_candidate(
     inputs: FinancialInputs,
     legs: Sequence[ConsolidatedLeg],
     deadline: float | None = None,
 ) -> CandidateValidation:
-    """Recompute and validate a basket using only owner-frozen input and Decimal domain logic."""
+    """Recompute exact planning feasibility and selected-action wash reviews from frozen inputs."""
     if deadline is not None and time.monotonic() >= deadline:
         return CandidateValidation(
             False, ("validation_deadline_exceeded",), (), None, None, (), None, None, None
@@ -708,6 +726,11 @@ def validate_candidate(
         objective_components_exact,
     ) = _objective(inputs, evaluation, tax, config)
     errors.extend(drift_errors)
+    wash_history_reviews = (
+        _selected_wash_history_reviews(normalized_legs, wash_assessments, buy_wash_assessments)
+        if not errors
+        else ()
+    )
     if deadline is not None and time.monotonic() >= deadline:
         errors.append("validation_deadline_exceeded")
     if tax.estimated_tax_benefit_usd is None:
@@ -726,4 +749,5 @@ def validate_candidate(
         objective_components=objective_components,
         objective_value_exact=objective_value_exact,
         objective_components_exact=objective_components_exact,
+        wash_history_reviews=wash_history_reviews if not errors else (),
     )

@@ -12,6 +12,7 @@ def activate_test_policy(
     client: TestClient,
     *,
     candidate_ticker: str = "VTI",
+    replacement_ticker: str | None = None,
     allocation_weight: str = "0",
     tax_weight: str = "1",
     allocation_targets: tuple[str, str] = ("90", "10"),
@@ -51,7 +52,10 @@ def activate_test_policy(
                     "drift_band_pp": "10",
                     "is_direct_index_container": True,
                     "is_cash_sleeve": False,
-                    "etfs": [candidate_ticker],
+                    "etfs": [
+                        candidate_ticker,
+                        *([replacement_ticker] if replacement_ticker else []),
+                    ],
                 },
                 {
                     "sleeve_key": "cash",

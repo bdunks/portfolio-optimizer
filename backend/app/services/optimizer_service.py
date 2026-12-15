@@ -788,8 +788,16 @@ def _wash_assessment_payload(
                 "ticker": assessment.ticker,
                 "broker_lot_id": assessment.broker_lot_id,
                 "trade_group_id": assessment.trade_group_id,
-                "eligible": assessment.eligible,
-                "reasons": list(assessment.reasons),
+                "planning_eligible": assessment.planning_eligible,
+                "blocking_reasons": list(assessment.blocking_reasons),
+                "manual_review_required": (
+                    assessment.planning_eligible and assessment.history_review is not None
+                ),
+                "review_reasons": (
+                    [assessment.history_review.reason]
+                    if assessment.history_review is not None
+                    else []
+                ),
                 "conflicting_transaction_keys": list(assessment.conflicting_transaction_keys),
                 "no_buy_through": assessment.no_buy_through.isoformat()
                 if assessment.no_buy_through
@@ -814,9 +822,25 @@ def _wash_assessment_payload(
             {
                 "ticker": assessment.ticker,
                 "trade_group_id": assessment.trade_group_id,
-                "eligible": assessment.eligible,
-                "reasons": list(assessment.reasons),
+                "planning_eligible": assessment.planning_eligible,
+                "blocking_reasons": list(assessment.blocking_reasons),
+                "manual_review_required": (
+                    assessment.planning_eligible and assessment.history_review is not None
+                ),
+                "review_reasons": (
+                    [assessment.history_review.reason]
+                    if assessment.history_review is not None
+                    else []
+                ),
                 "conflicting_transaction_keys": list(assessment.conflicting_transaction_keys),
+                "no_buy_through": assessment.no_buy_through.isoformat()
+                if assessment.no_buy_through
+                else None,
+                "next_eligible_purchase_date": (
+                    assessment.next_eligible_purchase_date.isoformat()
+                    if assessment.next_eligible_purchase_date
+                    else None
+                ),
             }
         )
     return sale_rows, buy_rows

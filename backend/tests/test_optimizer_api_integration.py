@@ -264,6 +264,72 @@ def test_optimizer_http_persists_wash_notices_for_reopen_and_export(
         )
         assert created.status_code == 201, created.text
         basket = created.json()
+        metrics = basket["optimizer_metrics"]
+        sales_by_lot = {
+            assessment["broker_lot_id"]: assessment
+            for assessment in metrics["sale_wash_assessments"]
+        }
+        loss_assessment = sales_by_lot["synthetic-loss"]
+        assert {
+            key: loss_assessment[key]
+            for key in (
+                "ticker",
+                "broker_lot_id",
+                "trade_group_id",
+                "planning_eligible",
+                "blocking_reasons",
+                "manual_review_required",
+                "review_reasons",
+                "conflicting_transaction_keys",
+                "no_buy_through",
+                "next_eligible_purchase_date",
+            )
+        } == {
+            "ticker": "VTI",
+            "broker_lot_id": "synthetic-loss",
+            "trade_group_id": "sale:VTI",
+            "planning_eligible": True,
+            "blocking_reasons": [],
+            "manual_review_required": True,
+            "review_reasons": ["incomplete_acquisition_history"],
+            "conflicting_transaction_keys": [],
+            "no_buy_through": (trade_date + timedelta(days=30)).isoformat(),
+            "next_eligible_purchase_date": (trade_date + timedelta(days=31)).isoformat(),
+        }
+        gain_assessment = sales_by_lot["synthetic-gain"]
+        assert gain_assessment["planning_eligible"] is True
+        assert gain_assessment["blocking_reasons"] == []
+        assert gain_assessment["manual_review_required"] is False
+        assert gain_assessment["review_reasons"] == []
+        (buy_assessment,) = metrics["buy_wash_assessments"]
+        assert {
+            key: buy_assessment[key]
+            for key in (
+                "ticker",
+                "trade_group_id",
+                "planning_eligible",
+                "blocking_reasons",
+                "manual_review_required",
+                "review_reasons",
+                "conflicting_transaction_keys",
+                "no_buy_through",
+                "next_eligible_purchase_date",
+            )
+        } == {
+            "ticker": "ITOT",
+            "trade_group_id": "sale:VTI",
+            "planning_eligible": True,
+            "blocking_reasons": [],
+            "manual_review_required": True,
+            "review_reasons": ["incomplete_executed_loss_history"],
+            "conflicting_transaction_keys": [],
+            "no_buy_through": None,
+            "next_eligible_purchase_date": None,
+        }
+        assert "eligible" not in loss_assessment
+        assert "reasons" not in loss_assessment
+        assert "eligible" not in buy_assessment
+        assert "reasons" not in buy_assessment
         path = f"/api/v1/optimizer/runs/{basket['run_id']}"
         (group,) = basket["groups"]
         assert group["impact"]["wash_status"] == "manual_review"
@@ -290,17 +356,46 @@ def test_optimizer_http_persists_wash_notices_for_reopen_and_export(
         failed = client.post(f"{path}/selection", json={"selected_group_ids": [group["group_id"]]})
         assert failed.status_code == 422, failed.text
         assert failed.json()["code"] == "optimizer_subset_rejected"
+        wash_sales = client.get("/api/v1/wash-sales")
+        assert wash_sales.status_code == 200, wash_sales.text
+        (restriction,) = wash_sales.json()["proposed_restrictions"]
+        assert restriction["ticker"] == "VTI"
+        assert restriction["loss_sale_date"] == trade_date.isoformat()
+        assert (
+            restriction["next_eligible_purchase_date"]
+            == (trade_date + timedelta(days=31)).isoformat()
+        )
+        complete = client.post(
+            "/api/v1/optimizer/runs", json={"proposed_trade_date": HISTORY_END.isoformat()}
+        )
+        assert complete.status_code == 201, complete.text
+        complete_metrics = complete.json()["optimizer_metrics"]
+        complete_sales = {
+            assessment["broker_lot_id"]: assessment
+            for assessment in complete_metrics["sale_wash_assessments"]
+        }
+        complete_loss = complete_sales["synthetic-loss"]
+        (complete_buy,) = complete_metrics["buy_wash_assessments"]
+        for assessment in (complete_loss, complete_buy):
+            assert assessment["planning_eligible"] is True
+            assert assessment["blocking_reasons"] == []
+            assert assessment["manual_review_required"] is False
+            assert assessment["review_reasons"] == []
 
     with client:
         reopened = client.get(f"{path}/recommendations")
         assert reopened.json() == basket
         exported = client.get(f"{path}/export?format=json")
-        assert exported.json()["run"]["groups"] == basket["groups"]
+        exported_json = exported.json()
+        assert exported_json["run"]["groups"] == basket["groups"]
+        assert exported_json["metadata"]["optimizer_metrics"] == metrics
+        assert exported_json["run"]["optimizer_metrics"] == metrics
         csv_export = client.get(f"{path}/export?format=csv")
         assert csv_export.is_success
         rows = list(csv.DictReader(io.StringIO(csv_export.text)))
         assert len(rows) == 4
         assert rows[0]["wash_history_reviews_json"] == ""
+        assert json.loads(rows[0]["optimizer_metrics_json"]) == metrics
         trades = {(row["side"], row["broker_lot_id"]): row for row in rows[1:]}
         assert trades["SELL", "synthetic-gain"]["wash_history_reviews_json"] == ""
         for side, lot_id in (("SELL", "synthetic-loss"), ("BUY", "")):

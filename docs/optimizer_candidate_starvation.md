@@ -44,3 +44,71 @@ All baskets use $0 of the frozen $0 positive gain budget; loss lots do not compe
 ## Bounded next step (recommendation only)
 
 Measure one predeclared one-lot swap on an alternate support, offline: when the SELL-lot cap omits an otherwise eligible loss sleeve, exchange one admitted lot for that sleeve's top pruned eligible unit if all caps and clearance requirements are still respected. Compare it with the original support on more fixtures (including no-improvement and municipal-preferred controls), and record exact objective, municipal/US drift and latency. Do not use a sleeve quota that forces a trade: it could worsen the objective or favor clearing a sleeve regardless of owner priorities. This measured one-slot mechanism is narrower than `t-0194`'s broad support/BUY/search coverage and is not `t-0196`'s drift-reservation rank/exact-mark correction (reservation is not reached at 1/3 screened SELL ticker/order capacity here; $10 marks are exact). Any production change to the accepted greedy design, variant budget, or ranking would need separate explicit owner approval under `d-0056`; this report authorizes none. Preserve `d-0054`, `d-0057`, and the no-live-access boundary for this work under `d-0004`.
+
+## t-0206 offline breadth comparison
+
+Under owner decision `d-0060` (superseding `d-0059`), this is benchmark only: no production search, policy, or spec changes. This comparison starts from `8ca1fcc` with the same exact validator and finite reference blobs listed above. The experimental variants ran from scratch copies of `backend/app/optimizer/core.py`; the baseline checkout supplied all other modules. All branches screen from frozen inputs before any solve and use the same exact validation, hard caps, wash-clearance units, BUY preference, tax-region loop, and bounded quantity repair. No subset was forced and no experiment retried based on outcomes.
+
+| Tier | SELL support evaluation |
+| --- | --- |
+| Greedy | Original greedy search, unchanged (one support for each existing harvest-depth plan). |
+| Narrow | Keep greedy; promote only the highest-ranked eligible unit of the first sleeve crowded out at the lot cap; refill in original order. This changes one lot on the six-lot case (a wash unit may contain multiple lots). |
+| Bounded | Keep greedy; promote all units of that one sleeve ahead of other units, preserving order within both sets. This can replace several lots. |
+| Broad probe | Keep greedy; evaluate both the bounded and narrow supports, in that order. This is one extra comparison, not a sweep of all sleeves, BUY sets, or lot subsets. |
+
+The alternate uses the first retained greedy screen with a cross-sleeve lot prune, reapplies the same capacity rules, and is discarded if its SELL IDs duplicate an existing support or if it changes that screen's screened loss signature on ranked BUY tickers. The original four-depth limit is unchanged; this does not open any new harvest depth. The original supports run first with their original region-budget formula. Each additional support uses the remaining shared deadline and reserve; exact objective chooses the incumbent with no sleeve or ticker quota.
+
+### Inputs and measurement
+
+- **Starvation:** the unchanged t-0205 fixture, policy and checksum above. **Municipal-preferred control:** same inputs except policy revision `t-0206-municipal-preferred-v1` and band/cleanup weights `0.65 / 0.10` instead of `0.15 / 0.60`; checksum `26a8f7faed62fa36a58230939b6684b9216f95ddbb45fb74e0b4fe4551e14bf0`. Those policy weights are fixed across the four variants of this control.
+- **Scale:** `build_optimizer_benchmark_inputs(4602500)` (460 positions, 2,500 lots, SELL ticker / SELL lot / order caps 10 / 20 / 12). Add a 0%-target, zero-band `exit` sleeve and assign the two existing ETF positions `VB` and `VXF` to it; keep values, lots and BUY priorities fixed. Policy revision `t-0206-large-with-exit-v1`; checksum `604a6343d1df926635484e36774782cb10270de9fe2799dfe9e4c3e08ab8e95b`. This is one deliberately pressured synthetic seed, not a representative distribution.
+- Canonical checksums exclude the checksum field's own value as above. The two small cases are deterministic without random seeds. On each tier and case, run five serial `ProcessSupervisor` trials with independently revalidated outputs, 10 s overall / 2 s owner-validation reserve. Repeat the scale case with tighter budgets as a stress probe, not a proposed timeout change. Report wall from before worker launch through independent owner validation (or supervisor timeout); worker elapsed excludes launch and owner validation. Nearest-rank p95 for five trials is the maximum. Versions: CVXPY 1.9.3, OSQP 1.1.3, CLARABEL 0.11.1.
+
+### Six-lot results
+
+| Case / tier | Exact objective (Δ vs. greedy) | Municipal / US / cash % | Max absolute drift (pp) | Wall p50 / p95 (s) | Worker p50 / p95 (s) | Supports; tax regions resolved / planned |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Starvation / greedy | `-397/18000` (`0`) | 20 / 60 / 20 | 20 | 0.915 / 0.925 | 0.131 / 0.133 | 1; 5/5 |
+| Starvation / narrow | `-1297/18000` (`-1/20`) | 30 / 60 / 10 | 30 | 1.036 / 1.038 | 0.251 / 0.260 | 2; 10/10 |
+| Starvation / bounded | `-207/2000` (`-733/9000`) | 40 / 50 / 10 | 40 | 1.030 / 1.044 | 0.244 / 0.246 | 2; 10/10 |
+| Starvation / broad | `-207/2000` (`-733/9000`) | 40 / 50 / 10 | 40 | 1.154 / 1.162 | 0.367 / 0.369 | 3; 15/15 |
+| Municipal / greedy | `267/2000` (`0`) | 20 / 60 / 20 | 20 | 0.929 / 0.931 | 0.131 / 0.132 | 1; 5/5 |
+| Municipal / narrow | `267/2000` (`0`) | 20 / 60 / 20 | 20 | 1.040 / 1.073 | 0.251 / 0.256 | 2; 10/10 |
+| Municipal / bounded | `267/2000` (`0`) | 20 / 60 / 20 | 20 | 1.023 / 1.033 | 0.242 / 0.250 | 2; 10/10 |
+| Municipal / broad | `267/2000` (`0`) | 20 / 60 / 20 | 20 | 1.140 / 1.159 | 0.361 / 0.362 | 3; 15/15 |
+
+All tiers on both small cases were `ready` and owner-accepted in 5/5 trials. Within each attempted support, four tax regions were infeasible and one yielded a validated basket. On starvation, the narrow variant selected `DI_A-1` and `MUNI-1`; bounded and broad selected `DI_A-1` and `DI_B-1`. All SELLs were full one-share allocations, gross proceeds $20, incremental tax −$3, tax benefit $3 and fees $0. The greedy tier bought 4 `US_ETF`; the other tiers bought 5. The better objective leaves more municipal drift because it rewards position cleanup; the economic differences are not a uniform improvement.
+
+On municipal-preferred, all four tiers instead selected `MUNI-1` and `MUNI-2` in full and bought 4 `US_ETF`, with the same proceeds, tax and fees. The competing supports were evaluated and lost under the control's weights; diversity was not required in the result.
+
+The independent whole-share enumerator resolved 448/448 assignments and distinct baskets, 106 feasible, stop `exhausted` in 0.407 s on starvation and 0.411 s on municipal-preferred (448-assignment / 5 s limits). Both use all six SELL lots at {0, 1} shares and `US_ETF` at 0–6 whole shares, including no trade. The exact finite optima were `-207/2000` and `267/2000`, respectively. Equality with the finite optimum is not proof of a global optimum on the production domain; every worker tier still used continuous relaxation and bounded repair and reported incomplete quantity-grid search.
+
+### Scale and deadline results
+
+At 10 s every tier was `ready` and owner-accepted in 5/5 trials. All 20 outputs had identical exact objectives and economic/drift outcomes (exact deltas zero), identical lot IDs/quantities, and the same buy of 142.75 VXUS. For readability, rounded values: objective `0.537209003140`; max drift `37.676419965577` pp (US); US / international / cash / exit weights `97.676420 / 0.860554 / 1.032733 / 0.430293`%; incremental tax −$680.5743, benefit $680.5743, fees $0. The raw JSONL stores exact objective/drift fractions and owner tax. Per support, four tax regions were infeasible and two yielded validated baskets; there is no exact full-size reference.
+
+| Scale tier, 10 s | Wall p50 / p95 (s) | Worker p50 / p95 (s) | Supports; tax regions resolved / planned |
+| --- | ---: | ---: | ---: |
+| Greedy | 2.635 / 2.650 | 1.758 / 1.764 | 1; 6/6 |
+| Narrow | 3.114 / 3.151 | 2.231 / 2.253 | 2; 12/12 |
+| Bounded | 3.194 / 3.282 | 2.318 / 2.419 | 2; 12/12 |
+| Broad | 3.725 / 3.762 | 2.858 / 2.887 | 3; 18/18 |
+
+With a 3.8 s overall budget and 0.6 s validation reserve, the compute cutoff was 3.2 s from launch. Returned baskets were owner-accepted with zero exact economic/drift differences from 10 s greedy. No quality or coverage was inferred for supervisor timeouts, where no worker diagnostics returned.
+
+| Scale tier, 3.8 s | Wall p50 / p95 (s) | Ready / incomplete with accepted basket / supervisor timeout (of 5) | Regions resolved / planned on returned results |
+| --- | ---: | ---: | ---: |
+| Greedy | 2.649 / 2.671 | 5 / 0 / 0 | 6/6 |
+| Narrow | 3.133 / 3.150 | 5 / 0 / 0 | 12/12 |
+| Bounded | 3.192 / 3.211 | 4 / 0 / 1 | 12/12 |
+| Broad | 3.203 / 3.212 | 0 / 4 / 1 | 12/18 |
+
+The broad probe's four returned trials skipped the third support at the existing reserve, reporting `search_incomplete` and incomplete tax-region coverage, not additional economic value.
+
+With 2.3 s overall and the same reserve (1.7 s compute), all 20 trials ended in supervisor timeout, with no basket or worker diagnostics. Wall p50 / p95 was `1.708 / 1.708` s for greedy and broad and `1.708 / 1.709` s for narrow and bounded, including timeout cleanup.
+
+### Recommendation for t-0194
+
+Keep production greedy under `d-0060`. Retain the **one multi-lot alternate as an offline comparator** for t-0194: it captured the full measured improvement at the same number of solved supports as the one-unit probe, while the third support added work without improving any of these cases. The bounded comparator still cost about 0.56 s median at scale (no improvement there) and timed out once in five trials at the 3.8 s stress budget. These samples do not establish a latency threshold, a production success rate, or a reason to generalize the support or BUY search. Test more fixed seeds and policy regimes, including rank-conflicting harvests and clearance bundles, before considering any wider search under the owner's t-0194 gates.
+
+The handoff archive `t0206-offline-benchmark.tar.gz` contains the scratch variants, original experimental patch, fixture recipe, exact per-trial JSONL, summary and result assertions. From the baseline repo root, with `backend/.venv` installed, run `bash <extracted-directory>/reproduce.sh <new-results-directory>`. Recompute summaries with `<baseline>/backend/.venv/bin/python <extracted-directory>/summarize.py <results-directory>`. To check the archived measurements themselves, run `<baseline>/backend/.venv/bin/python <extracted-directory>/verify_results.py`.

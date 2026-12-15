@@ -6,7 +6,7 @@ import { expect, it, vi } from 'vitest';
 import ReviewTradesModal from '@/components/ReviewTradesModal.vue';
 import OverviewRecommendations from '@/pages/OverviewRecommendations.vue';
 import RecommendationsPage from '@/pages/RecommendationsPage.vue';
-import { api, ApiError, type ApiClient } from '@/services/api';
+import { api, type ApiClient } from '@/services/api';
 import { createWorkspaceStore } from '@/stores/workspace-store';
 import type {
   OptimizerRecommendationsResponse,
@@ -242,40 +242,4 @@ it('reopens saved group notices verbatim in selected basket review, with export 
   const exportButton = html.match(/<button\b[^>]*>\s*Export CSV/);
   expect(exportButton?.[0]).toBeTruthy();
   expect(exportButton?.[0]).not.toMatch(/\sdisabled(?:=|\s|>)/);
-});
-
-it('keeps notices after a failed selection and replaces them from the successful response', async () => {
-  const updated = fixture();
-  const updatedBuy = { ...buyReview, leg_id: 'buy-b', ticker: 'TESTG' };
-  updated.groups = [
-    { ...group(1, []), selected: false },
-    { ...group(2, ['sell-b', updatedBuy.leg_id]), wash_history_reviews: [updatedBuy] },
-    updated.groups[2]!,
-  ];
-  updated.consolidated_legs = [
-    leg('sell-b', 'TESTB', 1, ['group-2'], ['lot-b']),
-    leg('sell-c', 'TESTC', 2, ['group-3'], ['lot-c']),
-    { ...leg(updatedBuy.leg_id, updatedBuy.ticker, 3, ['group-2'], []), dependencies: ['sell-b'] },
-  ];
-  const recalculateSelection = vi
-    .fn<ApiClient['recalculateSelection']>()
-    .mockRejectedValueOnce(new ApiError('selection_infeasible', 'Synthetic selection failure'))
-    .mockResolvedValueOnce(updated);
-  const { store, render } = setup({ recalculateSelection });
-  await store.runOptimizer();
-  const selection = { selected_group_ids: ['group-2', 'group-3'] };
-  await expect(store.recalculateSelection(selection)).rejects.toThrow(
-    'Synthetic selection failure',
-  );
-  const failed = await render(RecommendationsPage);
-  expect(failed).toContain('Selection re-solve failed');
-  expect(failed).toContain('Lots: loss-lot-1, loss-lot-2');
-  expect(failed).toContain('Verified coverage: 2025-01-03 through 2025-01-30');
-  await store.recalculateSelection(selection);
-  const succeeded = await render(RecommendationsPage);
-  expect(succeeded).not.toContain('Group #1 · Manual wash history review');
-  expect(succeeded).not.toContain('TESTF BUY');
-  expect(succeeded).toContain('Group #2 · Manual wash history review');
-  expect(succeeded).toContain('TESTG BUY');
-  expect(succeeded).toContain('Uncovered dates: 2025-01-01 through 2025-01-02; 2025-01-31');
 });

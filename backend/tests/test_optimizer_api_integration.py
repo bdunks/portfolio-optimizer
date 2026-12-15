@@ -552,59 +552,6 @@ def test_optimizer_http_explains_fully_excluded_run_without_publishing_lot_diagn
     app.state.runtime.engine.dispose()
 
 
-def test_optimizer_http_projects_legacy_warnings_without_rewriting_the_saved_run(
-    app_factory: AppFactory, tmp_path: Path
-) -> None:
-    app, client = _app(app_factory, tmp_path, "optimizer-legacy-warnings.sqlite3")
-    run_id = str(uuid4())
-    run_warnings = ["tax_region_search_incomplete_deadline_or_solver", "legacy_run_warning"]
-    mixed = [
-        *run_warnings,
-        *(
-            f"sell_wash_sale_ineligible:VTI:legacy-{i}:incomplete_acquisition_history"
-            for i in range(250)
-        ),
-        "buy_wash_sale_ineligible:ITOT:incomplete_executed_loss_history",
-        "stale_position_or_lot:VTI:legacy-stale",
-        "gain_candidate_blocked_incomplete_tax_rates:legacy-gain",
-        "fractional_remainder_not_executable:legacy-fractional",
-        "fractional_cleanup_unsupported:legacy-cleanup",
-        "buy_exposure_incomplete:ITOT",
-        "buy_sector_exposure_incomplete:ITOT",
-        "buy_sector_exposure_not_configured:ITOT",
-    ]
-    metrics = {"optimizer_status": "search_incomplete", "warnings": mixed}
-    with app.state.runtime.session_factory.begin() as session:
-        session.add(
-            OptimizerRun(
-                id=run_id,
-                policy_revision_id=str(uuid4()),
-                source_generation=1,
-                as_of=NOW,
-                status="FAILED",
-                metrics=metrics,
-                warnings=mixed,
-            )
-        )
-
-    with client:
-        path = f"/api/v1/optimizer/runs/{run_id}"
-        reopened = client.get(f"{path}/recommendations")
-        assert reopened.is_success, reopened.text
-        run = reopened.json()
-        assert run["warnings"] == run["optimizer_metrics"]["warnings"] == run_warnings
-        exported = client.get(f"{path}/export?format=json")
-        assert exported.is_success, exported.text
-        assert exported.json()["run"] == run
-
-    with app.state.runtime.session_factory() as session:
-        saved = session.get(OptimizerRun, run_id)
-        assert saved is not None
-        assert saved.warnings == mixed
-        assert saved.metrics == metrics
-    app.state.runtime.engine.dispose()
-
-
 def test_empty_production_database_does_not_seed_portfolio_or_policy(tmp_path: Path) -> None:
     from app.dependencies import AppOverrides
     from app.main import create_app

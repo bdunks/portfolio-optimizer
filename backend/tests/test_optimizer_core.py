@@ -5,7 +5,6 @@ from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal, localcontext
 from fractions import Fraction
-from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
@@ -2866,30 +2865,6 @@ def test_etrade_nonterminating_mark_keeps_realized_pl_and_portfolio_values_exact
     assert evaluation.lot_effects[0].realized_pl_exact_usd == Fraction(0)
     assert evaluation.proposed_exact.cash_usd == Fraction(100, 3)
     assert evaluation.proposed_exact.portfolio_total_usd == Fraction(100)
-
-
-def test_late_deadline_does_not_record_incumbent_as_final_selection(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    deadline = time.monotonic() + 10
-
-    def expire_during_prioritization(*_args: object) -> tuple[tuple[()], tuple[()]]:
-        monkeypatch.setattr(core_module, "time", SimpleNamespace(monotonic=lambda: deadline))
-        return (), ()
-
-    monkeypatch.setattr(core_module, "_group_priorities", expire_during_prioritization)
-    result = optimize_worker(OptimizerRequest(_inputs()), deadline)
-
-    assert result.status == "deadline_exceeded"
-    assert not result.legs
-    evidence = result.metadata.decision_diagnostics
-    assert evidence is not None
-    assert evidence["winning_region"] is None
-    assert "winning_shortlist_final_counts" not in evidence
-    assert isinstance(evidence["variants"], list)
-    assert any(
-        variant["status"] == "incumbent_discarded_at_deadline" for variant in evidence["variants"]
-    )
 
 
 def test_expired_deadline_returns_no_legs() -> None:

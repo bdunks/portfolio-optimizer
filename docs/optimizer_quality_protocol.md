@@ -42,6 +42,8 @@ FROM optimizer_run;
 - A SELL pass reports the first pruning condition reached by each **unit** (one trigger with any required clearance lots), not a counterfactual list of lots that would have traded under looser caps. A trigger may appear elsewhere as clearance. BUY rank picks are distinct from BUY order-slot pruning. `shortlisted_not_selected` is relative to the winning shortlist; on `no_trade`, none of the variant shortlists were published. Final slack and shortlist fullness do not establish causality.
 - Variant status counts and skipped regions distinguish a sampled detail cutoff from an incomplete search. Up to 12 rows per ordinary sample, four detailed regions per variant plus the winner, and eight repair validation observations per attempt are retained. Grouped count maps stop adding new breakdowns at the 256-row budget (aggregate totals remain), and report omitted increments. `omitted` is null when the tail is deliberately not counted; `truncated` still indicates a sampled tail. Exact objective/score strings are rational numbers, and oversized values are null. Final minus no-trade uses the same exact validation objective; continuous solver values are relaxation evidence, not directly comparable.
 
+The [t-0205 cross-sleeve comparison](optimizer_candidate_starvation.md) uses the same worker evidence and exact owner checks to distinguish lot-cap pruning from preference on a fixed synthetic input.
+
 ### Instrumentation baseline
 
 The t-0213 before/after run used baseline `b73698d` and the initial instrumented worktree (before the peer-review payload cleanup) with the same synthetic inputs and installed solvers:

@@ -28,6 +28,7 @@ from app.domain.financial_inputs import (
     QuoteInput,
     SecurityInput,
     TransactionInput,
+    financial_inputs_from_provenance,
 )
 from app.domain.portfolio_accounting import (
     ConsolidatedLeg,
@@ -1246,6 +1247,27 @@ def test_optimizer_keeps_legitimate_tiny_automatic_partial_sale() -> None:
     assert validation.objective_value_exact < baseline.objective_value_exact
 
 
+def test_subset_sells_the_full_tiny_requested_lot() -> None:
+    inputs = _inputs()
+    (lot,) = inputs.lots
+    shares = Decimal("0.00001")
+    inputs = replace(
+        inputs,
+        lots=(
+            replace(lot, shares=shares),
+            replace(lot, broker_lot_id="retained-lot", shares=lot.shares - shares),
+        ),
+    )
+
+    result = resolve_subset(OptimizerRequest(inputs), (lot.broker_lot_id,), time.monotonic() + 10)
+
+    sells = [leg for leg in result.legs if leg.side == "SELL"]
+    assert len(sells) == 1
+    assert sells[0].shares == shares
+    assert sells[0].selected_lots == (LotAllocation(lot.broker_lot_id, shares),)
+    assert validate_candidate(inputs, result.legs).accepted
+
+
 def test_subset_sells_fractional_remaining_quantity_for_each_selected_lot() -> None:
 
     inputs = _inputs()
@@ -1326,6 +1348,67 @@ def test_ordinary_buy_does_not_fall_through_to_fundable_lower_rank(blocked_by: s
 
     assert result.status == "no_trade"
     assert not result.legs
+
+
+@pytest.mark.parametrize("preferred_state", ["missing", "UNCLASSIFIED", "nontradable"])
+def test_unavailable_frozen_preferred_security_does_not_suppress_other_sleeve(
+    preferred_state: str,
+) -> None:
+    base = _ranked_buy_inputs(Decimal(1000))
+    tickers = ("FIRST", "FIRSTALT", "SECOND", "SECONDALT")
+    allocation = AllocationPolicy(
+        sleeves=(
+            AllocationSleeve(
+                "first",
+                direct_index_container=True,
+                target_pct=Decimal(40),
+                drift_band_pp=Decimal(10),
+            ),
+            AllocationSleeve("second", target_pct=Decimal(40), drift_band_pp=Decimal(10)),
+            AllocationSleeve(
+                "cash", cash_sleeve=True, target_pct=Decimal(20), drift_band_pp=Decimal(10)
+            ),
+        ),
+        allowed_securities=(
+            AllowedSecurity("FIRST", "first", 0),
+            AllowedSecurity("FIRSTALT", "first", 1),
+            AllowedSecurity("SECOND", "second", 0),
+            AllowedSecurity("SECONDALT", "second", 1),
+        ),
+    )
+    available = tuple(
+        ticker for ticker in tickers if ticker != "FIRST" or preferred_state != "missing"
+    )
+    frozen = replace(
+        base,
+        policy=replace(base.policy, allocation=allocation),
+        securities=tuple(
+            SecurityInput(
+                SecurityIdentity(
+                    ticker,
+                    "UNCLASSIFIED"
+                    if ticker == "FIRST" and preferred_state == "UNCLASSIFIED"
+                    else "ETF",
+                ),
+                tradable=ticker != "FIRST" or preferred_state != "nontradable",
+            )
+            for ticker in available
+        ),
+        quotes=tuple(
+            QuoteInput(ticker, Decimal(100), Decimal(100), None, "TEST", NOW, "good", 1)
+            for ticker in available
+        ),
+    )
+    inputs = financial_inputs_from_provenance(frozen.to_provenance())
+
+    result = optimize_worker(OptimizerRequest(inputs), time.monotonic() + 10)
+
+    assert [(leg.side, leg.ticker) for leg in result.legs] == [("BUY", "SECOND")]
+    assert validate_candidate(inputs, result.legs).accepted
+
+    fallback = ConsolidatedLeg("fallback", "BUY", "FIRSTALT", Decimal(1), Decimal(100))
+    rejected = validate_candidate(inputs, (fallback,))
+    assert "buy_not_highest_ranked_eligible:first:FIRSTALT:FIRST" in rejected.reasons
 
 
 def test_ordinary_buy_keeps_rank_even_when_lower_rank_could_improve_rounded_score() -> None:
@@ -1580,6 +1663,106 @@ def test_drift_reserve_pairs_lower_rank_harvest_with_preferred_buy() -> None:
     assert [(leg.side, leg.ticker) for leg in result.legs] == [
         ("SELL", "ALTETF"),
         ("BUY", "NEWETF"),
+    ]
+    assert validate_candidate(inputs, result.legs).accepted
+
+
+def test_drift_reserve_restores_retained_preferred_etf_despite_history_gap() -> None:
+    inputs = _harvest_inputs(
+        (("NEWETF", "equity", 120), ("ALTETF", "equity", 140)),
+        (("BLOCKED", "NEWETF", "ALTETF", "THIRDETF"),),
+    )
+    inputs = _with_policy_settings(inputs, max_total_orders_per_batch=2)
+    equity, cash = inputs.policy.allocation.sleeves
+    allocation = replace(
+        inputs.policy.allocation,
+        sleeves=(
+            replace(equity, target_pct=Decimal(99), drift_band_pp=Decimal(0)),
+            replace(cash, target_pct=Decimal(1)),
+        ),
+    )
+    inputs = replace(
+        inputs,
+        policy=replace(inputs.policy, allocation=allocation),
+        quotes=tuple(
+            replace(quote, bid_usd=Decimal(15000), ask_usd=Decimal(15000))
+            if quote.ticker == "THIRDETF"
+            else quote
+            for quote in inputs.quotes
+        ),
+        source_metadata=replace(
+            inputs.source_metadata, transaction_history_start_date=TRADE_DATE - timedelta(days=23)
+        ),
+        transactions=(
+            TransactionInput(
+                "executed-loss",
+                "BLOCKED",
+                "SELL",
+                NOW - timedelta(days=10),
+                TRADE_DATE - timedelta(days=10),
+                Decimal(1),
+                Decimal(100),
+                False,
+                None,
+                "TEST",
+                Decimal(-10),
+            ),
+        ),
+    )
+
+    # Both losses can be sold for independent drift cleanup; the two-order cap
+    # makes the better harvest keep NEWETF and use its BUY slot to replenish exposure.
+    result = optimize_worker(OptimizerRequest(inputs), time.monotonic() + 10)
+
+    assert result.status == "ready"
+    assert [(leg.side, leg.ticker) for leg in result.legs] == [
+        ("SELL", "ALTETF"),
+        ("BUY", "NEWETF"),
+    ]
+    assert validate_candidate(inputs, result.legs).accepted
+    assert [
+        (row.ticker, row.broker_lot_id, row.history.reason) for row in result.wash_history_reviews
+    ] == [
+        ("ALTETF", "ALTETF", "incomplete_acquisition_history"),
+        ("NEWETF", None, "incomplete_executed_loss_history"),
+    ]
+    sell, buy = result.legs
+    blocked = validate_candidate(inputs, (sell, replace(buy, ticker="BLOCKED")))
+    assert "buy_wash_sale_ineligible:BLOCKED:executed_loss_restriction" in blocked.reasons
+
+
+def test_drift_reserve_funds_partial_sale_at_exact_implied_mark() -> None:
+    inputs = _harvest_inputs(
+        (("AAPL", "equity", 70), ("ALTETF", "equity", 110)), (("NEWETF", "ALTETF"),)
+    )
+    inputs = _with_policy_settings(inputs, max_total_orders_per_batch=2)
+    equity, cash = inputs.policy.allocation.sleeves
+    allocation = replace(
+        inputs.policy.allocation, sleeves=(replace(equity, drift_band_pp=Decimal(0)), cash)
+    )
+    inputs = replace(
+        inputs,
+        account=replace(inputs.account, source="ETRADE"),
+        pricing_mode=ETRADE_CANDIDATE_QUOTES_MODE,
+        quote_read_at=NOW,
+        policy=replace(inputs.policy, allocation=allocation),
+        positions=(replace(inputs.positions[0], shares=Decimal(3)), inputs.positions[1]),
+        lots=(replace(inputs.lots[0], shares=Decimal(3)), inputs.lots[1]),
+        quotes=(
+            QuoteInput(
+                "NEWETF", Decimal(300), Decimal(300), None, "ETRADE", NOW, "good", 1, "REALTIME"
+            ),
+        ),
+    )
+
+    # Cash must stay at zero. The $100 lot cannot fund an equal-notional BUY on
+    # the grid, but 2.97 shares at $100/3 exactly fund a $99 BUY.
+    result = optimize_worker(OptimizerRequest(inputs), time.monotonic() + 10)
+
+    assert result.status == "ready"
+    assert [(leg.side, leg.ticker, leg.shares) for leg in result.legs] == [
+        ("SELL", "AAPL", Decimal("2.97")),
+        ("BUY", "NEWETF", Decimal("0.33")),
     ]
     assert validate_candidate(inputs, result.legs).accepted
 

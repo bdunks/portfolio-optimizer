@@ -39,6 +39,7 @@ from app.domain.financial_inputs import (
     LotInput,
     PositionInput,
     QuoteInput,
+    configured_buy_candidates,
     configured_buy_rank_candidates,
     lot_realized_pl_fraction,
 )
@@ -1020,11 +1021,12 @@ def _screen(
         return {row.lot.ticker.upper() for row in sales if row.gain_total_exact < 0}
 
     ranked_buys: dict[str, list[tuple[str, _BuyCandidate | None]]] = defaultdict(list)
-    for candidate in configured_buy_rank_candidates(inputs):
+    tradable_buys = {candidate.ticker: candidate for candidate in configured_buy_candidates(inputs)}
+    for rank in configured_buy_rank_candidates(inputs):
         if time.monotonic() >= deadline:
             return None, ("deadline_during_buy_screening",)
-        ticker = candidate.ticker
-        sleeve = candidate.assignment.sleeve_key
+        ticker = rank.ticker.upper()
+        sleeve = rank.sleeve_key
         counts.record("examined", "BUY", ticker, sleeve, ("ranked_etf",))
         (buy_wash_assessment,) = assess_proposed_buys(
             inputs,
@@ -1048,7 +1050,7 @@ def _screen(
             continue
         # Retain unavailable ranks: only wash ineligibility can give the next ticker its turn.
         buy = None
-        if security_by_ticker[ticker].tradable:
+        if (candidate := tradable_buys.get(ticker)) is not None:
             planning_mark = _planning_mark(inputs, ticker)
             if planning_mark is not None:
                 price, price_exact = planning_mark
@@ -1129,8 +1131,11 @@ def _screen(
             if reserve_selection is None:
                 return None, ("deadline_during_sell_wash_screening",)
             reserve_sales, reserve_tickers, reserve_trace = reserve_selection
+            reserve_buy_candidates = ranked_picks(reserve_sales)
             potential_buys = [
-                candidate for candidate in buy_candidates if candidate.ticker not in reserve_tickers
+                candidate
+                for candidate in reserve_buy_candidates
+                if candidate.ticker not in reserve_tickers
             ]
             whole_sale_proceeds = sum(
                 (
@@ -1184,7 +1189,7 @@ def _screen(
                     partial_sale_exact = (
                         buy.mark_price_exact
                         * Fraction(fundable_shares)
-                        / Fraction(candidate.execution_price)
+                        / candidate.mark_price_exact
                     )
                     if fraction_is_decimal_terminating(
                         partial_sale_exact
@@ -1229,7 +1234,7 @@ def _screen(
                 detail["sell_pass"] = reserve_trace
                 detail["reserved_buy_slots"] = 1
                 detail["reservation_witness_ticker"] = reserved_buy_ticker
-            buy_candidates = ranked_picks(selected_sales)
+                buy_candidates = reserve_buy_candidates
 
         selected_sale_ids: set[str] = set()
         for index, candidate in enumerate(selected_sales):
@@ -1800,7 +1805,7 @@ def _decimal_solution(
         raw = min(Decimal(str(value)), maximum)
     except ArithmeticError, TypeError, ValueError:
         return _ZERO
-    if snap_tolerance > _ZERO and raw <= snap_tolerance:
+    if minimum == _ZERO and snap_tolerance > _ZERO and raw <= snap_tolerance:
         return _ZERO
     if minimum > raw and minimum - raw <= snap_tolerance:
         raw = minimum

@@ -1805,7 +1805,7 @@ def _decimal_solution(
         raw = min(Decimal(str(value)), maximum)
     except ArithmeticError, TypeError, ValueError:
         return _ZERO
-    if snap_tolerance > _ZERO and raw <= snap_tolerance:
+    if minimum == _ZERO and snap_tolerance > _ZERO and raw <= snap_tolerance:
         return _ZERO
     if minimum > raw and minimum - raw <= snap_tolerance:
         raw = minimum

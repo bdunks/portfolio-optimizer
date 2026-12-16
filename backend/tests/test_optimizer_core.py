@@ -1247,6 +1247,27 @@ def test_optimizer_keeps_legitimate_tiny_automatic_partial_sale() -> None:
     assert validation.objective_value_exact < baseline.objective_value_exact
 
 
+def test_subset_sells_the_full_tiny_requested_lot() -> None:
+    inputs = _inputs()
+    (lot,) = inputs.lots
+    shares = Decimal("0.00001")
+    inputs = replace(
+        inputs,
+        lots=(
+            replace(lot, shares=shares),
+            replace(lot, broker_lot_id="retained-lot", shares=lot.shares - shares),
+        ),
+    )
+
+    result = resolve_subset(OptimizerRequest(inputs), (lot.broker_lot_id,), time.monotonic() + 10)
+
+    sells = [leg for leg in result.legs if leg.side == "SELL"]
+    assert len(sells) == 1
+    assert sells[0].shares == shares
+    assert sells[0].selected_lots == (LotAllocation(lot.broker_lot_id, shares),)
+    assert validate_candidate(inputs, result.legs).accepted
+
+
 def test_subset_sells_fractional_remaining_quantity_for_each_selected_lot() -> None:
 
     inputs = _inputs()

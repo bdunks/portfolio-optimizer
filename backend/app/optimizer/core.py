@@ -1131,8 +1131,11 @@ def _screen(
             if reserve_selection is None:
                 return None, ("deadline_during_sell_wash_screening",)
             reserve_sales, reserve_tickers, reserve_trace = reserve_selection
+            reserve_buy_candidates = ranked_picks(reserve_sales)
             potential_buys = [
-                candidate for candidate in buy_candidates if candidate.ticker not in reserve_tickers
+                candidate
+                for candidate in reserve_buy_candidates
+                if candidate.ticker not in reserve_tickers
             ]
             whole_sale_proceeds = sum(
                 (
@@ -1186,7 +1189,7 @@ def _screen(
                     partial_sale_exact = (
                         buy.mark_price_exact
                         * Fraction(fundable_shares)
-                        / Fraction(candidate.execution_price)
+                        / candidate.mark_price_exact
                     )
                     if fraction_is_decimal_terminating(
                         partial_sale_exact
@@ -1231,7 +1234,7 @@ def _screen(
                 detail["sell_pass"] = reserve_trace
                 detail["reserved_buy_slots"] = 1
                 detail["reservation_witness_ticker"] = reserved_buy_ticker
-            buy_candidates = ranked_picks(selected_sales)
+                buy_candidates = reserve_buy_candidates
 
         selected_sale_ids: set[str] = set()
         for index, candidate in enumerate(selected_sales):

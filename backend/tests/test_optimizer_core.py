@@ -1646,6 +1646,106 @@ def test_drift_reserve_pairs_lower_rank_harvest_with_preferred_buy() -> None:
     assert validate_candidate(inputs, result.legs).accepted
 
 
+def test_drift_reserve_restores_retained_preferred_etf_despite_history_gap() -> None:
+    inputs = _harvest_inputs(
+        (("NEWETF", "equity", 120), ("ALTETF", "equity", 140)),
+        (("BLOCKED", "NEWETF", "ALTETF", "THIRDETF"),),
+    )
+    inputs = _with_policy_settings(inputs, max_total_orders_per_batch=2)
+    equity, cash = inputs.policy.allocation.sleeves
+    allocation = replace(
+        inputs.policy.allocation,
+        sleeves=(
+            replace(equity, target_pct=Decimal(99), drift_band_pp=Decimal(0)),
+            replace(cash, target_pct=Decimal(1)),
+        ),
+    )
+    inputs = replace(
+        inputs,
+        policy=replace(inputs.policy, allocation=allocation),
+        quotes=tuple(
+            replace(quote, bid_usd=Decimal(15000), ask_usd=Decimal(15000))
+            if quote.ticker == "THIRDETF"
+            else quote
+            for quote in inputs.quotes
+        ),
+        source_metadata=replace(
+            inputs.source_metadata, transaction_history_start_date=TRADE_DATE - timedelta(days=23)
+        ),
+        transactions=(
+            TransactionInput(
+                "executed-loss",
+                "BLOCKED",
+                "SELL",
+                NOW - timedelta(days=10),
+                TRADE_DATE - timedelta(days=10),
+                Decimal(1),
+                Decimal(100),
+                False,
+                None,
+                "TEST",
+                Decimal(-10),
+            ),
+        ),
+    )
+
+    # Both losses can be sold for independent drift cleanup; the two-order cap
+    # makes the better harvest keep NEWETF and use its BUY slot to replenish exposure.
+    result = optimize_worker(OptimizerRequest(inputs), time.monotonic() + 10)
+
+    assert result.status == "ready"
+    assert [(leg.side, leg.ticker) for leg in result.legs] == [
+        ("SELL", "ALTETF"),
+        ("BUY", "NEWETF"),
+    ]
+    assert validate_candidate(inputs, result.legs).accepted
+    assert [
+        (row.ticker, row.broker_lot_id, row.history.reason) for row in result.wash_history_reviews
+    ] == [
+        ("ALTETF", "ALTETF", "incomplete_acquisition_history"),
+        ("NEWETF", None, "incomplete_executed_loss_history"),
+    ]
+    sell, buy = result.legs
+    blocked = validate_candidate(inputs, (sell, replace(buy, ticker="BLOCKED")))
+    assert "buy_wash_sale_ineligible:BLOCKED:executed_loss_restriction" in blocked.reasons
+
+
+def test_drift_reserve_funds_partial_sale_at_exact_implied_mark() -> None:
+    inputs = _harvest_inputs(
+        (("AAPL", "equity", 70), ("ALTETF", "equity", 110)), (("NEWETF", "ALTETF"),)
+    )
+    inputs = _with_policy_settings(inputs, max_total_orders_per_batch=2)
+    equity, cash = inputs.policy.allocation.sleeves
+    allocation = replace(
+        inputs.policy.allocation, sleeves=(replace(equity, drift_band_pp=Decimal(0)), cash)
+    )
+    inputs = replace(
+        inputs,
+        account=replace(inputs.account, source="ETRADE"),
+        pricing_mode=ETRADE_CANDIDATE_QUOTES_MODE,
+        quote_read_at=NOW,
+        policy=replace(inputs.policy, allocation=allocation),
+        positions=(replace(inputs.positions[0], shares=Decimal(3)), inputs.positions[1]),
+        lots=(replace(inputs.lots[0], shares=Decimal(3)), inputs.lots[1]),
+        quotes=(
+            QuoteInput(
+                "NEWETF", Decimal(300), Decimal(300), None, "ETRADE", NOW, "good", 1, "REALTIME"
+            ),
+        ),
+    )
+
+    # Cash must stay at zero. The $100 lot cannot fund an equal-notional BUY on
+    # the grid, but 2.97 shares at $100/3 exactly fund a $99 BUY.
+    result = optimize_worker(OptimizerRequest(inputs), time.monotonic() + 10)
+
+    assert result.status == "ready"
+    assert [(leg.side, leg.ticker, leg.shares) for leg in result.legs] == [
+        ("SELL", "AAPL", Decimal("2.97")),
+        ("BUY", "NEWETF", Decimal("0.33")),
+    ]
+    assert validate_candidate(inputs, result.legs).accepted
+
+
 def test_many_harvest_sleeves_with_tight_order_cap_reach_the_solver() -> None:
     tickers = tuple(f"ETF{i:02}" for i in range(36))
     inputs = _harvest_inputs(

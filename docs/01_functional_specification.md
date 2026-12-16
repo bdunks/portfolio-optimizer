@@ -8,8 +8,8 @@
 On demand, analyze the current portfolio in a **single managed E\*TRADE brokerage account** and recommend a **priority-ranked, small-batch basket of specific tax-lot SELLs and 0.01-share-increment BUYs** that jointly:
 
 1. Maintain configurable strategic allocations and risk/exposure bounds.
-2. Harvest economically worthwhile stock and ETF losses up to a configurable retained tax-loss target.
-3. Permit appreciated-lot sales when losses offset gains or configured gain/tax budgets allow them, including shedding small legacy lots (e.g., prior DRIP lots) and full positions to simplify holdings.
+2. Harvest economically worthwhile stock and ETF losses. The retained-loss target limits discounted carryforward credit, not which losses may be realized; there is no separate reward for qualifying losses.
+3. Permit appreciated-lot sales, including legacy-lot and full-position cleanup, only within both configured limits. Losses can reduce modeled incremental tax cost but do not create gain-budget capacity.
 4. Progressively transition US direct indexing into configured US ETFs (e.g., VTI/ITOT) in manageable trade batches without bulk forced liquidation.
 5. Explain tax, cash, exposure, lot-count, and position-count effects and why each trade group is prioritized.
 
@@ -35,6 +35,8 @@ Allocation Policy is a single complete configuration saved atomically with **Sav
 - **Tax & Batch Settings (12 fields):** ST and LT tax rates (exact decimal fractions; missing rates make estimated dollar tax benefit unavailable), ST/LT loss carryforwards, YTD realized ST/LT P/L, target retained net loss, gain budget (`0` blocks appreciated sales; positive caps them; blank is uncapped), max incremental tax cost, max sell tickers per batch, max sell lots per batch, and max total orders per batch.
 - **Advanced Optimizer Settings (collapsed by default, 6 fields):** minimum TLH loss % and USD thresholds, plus four objective weights (band violation, allocation drift, tax cost, and cleanup/consolidation).
 - **Fixed model assumptions (not editable):** $3,000 annual ordinary-income loss deduction limit and 0.50 carryforward discount factor. No other tunables (e.g., sector or turnover caps) are exposed.
+
+The gain budget applies per basket to the sum of positive realized gains across individual sold lots, with no offset for realized losses, year-to-date losses, or carryforwards. A $0 gain budget prohibits all appreciated-lot sales. A $0 maximum incremental tax cost instead requires a nonpositive modeled tax change; it permits appreciated-lot sales if the separate gain budget and all other constraints also allow them.
 
 ## 3. Wash-sale and cost-basis semantics
 
@@ -89,7 +91,7 @@ Order preview and submission are currently disabled and will only be enabled whe
    If an individual position-lot detail read returns a non-auth HTTP/transport failure or no detail/lots, omit that holding and its lots from this refresh, continue reading the other positions, and warn in Overview that E*TRADE did not return tax lots and totals/analysis exclude the listed ticker(s). The next successful sync retries every listed holding and clears the warning when none are omitted; account-wide, authentication, malformed-lot, exact-basis, and reconciliation failures still preserve the prior complete snapshot.
 2. **Validate** saved policy, holding resolution, same-generation held-position marks, remaining lot quantities, wash history, cash, and restrictions.
 3. **Create a run** only on explicit optimizer request. For E*TRADE, use validated current-generation cached quotes for eligible unheld fund BUY candidates; Run Optimizer makes no broker requests and blocks with affected tickers plus a Sync Portfolio instruction when a required mark is unavailable. Other sources keep their existing price inputs.
-4. **Optimize** a small batch jointly within batch caps, IRS tax netting, retained TLH target, non-worsening drift bounds, cash, and wash-sale constraints; choose exact full or partial SELL quantities up to each lot's remaining shares (preferring full exits) and BUY quantities in 0.01-share increments, then independently validate in exact arithmetic.
+4. **Optimize** a small batch jointly within batch caps, IRS tax netting, non-worsening drift bounds, cash, and wash-sale constraints; choose exact full or partial SELL quantities up to each lot's remaining shares (preferring full exits) and BUY quantities in 0.01-share increments, then independently validate in exact arithmetic.
 5. **Review** ranked groups and export CSV/JSON without placing orders. For runs marked `lot_quantity_authority: "remainingQty"`, adjust recommendation group selection and re-solve replacement buys from frozen inputs without network access. Pre-marker runs and runs from older quantity-rule versions remain historical read/export only; create a fresh run before changing their baskets. Reopen saved results with their original review notices. On permitted re-solves, refresh notices for the resulting groups using the frozen history and proposed date. Include affected-group notices in CSV and JSON exports.
 6. **Execute (when enabled)** individually approved orders one at a time, reconcile fills, re-sync, and run the next batch.
 

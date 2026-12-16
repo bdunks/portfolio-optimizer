@@ -163,11 +163,11 @@ With basket realized P/L $\Delta S = \sum_{l \in \text{ST}} g_l$, $\Delta L = \s
 3. **Net overall capital loss ($S + L < 0$, let $N = -(S + L) > 0$):**
    $$N_{\text{ord}} = \min(N, 3000), \qquad N_{\text{cf}} = \max\Big(0, \min(N, \text{target\_retained\_net\_loss\_usd}) - N_{\text{ord}}\Big)$$
    $$T(S, L) = -\big(\tau_{\text{st}} N_{\text{ord}} + \tau_{\text{cf}} N_{\text{cf}}\big)$$
-   *(Net losses beyond `target_retained_net_loss_usd` receive $0$ marginal credit to prevent churning.)*
+   *(The retained-loss target caps discounted carryforward credit, not the ordinary deduction or the loss a basket can realize. No separate scoring reward applies for TLH qualification.)*
 4. **Incremental tax impact:**
    $$\text{IncrementalTaxCost} = T(S_1, L_1) - T(S_0, L_0), \qquad \text{EstimatedTaxBenefitUSD} = -\text{IncrementalTaxCost}$$
 
-If either tax rate is `null`, report realized ST/LT P/L and enforce `gain_budget_usd`, but set `estimated_tax_benefit_usd = null` (`status = "tax_profile_incomplete"`).
+If either tax rate is `null`, report realized ST/LT P/L and set `estimated_tax_benefit_usd = null` (`status = "tax_profile_incomplete"`). Continue to enforce the gain budget. Reject positive-gain sales and reject nonempty baskets if a maximum incremental tax cost is configured but cannot be verified.
 
 **Region enumeration:** Because $T(S, L)$ is not globally convex, enumerate its bounded affine regions (ST/LT sign, cross-netting, $3,000 deduction, and retained-loss breakpoints). Solve each feasible region as a convex CVXPY/OSQP subproblem (CLARABEL fallback) under the shared deadline, then compare independently validated rounded baskets using the exact `Decimal`/rational objective (including no-trade). Rounding may cross a region boundary; always recompute exact tax afterward.
 
@@ -180,6 +180,7 @@ For each sleeve $s$ with target $w_s^*$, drift band $\pm \delta_s$, and current 
 - **Conceptual objective** (using the four configured weights):
   $$\min\; \lambda_{\text{band}} \sum_s \xi_s + \lambda_{\text{alloc}} \sum_s (w_s^{\text{post}} - w_s^*)^2 + \lambda_{\text{tax}} \cdot \text{IncrementalTaxCost} - \lambda_{\text{cleanup}} \cdot \text{CleanupReward}$$
 - Hard bounds enforce remaining lot shares, single-account settled cash, wash-sale exclusions, allowed ETFs, `gain_budget_usd`, `max_incremental_tax_cost_usd`, and batch limits.
+- Per basket, `gain_budget_usd` caps $\sum_l \max(0, g_l)$ across individual sold lots. Do not offset negative $g_l$, YTD losses, or carryforwards. A zero cap excludes every appreciated-lot sale; a positive cap is inclusive; `null` leaves this bound unset. Independently, `max_incremental_tax_cost_usd` caps $T(S_1,L_1)-T(S_0,L_0)$. A zero tax-cost cap allows appreciated-lot sales if that difference is nonpositive and the gain budget and other hard bounds allow them.
 - SELL legs use exact positive lot-attributed quantities up to each frozen remaining balance (full exits are preferred, not required); BUY quantities must be exact multiples of 0.01 shares.
 - Cached ETF look-through is for analysis and reporting only. Use ITOT as a benchmark for US direct-indexing overlap analysis, not as a substitute for other funds' holdings. Missing, stale, or partial constituent coverage does not affect recommendation eligibility or validation. Omit numerical tracking error when benchmark inputs are incomplete.
 

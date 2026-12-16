@@ -31,6 +31,7 @@ Write instructions, Done-when criteria, and handoffs as Markdown for humans read
 - Use backticks for paths, commands, and identifiers; use fenced code blocks for multiline code.
 - Submit actual newlines, not literal `\n` text. Leave blank lines between paragraphs and before lists.
 - When editing, preserve existing requirements and useful structure; update the relevant section rather than appending another prose block.
+- Record one-off approvals in the affected task or milestone. Use the [decision test](../backlog-decisions/SKILL.md#when-to-create-a-record) before creating a separate decision record.
 - For useful handoffs, separate outcomes, checks, and remaining issues where needed. Do not claim checks that were not run; omit a handoff when there is nothing useful to pass on.
 - Short, single-purpose fields need no unnecessary headings. GFM tables, task lists, strikethrough, and bare URL links are supported; checklist boxes are read-only recorded text, not task-state controls.
 

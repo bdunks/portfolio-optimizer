@@ -14,11 +14,24 @@ Run project-scoped commands from the registered repository root. From another wo
 
 1. **Read the brief and its references.** Use `backlog task next --json` to select work or `backlog task show TASK_ID --json` for assigned work. Inspect `decision_context.references`, which includes direct task and current milestone links. If `next_offset` is non-null, use the page's `retrieval` command to inspect more references rather than loading bodies wholesale.
 2. **Load required and relevant bodies.** Read every decision explicitly required by the project, milestone, or task instructions before the affected work. Use `backlog decision show DECISION_ID --json`, or `backlog task show TASK_ID --expand-decision DECISION_ID --json` for a linked record. Expansion is limited to five linked records and 64 KiB of combined body text; use individual `show` calls when needed. Use `task show`, not `task next`, to expand decisions for an already selected task. If a required decision cannot be read or its applicability is unresolved, report it and pause the affected work.
-3. **Search when links are missing or scope changes.** An empty reference list means nothing was linked, not that nothing applies. For work outside Backlog or a new domain, use `backlog decision search 'topic' --excerpt --json`. Inspect matches and retrieve only relevant bodies. For a historical lookup, include `--status all --archive all`. If a relevant record has `superseded_by`, fetch the replacement explicitly; it is not automatically loaded. Check the body for surviving clauses or partial replacements: `current` means no native supersession edge, not owner acceptance.
+3. **Search when links are missing or scope changes.** An empty reference list means nothing was linked, not that nothing applies. For current guidance, run `backlog decision search 'topic' --status current --excerpt --json`. Try a short term, distinctive field name, or alternate wording; zero hits is not proof of absence. For history use `--status all --archive all`. Fetch named replacements explicitly: a native `superseded_by` edge does not load the successor or move task links. Read surviving clauses on partial replacements. `current` means no native supersession edge, not owner acceptance; confirm against the specs and approval in the body.
 4. **Carry forward what matters.** In a handoff, cite the decision IDs that governed the work and summarize only the applicable rule or unresolved conflict. If delegating with authorization, pass the IDs and relevant constraints to the child; don't assume it has the parent's context or Backlog access.
 
 ## Authority and linking
 
 Use Backlog as the canonical decision store; the project specs retain precedence. Linked records supply context, not permission to change a requirement or bypass an `AGENTS.md` safety boundary. Escalate conflicts instead of choosing silently.
 
-When asked to author or link decisions, use a task link for narrow relevance and a milestone link for shared relevance. Put mandatory constraints and any required decision reads directly in task or milestone instructions; a link alone is not a required read. For new decisions, state the approval status, area, durable rule or boundary, and spec or authority references; keep each record scoped to rules that can be replaced together. Do not migrate or mutate records just to load context.
+### When to create a record
+
+**Would a future maintainer need to know why we chose this over a plausible alternative, or need explicit authority to reverse it?**
+
+- **Yes:** Record the choice, why we made it, the rejected alternative or trade-off, who approved it, and where the current rule lives. Keep together only rules that can be replaced together.
+- **No:** Put expected behavior in the spec, delivery sequence in the milestone, implementation and acceptance criteria in the task, and observations in the handoff or supporting evidence.
+
+A small decision can pass this test. An owner-approved task adjustment does not automatically pass it; record that approval in the task unless the choice itself qualifies.
+
+Keep mandatory constraints and required reads in the brief; a native link alone is not a required read. Link shared decisions to the relevant milestone and narrow decisions to the affected task.
+
+### When a decision changes
+
+Keep the ID when clarifying the same decision. For a whole replacement, link the native successor; for partial or split replacements, identify the exact surviving clauses and all current homes. Sweep native links and operative text in project, milestone and task briefs and repo docs before archiving obsolete records; preserve IDs and historical citations. Do not create, rewrite or migrate records just to load context.

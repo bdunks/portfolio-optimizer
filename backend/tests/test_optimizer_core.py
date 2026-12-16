@@ -28,6 +28,7 @@ from app.domain.financial_inputs import (
     QuoteInput,
     SecurityInput,
     TransactionInput,
+    financial_inputs_from_provenance,
 )
 from app.domain.portfolio_accounting import (
     ConsolidatedLeg,
@@ -1326,6 +1327,67 @@ def test_ordinary_buy_does_not_fall_through_to_fundable_lower_rank(blocked_by: s
 
     assert result.status == "no_trade"
     assert not result.legs
+
+
+@pytest.mark.parametrize("preferred_state", ["missing", "UNCLASSIFIED", "nontradable"])
+def test_unavailable_frozen_preferred_security_does_not_suppress_other_sleeve(
+    preferred_state: str,
+) -> None:
+    base = _ranked_buy_inputs(Decimal(1000))
+    tickers = ("FIRST", "FIRSTALT", "SECOND", "SECONDALT")
+    allocation = AllocationPolicy(
+        sleeves=(
+            AllocationSleeve(
+                "first",
+                direct_index_container=True,
+                target_pct=Decimal(40),
+                drift_band_pp=Decimal(10),
+            ),
+            AllocationSleeve("second", target_pct=Decimal(40), drift_band_pp=Decimal(10)),
+            AllocationSleeve(
+                "cash", cash_sleeve=True, target_pct=Decimal(20), drift_band_pp=Decimal(10)
+            ),
+        ),
+        allowed_securities=(
+            AllowedSecurity("FIRST", "first", 0),
+            AllowedSecurity("FIRSTALT", "first", 1),
+            AllowedSecurity("SECOND", "second", 0),
+            AllowedSecurity("SECONDALT", "second", 1),
+        ),
+    )
+    available = tuple(
+        ticker for ticker in tickers if ticker != "FIRST" or preferred_state != "missing"
+    )
+    frozen = replace(
+        base,
+        policy=replace(base.policy, allocation=allocation),
+        securities=tuple(
+            SecurityInput(
+                SecurityIdentity(
+                    ticker,
+                    "UNCLASSIFIED"
+                    if ticker == "FIRST" and preferred_state == "UNCLASSIFIED"
+                    else "ETF",
+                ),
+                tradable=ticker != "FIRST" or preferred_state != "nontradable",
+            )
+            for ticker in available
+        ),
+        quotes=tuple(
+            QuoteInput(ticker, Decimal(100), Decimal(100), None, "TEST", NOW, "good", 1)
+            for ticker in available
+        ),
+    )
+    inputs = financial_inputs_from_provenance(frozen.to_provenance())
+
+    result = optimize_worker(OptimizerRequest(inputs), time.monotonic() + 10)
+
+    assert [(leg.side, leg.ticker) for leg in result.legs] == [("BUY", "SECOND")]
+    assert validate_candidate(inputs, result.legs).accepted
+
+    fallback = ConsolidatedLeg("fallback", "BUY", "FIRSTALT", Decimal(1), Decimal(100))
+    rejected = validate_candidate(inputs, (fallback,))
+    assert "buy_not_highest_ranked_eligible:first:FIRSTALT:FIRST" in rejected.reasons
 
 
 def test_ordinary_buy_keeps_rank_even_when_lower_rank_could_improve_rounded_score() -> None:

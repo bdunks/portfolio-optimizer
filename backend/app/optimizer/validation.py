@@ -18,7 +18,7 @@ from app.domain.decimal_math import (
     fraction_to_decimal,
     fraction_to_decimal_preserving_sign,
 )
-from app.domain.financial_inputs import FinancialInputs
+from app.domain.financial_inputs import FinancialInputs, configured_buy_rank_candidates
 from app.domain.portfolio_accounting import (
     BasketValidationError,
     ConsolidatedLeg,
@@ -477,10 +477,7 @@ def _buy_preference_errors(
     needed_sleeves = buys_by_sleeve.keys() | set(harvests.values())
     preferred_by_sleeve: dict[str, str] = {}
     if needed_sleeves:
-        # Rank the saved list, not the set that happens to have usable security inputs or marks.
-        for row in sorted(
-            allocation.allowed_securities, key=lambda row: (row.priority, row.ticker.upper())
-        ):
+        for row in configured_buy_rank_candidates(inputs):
             if deadline is not None and time.monotonic() >= deadline:
                 raise WashAssessmentDeadlineError("ETF preference validation deadline exceeded")
             if row.sleeve_key not in needed_sleeves:

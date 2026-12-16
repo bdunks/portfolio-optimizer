@@ -39,6 +39,7 @@ from app.domain.financial_inputs import (
     LotInput,
     PositionInput,
     QuoteInput,
+    configured_buy_candidates,
     configured_buy_rank_candidates,
     lot_realized_pl_fraction,
 )
@@ -1020,11 +1021,12 @@ def _screen(
         return {row.lot.ticker.upper() for row in sales if row.gain_total_exact < 0}
 
     ranked_buys: dict[str, list[tuple[str, _BuyCandidate | None]]] = defaultdict(list)
-    for candidate in configured_buy_rank_candidates(inputs):
+    tradable_buys = {candidate.ticker: candidate for candidate in configured_buy_candidates(inputs)}
+    for rank in configured_buy_rank_candidates(inputs):
         if time.monotonic() >= deadline:
             return None, ("deadline_during_buy_screening",)
-        ticker = candidate.ticker
-        sleeve = candidate.assignment.sleeve_key
+        ticker = rank.ticker.upper()
+        sleeve = rank.sleeve_key
         counts.record("examined", "BUY", ticker, sleeve, ("ranked_etf",))
         (buy_wash_assessment,) = assess_proposed_buys(
             inputs,
@@ -1048,7 +1050,7 @@ def _screen(
             continue
         # Retain unavailable ranks: only wash ineligibility can give the next ticker its turn.
         buy = None
-        if security_by_ticker[ticker].tradable:
+        if (candidate := tradable_buys.get(ticker)) is not None:
             planning_mark = _planning_mark(inputs, ticker)
             if planning_mark is not None:
                 price, price_exact = planning_mark

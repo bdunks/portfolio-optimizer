@@ -25,7 +25,6 @@ from app.domain.allocation import (
 )
 from app.domain.decimal_math import fraction_is_decimal_terminating, fraction_to_decimal
 
-ETRADE_CANDIDATE_QUOTES_MODE = "etrade_candidate_quotes_v1"
 ETRADE_SYNC_CANDIDATE_QUOTES_MODE = "etrade_sync_candidate_quotes_v1"
 
 ProvenanceDateTime = Annotated[
@@ -248,10 +247,7 @@ class FinancialInputs:
     source_metadata: InputSourceMetadata = InputSourceMetadata()
     exposure_cache: tuple[ExposureCacheInput, ...] = ()
     schema: Literal["optimizer-run-input-v1"] = "optimizer-run-input-v1"
-    pricing_mode: (
-        Literal["etrade_candidate_quotes_v1", "etrade_sync_candidate_quotes_v1"] | None
-    ) = None
-    quote_read_at: ProvenanceDateTime | None = None
+    pricing_mode: Literal["etrade_sync_candidate_quotes_v1"] | None = None
 
     def quote_for(self, ticker: str) -> QuoteInput | None:
         return next((row for row in self.quotes if row.ticker.upper() == ticker.upper()), None)
@@ -265,13 +261,6 @@ class FinancialInputs:
         )
 
     @property
-    def uses_etrade_candidate_quotes(self) -> bool:
-        return (
-            self.account.source.upper() == "ETRADE"
-            and self.pricing_mode == "etrade_candidate_quotes_v1"
-        )
-
-    @property
     def uses_etrade_sync_candidate_quotes(self) -> bool:
         return (
             self.account.source.upper() == "ETRADE"
@@ -280,7 +269,7 @@ class FinancialInputs:
 
     @property
     def uses_etrade_candidate_marks(self) -> bool:
-        return self.uses_etrade_candidate_quotes or self.uses_etrade_sync_candidate_quotes
+        return self.uses_etrade_sync_candidate_quotes
 
     def holding_row_is_current(self, row: PositionInput | LotInput) -> bool:
         cutoff = self.account.as_of
@@ -323,8 +312,6 @@ class FinancialInputs:
         )
         if self.pricing_mode is None:
             provenance.pop("pricing_mode", None)
-        if self.quote_read_at is None:
-            provenance.pop("quote_read_at", None)
         quote_rows = provenance.get("quotes")
         if isinstance(quote_rows, list):
             for quote in quote_rows:

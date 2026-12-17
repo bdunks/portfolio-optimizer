@@ -4,7 +4,7 @@ import os
 import stat
 import subprocess
 import sys
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session
 from app.db.migrate import upgrade_database
 from app.db.models import (
     Account,
+    ActivityEvent,
     Base,
     BrokerTransaction,
     CurrentPosition,
@@ -29,6 +30,7 @@ from app.db.models import (
     RecommendationGroup,
     Security,
     SecurityExposure,
+    SyncState,
 )
 from app.db.session import create_database_engine
 
@@ -119,11 +121,14 @@ def test_fresh_migration_schema_matches_current_sqlalchemy_metadata(tmp_path: Pa
         reference_schema = _schema_sql(reference)
         migrated_schema.pop(("table", "current_tax_lot"))
         reference_schema.pop(("table", "current_tax_lot"))
+        # SQLite appends the column with different whitespace in sqlite_master.
+        sync_table = ("table", "sync_state")
+        assert migrated_schema.pop(sync_table).split() == reference_schema.pop(sync_table).split()
         assert migrated_schema == reference_schema
         with migrated.connect() as connection:
             assert (
                 connection.scalar(text("SELECT version_num FROM alembic_version"))
-                == "0004_remaining_lot_quantity"
+                == "0005_sync_last_attempted_at"
             )
             lot_columns = {
                 str(row[1])
@@ -325,6 +330,64 @@ def test_unclassified_asset_type_migration_preserves_security_dependents(tmp_pat
 
         with Session(engine) as session, session.begin():
             session.add(Security(ticker="UNCLASSIFIED", asset_type="UNCLASSIFIED"))
+    finally:
+        engine.dispose()
+
+
+def test_sync_attempt_migration_preserves_current_status_and_audit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    database_url = f"sqlite:///{tmp_path / 'sync-attempt.sqlite3'}"
+    engine = create_database_engine(database_url)
+    monkeypatch.setenv("PORTFOLIO_DATABASE_URL", database_url)
+    backend_root = Path(__file__).resolve().parents[1]
+    config = Config(str(backend_root / "alembic.ini"))
+    config.set_main_option("script_location", str(backend_root / "migrations"))
+    attempt = datetime(2026, 1, 2, 12, 1, 0, 123456, tzinfo=UTC)
+    details = {
+        "code": "broker_sync_failed",
+        "message": "Snapshot unavailable",
+        "attempt_started_at": attempt.isoformat(),
+        "status_ignored": False,
+    }
+    try:
+        command.upgrade(config, "0004_remaining_lot_quantity")
+        with engine.begin() as connection:
+            connection.exec_driver_sql("""
+                INSERT INTO sync_state (
+                    id, current_generation, started_at, completed_at, coverage, complete,
+                    last_error_code, last_error_summary
+                ) VALUES (
+                    1, 2, '2026-01-02 12:00:00.000000', '2026-01-02 12:00:01.000000',
+                    '{}', 1, 'broker_sync_failed', 'Snapshot unavailable'
+                )
+                """)
+        with Session(engine) as session, session.begin():
+            session.add(
+                ActivityEvent(
+                    id="failed-sync",
+                    created_at=attempt + timedelta(seconds=2),
+                    event_type="sync",
+                    status="failed",
+                    correlation_id="failed-sync",
+                    details=details,
+                )
+            )
+
+        upgrade_database(engine)
+
+        with Session(engine) as session:
+            state = session.get(SyncState, 1)
+            assert state is not None
+            assert state.current_generation == 2
+            assert state.started_at == datetime(2026, 1, 2, 12, 0, tzinfo=UTC)
+            assert state.completed_at == datetime(2026, 1, 2, 12, 0, 1, tzinfo=UTC)
+            assert state.last_attempted_at == attempt
+            assert state.last_error_code == "broker_sync_failed"
+            assert state.last_error_summary == "Snapshot unavailable"
+            event = session.get(ActivityEvent, "failed-sync")
+            assert event is not None
+            assert event.details == details
     finally:
         engine.dispose()
 
@@ -580,7 +643,7 @@ def test_alembic_cli_uses_private_protected_engine_and_environment_url(tmp_path:
             assert connection.scalar(text("PRAGMA busy_timeout")) == 5000
             assert (
                 connection.scalar(text("SELECT version_num FROM alembic_version"))
-                == "0004_remaining_lot_quantity"
+                == "0005_sync_last_attempted_at"
             )
     finally:
         engine.dispose()

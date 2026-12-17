@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import date, timedelta
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.db.models import (
@@ -21,6 +21,7 @@ from app.db.models import (
     SyncState,
 )
 from app.services.errors import AppError
+from app.services.optimizer_service import current_saved_run_criterion, is_current_saved_run
 
 
 def wash_sales(session: Session) -> dict[str, object]:
@@ -64,9 +65,17 @@ def wash_sales(session: Session) -> dict[str, object]:
     state = session.get(SyncState, 1)
     active = session.scalar(select(Policy).where(Policy.id == 1))
     if state is not None and state.complete and active is not None:
+        current_run = (
+            select(OptimizerRun.id)
+            .where(
+                OptimizerRun.id == func.json_extract(ActivityEvent.details, "$.run_id"),
+                current_saved_run_criterion(),
+            )
+            .exists()
+        )
         run_events = session.scalars(
             select(ActivityEvent)
-            .where(ActivityEvent.event_type == "production_optimizer_run")
+            .where(ActivityEvent.event_type == "production_optimizer_run", current_run)
             .order_by(ActivityEvent.created_at.desc(), ActivityEvent.id.desc())
         ).all()
         latest_run = None
@@ -74,6 +83,7 @@ def wash_sales(session: Session) -> dict[str, object]:
             candidate = session.get(OptimizerRun, event.details.get("run_id"))
             if (
                 candidate is not None
+                and is_current_saved_run(candidate)
                 and candidate.status == "COMPLETE"
                 and candidate.source_generation == state.current_generation
                 and candidate.policy_revision_id == active.save_token
@@ -139,13 +149,6 @@ def wash_sales(session: Session) -> dict[str, object]:
                         ) or next_eligible != no_buy_through + timedelta(days=1):
                             continue
                         selected_loss_tickers[ticker] = next_eligible.isoformat()
-                elif "sale_wash_assessments" not in metrics:
-                    # Legacy runs predate persisted owner-side exact wash assessments.
-                    selected_loss_tickers = {
-                        ticker: (loss_date + timedelta(days=31)).isoformat()
-                        for ticker, _broker_lot_id, realized_pl in selected_losses
-                        if realized_pl < 0
-                    }
                 proposed = [
                     {
                         "run_id": latest_run.id,

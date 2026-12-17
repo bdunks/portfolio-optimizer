@@ -11,6 +11,47 @@
       subtitle="Timestamped API events, structured details, and saved optimizer-run reopening. Reopening a run does not approve any trade."
     >
       <template #actions>
+        <AlertDialog
+          :open="deleteActivityDialogOpen"
+          @update:open="if (!isDeletingActivity) deleteActivityDialogOpen = $event;"
+        >
+          <AlertDialogTrigger as-child>
+            <Button type="button" variant="destructive" size="sm" :disabled="isDeletingActivity">
+              Delete all activity
+            </Button>
+          </AlertDialogTrigger>
+          <AlertDialogContent>
+            <div class="grid gap-2 text-left">
+              <AlertDialogTitle class="text-lg font-semibold">
+                Permanently delete all local activity?
+              </AlertDialogTitle>
+              <AlertDialogDescription class="text-sm text-muted-foreground">
+                This permanently deletes every Activity event and every saved optimizer run and
+                trade basket, regardless of filters or page. This cannot be undone. Brokerage data,
+                including transaction and wash-sale history, and synced account, portfolio, and
+                pricing data are not deleted. The saved allocation policy remains.
+              </AlertDialogDescription>
+            </div>
+            <p class="sr-only" role="status">
+              {{ isDeletingActivity ? 'Deleting local activity. Please wait.' : '' }}
+            </p>
+            <div class="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+              <AlertDialogCancel as-child>
+                <Button type="button" variant="outline" :disabled="isDeletingActivity">
+                  Cancel
+                </Button>
+              </AlertDialogCancel>
+              <Button
+                type="button"
+                variant="destructive"
+                :disabled="isDeletingActivity"
+                @click="deleteAllActivity"
+              >
+                {{ isDeletingActivity ? 'Deleting…' : 'Delete all activity' }}
+              </Button>
+            </div>
+          </AlertDialogContent>
+        </AlertDialog>
         <Button type="button" variant="outline" size="sm" :disabled="isLoading" @click="refresh">
           {{ isLoading ? 'Loading…' : 'Refresh activity' }}
         </Button>
@@ -18,7 +59,11 @@
     </WorkspacePageHeader>
 
     <div
-      v-if="store.actionState.loadActivity.error || store.actionState.openSavedRun.error"
+      v-if="
+        store.actionState.loadActivity.error ||
+        store.actionState.openSavedRun.error ||
+        store.actionState.deleteActivity.error
+      "
       class="grid min-w-0 gap-2"
       aria-label="Activity request errors"
     >
@@ -29,6 +74,10 @@
       <ApiActionError
         :error="store.actionState.openSavedRun.error"
         title="Saved optimizer run could not be reopened"
+      />
+      <ApiActionError
+        :error="store.actionState.deleteActivity.error"
+        title="Activity could not be deleted"
       />
     </div>
 
@@ -313,6 +362,14 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue';
 import { useRouter } from 'vue-router';
+import {
+  AlertDialog,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogTitle,
+  AlertDialogTrigger,
+} from '@/components/ui/alert-dialog';
 import ApiActionError from '@/components/ApiActionError.vue';
 import RunSummary from '@/components/RunSummary.vue';
 import WorkspacePageHeader from '@/components/WorkspacePageHeader.vue';
@@ -368,6 +425,8 @@ const sinceEdited = ref(false);
 const untilEdited = ref(false);
 const filters = reactive(activityFilterDefaults(store.activityFilters));
 const isLoading = computed(() => store.actionState.loadActivity.pending);
+const deleteActivityDialogOpen = ref(false);
+const isDeletingActivity = computed(() => store.actionState.deleteActivity.pending);
 const pagination = computed(() => {
   const page = activity.value;
   return getPaginationMetadata(page?.offset ?? 0, page?.limit ?? 1, page?.total ?? 0);
@@ -379,8 +438,7 @@ const COMMON_ACTIVITY_EVENT_TYPES = [
   { code: 'policy_saved', label: 'Policy saved' },
   { code: 'sync', label: 'Portfolio sync' },
   { code: 'production_optimizer_run', label: 'Optimizer run' },
-  { code: 'optimizer_run', label: 'Legacy optimizer run' },
-  { code: 'recommendation_selection', label: 'Recommendation selection' },
+  { code: 'production_recommendation_selection', label: 'Recommendation selection' },
 ] as const;
 
 const EVENT_CATEGORY_LABELS = new Map<string, string>(
@@ -415,11 +473,11 @@ function eventSummary(event: ActivityEventResponse): string {
     const source = textValue('source');
     return `Portfolio sync completed${generation ? ` for generation ${generation}` : ''}${source ? ` from ${source}` : ''}. This records the sync outcome, not a current-state confirmation.`;
   }
-  if (isOptimizerRunEvent(event)) {
+  if (event.event_type === 'production_optimizer_run') {
     return 'An optimizer run was recorded. Recommendations are not orders or evidence of execution.';
   }
   if (
-    event.event_type === 'recommendation_selection' &&
+    event.event_type === 'production_recommendation_selection' &&
     event.status.toLowerCase() === 'complete'
   ) {
     const ids = Array.isArray(value.selected_group_ids) ? value.selected_group_ids : null;
@@ -432,14 +490,11 @@ function formatJson(value: unknown): string {
 }
 
 function savedRunId(event: ActivityEventResponse): string | null {
-  if (!isOptimizerRunEvent(event)) return null;
+  if (event.event_type !== 'production_optimizer_run') return null;
   const details = event.details;
   if (typeof details !== 'object' || details === null || Array.isArray(details)) return null;
   const runId = details.run_id;
   return typeof runId === 'string' && runId.length > 0 ? runId : null;
-}
-function isOptimizerRunEvent(event: ActivityEventResponse): boolean {
-  return event.event_type === 'optimizer_run' || event.event_type === 'production_optimizer_run';
 }
 
 function statusBadgeVariant(value: string): 'destructive' | 'positive' | 'info' | 'secondary' {
@@ -515,10 +570,25 @@ function refresh(): void {
   void loadActivity(activity.value?.offset ?? 0);
 }
 
+async function deleteAllActivity(): Promise<void> {
+  try {
+    await store.deleteActivity();
+  } catch {
+    deleteActivityDialogOpen.value = false;
+    return;
+  }
+  deleteActivityDialogOpen.value = false;
+  Object.assign(filters, activityFilterDefaults({}));
+  sinceEdited.value = true;
+  untilEdited.value = true;
+  await loadActivity(0);
+}
 async function reopenRun(runId: string): Promise<void> {
   try {
     await store.openSavedRun(runId);
-    await router.push('/recommendations');
+    if (store.currentRunView === 'saved' && store.currentRun?.run_id === runId) {
+      await router.push('/recommendations');
+    }
   } catch {
     // A structured saved-run error is shown above; no order action is initiated.
   }

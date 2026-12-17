@@ -20,7 +20,7 @@ it('renders the known Recommendation selection activity category', async () => {
         {
           id: 'synthetic-selection-event',
           created_at: '2026-01-02T12:00:00Z',
-          event_type: 'recommendation_selection',
+          event_type: 'production_recommendation_selection',
           status: 'complete',
           correlation_id: 'synthetic-selection',
           details: { selected_group_ids: ['group-1'] },
@@ -43,6 +43,7 @@ it('renders the known Recommendation selection activity category', async () => {
     actionState: {
       loadActivity: { pending: false, error: null },
       openSavedRun: { pending: false, error: null },
+      deleteActivity: { pending: false, error: null },
     },
   };
 
@@ -52,7 +53,7 @@ it('renders the known Recommendation selection activity category', async () => {
   const html = await renderToString(app);
 
   expect(html).toContain('Recommendation selection');
-  expect(html).toContain('API event: recommendation_selection');
+  expect(html).toContain('API event: production_recommendation_selection');
   expect(html).toContain(
     'Recommendation selection updated (1 groups selected); no trade was authorized or executed.',
   );

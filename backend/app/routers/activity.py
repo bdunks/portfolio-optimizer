@@ -4,13 +4,15 @@ from datetime import datetime
 from typing import Any
 
 from fastapi import APIRouter, Depends, Query
-from sqlalchemy import func, select
+from sqlalchemy import and_, delete, func, or_, select
 from sqlalchemy.orm import Session
+from starlette.responses import Response
 
-from app.db.models import ActivityEvent
+from app.db.models import ActivityEvent, OptimizerRun
 from app.dependencies import get_session
 from app.routers.responses import API_ERROR_RESPONSES
 from app.schemas import ActivityPageResponse
+from app.services.optimizer_service import current_saved_run_criterion
 
 router = APIRouter()
 session_dependency = Depends(get_session)
@@ -27,7 +29,25 @@ def activity(
     since: datetime | None = None,
     until: datetime | None = None,
 ) -> dict[str, Any]:
-    query = select(ActivityEvent)
+    current_run = (
+        select(OptimizerRun.id)
+        .where(
+            OptimizerRun.id == func.json_extract(ActivityEvent.details, "$.run_id"),
+            current_saved_run_criterion(),
+        )
+        .exists()
+    )
+    query = select(ActivityEvent).where(
+        or_(
+            ActivityEvent.event_type.in_(("sync", "policy_saved")),
+            and_(
+                ActivityEvent.event_type.in_(
+                    ("production_optimizer_run", "production_recommendation_selection")
+                ),
+                current_run,
+            ),
+        ),
+    )
     if event_type:
         query = query.where(ActivityEvent.event_type == event_type)
     if status:
@@ -58,3 +78,16 @@ def activity(
         "offset": offset,
         "limit": limit,
     }
+
+
+@router.delete(
+    "/api/v1/activity",
+    status_code=204,
+    response_class=Response,
+    responses=API_ERROR_RESPONSES,
+)
+def delete_activity(session: Session = session_dependency) -> Response:
+    with session.begin():
+        session.execute(delete(ActivityEvent))
+        session.execute(delete(OptimizerRun))
+    return Response(status_code=204)

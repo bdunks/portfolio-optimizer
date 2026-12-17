@@ -675,6 +675,7 @@ def test_composed_sync_publishes_exact_generation_readback_and_restart(
             lot_page = client.get("/api/v1/lots?ticker=AAA").json()
             assert lot_page["source_generation"] == 1
             assert lot_page["cache"]["current_generation"] == 1
+            assert lot_page["cache"]["last_attempted_at"] == portfolio["sync"]["started_at"]
             assert lot_page["cache"]["quantity_coverage_complete"] is True
             filtered_empty = client.get("/api/v1/lots?ticker=NOT-HELD").json()
             assert filtered_empty["items"] == []
@@ -910,6 +911,7 @@ def test_failed_candidate_quote_read_preserves_published_financial_generation(
                 quote_row = session.scalar(select(CurrentQuote))
                 assert state is not None
                 assert state.current_generation == 1
+                assert state.started_at == successful_started_at
                 assert account is not None
                 assert account.cash_usd == Decimal("1234.567890123456789")
                 assert position is not None
@@ -995,7 +997,7 @@ def test_late_sync_failure_does_not_replace_newer_failure_status(
 ) -> None:
     quote = _quote("ITOT", timestamp=_epoch_seconds(NOW))
     late_failure = _response({})
-    late_failure.status_code = 401
+    late_failure.status_code = 403
     newer_failure = _response({})
     newer_failure.status_code = 401
     quote_waiting = Event()
@@ -1052,21 +1054,21 @@ def test_late_sync_failure_does_not_replace_newer_failure_status(
                             factory, newer_failure_broker, correlation_id="newer-failure"
                         )
                     assert newer_error.value.code == "etrade_read_http_error"
+                    overview_sync = client.get("/api/v1/portfolio").json()["sync"]
+                    assert overview_sync["last_error_summary"] == newer_error.value.message
+                    lots_status = client.get("/api/v1/lots").json()["cache"]
+                    assert lots_status["current_generation"] == 2
+                    assert client.delete("/api/v1/activity").status_code == 204
+                    assert client.get("/api/v1/lots").json()["cache"] == lots_status
                 finally:
                     release_quote.set()
                 with pytest.raises(AppError) as late_error:
                     late_sync.result(timeout=20)
                 assert late_error.value.code == "etrade_read_http_error"
-            lots_status = client.get("/api/v1/lots").json()["cache"]
-            assert lots_status["current_generation"] == 2
-            assert lots_status["last_error_code"] == newer_error.value.code
-            failures = client.get("/api/v1/activity?event_type=sync&status=failed").json()["items"]
-            ignored = next(item for item in failures if item["details"].get("status_ignored"))
-            active = next(item for item in failures if not item["details"].get("status_ignored"))
-            assert datetime.fromisoformat(
-                lots_status["last_attempted_at"]
-            ) == datetime.fromisoformat(active["details"]["attempt_started_at"])
-            assert lots_status["last_attempted_at"] != ignored["details"]["attempt_started_at"]
+            assert client.get("/api/v1/portfolio").json()["sync"] == overview_sync
+            assert client.get("/api/v1/lots").json()["cache"] == lots_status
+            [ignored] = client.get("/api/v1/activity?correlation_id=late-sync").json()["items"]
+            assert ignored["details"]["status_ignored"] is True
             with factory() as session:
                 account = session.get(Account, 1)
                 assert account is not None

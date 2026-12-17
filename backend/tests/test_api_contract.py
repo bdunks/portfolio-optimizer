@@ -69,7 +69,7 @@ def test_openapi_has_named_phase_one_success_and_error_models() -> None:
         if path != "/health" and not path.startswith("/api/v1/"):
             continue
         for method, operation in path_item.items():
-            if method not in {"get", "post", "patch"}:
+            if method not in {"get", "post", "patch", "delete"}:
                 continue
             for status_code, response in operation["responses"].items():
                 if int(status_code) < 400:
@@ -92,6 +92,9 @@ def test_openapi_has_named_phase_one_success_and_error_models() -> None:
                 (status for status in operation["responses"] if 200 <= int(status) < 300), None
             )
             if success_status is None:
+                continue
+            if success_status == "204":
+                assert "content" not in operation["responses"][success_status]
                 continue
             success_schema = _response_schema(operation["responses"][success_status])
             if success_schema.get("type") == "array":

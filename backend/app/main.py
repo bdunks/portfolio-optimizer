@@ -256,7 +256,7 @@ def create_app(overrides: AppOverrides | None = None) -> FastAPI:
         CORSMiddleware,
         allow_origins=cors_origins,
         allow_credentials=False,
-        allow_methods=["GET", "POST", "PATCH", "PUT", "OPTIONS"],
+        allow_methods=["GET", "POST", "PATCH", "PUT", "DELETE", "OPTIONS"],
         allow_headers=["Content-Type", "X-Correlation-ID"],
         expose_headers=["ETag"],
     )

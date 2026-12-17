@@ -245,6 +245,7 @@ class SyncState(Base):
     complete: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     last_error_code: Mapped[str | None] = mapped_column(String(64))
     last_error_summary: Mapped[str | None] = mapped_column(String(500))
+    last_attempted_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
 
 
 class LotCacheState(Base):

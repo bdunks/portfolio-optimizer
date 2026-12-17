@@ -686,6 +686,21 @@ export interface ApiOperations {
       "503": ErrorEnvelope;
     };
   };
+  "DELETE /api/v1/activity": {
+    path: Record<never, never>;
+    query: Record<never, never>;
+    request: never;
+    responses: {
+      "204": void;
+      "403": ErrorEnvelope;
+      "404": ErrorEnvelope;
+      "409": ErrorEnvelope;
+      "422": ErrorEnvelope;
+      "500": ErrorEnvelope;
+      "502": ErrorEnvelope;
+      "503": ErrorEnvelope;
+    };
+  };
   "POST /api/v1/optimizer/runs": {
     path: Record<never, never>;
     query: Record<never, never>;

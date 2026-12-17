@@ -173,27 +173,6 @@ def get_lot_cache_status(session: Session) -> LotCacheStatusResponse:
         and account.as_of is not None
     )
     freshness = "unknown" if not provenance else ("current" if coverage else "stale")
-    last_attempted_at = state.started_at if state is not None else None
-    if state is not None and state.last_error_code is not None:
-        failures = session.execute(
-            select(ActivityEvent.details, ActivityEvent.created_at).where(
-                ActivityEvent.event_type == "sync", ActivityEvent.status == "failed"
-            )
-        ).all()
-        latest_failure_attempt = None
-        successful_attempt = (
-            _utc_datetime(state.started_at) if state.started_at is not None else None
-        )
-        for details, created_at in failures:
-            attempt = _failure_attempt_started_at(details, created_at)
-            if (
-                attempt is not None
-                and (successful_attempt is None or attempt >= successful_attempt)
-                and (latest_failure_attempt is None or attempt > latest_failure_attempt)
-            ):
-                latest_failure_attempt = attempt
-        if latest_failure_attempt is not None:
-            last_attempted_at = latest_failure_attempt
     return LotCacheStatusResponse(
         freshness=freshness,
         current_generation=generation,
@@ -201,7 +180,7 @@ def get_lot_cache_status(session: Session) -> LotCacheStatusResponse:
         source_generation=generation if provenance else None,
         source_as_of=account.as_of if provenance and account is not None else None,
         cached_at=state.completed_at if provenance and state is not None else None,
-        last_attempted_at=last_attempted_at,
+        last_attempted_at=state.last_attempted_at if state is not None else None,
         last_error_code=state.last_error_code if state is not None else None,
         last_error_summary=state.last_error_summary if state is not None else None,
         position_count=len(positions),
@@ -393,22 +372,6 @@ def _security_for_ticker(
     return security
 
 
-def _utc_datetime(value: datetime) -> datetime:
-    return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
-
-
-def _failure_attempt_started_at(details: object, created_at: datetime) -> datetime | None:
-    if isinstance(details, dict) and details.get("status_ignored") is True:
-        return None
-    attempt = details.get("attempt_started_at") if isinstance(details, dict) else None
-    if isinstance(attempt, str):
-        try:
-            return _utc_datetime(datetime.fromisoformat(attempt))
-        except ValueError:
-            pass
-    return _utc_datetime(created_at)
-
-
 def _record_failure(
     factory: sessionmaker[Session],
     *,
@@ -423,21 +386,10 @@ def _record_failure(
         if state is None:
             state = SyncState(id=1, current_generation=0, coverage={}, complete=False)
             session.add(state)
-        previous_failures = session.execute(
-            select(ActivityEvent.details, ActivityEvent.created_at).where(
-                ActivityEvent.event_type == "sync", ActivityEvent.status == "failed"
-            )
-        ).all()
-        latest_attempt = _utc_datetime(state.started_at) if state.started_at is not None else None
-        for details, created_at in previous_failures:
-            previous_attempt = _failure_attempt_started_at(details, created_at)
-            if previous_attempt is not None and (
-                latest_attempt is None or previous_attempt > latest_attempt
-            ):
-                latest_attempt = previous_attempt
-        status_ignored = latest_attempt is not None and _utc_datetime(started_at) < latest_attempt
-
+        latest_attempt = state.last_attempted_at
+        status_ignored = latest_attempt is not None and started_at < latest_attempt
         if not status_ignored:
+            state.last_attempted_at = started_at
             state.last_error_code = code
             state.last_error_summary = summary[:500]
         session.add(
@@ -717,6 +669,8 @@ def sync_portfolio(
             state.current_generation = generation
             state.started_at = started_at
             state.completed_at = datetime.now(UTC)
+            # Success publishes in commit order without rolling back attempt ordering.
+            state.last_attempted_at = max(state.last_attempted_at or started_at, started_at)
             state.coverage = coverage
             state.complete = True
             state.last_error_code = None

@@ -63,7 +63,7 @@ export class ApiError extends Error {
 interface RequestSpec<K extends ApiOperationName> {
   operation: K;
   path: string;
-  method: 'GET' | 'POST' | 'PATCH' | 'PUT';
+  method: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE';
   query?: ApiQuery<K>;
   body?: ApiRequest<K>;
   signal?: AbortSignal;
@@ -203,6 +203,18 @@ export function createApiClient(fetchOverride?: typeof fetch) {
     const payload = parseJson(text, response.status, spec.operation);
     if (!response.ok) throwHttpError(response.status, payload);
     return payload as ApiSuccessResponse<K>;
+  }
+
+  async function emptyRequest<K extends ApiOperationName>(spec: RequestSpec<K>): Promise<void> {
+    const response = await send(spec);
+    if (response.ok) return;
+    let text: string;
+    try {
+      text = await response.text();
+    } catch {
+      throw new ApiError('network_error', 'The local API response could not be read');
+    }
+    throwHttpError(response.status, parseJson(text, response.status, spec.operation));
   }
 
   async function getHealth(): Promise<HealthResponse> {
@@ -413,6 +425,13 @@ export function createApiClient(fetchOverride?: typeof fetch) {
     });
   }
 
+  async function deleteActivity(): Promise<void> {
+    return emptyRequest({
+      operation: 'DELETE /api/v1/activity',
+      path: '/api/v1/activity',
+      method: 'DELETE',
+    });
+  }
   return {
     getHealth,
     getEtradeAuthStatus,
@@ -432,6 +451,7 @@ export function createApiClient(fetchOverride?: typeof fetch) {
     exportRun,
     getWashSales,
     getActivity,
+    deleteActivity,
   };
 }
 

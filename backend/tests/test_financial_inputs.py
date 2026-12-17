@@ -125,7 +125,7 @@ def test_trade_date_defaults_timezone_anniversary_and_leap_day() -> None:
         current_eastern_trade_date(datetime(2026, 11, 5, 12))
 
 
-def test_frozen_input_provenance_round_trips_exact_values_and_legacy_basis() -> None:
+def test_frozen_input_provenance_round_trips_exact_values() -> None:
     inputs = _optimizer_inputs()
     long_cash = Decimal("123456789012345678901234567890.00000000000000000000000000000012300")
     offset_as_of = datetime(
@@ -151,11 +151,6 @@ def test_frozen_input_provenance_round_trips_exact_values_and_legacy_basis() -> 
     assert restored.account.cash_usd.as_tuple() == long_cash.as_tuple()
     assert restored.account.as_of.isoformat() == offset_as_of.isoformat()
     assert restored.proposed_trade_date == TEST_TRADE_DATE
-
-    legacy_provenance = cast(dict[str, object], json.loads(json.dumps(provenance)))
-    for frozen_lot in cast(list[dict[str, object]], legacy_provenance["lots"]):
-        assert frozen_lot.pop("broker_total_cost_usd") is None
-    assert financial_inputs_from_provenance(legacy_provenance) == precise_inputs
 
 
 def test_frozen_input_provenance_rejects_mismatched_or_unknown_documents() -> None:

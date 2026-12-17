@@ -45,6 +45,7 @@ const actionNames = [
   'loadLots',
   'loadWashSales',
   'loadActivity',
+  'deleteActivity',
   'loadOverviewLotCount',
   'refreshWorkspace',
   'syncPortfolio',
@@ -153,6 +154,7 @@ export function createWorkspaceStore(client: ApiClient = api) {
     const initialWorkspacePending = ref(false);
     let initialLoad: Promise<void> | null = null;
     let portfolioSequence = 0;
+    let pendingActivityDeletion: Promise<void> | null = null;
 
     let etradeAuthRevision = 0;
     async function perform<T>(
@@ -339,6 +341,40 @@ export function createWorkspaceStore(client: ApiClient = api) {
       );
     }
 
+    function deleteActivity(): Promise<void> {
+      if (pendingActivityDeletion) return pendingActivityDeletion;
+      const request = perform('deleteActivity', async () => {
+        await client.deleteActivity();
+        for (const action of [
+          'loadActivity',
+          'loadWashSales',
+          'runOptimizer',
+          'openSavedRun',
+          'recalculateSelection',
+        ] as const) {
+          actionSequence.set(action, (actionSequence.get(action) ?? 0) + 1);
+          actionState[action].error = null;
+        }
+        activityEntries.clear();
+        activityFilters.value = {};
+        const cachedWashSales = washSalesResource.value;
+        if (cachedWashSales.data) {
+          washSalesResource.value = {
+            data: { ...cachedWashSales.data, proposed_restrictions: [] },
+            freshness: {
+              status: 'stale',
+              confirmedAt: cachedWashSales.freshness.confirmedAt,
+            },
+          };
+        }
+        void loadWashSales().catch(() => undefined);
+        review.clearCurrentRun();
+      });
+      pendingActivityDeletion = request.finally(() => {
+        pendingActivityDeletion = null;
+      });
+      return pendingActivityDeletion;
+    }
     function ensureInitialWorkspace(): Promise<void> {
       if (initialLoad) return initialLoad;
       initialWorkspacePending.value = true;
@@ -471,6 +507,7 @@ export function createWorkspaceStore(client: ApiClient = api) {
       loadLots,
       loadWashSales,
       loadActivity,
+      deleteActivity,
       loadOverviewLotCount,
       ensureInitialWorkspace,
       refreshWorkspace,

@@ -22,9 +22,10 @@ from pathlib import Path
 from typing import Any, Literal, TypeGuard, cast
 from uuid import UUID, uuid4, uuid5
 
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import SQLColumnExpression, and_, delete, func, or_, select, update
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.orm import Session
+from sqlalchemy.sql.elements import ColumnElement
 
 from app.db.models import (
     Account,
@@ -46,11 +47,9 @@ from app.domain.decimal_math import (
     fraction_to_decimal,
 )
 from app.domain.financial_inputs import (
-    ETRADE_CANDIDATE_QUOTES_MODE,
     ETRADE_SYNC_CANDIDATE_QUOTES_MODE,
     FinancialInputs,
     LotInput,
-    QuoteInput,
     configured_buy_candidates,
     financial_inputs_from_provenance,
     lot_basis_ratio_is_approximate,
@@ -112,12 +111,9 @@ def _assert_no_unclassified_current_holding(session: Session) -> None:
         )
 
 
-def _unpriced_etrade_marks(
-    inputs: FinancialInputs, *, include_candidates: bool = True
-) -> list[str]:
+def _unpriced_etrade_marks(inputs: FinancialInputs) -> list[str]:
     required = {row.ticker.upper() for row in inputs.positions}
-    if include_candidates:
-        required.update(candidate.ticker for candidate in configured_buy_candidates(inputs))
+    required.update(candidate.ticker for candidate in configured_buy_candidates(inputs))
     return sorted(
         ticker
         for ticker in required
@@ -205,27 +201,6 @@ def _frozen_input(
     return replace(inputs, source_checksum=_fingerprint_bundle(provenance))
 
 
-def _with_frozen_pricing(
-    inputs: FinancialInputs,
-    quotes: tuple[QuoteInput, ...],
-    pricing_mode: Literal["etrade_candidate_quotes_v1", "etrade_sync_candidate_quotes_v1"] | None,
-    quote_read_at: datetime | None,
-    *,
-    source_checksum_override: str | None = None,
-) -> FinancialInputs:
-    frozen = replace(
-        inputs,
-        quotes=quotes,
-        pricing_mode=pricing_mode,
-        quote_read_at=quote_read_at,
-    )
-    if source_checksum_override is not None:
-        return replace(frozen, source_checksum=source_checksum_override)
-    provenance = frozen.to_provenance()
-    provenance.pop("source_checksum", None)
-    return replace(frozen, source_checksum=_fingerprint_bundle(provenance))
-
-
 def _run_display_context(run: OptimizerRun) -> dict[str, object]:
     policy = run.frozen_input_bundle.get("policy")
     if isinstance(policy, dict) and policy.get("revision_id") == run.policy_revision_id:
@@ -279,9 +254,120 @@ def _run_display_context(run: OptimizerRun) -> dict[str, object]:
     }
 
 
+# Candidate exclusions now belong to private diagnostics, not saved run warnings.
+_RETIRED_CANDIDATE_WARNING_PREFIXES = (
+    "stale_position_or_lot:",
+    "gain_candidate_blocked_incomplete_tax_rates:",
+    "sell_wash_sale_ineligible:",
+    "buy_wash_sale_ineligible:",
+    "fractional_remainder_not_executable:",
+    "fractional_cleanup_unsupported:",
+    "buy_exposure_incomplete:",
+    "buy_sector_exposure_incomplete:",
+    "buy_sector_exposure_not_configured:",
+)
+
+
+def _has_retired_candidate_warning(
+    column: SQLColumnExpression[Any], path: str = "$"
+) -> ColumnElement[bool]:
+    warning_rows = func.json_each(column, path).table_valued("type", "value").alias()
+    return (
+        select(1)
+        .select_from(warning_rows)
+        .where(
+            warning_rows.c.type == "text",
+            or_(
+                *(
+                    func.substr(warning_rows.c.value, 1, len(prefix)) == prefix
+                    for prefix in _RETIRED_CANDIDATE_WARNING_PREFIXES
+                )
+            ),
+        )
+        .correlate(OptimizerRun)
+        .exists()
+    )
+
+
+def current_saved_run_criterion() -> ColumnElement[bool]:
+    bundle = OptimizerRun.frozen_input_bundle
+    lots = func.json_each(bundle, "$.lots").table_valued("type", "value").alias("saved_run_lots")
+    missing_lot_basis = (
+        select(1)
+        .select_from(lots)
+        .where(
+            or_(
+                lots.c.type != "object",
+                func.json_type(lots.c.value, "$.broker_total_cost_usd").is_(None),
+            )
+        )
+        .correlate(OptimizerRun)
+        .exists()
+    )
+    return and_(
+        func.json_type(bundle) == "object",
+        ~_has_retired_candidate_warning(OptimizerRun.warnings),
+        ~_has_retired_candidate_warning(OptimizerRun.metrics, "$.warnings"),
+        or_(
+            OptimizerRun.solver_version == OPTIMIZER_IMPLEMENTATION_VERSION,
+            and_(OptimizerRun.status == "TIMEOUT", OptimizerRun.solver_version.is_(None)),
+        ),
+        func.json_extract(bundle, "$.schema") == "optimizer-run-input-v1",
+        func.json_extract(bundle, "$.lot_quantity_authority") == LOT_QUANTITY_AUTHORITY,
+        func.json_type(bundle, "$.input_fingerprint") == "text",
+        OptimizerRun.input_fingerprint == func.json_extract(bundle, "$.input_fingerprint"),
+        func.json_type(bundle, "$.account") == "object",
+        func.json_type(bundle, "$.account.source") == "text",
+        func.json_type(bundle, "$.lots") == "array",
+        ~missing_lot_basis,
+        or_(
+            func.upper(func.json_extract(bundle, "$.account.source")) != "ETRADE",
+            func.json_extract(bundle, "$.pricing_mode") == ETRADE_SYNC_CANDIDATE_QUOTES_MODE,
+        ),
+    )
+
+
+def is_current_saved_run(run: OptimizerRun) -> bool:
+    bundle = run.frozen_input_bundle
+    if (
+        not isinstance(bundle, dict)
+        or (
+            run.solver_version != OPTIMIZER_IMPLEMENTATION_VERSION
+            and not (run.status == "TIMEOUT" and run.solver_version is None)
+        )
+        or bundle.get("schema") != "optimizer-run-input-v1"
+        or bundle.get("lot_quantity_authority") != LOT_QUANTITY_AUTHORITY
+        or not isinstance(run.input_fingerprint, str)
+        or bundle.get("input_fingerprint") != run.input_fingerprint
+    ):
+        return False
+    account = bundle.get("account")
+    if not isinstance(account, Mapping) or not isinstance(account.get("source"), str):
+        return False
+    if account["source"].upper() == "ETRADE" and (
+        bundle.get("pricing_mode") != ETRADE_SYNC_CANDIDATE_QUOTES_MODE
+    ):
+        return False
+    lots = bundle.get("lots")
+    if not isinstance(lots, list) or any(
+        not isinstance(lot, dict) or "broker_total_cost_usd" not in lot for lot in lots
+    ):
+        return False
+    try:
+        _financial_inputs_for_saved_run(run)
+    except TypeError, ValueError:
+        return False
+    return True
+
+
 def get_run(session: Session, run_id: str) -> OptimizerRun:
-    run = session.get(OptimizerRun, run_id)
-    if run is None:
+    run = session.scalar(
+        select(OptimizerRun).where(
+            OptimizerRun.id == run_id,
+            current_saved_run_criterion(),
+        )
+    )
+    if run is None or not is_current_saved_run(run):
         raise AppError("run_not_found", "Optimizer run was not found", status_code=404)
     return run
 
@@ -311,7 +397,6 @@ class PreparedOptimizerRun:
     source_generation: int
     as_of: datetime
     proposed_trade_date: date
-    legacy_source_checksum: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -332,76 +417,14 @@ def _fingerprint_bundle(value: object) -> str:
     return hashlib.sha256(encoded.encode()).hexdigest()
 
 
-def _legacy_lot_basis_matches(lot: LotInput) -> bool:
-    if (
-        not lot.shares.is_finite()
-        or lot.shares <= 0
-        or not lot.adjusted_unit_basis_usd.is_finite()
-        or lot.adjusted_unit_basis_usd < 0
-    ):
-        return False
-    total = lot.broker_total_cost_usd
-    return total is None or (
-        total.is_finite()
-        and total >= 0
-        and exact_product(lot.adjusted_unit_basis_usd, lot.shares) == total
-    )
-
-
-def _legacy_source_checksum(inputs: FinancialInputs) -> str | None:
-    bundle = inputs.to_provenance()
-    raw_lots = bundle.get("lots")
-    if not isinstance(raw_lots, list) or len(raw_lots) != len(inputs.lots):
-        return None
-    for raw_lot, lot in zip(raw_lots, inputs.lots, strict=True):
-        if not isinstance(raw_lot, dict) or not _legacy_lot_basis_matches(lot):
-            return None
-        cast(dict[str, object], raw_lot).pop("broker_total_cost_usd", None)
-    bundle.pop("source_checksum", None)
-    return _fingerprint_bundle(bundle)
-
-
-def _legacy_frozen_input_bundle(prepared: PreparedOptimizerRun) -> dict[str, object] | None:
-    if prepared.legacy_source_checksum is None:
-        return None
-    bundle = prepared.inputs.to_provenance()
-    raw_lots = bundle.get("lots")
-    if not isinstance(raw_lots, list) or len(raw_lots) != len(prepared.inputs.lots):
-        return None
-    for raw_lot, lot in zip(raw_lots, prepared.inputs.lots, strict=True):
-        if not isinstance(raw_lot, dict) or not _legacy_lot_basis_matches(lot):
-            return None
-        cast(dict[str, object], raw_lot).pop("broker_total_cost_usd", None)
-    bundle["source_checksum"] = prepared.legacy_source_checksum
-    bundle["batch_settings"] = prepared.batch_settings
-    return bundle
-
-
 def _run_inputs_match(run: OptimizerRun, prepared: PreparedOptimizerRun) -> bool:
-    if (
-        run.frozen_input_bundle.get("lot_quantity_authority") != LOT_QUANTITY_AUTHORITY
-        or run.source_generation != prepared.source_generation
-        or run.policy_revision_id != prepared.policy_revision_id
-        or run.proposed_trade_date != prepared.proposed_trade_date
-    ):
-        return False
-    if run.input_fingerprint == prepared.input_fingerprint:
-        return True
-    legacy_bundle = _legacy_frozen_input_bundle(prepared)
-    if legacy_bundle is None or run.input_fingerprint != _fingerprint_bundle(legacy_bundle):
-        return False
-    if not isinstance(run.frozen_input_bundle, dict):
-        return False
-    saved_bundle = dict(run.frozen_input_bundle)
-    saved_fingerprint = saved_bundle.pop("input_fingerprint", None)
-    if saved_fingerprint != run.input_fingerprint:
-        return False
-    saved_lots = saved_bundle.get("lots")
-    if not isinstance(saved_lots, list) or any(
-        not isinstance(lot, dict) or "broker_total_cost_usd" in lot for lot in saved_lots
-    ):
-        return False
-    return _fingerprint_bundle(saved_bundle) == run.input_fingerprint
+    return (
+        run.frozen_input_bundle.get("lot_quantity_authority") == LOT_QUANTITY_AUTHORITY
+        and run.source_generation == prepared.source_generation
+        and run.policy_revision_id == prepared.policy_revision_id
+        and run.proposed_trade_date == prepared.proposed_trade_date
+        and run.input_fingerprint == prepared.input_fingerprint
+    )
 
 
 def apply_run_batch_limits(
@@ -471,12 +494,6 @@ def prepare_optimizer_run(
     *,
     proposed_trade_date: date | None = None,
     batch_limits: Mapping[str, object] | None = None,
-    frozen_quotes: tuple[QuoteInput, ...] | None = None,
-    pricing_mode: Literal["etrade_candidate_quotes_v1", "etrade_sync_candidate_quotes_v1"]
-    | None = None,
-    quote_read_at: datetime | None = None,
-    source_checksum_override: str | None = None,
-    allow_unquoted_candidates: bool = False,
 ) -> PreparedOptimizerRun:
     """Freeze current account/policy inputs and non-widening limits for one real run."""
     account = session.get(Account, 1)
@@ -494,21 +511,8 @@ def prepare_optimizer_run(
     policy = _active_policy(session)
     trade_date = proposed_trade_date or resolve_proposed_trade_date(request.proposed_trade_date)
     source_inputs = _frozen_input(session, account, sync_state, policy, trade_date)
-    legacy_source_checksum = _legacy_source_checksum(source_inputs)
-    if frozen_quotes is not None or pricing_mode is not None or quote_read_at is not None:
-        source_inputs = _with_frozen_pricing(
-            source_inputs,
-            frozen_quotes or (),
-            pricing_mode,
-            quote_read_at,
-            source_checksum_override=source_checksum_override,
-        )
-    elif source_checksum_override is not None:
-        source_inputs = replace(source_inputs, source_checksum=source_checksum_override)
     if account.source.upper() == "ETRADE":
-        unpriced_tickers = _unpriced_etrade_marks(
-            source_inputs, include_candidates=not allow_unquoted_candidates
-        )
+        unpriced_tickers = _unpriced_etrade_marks(source_inputs)
         if unpriced_tickers:
             raise _etrade_marks_unavailable(unpriced_tickers)
     optimizer_inputs, effective_batch = apply_run_batch_limits(
@@ -529,7 +533,6 @@ def prepare_optimizer_run(
         source_generation=sync_state.current_generation,
         as_of=optimizer_inputs.account.as_of,
         proposed_trade_date=trade_date,
-        legacy_source_checksum=legacy_source_checksum,
     )
 
 
@@ -568,46 +571,22 @@ def assert_optimizer_run_current(
         **limits,
     )
     _assert_etrade_optimizer_input_current(session, prepared)
-    if prepared.inputs.account.source.upper() == "ETRADE":
-        try:
-            current = prepare_optimizer_run(
-                session,
-                request,
-                proposed_trade_date=prepared.proposed_trade_date,
-                batch_limits=prepared.batch_settings,
-                frozen_quotes=(
-                    prepared.inputs.quotes
-                    if not prepared.inputs.uses_etrade_sync_candidate_quotes
-                    else None
-                ),
-                pricing_mode=(
-                    None
-                    if prepared.inputs.uses_etrade_sync_candidate_quotes
-                    else prepared.inputs.pricing_mode
-                ),
-                quote_read_at=prepared.inputs.quote_read_at,
-                source_checksum_override=prepared.inputs.source_checksum,
-                allow_unquoted_candidates=(
-                    not prepared.inputs.uses_etrade_candidate_quotes
-                    and not prepared.inputs.uses_etrade_sync_candidate_quotes
-                ),
-            )
-        except AppError as error:
-            if error.code != "etrade_planning_mark_unavailable":
-                raise
-            raise AppError(
-                "stale_optimizer_input",
-                "Portfolio inputs or active policy changed while recommendations were being computed",
-                status_code=409,
-                details={"basket_unchanged": True},
-            ) from error
-    else:
+    try:
         current = prepare_optimizer_run(
             session,
             request,
             proposed_trade_date=prepared.proposed_trade_date,
             batch_limits=prepared.batch_settings,
         )
+    except AppError as error:
+        if error.code != "etrade_planning_mark_unavailable":
+            raise
+        raise AppError(
+            "stale_optimizer_input",
+            "Portfolio inputs or active policy changed while recommendations were being computed",
+            status_code=409,
+            details={"basket_unchanged": True},
+        ) from error
     if (
         current.input_fingerprint != prepared.input_fingerprint
         or current.policy_revision_id != prepared.policy_revision_id
@@ -997,24 +976,6 @@ def _unique_strings(values: object) -> list[str]:
     return list(dict.fromkeys(value for value in values if isinstance(value, str) and value))
 
 
-def _saved_run_warnings(values: object) -> list[str]:
-    # Historical runs mixed candidate-screening details into both warning lists.
-    candidate_prefixes = (
-        "stale_position_or_lot:",
-        "gain_candidate_blocked_incomplete_tax_rates:",
-        "sell_wash_sale_ineligible:",
-        "buy_wash_sale_ineligible:",
-        "fractional_remainder_not_executable:",
-        "fractional_cleanup_unsupported:",
-        "buy_exposure_incomplete:",
-        "buy_sector_exposure_incomplete:",
-        "buy_sector_exposure_not_configured:",
-    )
-    return [
-        warning for warning in _unique_strings(values) if not warning.startswith(candidate_prefixes)
-    ]
-
-
 def _core_group_ids(legs: Sequence[ConsolidatedLeg]) -> list[str]:
     # A review opportunity must be backed by a published leg. Priority-only IDs
     # are diagnostics, not independently selectable groups.
@@ -1051,10 +1012,10 @@ def _add_activity(
 def _fresh_run(session: Session, run_id: str) -> OptimizerRun:
     run = session.scalar(
         select(OptimizerRun)
-        .where(OptimizerRun.id == run_id)
+        .where(OptimizerRun.id == run_id, current_saved_run_criterion())
         .execution_options(populate_existing=True)
     )
-    if run is None:
+    if run is None or not is_current_saved_run(run):
         raise AppError("run_not_found", "Optimizer run was not found", status_code=404)
     return run
 
@@ -2091,6 +2052,8 @@ async def create_production_run(
             validation_executor=validation_executor,
         )
         with session.begin():
+            # Take the write lock before re-reading so a purge cannot invalidate the snapshot.
+            session.connection(execution_options={"sqlite_begin_mode": "IMMEDIATE"})
             assert_optimizer_run_current(session, prepared, deadline=outcome.overall_deadline)
             run = _new_run(prepared)
             session.add(run)
@@ -2133,22 +2096,6 @@ def _run_state(session: Session, run_id: str) -> tuple[OptimizerRun, _RunState]:
             "Only completed optimizer runs can be reviewed",
             status_code=409,
         )
-    if run.frozen_input_bundle.get("lot_quantity_authority") != LOT_QUANTITY_AUTHORITY:
-        raise AppError(
-            "legacy_optimizer_run_requires_fresh_run",
-            "This saved run uses legacy lot-availability semantics and cannot be re-solved. "
-            "Create a fresh optimizer run to review the basket using remaining lot quantities.",
-            status_code=409,
-            details={"basket_unchanged": True, "requires_fresh_run": True},
-        )
-    if run.solver_version != OPTIMIZER_IMPLEMENTATION_VERSION:
-        raise AppError(
-            "legacy_optimizer_run_requires_fresh_run",
-            "This saved run uses older recommendation quantity rules and cannot be re-solved. "
-            "Create a fresh optimizer run to review the basket under current rules.",
-            status_code=409,
-            details={"basket_unchanged": True, "requires_fresh_run": True},
-        )
     raw_settings = run.batch_settings if isinstance(run.batch_settings, dict) else {}
     limits = {key: raw_settings.get(key) for key in _BATCH_LIMIT_KEYS}
     request = OptimizerRunInput(
@@ -2173,60 +2120,13 @@ def _run_state(session: Session, run_id: str) -> tuple[OptimizerRun, _RunState]:
                 status_code=409,
                 details={"basket_unchanged": True},
             )
-    saved_inputs: FinancialInputs | None = None
-    if (
-        current_account is not None
-        and current_account.source.upper() == "ETRADE"
-        and isinstance(run.frozen_input_bundle.get("account"), Mapping)
-        and str(run.frozen_input_bundle["account"].get("source", "")).upper() == "ETRADE"
-    ):
-        try:
-            saved_inputs = _financial_inputs_for_saved_run(run)
-        except (TypeError, ValueError) as exc:
-            if run.frozen_input_bundle.get("pricing_mode") in {
-                ETRADE_CANDIDATE_QUOTES_MODE,
-                ETRADE_SYNC_CANDIDATE_QUOTES_MODE,
-            }:
-                raise AppError(
-                    "stale_run_source",
-                    "The saved E*TRADE quote provenance is unavailable",
-                    status_code=409,
-                    details={"basket_unchanged": True},
-                ) from exc
     try:
-        if current_account is not None and current_account.source.upper() == "ETRADE":
-            prepared = prepare_optimizer_run(
-                session,
-                request,
-                proposed_trade_date=run.proposed_trade_date,
-                batch_limits=raw_settings,
-                frozen_quotes=(
-                    saved_inputs.quotes
-                    if saved_inputs is not None
-                    and not saved_inputs.uses_etrade_sync_candidate_quotes
-                    else None
-                ),
-                pricing_mode=(
-                    saved_inputs.pricing_mode
-                    if saved_inputs is not None
-                    and not saved_inputs.uses_etrade_sync_candidate_quotes
-                    else None
-                ),
-                quote_read_at=saved_inputs.quote_read_at if saved_inputs is not None else None,
-                source_checksum_override=(
-                    saved_inputs.source_checksum if saved_inputs is not None else None
-                ),
-                allow_unquoted_candidates=(
-                    saved_inputs is None or not saved_inputs.uses_etrade_candidate_marks
-                ),
-            )
-        else:
-            prepared = prepare_optimizer_run(
-                session,
-                request,
-                proposed_trade_date=run.proposed_trade_date,
-                batch_limits=raw_settings,
-            )
+        prepared = prepare_optimizer_run(
+            session,
+            request,
+            proposed_trade_date=run.proposed_trade_date,
+            batch_limits=raw_settings,
+        )
     except AppError as error:
         if error.code in {
             "current_state_unavailable",
@@ -2249,7 +2149,7 @@ def _run_state(session: Session, run_id: str) -> tuple[OptimizerRun, _RunState]:
         )
     # Current inputs authorize the edit; the saved inputs supply the re-solve evidence.
     try:
-        saved_inputs = saved_inputs or _financial_inputs_for_saved_run(run)
+        saved_inputs = _financial_inputs_for_saved_run(run)
     except (TypeError, ValueError) as exc:
         raise AppError(
             "stale_run_source",
@@ -2526,6 +2426,7 @@ async def _recompute_real_basket(
             },
         )
     with session.begin():
+        session.connection(execution_options={"sqlite_begin_mode": "IMMEDIATE"})
         run = _fresh_run(session, run_id)
         _assert_same_run_state(session, state)
         try:
@@ -2618,12 +2519,10 @@ def real_run_summary(run: OptimizerRun, session: Session) -> dict[str, object]:
         "portfolio_effects": metrics.get("portfolio_effects"),
         "constraints_satisfied": metrics.get("constraints_satisfied"),
         "no_trade_reason": metrics.get("no_trade_reason"),
-        "warnings": _saved_run_warnings(run.warnings),
+        "warnings": run.warnings,
         "tax_profile_configured": bool(metrics.get("tax_profile_configured", False)),
         "optimizer_metrics": {
-            key: _saved_run_warnings(value) if key == "warnings" else value
-            for key, value in metrics.items()
-            if key != DIAGNOSTICS_KEY
+            key: value for key, value in metrics.items() if key != DIAGNOSTICS_KEY
         },
         "frozen_display_context": _run_display_context(run),
     }
@@ -2636,11 +2535,7 @@ def real_run_recommendations(session: Session, run: OptimizerRun) -> dict[str, o
     if (
         isinstance(account_provenance, Mapping)
         and str(account_provenance.get("source", "")).upper() == "ETRADE"
-        and (
-            not run.frozen_input_bundle.get("quotes")
-            or run.frozen_input_bundle.get("pricing_mode")
-            in {ETRADE_CANDIDATE_QUOTES_MODE, ETRADE_SYNC_CANDIDATE_QUOTES_MODE}
-        )
+        and run.frozen_input_bundle.get("pricing_mode") == ETRADE_SYNC_CANDIDATE_QUOTES_MODE
     ):
         with contextlib.suppress(TypeError, ValueError):
             frozen_inputs = _financial_inputs_for_saved_run(run)

@@ -19,6 +19,7 @@ from pydantic import (
 
 from app.domain.allocation import (
     AllocationPolicy,
+    AllowedSecurity,
     SecurityIdentity,
     SleeveAssignment,
     resolve_holding,
@@ -325,18 +326,17 @@ def configured_buy_candidates(inputs: FinancialInputs) -> tuple[ConfiguredBuyCan
     return configured_buy_candidates_from(inputs.policy.allocation, inputs.securities)
 
 
-def configured_buy_rank_candidates(inputs: FinancialInputs) -> tuple[ConfiguredBuyCandidate, ...]:
-    """Return configured fund candidates for wash filtering and rank selection."""
-    return configured_buy_candidates_from(
-        inputs.policy.allocation, inputs.securities, tradable_only=False
+def configured_buy_rank_candidates(inputs: FinancialInputs) -> list[AllowedSecurity]:
+    """Rank the saved policy rows before checking security availability."""
+    return sorted(
+        inputs.policy.allocation.allowed_securities,
+        key=lambda row: (row.priority, row.ticker.upper()),
     )
 
 
 def configured_buy_candidates_from(
     allocation: AllocationPolicy,
     securities: tuple[SecurityInput, ...],
-    *,
-    tradable_only: bool = True,
 ) -> tuple[ConfiguredBuyCandidate, ...]:
     priorities: dict[str, int] = {}
     for row in allocation.allowed_securities:
@@ -346,7 +346,7 @@ def configured_buy_candidates_from(
     result: list[ConfiguredBuyCandidate] = []
     for ticker, priority in sorted(priorities.items(), key=lambda item: (item[1], item[0])):
         security = securities_by_ticker.get(ticker)
-        if security is None or (tradable_only and not security.tradable):
+        if security is None or not security.tradable:
             continue
         asset_type = security.identity.asset_type.upper()
         if asset_type == "UNCLASSIFIED" or not (

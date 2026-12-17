@@ -96,6 +96,7 @@ class QuoteInput(StrictModel):
     source: str = Field(min_length=1, max_length=40)
     as_of: datetime
     quality: str = "good"
+    quote_status: str | None = None
 
     @field_validator("ticker")
     @classmethod
@@ -279,14 +280,19 @@ class SyncResponseDTO(StrictModel):
     omitted_tickers: list[str] = Field(default_factory=list)
 
 
+class PriceRefreshResponse(StrictModel):
+    prices_updated_at: datetime
+
+
 class PositionResponse(StrictModel):
     ticker: str
     asset_type: Literal["EQUITY", "ETF", "UNCLASSIFIED"]
     shares: str
-    market_value_usd: str
+    market_value_usd: str | None
     last_price_usd: str | None
     quote_source: str | None
     quote_as_of: datetime | None
+    quote_status: str | None = None
     sleeve_key: str | None
 
 
@@ -358,8 +364,10 @@ class PortfolioReadyResponse(StrictModel):
     as_of: datetime
     cash_usd: str
     settled_buying_power_usd: str
-    positions_market_value_usd: str
-    portfolio_total_usd: str
+    positions_market_value_usd: str | None
+    portfolio_total_usd: str | None
+    prices_updated_at: datetime | None = None
+    unpriced_tickers: list[str] = Field(default_factory=list)
     position_count: int
     positions: list[PositionResponse]
     unassigned_tickers: list[str]
@@ -645,6 +653,7 @@ class OptimizerRunResponse(StrictModel):
 
     actionable: Literal[False]
     input_fingerprint: str | None
+    prices_updated_at: datetime | None = None
     source_checksum: str | None
     batch_settings: dict[str, JSONValue]
     estimated_realized_st_usd: str

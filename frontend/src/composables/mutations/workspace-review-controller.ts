@@ -78,6 +78,13 @@ export function createWorkspaceReviewController({
     if (run && run.source_generation !== generation) markCurrentRunStale();
   }
 
+  let observedPricesUpdatedAt: string | null | undefined;
+  function observePricesUpdatedAt(updatedAt: string | null): void {
+    observedPricesUpdatedAt = updatedAt;
+    const run = currentRun.value;
+    if (run && (run.prices_updated_at ?? null) !== updatedAt) markCurrentRunStale();
+  }
+
   function observeActivePolicyRevision(revisionId: string | null): void {
     activePolicyObservationKnown = true;
     observedActivePolicyRevision = revisionId;
@@ -89,6 +96,8 @@ export function createWorkspaceReviewController({
     return (
       (state.observedSourceGeneration === null ||
         run.source_generation === state.observedSourceGeneration) &&
+      (observedPricesUpdatedAt === undefined ||
+        (run.prices_updated_at ?? null) === observedPricesUpdatedAt) &&
       (!activePolicyObservationKnown || run.policy_revision_id === observedActivePolicyRevision)
     );
   }
@@ -217,6 +226,7 @@ export function createWorkspaceReviewController({
   return {
     observeSourceGeneration,
     observeActivePolicyRevision,
+    observePricesUpdatedAt,
     runOptimizer,
     openSavedRun,
     clearCurrentRun,

@@ -8,6 +8,7 @@ from decimal import Decimal
 
 from app.domain.decimal_math import exact_sum
 from app.domain.financial_inputs import FinancialInputs, LookThroughExposureInput, PositionInput
+from app.domain.portfolio_accounting import position_market_value
 
 EXPOSURE_CACHE_MAX_AGE_DAYS = 95
 _SECURITY_DIMENSIONS = frozenset({"security", "ticker", "constituent", "constituent_ticker"})
@@ -199,7 +200,14 @@ def aggregate_lookthrough_exposure(
         ticker = position.ticker.upper()
         security = inputs.security_for(ticker)
         asset_type = security.identity.asset_type if security is not None else position.asset_type
-        market_value = Decimal(1) if ticker in unit_notional_tickers else position.market_value_usd
+        market_value = (
+            Decimal(1)
+            if ticker in unit_notional_tickers
+            else position_market_value(inputs, position)
+        )
+        if market_value is None:
+            missing_tickers.add(ticker)
+            continue
         if (
             not requires_lookthrough(inputs, ticker, asset_type)
             and normalized_dimension == "security"

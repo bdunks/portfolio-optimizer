@@ -1457,6 +1457,18 @@
             "title": "Positions Exited Count",
             "type": "integer"
           },
+          "prices_updated_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Prices Updated At"
+          },
           "proposed_trade_date": {
             "anyOf": [
               {
@@ -2176,8 +2188,15 @@
             "type": "object"
           },
           "portfolio_total_usd": {
-            "title": "Portfolio Total Usd",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Portfolio Total Usd"
           },
           "position_count": {
             "title": "Position Count",
@@ -2191,8 +2210,27 @@
             "type": "array"
           },
           "positions_market_value_usd": {
-            "title": "Positions Market Value Usd",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Positions Market Value Usd"
+          },
+          "prices_updated_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Prices Updated At"
           },
           "settled_buying_power_usd": {
             "title": "Settled Buying Power Usd",
@@ -2215,6 +2253,13 @@
               "type": "string"
             },
             "title": "Unassigned Tickers",
+            "type": "array"
+          },
+          "unpriced_tickers": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Unpriced Tickers",
             "type": "array"
           },
           "us_transition": {
@@ -2272,8 +2317,15 @@
             "title": "Last Price Usd"
           },
           "market_value_usd": {
-            "title": "Market Value Usd",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Market Value Usd"
           },
           "quote_as_of": {
             "anyOf": [
@@ -2297,6 +2349,17 @@
               }
             ],
             "title": "Quote Source"
+          },
+          "quote_status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Quote Status"
           },
           "shares": {
             "title": "Shares",
@@ -2329,6 +2392,21 @@
           "sleeve_key"
         ],
         "title": "PositionResponse",
+        "type": "object"
+      },
+      "PriceRefreshResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "prices_updated_at": {
+            "format": "date-time",
+            "title": "Prices Updated At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "prices_updated_at"
+        ],
+        "title": "PriceRefreshResponse",
         "type": "object"
       },
       "RecommendationGroupResponse": {
@@ -5154,6 +5232,94 @@
           }
         },
         "summary": "Portfolio"
+      }
+    },
+    "/api/v1/portfolio/refresh-prices": {
+      "post": {
+        "operationId": "refresh_prices_endpoint_api_v1_portfolio_refresh_prices_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PriceRefreshResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Consistent API error envelope"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Consistent API error envelope"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Consistent API error envelope"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Consistent API error envelope"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Consistent API error envelope"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Consistent API error envelope"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Consistent API error envelope"
+          }
+        },
+        "summary": "Refresh Prices Endpoint"
       }
     },
     "/api/v1/portfolio/sync": {

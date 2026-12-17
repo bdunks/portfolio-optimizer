@@ -27,6 +27,7 @@ from app.domain.allocation import (
 from app.domain.decimal_math import fraction_is_decimal_terminating, fraction_to_decimal
 
 ETRADE_SYNC_CANDIDATE_QUOTES_MODE = "etrade_sync_candidate_quotes_v1"
+ETRADE_MARKET_QUOTES_MODE = "etrade_market_quotes_v1"
 
 ProvenanceDateTime = Annotated[
     datetime,
@@ -226,6 +227,7 @@ class InputSourceMetadata:
     sync_complete: StrictBool | None = None
     sync_started_at: ProvenanceDateTime | None = None
     sync_completed_at: ProvenanceDateTime | None = None
+    prices_updated_at: ProvenanceDateTime | None = None
     transaction_history_complete: StrictBool | None = None
     transaction_history_start_date: date | None = None
     transaction_history_end_date: date | None = None
@@ -248,7 +250,20 @@ class FinancialInputs:
     source_metadata: InputSourceMetadata = InputSourceMetadata()
     exposure_cache: tuple[ExposureCacheInput, ...] = ()
     schema: Literal["optimizer-run-input-v1"] = "optimizer-run-input-v1"
-    pricing_mode: Literal["etrade_sync_candidate_quotes_v1"] | None = None
+    pricing_mode: Literal["etrade_sync_candidate_quotes_v1", "etrade_market_quotes_v1"] | None = (
+        None
+    )
+
+    @property
+    def uses_etrade_market_quotes(self) -> bool:
+        return (
+            self.account.source.upper() == "ETRADE"
+            and self.pricing_mode == ETRADE_MARKET_QUOTES_MODE
+        )
+
+    @property
+    def uses_etrade_planning_marks(self) -> bool:
+        return self.uses_etrade_market_quotes or self.uses_etrade_candidate_marks
 
     def quote_for(self, ticker: str) -> QuoteInput | None:
         return next((row for row in self.quotes if row.ticker.upper() == ticker.upper()), None)
@@ -265,12 +280,12 @@ class FinancialInputs:
     def uses_etrade_candidate_marks(self) -> bool:
         return (
             self.account.source.upper() == "ETRADE"
-            and self.pricing_mode == "etrade_sync_candidate_quotes_v1"
+            and self.pricing_mode == ETRADE_SYNC_CANDIDATE_QUOTES_MODE
         )
 
     def holding_row_is_current(self, row: PositionInput | LotInput) -> bool:
         cutoff = self.account.as_of
-        if self.uses_etrade_candidate_marks and self.source_metadata.sync_completed_at is not None:
+        if self.uses_etrade_planning_marks and self.source_metadata.sync_completed_at is not None:
             # E*TRADE reads positions and lots after the balance, within the same sync.
             cutoff = self.source_metadata.sync_completed_at
         return row.sync_generation == self.source_generation and row.as_of <= cutoff
@@ -306,6 +321,9 @@ class FinancialInputs:
         )
         if self.pricing_mode is None:
             provenance.pop("pricing_mode", None)
+        metadata = provenance.get("source_metadata")
+        if isinstance(metadata, dict) and metadata.get("prices_updated_at") is None:
+            metadata.pop("prices_updated_at", None)
         quote_rows = provenance.get("quotes")
         if isinstance(quote_rows, list):
             for quote in quote_rows:

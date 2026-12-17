@@ -15,7 +15,7 @@
           type="button"
           variant="outline"
           class="overview-page-action min-w-0 whitespace-normal"
-          :disabled="store.actionState.syncPortfolio.pending"
+          :disabled="store.actionState.syncPortfolio.pending || pricesPending"
           :aria-busy="store.actionState.syncPortfolio.pending"
           @click="syncPortfolio"
         >
@@ -27,6 +27,29 @@
           />
           <RefreshCw v-else aria-hidden="true" data-icon="inline-start" />
           {{ store.actionState.syncPortfolio.pending ? 'Syncing portfolio…' : 'Sync Portfolio' }}
+        </Button>
+        <Button
+          type="button"
+          variant="outline"
+          class="overview-page-action min-w-0 whitespace-normal"
+          :disabled="
+            portfolio?.status !== 'ready' ||
+            portfolio.source.toUpperCase() !== 'ETRADE' ||
+            !portfolio.sync.complete ||
+            portfolio.sync.generation < 1 ||
+            pricesPending ||
+            store.actionState.syncPortfolio.pending
+          "
+          :aria-busy="pricesPending"
+          @click="refreshPrices"
+        >
+          <LoaderCircle
+            v-if="pricesPending"
+            aria-hidden="true"
+            data-icon="inline-start"
+            class="animate-spin"
+          />
+          {{ pricesPending ? 'Refreshing prices…' : 'Refresh Prices' }}
         </Button>
         <Button
           type="button"
@@ -452,6 +475,7 @@ const gainBudgetLabel = computed(() => {
   if (isZero === null) return 'Unavailable';
   return isZero ? 'Blocks appreciated gains' : `${formatUsd(budget)} cap`;
 });
+const pricesPending = computed(() => !!store.actionState.refreshPrices?.pending);
 const workspaceReadiness = computed(() =>
   selectWorkspaceReadiness({
     health: store.health,
@@ -460,7 +484,7 @@ const workspaceReadiness = computed(() =>
     resourceFreshness: store.resourceFreshness,
 
     resourceReadsPending: store.workspaceResourceLoadPending,
-    syncPending: store.actionState.syncPortfolio.pending,
+    syncPending: store.actionState.syncPortfolio.pending || pricesPending.value,
     runPending: store.actionState.runOptimizer.pending,
   }),
 );
@@ -477,6 +501,14 @@ const accountCounts = computed(() => {
 async function syncPortfolio(): Promise<void> {
   try {
     await store.syncPortfolio();
+  } catch {
+    // The store retains a structured ApiError for visible presentation in this page.
+  }
+}
+
+async function refreshPrices(): Promise<void> {
+  try {
+    await store.refreshPrices();
   } catch {
     // The store retains a structured ApiError for visible presentation in this page.
   }

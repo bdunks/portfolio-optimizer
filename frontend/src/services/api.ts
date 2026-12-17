@@ -255,6 +255,14 @@ export function createApiClient(fetchOverride?: typeof fetch) {
     });
   }
 
+  async function refreshPrices() {
+    return jsonRequest({
+      operation: 'POST /api/v1/portfolio/refresh-prices',
+      path: '/api/v1/portfolio/refresh-prices',
+      method: 'POST',
+    });
+  }
+
   async function getPortfolio(): Promise<PortfolioResponse> {
     return jsonRequest({
       operation: 'GET /api/v1/portfolio',
@@ -440,6 +448,7 @@ export function createApiClient(fetchOverride?: typeof fetch) {
     getExposureCache,
     refreshExposureCache,
     syncPortfolio,
+    refreshPrices,
     getPortfolio,
     getLots,
     getPolicy,

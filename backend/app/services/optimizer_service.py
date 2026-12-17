@@ -45,7 +45,6 @@ from app.domain.decimal_math import (
     fraction_to_decimal,
 )
 from app.domain.financial_inputs import (
-    ETRADE_SYNC_CANDIDATE_QUOTES_MODE,
     FinancialInputs,
     LotInput,
     configured_buy_candidates,
@@ -118,11 +117,13 @@ def _unpriced_etrade_marks(inputs: FinancialInputs) -> list[str]:
     )
 
 
-def _etrade_marks_unavailable(tickers: Sequence[str]) -> AppError:
+def _etrade_marks_unavailable(inputs: FinancialInputs, tickers: Sequence[str]) -> AppError:
     affected = sorted(set(tickers))
+    held = {position.ticker for position in inputs.positions}
+    action = "Refresh Prices" if set(affected) <= held else "Sync Portfolio"
     return AppError(
         "etrade_planning_mark_unavailable",
-        f"E*TRADE planning marks are missing or unusable for {', '.join(affected)}; run Sync Portfolio before creating recommendations",
+        f"E*TRADE planning marks are missing or unusable for {', '.join(affected)}; run {action} before creating recommendations",
         status_code=422,
         details={"tickers": affected},
     )
@@ -191,8 +192,6 @@ def _frozen_input(
             status_code=422,
         )
     inputs = load_financial_inputs(session, account, sync_state, policy, proposed_trade_date)
-    if account.source.upper() == "ETRADE":
-        inputs = replace(inputs, pricing_mode=ETRADE_SYNC_CANDIDATE_QUOTES_MODE)
     provenance = inputs.to_provenance()
     provenance.pop("source_checksum", None)
     return replace(inputs, source_checksum=_fingerprint_bundle(provenance))
@@ -400,7 +399,7 @@ def prepare_optimizer_run(
     if account.source.upper() == "ETRADE":
         unpriced_tickers = _unpriced_etrade_marks(source_inputs)
         if unpriced_tickers:
-            raise _etrade_marks_unavailable(unpriced_tickers)
+            raise _etrade_marks_unavailable(source_inputs, unpriced_tickers)
     optimizer_inputs, effective_batch = apply_run_batch_limits(
         source_inputs, batch_limits if batch_limits is not None else request
     )
@@ -427,12 +426,12 @@ def _assert_etrade_optimizer_input_current(
 ) -> None:
     if prepared.inputs.account.source.upper() != "ETRADE":
         return
-    source_generation = session.scalar(
-        select(SyncState.current_generation).where(SyncState.id == 1)
-    )
+    state = session.get(SyncState, 1, populate_existing=True)
     policy_revision_id = session.scalar(select(Policy.save_token).where(Policy.id == 1))
     if (
-        source_generation != prepared.source_generation
+        state is None
+        or state.current_generation != prepared.source_generation
+        or state.prices_updated_at != prepared.inputs.source_metadata.prices_updated_at
         or policy_revision_id != prepared.policy_revision_id
     ):
         raise AppError(
@@ -1864,6 +1863,8 @@ def _persist_initial_timeout(
 ) -> str:
     """Save a truthful timeout run without publishing partial recommendations."""
     with session.begin():
+        session.connection(execution_options={"sqlite_begin_mode": "IMMEDIATE"})
+        _assert_etrade_optimizer_input_current(session, prepared)
         run = _new_run(prepared)
         run.status = "TIMEOUT"
         run.metrics = {
@@ -2354,6 +2355,7 @@ def _group_warnings(group: RecommendationGroup) -> list[str]:
 
 
 def real_run_summary(run: OptimizerRun, session: Session) -> dict[str, object]:
+    source_metadata = run.frozen_input_bundle.get("source_metadata")
     metrics = run.metrics if isinstance(run.metrics, dict) else {}
     estimated_tax = metrics.get("estimated_tax_benefit_usd")
     tax_status = "optimizer_unavailable"
@@ -2374,6 +2376,9 @@ def real_run_summary(run: OptimizerRun, session: Session) -> dict[str, object]:
         "status": status,
         "policy_revision_id": run.policy_revision_id,
         "source_generation": run.source_generation,
+        "prices_updated_at": source_metadata.get("prices_updated_at")
+        if isinstance(source_metadata, dict)
+        else None,
         "as_of": run.as_of,
         "solver_version": run.solver_version or "unknown",
         "proposed_trade_date": run.proposed_trade_date,
@@ -2470,7 +2475,7 @@ def real_run_recommendations(session: Session, run: OptimizerRun) -> dict[str, o
         ).all()
         security = session.scalars(select(Security).where(Security.id == leg.security_id)).one()
         estimated_notional = exact_product(leg.shares, leg.estimated_unit_price_usd)
-        if frozen_inputs.uses_etrade_candidate_marks:
+        if frozen_inputs.uses_etrade_planning_marks:
             exact_mark = planning_mark_fraction_from_inputs(frozen_inputs, security.ticker)
             if exact_mark is not None:
                 estimated_notional = fraction_to_decimal(exact_mark * Fraction(leg.shares))

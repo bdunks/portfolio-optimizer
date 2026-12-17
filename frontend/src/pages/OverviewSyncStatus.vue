@@ -9,6 +9,19 @@ import { Button } from '@/components/ui/button';
 import { selectRequiredPortfolioCoverage } from '@/stores/workspace-selectors';
 const store = useWorkspaceStore();
 const portfolio = computed(() => store.portfolio);
+const oldestQuote = computed(
+  () =>
+    portfolio.value?.positions
+      .flatMap(({ quote_as_of }) => (quote_as_of ? [quote_as_of] : []))
+      .sort()[0] ?? null,
+);
+const quoteStatuses = computed(() => [
+  ...new Set(
+    portfolio.value?.positions.flatMap(({ quote_status }) =>
+      quote_status ? [quote_status] : [],
+    ) ?? [],
+  ),
+]);
 const coverageEntries = computed(() =>
   Object.entries<boolean | string | null>(portfolio.value?.coverage ?? {}),
 );
@@ -25,6 +38,7 @@ const warning = computed(() => {
     store.resourceFreshness.portfolio.status !== 'fresh' ||
     !value.sync.complete ||
     Boolean(syncError.value) ||
+    Boolean(value.unpriced_tickers?.length) ||
     selectRequiredPortfolioCoverage(value.source).some((key) => value.coverage[key] !== true)
   );
 });
@@ -51,7 +65,7 @@ const label = computed(() =>
         ></span>
         <span class="min-w-0 break-all">{{
           portfolio?.status === 'ready'
-            ? `As of ${portfolio.as_of}`
+            ? `Portfolio as of ${portfolio.as_of}`
             : portfolio
               ? 'Not synced'
               : 'Loading'
@@ -62,6 +76,15 @@ const label = computed(() =>
           :class="warning ? 'text-warning' : 'text-positive'"
           >{{ label }}</span
         >
+        <span v-if="portfolio?.status === 'ready' && portfolio.source.toUpperCase() === 'ETRADE'">
+          {{
+            !portfolio.positions.length
+              ? 'No holdings to price'
+              : oldestQuote
+                ? `Oldest held quote: ${oldestQuote}`
+                : 'Held quotes unavailable'
+          }}
+        </span>
       </Button>
     </PopoverTrigger>
     <PopoverPortal>
@@ -101,6 +124,19 @@ const label = computed(() =>
               <dd class="tabular-nums">
                 {{ portfolio ? portfolio.sync.generation : 'Unavailable' }}
               </dd>
+            </div>
+            <div
+              v-if="
+                portfolio?.status === 'ready' &&
+                portfolio.source.toUpperCase() === 'ETRADE' &&
+                portfolio.positions.length > 0
+              "
+            >
+              <dt class="text-muted-foreground">E*TRADE held prices</dt>
+              <dd>Last trade, not an executable price</dd>
+              <dd>Oldest broker quote: {{ oldestQuote ?? 'Unavailable' }}</dd>
+              <dd>Broker status: {{ quoteStatuses.join(', ') || 'Not reported' }}</dd>
+              <dd>Prices updated locally: {{ portfolio.prices_updated_at ?? 'Not reported' }}</dd>
             </div>
           </dl>
           <section aria-label="Data coverage">

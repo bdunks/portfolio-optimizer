@@ -23,7 +23,7 @@
       </ul>
       <ul v-if="unclassifiedPositions.length" class="grid gap-1" aria-label="Unclassified holdings">
         <li v-for="position in unclassifiedPositions" :key="position.ticker">
-          {{ position.ticker }} — Unclassified — broker-reported value:
+          {{ position.ticker }} — Unclassified — market value:
           {{ formatUsd(position.market_value_usd) }}
         </li>
       </ul>
@@ -53,6 +53,7 @@ const names = [
   'loadHealth',
   'loadPortfolio',
   'syncPortfolio',
+  'refreshPrices',
   'runOptimizer',
   'recalculateSelection',
 ] as const;
@@ -60,6 +61,7 @@ const actionLabels: Record<(typeof names)[number], string> = {
   loadHealth: 'Load health',
   loadPortfolio: 'Load portfolio',
   syncPortfolio: 'Sync portfolio',
+  refreshPrices: 'Refresh prices',
   runOptimizer: 'Run optimizer',
   recalculateSelection: 'Recalculate selection',
 };
@@ -87,6 +89,11 @@ const warnings = computed(() => {
   if (portfolio) {
     if (portfolio.status === 'not_synced') result.push('Portfolio has not been synced.');
     if (!portfolio.sync.complete) result.push('Portfolio sync is incomplete.');
+    if (portfolio.status === 'ready' && portfolio.unpriced_tickers?.length) {
+      result.push(
+        `E*TRADE prices are missing for ${portfolio.unpriced_tickers.join(', ')}. Select Refresh Prices to value these holdings.`,
+      );
+    }
     if (portfolio.sync.last_error_code || portfolio.sync.last_error_summary) {
       result.push(
         `Sync error: ${portfolio.sync.last_error_code ?? ''} ${portfolio.sync.last_error_summary ?? ''}`.trim(),

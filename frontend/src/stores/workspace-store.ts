@@ -49,6 +49,7 @@ const actionNames = [
   'loadOverviewLotCount',
   'refreshWorkspace',
   'syncPortfolio',
+  'refreshPrices',
   'runOptimizer',
   'openSavedRun',
   'recalculateSelection',
@@ -275,6 +276,9 @@ export function createWorkspaceStore(client: ApiClient = api) {
             // Publish both resources in one continuation only after the policy bracket matches.
             publishPolicy(after);
             confirm(portfolioResource, portfolioValue);
+            review.observePricesUpdatedAt(
+              portfolioValue.status === 'ready' ? (portfolioValue.prices_updated_at ?? null) : null,
+            );
             review.observeSourceGeneration(
               portfolioValue.status === 'ready' && portfolioValue.sync.complete
                 ? portfolioValue.sync.generation
@@ -414,6 +418,22 @@ export function createWorkspaceStore(client: ApiClient = api) {
       });
     }
 
+    function refreshPrices() {
+      return perform('refreshPrices', async (isCurrent) => {
+        const result = await client.refreshPrices();
+        if (isCurrent()) {
+          review.observePricesUpdatedAt(result.prices_updated_at);
+          // A lot read started before publication must not confirm old P/L after this refresh.
+          actionSequence.set('loadLots', (actionSequence.get('loadLots') ?? 0) + 1);
+          for (const entry of lotEntries.values()) {
+            if (entry.value.data !== null) fail(entry);
+          }
+          await loadPortfolioAndPolicy();
+        }
+        return result;
+      });
+    }
+
     function savePolicy(payload: PolicyUpdateInput) {
       return perform('savePolicy', async () => {
         const result = await client.savePolicy(payload);
@@ -512,6 +532,7 @@ export function createWorkspaceStore(client: ApiClient = api) {
       ensureInitialWorkspace,
       refreshWorkspace,
       syncPortfolio,
+      refreshPrices,
       savePolicy,
       exportRun,
       runOptimizer: review.runOptimizer,

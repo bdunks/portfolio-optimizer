@@ -1,5 +1,7 @@
 # Gain-budget semantics — t-0212 decision brief
 
+> **Historical research:** The owner subsequently retained the baseline rules in Backlog `d-0062` and accepted measured revision `adea056` in [t-0217](optimizer_baseline_t0217.md). Approval-pending and Draft instructions below describe the original research stage. Current scope and readiness are governed by `m-019`/`t-0194`; no production search change is authorized by this brief.
+
 **Recommendation, not an approval:** Retain the gross positive-lot cap for the `m-018` baseline. Make explicit that `$0` means **no appreciated-lot sales**, not “no net taxable gain” or “no extra estimated tax.” If the owner wants to permit offset-funded cleanup, review a separate, explicitly named same-basket net rule first. Do not silently reinterpret saved values, including `$0`.
 
 ## Baseline and authority

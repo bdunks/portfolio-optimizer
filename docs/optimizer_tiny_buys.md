@@ -1,5 +1,7 @@
 # t-0210: When a small BUY matters
 
+> **Historical research:** The owner subsequently retained the baseline rules in Backlog `d-0062` and accepted measured revision `adea056` in [t-0217](optimizer_baseline_t0217.md). Approval-pending and Draft instructions below describe the original research stage. Current scope and readiness are governed by `m-019`/`t-0194`; no production search change is authorized by this brief.
+
 **Recommendation for owner disposition:** Keep the current BUY policy and search for the `m-018` baseline. Preserve the 0.01-share grid, saved ETF preference, and positive replacement for ETF tax-loss harvests ([Functional §§2.1, 3, 4.1](01_functional_specification.md), [Technical §6](02_technical_specification.md)). Record one known search limitation: repair can pass an incidental BUY that loses on the **existing exact score** to the same basket without it. Do not add a dollar floor or infer a new order cost from this evidence. No treatment has been approved by this research.
 
 ## Evidence on `c804679ce7b9021566814e2df603f842c948dbd1`

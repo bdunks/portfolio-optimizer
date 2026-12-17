@@ -1,5 +1,7 @@
 # Optimizer baseline recommendations — m-018 owner review
 
+> **Historical research:** The owner subsequently retained the baseline rules in Backlog `d-0062` and accepted measured revision `adea056` in [t-0217](optimizer_baseline_t0217.md). Approval-pending and Draft instructions below describe the original research stage. Current scope and readiness are governed by `m-019`/`t-0194`; no production search change is authorized by this brief.
+
 **Recommendation, not approval:** Keep the current tax objective, the gross appreciated-lot cap, and the 0.01-share BUY rule for the baseline. Clarify the gain-budget wording after approval. Record the demonstrated avoidable BUY as a known search miss, not a new order-size rule. This research does not freeze the baseline or authorize implementation.
 
 The three parallel investigations started from `c804679ce7b9021566814e2df603f842c948dbd1`: [TLH objective (t-0208)](optimizer_tlh_objective.md), [gain budget (t-0212)](optimizer_gain_budget.md), and [insignificant BUYs (t-0210)](optimizer_tiny_buys.md). The briefs include synthetic inputs and runnable exact comparisons. This review applies `d-0002`, surviving `d-0019`, `d-0052`, `d-0054`, `d-0056`, `d-0057`, `d-0060`, and `d-0061`, without changing them.

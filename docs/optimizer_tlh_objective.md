@@ -1,5 +1,7 @@
 # t-0208 research: should qualified losses earn a separate preference?
 
+> **Historical research:** The owner subsequently retained the baseline rules in Backlog `d-0062` and accepted measured revision `adea056` in [t-0217](optimizer_baseline_t0217.md). Approval-pending and Draft instructions below describe the original research stage. Current scope and readiness are governed by `m-019`/`t-0194`; no production search change is authorized by this brief.
+
 **Recommendation: retain the current objective for the `m-018` baseline.** Keep both TLH screening thresholds, exact modeled tax (including the existing limited carryforward credit), cleanup and drift. Do not give a loss a bonus simply because it qualifies. Past the ordinary deduction but below the retained-loss target, the current model already values incremental losses; at or beyond the target, paying for additional losses would undo the anti-churn policy. If a synthetic basket is valid and improves the accepted score but production misses it, that is evidence for a search assessment, not for changing the score.
 
 This is a recommendation, not owner approval. Snapshot: `optimizer-baseline-improvements`, `c804679ce7b9021566814e2df603f842c948dbd1`. Authority: [Functional §§1–4, 6–7](01_functional_specification.md), [Technical §§4.4, 6–7](02_technical_specification.md), and Backlog `d-0002`, `d-0019` (surviving financial rules), `d-0004`, `d-0020`, `d-0052`, `d-0054`, `d-0056`, `d-0057`, `d-0060`, `d-0061`. No live inputs, network, multi-year model, or execution changes.

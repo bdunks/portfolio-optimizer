@@ -231,15 +231,23 @@ async def _seed_real_writer_run(
         assert connection.exec_driver_sql("PRAGMA foreign_keys").scalar_one() == 1
 
     now = datetime.now(UTC)
+    batch_settings: dict[str, int | str] = {
+        "max_sell_tickers_per_batch": 2,
+        "max_sell_lots_per_batch": 2,
+        "max_total_orders_per_batch": 3,
+    }
+    input_fingerprint = "real-review-writer-fingerprint"
+    frozen_input_bundle = {
+        **inputs.to_provenance(),
+        "lot_quantity_authority": optimizer_service.LOT_QUANTITY_AUTHORITY,
+        "batch_settings": batch_settings,
+        "input_fingerprint": input_fingerprint,
+    }
     prepared = optimizer_service.PreparedOptimizerRun(
         inputs=inputs,
-        batch_settings={
-            "max_sell_tickers_per_batch": 2,
-            "max_sell_lots_per_batch": 2,
-            "max_total_orders_per_batch": 3,
-        },
-        frozen_input_bundle={**inputs.to_provenance(), "lot_quantity_authority": "remainingQty"},
-        input_fingerprint="real-review-writer-fingerprint",
+        batch_settings=batch_settings,
+        frozen_input_bundle=frozen_input_bundle,
+        input_fingerprint=input_fingerprint,
         policy_revision_id="1",
         source_generation=inputs.source_generation,
         as_of=inputs.account.as_of,
@@ -497,59 +505,6 @@ async def test_public_writer_preserves_group_identity_through_review_and_reselec
         )
     assert assert_readback(selected=True, expected_lots={"loss-lot", "msft-loss-lot"}) == initial_id
     engine.dispose()
-
-
-@pytest.mark.asyncio
-async def test_previous_quantity_semantics_remain_readable_but_cannot_be_re_solved(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, review_runtime: _ReviewRuntime
-) -> None:
-    supervisor, validation_executor = review_runtime
-    inputs, fixture_legs = _shared_funding_case()
-    old_outcome = _service_outcome(
-        inputs,
-        _coherent_candidate_legs(fixture_legs),
-        core_group_id="sale:AAPL",
-        implementation_version="t-0045-core-v1",
-    )
-    engine, session_factory, _, run_id = await _seed_real_writer_run(
-        tmp_path, inputs, old_outcome, monkeypatch, supervisor, validation_executor
-    )
-    try:
-        with session_factory() as session:
-            run = session.get(OptimizerRun, run_id)
-            assert run is not None
-            before = _recommendations(session, run)
-            (group,) = before["groups"]
-            assert group["wash_history_reviews"] == []
-            _, exported = export_run(session, run, "json")
-            (exported_group,) = json.loads(exported)["run"]["groups"]
-            assert exported_group["group_id"] == group["group_id"]
-            assert exported_group["wash_history_reviews"] == []
-            fingerprint = run.input_fingerprint
-            assert run.solver_version == "t-0045-core-v1"
-
-        with pytest.raises(AppError) as failure, session_factory() as session:
-            await optimizer_service.apply_real_selection(
-                session,
-                run_id,
-                OptimizerSelectionInput(
-                    selected_group_ids=[
-                        group["group_id"] for group in before["groups"] if group["selected"]
-                    ]
-                ),
-                supervisor,
-                validation_executor,
-                correlation_id="reject-previous-quantity-semantics",
-            )
-        assert failure.value.code == "legacy_optimizer_run_requires_fresh_run"
-
-        with session_factory() as session:
-            run = session.get(OptimizerRun, run_id)
-            assert run is not None
-            assert _recommendations(session, run) == before
-            assert run.input_fingerprint == fingerprint
-    finally:
-        engine.dispose()
 
 
 @pytest.mark.asyncio

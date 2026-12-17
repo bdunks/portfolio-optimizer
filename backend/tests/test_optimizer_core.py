@@ -20,7 +20,7 @@ from app.domain.allocation import (
 )
 from app.domain.decimal_math import exact_difference
 from app.domain.financial_inputs import (
-    ETRADE_CANDIDATE_QUOTES_MODE,
+    ETRADE_SYNC_CANDIDATE_QUOTES_MODE,
     FinancialInputs,
     LookThroughExposureInput,
     LotInput,
@@ -1743,8 +1743,7 @@ def test_drift_reserve_funds_partial_sale_at_exact_implied_mark() -> None:
     inputs = replace(
         inputs,
         account=replace(inputs.account, source="ETRADE"),
-        pricing_mode=ETRADE_CANDIDATE_QUOTES_MODE,
-        quote_read_at=NOW,
+        pricing_mode=ETRADE_SYNC_CANDIDATE_QUOTES_MODE,
         policy=replace(inputs.policy, allocation=allocation),
         positions=(replace(inputs.positions[0], shares=Decimal(3)), inputs.positions[1]),
         lots=(replace(inputs.lots[0], shares=Decimal(3)), inputs.lots[1]),
@@ -2775,15 +2774,14 @@ def test_etrade_position_value_marks_price_buy_candidates_without_quotes() -> No
     held_quote = QuoteInput(
         "NEWETF", Decimal(149), Decimal(151), None, "ETRADE", NOW, "good", 1, "REALTIME"
     )
-    legacy_inputs = replace(inputs, quotes=(held_quote,), pricing_mode=None)
-    assert planning_mark_fraction_from_inputs(legacy_inputs, "NEWETF") == Fraction(150)
-
-    candidate_inputs = replace(
-        legacy_inputs, pricing_mode=ETRADE_CANDIDATE_QUOTES_MODE, quote_read_at=NOW
+    current_inputs = replace(
+        inputs,
+        quotes=(held_quote,),
+        pricing_mode=ETRADE_SYNC_CANDIDATE_QUOTES_MODE,
     )
-    assert planning_mark_fraction_from_inputs(candidate_inputs, "NEWETF") == Fraction(100, 3)
+    assert planning_mark_fraction_from_inputs(current_inputs, "NEWETF") == Fraction(100, 3)
     invalid_held = replace(
-        candidate_inputs,
+        current_inputs,
         positions=(replace(positions[0], market_value_usd=Decimal(0)), positions[1]),
     )
     assert planning_mark_fraction_from_inputs(invalid_held, "NEWETF") is None
@@ -2848,7 +2846,7 @@ def test_etrade_position_value_marks_price_buy_candidates_without_quotes() -> No
         ),
     ],
 )
-def test_etrade_candidate_quote_mark_fallback_order(
+def test_etrade_sync_candidate_quote_mark_fallback_order(
     quote: QuoteInput, expected: Fraction | None
 ) -> None:
     inputs = _inputs()
@@ -2856,8 +2854,7 @@ def test_etrade_candidate_quote_mark_fallback_order(
         inputs,
         account=replace(inputs.account, source="ETRADE"),
         quotes=(quote,),
-        pricing_mode=ETRADE_CANDIDATE_QUOTES_MODE,
-        quote_read_at=NOW,
+        pricing_mode=ETRADE_SYNC_CANDIDATE_QUOTES_MODE,
     )
     mark = planning_mark_fraction_from_inputs(inputs, "NEWETF")
     assert mark == expected

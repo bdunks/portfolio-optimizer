@@ -126,7 +126,7 @@ def test_same_origin_and_originless_cli_reach_broker_check(
         assert cli.json()["code"] == "broker_unavailable"
 
 
-def test_configured_dev_origin_and_put_preflight_remain_authorized(
+def test_configured_dev_origin_and_mutation_preflights_are_authorized(
     app_factory: AppFactory, tmp_path: Path
 ) -> None:
     origin = "http://localhost:9000"
@@ -138,17 +138,18 @@ def test_configured_dev_origin_and_put_preflight_remain_authorized(
         assert sync.status_code == 503
         assert sync.json()["code"] == "broker_unavailable"
 
-        preflight = client.options(
-            "/api/v1/policy",
-            headers={
-                "Origin": origin,
-                "Access-Control-Request-Method": "PUT",
-                "Access-Control-Request-Headers": "content-type",
-            },
-        )
-        assert preflight.status_code == 200
-        assert preflight.headers["access-control-allow-origin"] == origin
-        assert "PUT" in preflight.headers["access-control-allow-methods"]
+        for path, method in (("/api/v1/policy", "PUT"), ("/api/v1/activity", "DELETE")):
+            preflight = client.options(
+                path,
+                headers={
+                    "Origin": origin,
+                    "Access-Control-Request-Method": method,
+                    "Access-Control-Request-Headers": "content-type",
+                },
+            )
+            assert preflight.status_code == 200
+            assert preflight.headers["access-control-allow-origin"] == origin
+            assert method in preflight.headers["access-control-allow-methods"].split(", ")
 
 
 class _BarrierBroker(SnapshotBroker):

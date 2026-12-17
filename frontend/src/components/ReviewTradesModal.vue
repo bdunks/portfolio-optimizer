@@ -417,9 +417,7 @@ function saleWashRestriction(
     }
     return `no-buy-through ${assessment.no_buy_through} · next eligible purchase ${assessment.next_eligible_purchase_date}`;
   }
-  return isNegativeExactUsd(lot.realized_pl_usd) === true
-    ? 'Legacy run; restriction dates unavailable from its saved exact wash assessment'
-    : null;
+  return null;
 }
 
 function isApproximateUnitBasis(brokerLotId: string): boolean {

@@ -159,7 +159,7 @@ function fixture(): OptimizerRecommendationsResponse {
         ],
       },
       { ...group(2, ['sell-b', 'buy-ab']), wash_history_reviews: [buyReview] },
-      group(3, ['sell-c']), // A legacy omission is not a wash-sale clearance.
+      { ...group(3, ['sell-c']), wash_history_reviews: [] },
     ],
     consolidated_legs: [
       leg('sell-a', 'TESTA', 1, ['group-1'], ['loss-lot-1', 'loss-lot-2']),

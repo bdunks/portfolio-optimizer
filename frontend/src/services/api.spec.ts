@@ -225,4 +225,14 @@ describe('typed local API transport', () => {
       redirect: 'error',
     });
   });
+  it('deletes all activity without filters or a request body', async () => {
+    const fetcher = vi.fn<typeof fetch>(() => Promise.resolve(new Response(null, { status: 204 })));
+    const client = createApiClient(fetcher);
+
+    await client.deleteActivity();
+
+    expect(fetcher.mock.calls[0]?.[0]).toBe('/api/v1/activity');
+    expect(fetcher.mock.calls[0]?.[1]).toMatchObject({ method: 'DELETE' });
+    expect(fetcher.mock.calls[0]?.[1]?.body).toBeUndefined();
+  });
 });

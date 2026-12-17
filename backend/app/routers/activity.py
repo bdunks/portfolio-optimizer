@@ -4,10 +4,11 @@ from datetime import datetime
 from typing import Any
 
 from fastapi import APIRouter, Depends, Query
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
+from starlette.responses import Response
 
-from app.db.models import ActivityEvent
+from app.db.models import ActivityEvent, OptimizerRun
 from app.dependencies import get_session
 from app.routers.responses import API_ERROR_RESPONSES
 from app.schemas import ActivityPageResponse
@@ -58,3 +59,16 @@ def activity(
         "offset": offset,
         "limit": limit,
     }
+
+
+@router.delete(
+    "/api/v1/activity",
+    status_code=204,
+    response_class=Response,
+    responses=API_ERROR_RESPONSES,
+)
+def delete_activity(session: Session = session_dependency) -> Response:
+    with session.begin():
+        session.execute(delete(ActivityEvent))
+        session.execute(delete(OptimizerRun))
+    return Response(status_code=204)

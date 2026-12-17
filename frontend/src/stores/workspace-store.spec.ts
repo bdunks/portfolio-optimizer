@@ -10,6 +10,8 @@ import type {
   PolicyDocument,
   PolicyUpdateInput,
   PortfolioReadyResponse,
+  ActivityPageResponse,
+  WashSalesResponse,
 } from '../types/api';
 import { createWorkspaceStore } from './workspace-store';
 
@@ -553,4 +555,124 @@ it('keeps policy initialization available when wash-sale data fails', async () =
   expect(store.policy?.policy).toEqual(defaults);
   expect(store.resourceFreshness.policy.status).toBe('fresh');
   expect(store.resourceFreshness.washSales.status).toBe('error');
+});
+
+const activityPage: ActivityPageResponse = {
+  items: [
+    {
+      id: 'event-1',
+      created_at: '2026-01-01T00:00:00Z',
+      event_type: 'sync',
+      status: 'complete',
+      correlation_id: 'correlation-1',
+      details: {},
+    },
+  ],
+  total: 1,
+  offset: 0,
+  limit: 1,
+};
+const savedWashSales: WashSalesResponse = {
+  source: 'fake',
+  history: [],
+  acquisitions: [],
+  current_restrictions: [],
+  proposed_restrictions: [
+    {
+      run_id: 'run-1',
+      ticker: 'TEST',
+      trigger: 'wash_sale',
+      loss_sale_date: '2025-12-15',
+      source: 'optimizer_run',
+      next_eligible_purchase_date: '2026-01-15',
+      validation: 'current',
+    },
+  ],
+  warnings: [],
+};
+
+it('clears saved activity and optimizer state only after deletion succeeds', async () => {
+  const deletion = Promise.withResolvers<void>();
+  const getWashSales = vi
+    .fn<ApiClient['getWashSales']>()
+    .mockResolvedValueOnce(savedWashSales)
+    .mockResolvedValueOnce({ ...savedWashSales, proposed_restrictions: [] });
+  const deleteActivity = vi.fn<ApiClient['deleteActivity']>().mockReturnValue(deletion.promise);
+  const run = optimizerRun('run-1');
+  const { store } = workspace({
+    getActivity: vi.fn<ApiClient['getActivity']>().mockResolvedValue(activityPage),
+    getWashSales,
+    deleteActivity,
+    createRun: vi.fn<ApiClient['createRun']>().mockResolvedValue(run),
+  });
+
+  await store.loadActivity({ offset: 0, limit: 1 });
+  await store.loadWashSales();
+  await store.runOptimizer();
+  const pending = store.deleteActivity();
+
+  expect(store.actionState.deleteActivity.pending).toBe(true);
+  expect(store.activity).toBe(activityPage);
+  expect(store.currentRun).toBe(run);
+  deletion.resolve();
+  await pending;
+
+  expect(store.actionState.deleteActivity.pending).toBe(false);
+  expect(store.activity).toBeNull();
+  expect(store.activityFilters).toEqual({});
+  expect(store.currentRun).toBeNull();
+  await vi.waitFor(() => {
+    expect(getWashSales).toHaveBeenCalledTimes(2);
+    expect(store.resourceFreshness.washSales.status).toBe('fresh');
+  });
+  expect(store.washSales?.proposed_restrictions).toEqual([]);
+});
+
+it('does not revive a saved run whose read finishes after activity deletion', async () => {
+  const opening = Promise.withResolvers<OptimizerRecommendationsResponse>();
+  const deletion = Promise.withResolvers<void>();
+  const { store } = workspace({
+    getRecommendations: vi.fn<ApiClient['getRecommendations']>().mockReturnValue(opening.promise),
+    getWashSales: vi.fn<ApiClient['getWashSales']>().mockResolvedValue(savedWashSales),
+    deleteActivity: vi.fn<ApiClient['deleteActivity']>().mockReturnValue(deletion.promise),
+  });
+
+  const reopening = store.openSavedRun('run-1');
+  const deleting = store.deleteActivity();
+  deletion.resolve();
+  await deleting;
+  opening.resolve(optimizerRun('run-1'));
+  await reopening;
+
+  expect(store.currentRun).toBeNull();
+  expect(store.currentRunView).toBeNull();
+});
+
+it('preserves client state and reports the API error when activity deletion fails', async () => {
+  const failure = new ApiError(
+    'delete_failed',
+    'Activity could not be deleted',
+    {},
+    'fixture',
+    503,
+  );
+  const getWashSales = vi.fn<ApiClient['getWashSales']>().mockResolvedValue(savedWashSales);
+  const { store } = workspace({
+    getActivity: vi.fn<ApiClient['getActivity']>().mockResolvedValue(activityPage),
+    getWashSales,
+    deleteActivity: vi.fn<ApiClient['deleteActivity']>().mockRejectedValue(failure),
+    createRun: vi.fn<ApiClient['createRun']>().mockResolvedValue(optimizerRun('run-1')),
+  });
+
+  await store.loadActivity({ offset: 0, limit: 1 });
+  await store.loadWashSales();
+  await store.runOptimizer();
+  await expect(store.deleteActivity()).rejects.toBe(failure);
+
+  expect(store.actionState.deleteActivity.error).toBe(failure);
+  expect(store.activity).toBe(activityPage);
+  expect(store.activityFilters).toEqual({ offset: 0, limit: 1 });
+  expect(store.currentRun?.run_id).toBe('run-1');
+  expect(store.washSales?.proposed_restrictions).toEqual(savedWashSales.proposed_restrictions);
+  expect(getWashSales).toHaveBeenCalledOnce();
 });

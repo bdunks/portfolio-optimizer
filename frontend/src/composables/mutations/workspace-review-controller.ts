@@ -38,9 +38,15 @@ export function createWorkspaceReviewController({
   let activePolicyObservationKnown = false;
   let reviewQueue: Promise<void> = Promise.resolve();
 
-  function clearCurrentRun(): void {
+  function resetCurrentRun(): void {
     currentRun.value = null;
     state.currentRunView = null;
+  }
+
+  function clearCurrentRun(): void {
+    replacementGeneration += 1;
+    reviewGeneration += 1;
+    resetCurrentRun();
   }
 
   function markCurrentRunStale(): void {
@@ -90,7 +96,7 @@ export function createWorkspaceReviewController({
   function runOptimizer(input: OptimizerRunInput = {}): Promise<OptimizerRecommendationsResponse> {
     const sequence = ++replacementGeneration;
     reviewGeneration += 1;
-    clearCurrentRun();
+    resetCurrentRun();
     return perform('runOptimizer', async () => {
       const result = await client.createRun(input);
       if (sequence === replacementGeneration) {
@@ -105,7 +111,7 @@ export function createWorkspaceReviewController({
   function openSavedRun(runId: string): Promise<OptimizerRecommendationsResponse> {
     const sequence = ++replacementGeneration;
     reviewGeneration += 1;
-    clearCurrentRun();
+    resetCurrentRun();
     return perform('openSavedRun', async () => {
       const recommendations = await client.getRecommendations(runId);
       if (recommendations.run_id !== runId) {
@@ -213,6 +219,7 @@ export function createWorkspaceReviewController({
     observeActivePolicyRevision,
     runOptimizer,
     openSavedRun,
+    clearCurrentRun,
     recalculateSelection,
   };
 }

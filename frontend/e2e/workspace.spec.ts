@@ -377,3 +377,46 @@ test('E*TRADE OAuth uses its local mocked transport and never syncs automaticall
   ).toBeVisible();
   expect(writes.filter((path) => path === '/api/v1/portfolio/sync')).toHaveLength(0);
 });
+
+test('activity reset requires accessible confirmation before deleting saved history', async ({
+  seededApp,
+  page,
+}) => {
+  const deleteRequests: string[] = [];
+  page.on('request', (request) => {
+    if (new URL(request.url()).pathname === '/api/v1/activity' && request.method() === 'DELETE') {
+      deleteRequests.push(request.url());
+    }
+  });
+  await page.goto(new URL('/#/activity', seededApp.baseUrl).toString());
+
+  const trigger = page.getByRole('button', { name: 'Delete all activity', exact: true });
+  await trigger.click();
+  const dialog = page.getByRole('alertdialog', {
+    name: 'Permanently delete all local activity?',
+  });
+  await expect(dialog).toBeVisible();
+  await expect(dialog).toContainText('every Activity event and every saved optimizer run');
+  await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeHidden();
+  await expect(trigger).toBeFocused();
+
+  await trigger.click();
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await expect(dialog).toBeHidden();
+  expect(deleteRequests).toEqual([]);
+
+  await trigger.click();
+  const deletion = page.waitForResponse(
+    (response) =>
+      new URL(response.url()).pathname === '/api/v1/activity' &&
+      response.request().method() === 'DELETE',
+  );
+  await dialog.getByRole('button', { name: 'Delete all activity', exact: true }).click();
+  expect((await deletion).status()).toBe(204);
+  await expect(dialog).toBeHidden();
+  expect(deleteRequests).toHaveLength(1);
+  const activity = await page.request.get(`${seededApp.apiBaseUrl}/api/v1/activity`);
+  expect((await activity.json()).total).toBe(0);
+});

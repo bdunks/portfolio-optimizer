@@ -195,6 +195,8 @@ def test_optimizer_http_capacity_rejection_and_validation_timeout_persist_truthf
         run_id = timeout.json()["details"]["run_id"]
         recommendations = client.get(f"/api/v1/optimizer/runs/{run_id}/recommendations").json()
         assert recommendations["status"] == "timeout"
+        activity_events = client.get("/api/v1/activity").json()["items"]
+        assert any(event["details"].get("run_id") == run_id for event in activity_events)
         assert recommendations["groups"] == []
         assert recommendations["consolidated_legs"] == []
         assert recommendations["optimizer_metrics"]["orders_count"] == 0
@@ -462,9 +464,9 @@ def test_optimizer_http_selection_search_incomplete_preserves_recommendations(
         run_id = initial.json()["run_id"]
         before = client.get(f"/api/v1/optimizer/runs/{run_id}/recommendations").json()
         with app.state.runtime.session_factory() as session:
-            legacy = session.get(OptimizerRun, run_id)
-            assert legacy is not None
-            assert DIAGNOSTICS_KEY not in legacy.metrics
+            saved_run = session.get(OptimizerRun, run_id)
+            assert saved_run is not None
+            assert DIAGNOSTICS_KEY not in saved_run.metrics
         assert before["status"] == "complete"
 
         app.state.runtime.optimizer_supervisor = _InjectedOptimizerSupervisor(
@@ -559,6 +561,12 @@ def test_optimizer_diagnostics_persist_privately_and_distinguish_wash_from_capac
     with client:
         reopened = client.get(f"/api/v1/optimizer/runs/{run_id}/recommendations")
         assert reopened.json() == created.json()
+        activity_events = client.get("/api/v1/activity").json()["items"]
+        assert any(
+            event["event_type"] == "production_optimizer_run"
+            and event["details"].get("run_id") == run_id
+            for event in activity_events
+        )
         for payload in (
             created,
             reopened,

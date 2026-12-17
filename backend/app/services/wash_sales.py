@@ -21,7 +21,6 @@ from app.db.models import (
     SyncState,
 )
 from app.services.errors import AppError
-from app.services.optimizer_service import current_saved_run_criterion, is_current_saved_run
 
 
 def wash_sales(session: Session) -> dict[str, object]:
@@ -65,31 +64,21 @@ def wash_sales(session: Session) -> dict[str, object]:
     state = session.get(SyncState, 1)
     active = session.scalar(select(Policy).where(Policy.id == 1))
     if state is not None and state.complete and active is not None:
-        current_run = (
-            select(OptimizerRun.id)
-            .where(
+        latest_run = session.scalar(
+            select(OptimizerRun)
+            .join(
+                ActivityEvent,
                 OptimizerRun.id == func.json_extract(ActivityEvent.details, "$.run_id"),
-                current_saved_run_criterion(),
             )
-            .exists()
-        )
-        run_events = session.scalars(
-            select(ActivityEvent)
-            .where(ActivityEvent.event_type == "production_optimizer_run", current_run)
+            .where(
+                ActivityEvent.event_type == "production_optimizer_run",
+                OptimizerRun.status == "COMPLETE",
+                OptimizerRun.source_generation == state.current_generation,
+                OptimizerRun.policy_revision_id == active.save_token,
+            )
             .order_by(ActivityEvent.created_at.desc(), ActivityEvent.id.desc())
-        ).all()
-        latest_run = None
-        for event in run_events:
-            candidate = session.get(OptimizerRun, event.details.get("run_id"))
-            if (
-                candidate is not None
-                and is_current_saved_run(candidate)
-                and candidate.status == "COMPLETE"
-                and candidate.source_generation == state.current_generation
-                and candidate.policy_revision_id == active.save_token
-            ):
-                latest_run = candidate
-                break
+            .limit(1)
+        )
         if latest_run is not None:
             loss_date = latest_run.proposed_trade_date
             if loss_date is not None:

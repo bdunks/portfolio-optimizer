@@ -515,7 +515,7 @@ def quote_is_current_for_inputs(inputs: FinancialInputs, quote: QuoteInput | Non
     )
     if quote.sync_generation != inputs.source_generation or mark is None:
         return False
-    if inputs.uses_etrade_sync_candidate_quotes:
+    if inputs.uses_etrade_candidate_marks:
         return quote.source.upper() == "ETRADE" and quote.as_of.utcoffset() == UTC.utcoffset(
             quote.as_of
         )

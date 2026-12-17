@@ -261,22 +261,15 @@ class FinancialInputs:
         )
 
     @property
-    def uses_etrade_sync_candidate_quotes(self) -> bool:
+    def uses_etrade_candidate_marks(self) -> bool:
         return (
             self.account.source.upper() == "ETRADE"
             and self.pricing_mode == "etrade_sync_candidate_quotes_v1"
         )
 
-    @property
-    def uses_etrade_candidate_marks(self) -> bool:
-        return self.uses_etrade_sync_candidate_quotes
-
     def holding_row_is_current(self, row: PositionInput | LotInput) -> bool:
         cutoff = self.account.as_of
-        if (
-            self.uses_etrade_sync_candidate_quotes
-            and self.source_metadata.sync_completed_at is not None
-        ):
+        if self.uses_etrade_candidate_marks and self.source_metadata.sync_completed_at is not None:
             # E*TRADE reads positions and lots after the balance, within the same sync.
             cutoff = self.source_metadata.sync_completed_at
         return row.sync_generation == self.source_generation and row.as_of <= cutoff

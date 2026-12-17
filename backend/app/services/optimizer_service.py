@@ -7,7 +7,6 @@ both pass within the ProcessSupervisor's shared deadline.
 
 from __future__ import annotations
 
-import contextlib
 import hashlib
 import json
 import subprocess
@@ -22,10 +21,9 @@ from pathlib import Path
 from typing import Any, Literal, TypeGuard, cast
 from uuid import UUID, uuid4, uuid5
 
-from sqlalchemy import SQLColumnExpression, and_, delete, func, or_, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.orm import Session
-from sqlalchemy.sql.elements import ColumnElement
 
 from app.db.models import (
     Account,
@@ -65,7 +63,6 @@ from app.domain.portfolio_accounting import (
 from app.domain.trade_dates import resolve_proposed_trade_date
 from app.domain.wash import BuyWashSaleAssessment, WashHistoryReview
 from app.optimizer.core import (
-    OPTIMIZER_IMPLEMENTATION_VERSION,
     OptimizerMetadata,
     OptimizerRequest,
     OptimizerResult,
@@ -254,120 +251,9 @@ def _run_display_context(run: OptimizerRun) -> dict[str, object]:
     }
 
 
-# Candidate exclusions now belong to private diagnostics, not saved run warnings.
-_RETIRED_CANDIDATE_WARNING_PREFIXES = (
-    "stale_position_or_lot:",
-    "gain_candidate_blocked_incomplete_tax_rates:",
-    "sell_wash_sale_ineligible:",
-    "buy_wash_sale_ineligible:",
-    "fractional_remainder_not_executable:",
-    "fractional_cleanup_unsupported:",
-    "buy_exposure_incomplete:",
-    "buy_sector_exposure_incomplete:",
-    "buy_sector_exposure_not_configured:",
-)
-
-
-def _has_retired_candidate_warning(
-    column: SQLColumnExpression[Any], path: str = "$"
-) -> ColumnElement[bool]:
-    warning_rows = func.json_each(column, path).table_valued("type", "value").alias()
-    return (
-        select(1)
-        .select_from(warning_rows)
-        .where(
-            warning_rows.c.type == "text",
-            or_(
-                *(
-                    func.substr(warning_rows.c.value, 1, len(prefix)) == prefix
-                    for prefix in _RETIRED_CANDIDATE_WARNING_PREFIXES
-                )
-            ),
-        )
-        .correlate(OptimizerRun)
-        .exists()
-    )
-
-
-def current_saved_run_criterion() -> ColumnElement[bool]:
-    bundle = OptimizerRun.frozen_input_bundle
-    lots = func.json_each(bundle, "$.lots").table_valued("type", "value").alias("saved_run_lots")
-    missing_lot_basis = (
-        select(1)
-        .select_from(lots)
-        .where(
-            or_(
-                lots.c.type != "object",
-                func.json_type(lots.c.value, "$.broker_total_cost_usd").is_(None),
-            )
-        )
-        .correlate(OptimizerRun)
-        .exists()
-    )
-    return and_(
-        func.json_type(bundle) == "object",
-        ~_has_retired_candidate_warning(OptimizerRun.warnings),
-        ~_has_retired_candidate_warning(OptimizerRun.metrics, "$.warnings"),
-        or_(
-            OptimizerRun.solver_version == OPTIMIZER_IMPLEMENTATION_VERSION,
-            and_(OptimizerRun.status == "TIMEOUT", OptimizerRun.solver_version.is_(None)),
-        ),
-        func.json_extract(bundle, "$.schema") == "optimizer-run-input-v1",
-        func.json_extract(bundle, "$.lot_quantity_authority") == LOT_QUANTITY_AUTHORITY,
-        func.json_type(bundle, "$.input_fingerprint") == "text",
-        OptimizerRun.input_fingerprint == func.json_extract(bundle, "$.input_fingerprint"),
-        func.json_type(bundle, "$.account") == "object",
-        func.json_type(bundle, "$.account.source") == "text",
-        func.json_type(bundle, "$.lots") == "array",
-        ~missing_lot_basis,
-        or_(
-            func.upper(func.json_extract(bundle, "$.account.source")) != "ETRADE",
-            func.json_extract(bundle, "$.pricing_mode") == ETRADE_SYNC_CANDIDATE_QUOTES_MODE,
-        ),
-    )
-
-
-def is_current_saved_run(run: OptimizerRun) -> bool:
-    bundle = run.frozen_input_bundle
-    if (
-        not isinstance(bundle, dict)
-        or (
-            run.solver_version != OPTIMIZER_IMPLEMENTATION_VERSION
-            and not (run.status == "TIMEOUT" and run.solver_version is None)
-        )
-        or bundle.get("schema") != "optimizer-run-input-v1"
-        or bundle.get("lot_quantity_authority") != LOT_QUANTITY_AUTHORITY
-        or not isinstance(run.input_fingerprint, str)
-        or bundle.get("input_fingerprint") != run.input_fingerprint
-    ):
-        return False
-    account = bundle.get("account")
-    if not isinstance(account, Mapping) or not isinstance(account.get("source"), str):
-        return False
-    if account["source"].upper() == "ETRADE" and (
-        bundle.get("pricing_mode") != ETRADE_SYNC_CANDIDATE_QUOTES_MODE
-    ):
-        return False
-    lots = bundle.get("lots")
-    if not isinstance(lots, list) or any(
-        not isinstance(lot, dict) or "broker_total_cost_usd" not in lot for lot in lots
-    ):
-        return False
-    try:
-        _financial_inputs_for_saved_run(run)
-    except TypeError, ValueError:
-        return False
-    return True
-
-
 def get_run(session: Session, run_id: str) -> OptimizerRun:
-    run = session.scalar(
-        select(OptimizerRun).where(
-            OptimizerRun.id == run_id,
-            current_saved_run_criterion(),
-        )
-    )
-    if run is None or not is_current_saved_run(run):
+    run = session.get(OptimizerRun, run_id, populate_existing=True)
+    if run is None:
         raise AppError("run_not_found", "Optimizer run was not found", status_code=404)
     return run
 
@@ -1007,17 +893,6 @@ def _add_activity(
             details=details,
         )
     )
-
-
-def _fresh_run(session: Session, run_id: str) -> OptimizerRun:
-    run = session.scalar(
-        select(OptimizerRun)
-        .where(OptimizerRun.id == run_id, current_saved_run_criterion())
-        .execution_options(populate_existing=True)
-    )
-    if run is None or not is_current_saved_run(run):
-        raise AppError("run_not_found", "Optimizer run was not found", status_code=404)
-    return run
 
 
 def _existing_group_state(
@@ -2080,15 +1955,23 @@ async def create_production_run(
 
 
 def _financial_inputs_for_saved_run(run: OptimizerRun) -> FinancialInputs:
-    bundle = dict(run.frozen_input_bundle)
-    bundle.pop("lot_quantity_authority", None)
-    bundle.pop("batch_settings", None)
-    bundle.pop("input_fingerprint", None)
-    return financial_inputs_from_provenance(bundle, proposed_trade_date=run.proposed_trade_date)
+    try:
+        bundle = dict(run.frozen_input_bundle)
+        bundle.pop("lot_quantity_authority", None)
+        bundle.pop("batch_settings", None)
+        bundle.pop("input_fingerprint", None)
+        return financial_inputs_from_provenance(bundle, proposed_trade_date=run.proposed_trade_date)
+    except (TypeError, ValueError) as exc:
+        raise AppError(
+            "stale_run_source",
+            "The saved optimizer inputs are unavailable; create a fresh optimizer run",
+            status_code=409,
+            details={"basket_unchanged": True, "requires_fresh_run": True},
+        ) from exc
 
 
 def _run_state(session: Session, run_id: str) -> tuple[OptimizerRun, _RunState]:
-    run = _fresh_run(session, run_id)
+    run = get_run(session, run_id)
 
     if run.status not in {"COMPLETE", "INFEASIBLE"}:
         raise AppError(
@@ -2148,16 +2031,7 @@ def _run_state(session: Session, run_id: str) -> tuple[OptimizerRun, _RunState]:
             details={"basket_unchanged": True},
         )
     # Current inputs authorize the edit; the saved inputs supply the re-solve evidence.
-    try:
-        saved_inputs = _financial_inputs_for_saved_run(run)
-    except (TypeError, ValueError) as exc:
-        raise AppError(
-            "stale_run_source",
-            "The saved optimizer inputs are unavailable; create a fresh optimizer run",
-            status_code=409,
-            details={"basket_unchanged": True, "requires_fresh_run": True},
-        ) from exc
-    prepared = replace(prepared, inputs=saved_inputs)
+    prepared = replace(prepared, inputs=_financial_inputs_for_saved_run(run))
     universe, _selected_by_core, current_selected_lots = _existing_group_state(session, run)
     metrics = run.metrics if isinstance(run.metrics, dict) else {}
     state = _RunState(
@@ -2427,7 +2301,7 @@ async def _recompute_real_basket(
         )
     with session.begin():
         session.connection(execution_options={"sqlite_begin_mode": "IMMEDIATE"})
-        run = _fresh_run(session, run_id)
+        run = get_run(session, run_id)
         _assert_same_run_state(session, state)
         try:
             assert_optimizer_run_current(session, state.prepared, deadline=outcome.overall_deadline)
@@ -2530,15 +2404,7 @@ def real_run_summary(run: OptimizerRun, session: Session) -> dict[str, object]:
 
 def real_run_recommendations(session: Session, run: OptimizerRun) -> dict[str, object]:
     response = real_run_summary(run, session)
-    frozen_inputs: FinancialInputs | None = None
-    account_provenance = run.frozen_input_bundle.get("account")
-    if (
-        isinstance(account_provenance, Mapping)
-        and str(account_provenance.get("source", "")).upper() == "ETRADE"
-        and run.frozen_input_bundle.get("pricing_mode") == ETRADE_SYNC_CANDIDATE_QUOTES_MODE
-    ):
-        with contextlib.suppress(TypeError, ValueError):
-            frozen_inputs = _financial_inputs_for_saved_run(run)
+    frozen_inputs = _financial_inputs_for_saved_run(run)
     groups = session.scalars(
         select(RecommendationGroup)
         .where(RecommendationGroup.run_id == run.id)
@@ -2604,7 +2470,7 @@ def real_run_recommendations(session: Session, run: OptimizerRun) -> dict[str, o
         ).all()
         security = session.scalars(select(Security).where(Security.id == leg.security_id)).one()
         estimated_notional = exact_product(leg.shares, leg.estimated_unit_price_usd)
-        if frozen_inputs is not None:
+        if frozen_inputs.uses_etrade_candidate_marks:
             exact_mark = planning_mark_fraction_from_inputs(frozen_inputs, security.ticker)
             if exact_mark is not None:
                 estimated_notional = fraction_to_decimal(exact_mark * Fraction(leg.shares))

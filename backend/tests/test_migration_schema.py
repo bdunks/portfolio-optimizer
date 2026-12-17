@@ -22,7 +22,6 @@ from app.db.models import (
     Base,
     BrokerTransaction,
     CurrentPosition,
-    CurrentQuote,
     OptimizerRun,
     Policy,
     PolicyAllowedSecurity,
@@ -121,14 +120,15 @@ def test_fresh_migration_schema_matches_current_sqlalchemy_metadata(tmp_path: Pa
         reference_schema = _schema_sql(reference)
         migrated_schema.pop(("table", "current_tax_lot"))
         reference_schema.pop(("table", "current_tax_lot"))
-        # SQLite appends the column with different whitespace in sqlite_master.
-        sync_table = ("table", "sync_state")
-        assert migrated_schema.pop(sync_table).split() == reference_schema.pop(sync_table).split()
+        # SQLite appends nullable columns with different whitespace in sqlite_master.
+        for table in ("sync_state", "current_quote"):
+            key = ("table", table)
+            assert migrated_schema.pop(key).split() == reference_schema.pop(key).split()
         assert migrated_schema == reference_schema
         with migrated.connect() as connection:
             assert (
                 connection.scalar(text("SELECT version_num FROM alembic_version"))
-                == "0005_sync_last_attempted_at"
+                == "0006_market_quote_refresh"
             )
             lot_columns = {
                 str(row[1])
@@ -256,16 +256,6 @@ def test_unclassified_asset_type_migration_preserves_security_dependents(tmp_pat
                         broker_position_id="synthetic-position-id",
                         broker_product_id='{"symbol":"SYN"}',
                     ),
-                    CurrentQuote(
-                        security_id=security.id,
-                        bid_usd=Decimal(12),
-                        ask_usd=Decimal(13),
-                        last_usd=Decimal("12.50"),
-                        source="ETRADE",
-                        as_of=timestamp,
-                        quality="good",
-                        sync_generation=1,
-                    ),
                     BrokerTransaction(
                         broker_transaction_key="synthetic-transaction-id",
                         account_id=1,
@@ -293,6 +283,14 @@ def test_unclassified_asset_type_migration_preserves_security_dependents(tmp_pat
                         priority=0,
                     ),
                 ]
+            )
+            session.execute(
+                text(
+                    "INSERT INTO current_quote (security_id, bid_usd, ask_usd, last_usd, source, "
+                    "as_of, quality, sync_generation) VALUES "
+                    "(:security_id, '12', '13', '12.5', 'ETRADE', :as_of, 'good', 1)"
+                ),
+                {"security_id": security.id, "as_of": timestamp},
             )
             session.execute(
                 text(
@@ -326,6 +324,9 @@ def test_unclassified_asset_type_migration_preserves_security_dependents(tmp_pat
             assert connection.execute(
                 text("SELECT broker_lot_id, adjusted_unit_basis_usd FROM current_tax_lot")
             ).one() == ("synthetic-lot-id", "10.25")
+            assert connection.execute(
+                text("SELECT last_usd, sync_generation, quote_status FROM current_quote")
+            ).one() == ("12.5", 1, None)
             assert connection.execute(text("PRAGMA foreign_key_check")).all() == []
 
         with Session(engine) as session, session.begin():
@@ -383,6 +384,7 @@ def test_sync_attempt_migration_preserves_current_status_and_audit(
             assert state.started_at == datetime(2026, 1, 2, 12, 0, tzinfo=UTC)
             assert state.completed_at == datetime(2026, 1, 2, 12, 0, 1, tzinfo=UTC)
             assert state.last_attempted_at == attempt
+            assert state.prices_updated_at is None
             assert state.last_error_code == "broker_sync_failed"
             assert state.last_error_summary == "Snapshot unavailable"
             event = session.get(ActivityEvent, "failed-sync")
@@ -643,7 +645,7 @@ def test_alembic_cli_uses_private_protected_engine_and_environment_url(tmp_path:
             assert connection.scalar(text("PRAGMA busy_timeout")) == 5000
             assert (
                 connection.scalar(text("SELECT version_num FROM alembic_version"))
-                == "0005_sync_last_attempted_at"
+                == "0006_market_quote_refresh"
             )
     finally:
         engine.dispose()

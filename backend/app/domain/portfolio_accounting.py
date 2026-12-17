@@ -506,6 +506,16 @@ def etrade_candidate_mark_price_from_quote(quote: QuoteInput) -> Decimal | None:
 
 
 def quote_is_current_for_inputs(inputs: FinancialInputs, quote: QuoteInput | None) -> bool:
+    if quote is not None and inputs.uses_etrade_market_quotes:
+        return (
+            quote.quality == "good"
+            and quote.sync_generation == inputs.source_generation
+            and quote.source.upper() == "ETRADE"
+            and quote.as_of.utcoffset() == UTC.utcoffset(quote.as_of)
+            and quote.last_usd is not None
+            and quote.last_usd.is_finite()
+            and quote.last_usd > 0
+        )
     if quote is None or quote.quality.lower() != "good":
         return False
     mark = (
@@ -523,6 +533,15 @@ def quote_is_current_for_inputs(inputs: FinancialInputs, quote: QuoteInput | Non
 
 
 def planning_mark_fraction_from_inputs(inputs: FinancialInputs, ticker: str) -> Fraction | None:
+    if inputs.uses_etrade_market_quotes:
+        quote = inputs.quote_for(ticker)
+        if (
+            quote is not None
+            and quote.last_usd is not None
+            and quote_is_current_for_inputs(inputs, quote)
+        ):
+            return Fraction(quote.last_usd)
+        return None
     if inputs.uses_etrade_candidate_marks and inputs.position_for(ticker) is not None:
         return inputs.implied_position_mark_for(ticker)
     if inputs.uses_implied_position_marks:
@@ -536,6 +555,15 @@ def planning_mark_fraction_from_inputs(inputs: FinancialInputs, ticker: str) -> 
         else mark_price_from_quote(quote)
     )
     return Fraction(mark) if mark is not None else None
+
+
+def position_market_value(inputs: FinancialInputs, position: PositionInput) -> Decimal | None:
+    if not inputs.uses_etrade_market_quotes:
+        return position.market_value_usd
+    quote = inputs.quote_for(position.ticker)
+    if quote is None or quote.last_usd is None or not quote_is_current_for_inputs(inputs, quote):
+        return None
+    return exact_product(position.shares, quote.last_usd)
 
 
 def evaluate_portfolio(
@@ -567,7 +595,7 @@ def evaluate_portfolio(
         )
     policy = inputs.policy.allocation
     legs = _normalized_legs(proposed_legs)
-    position_mark_source = inputs.uses_implied_position_marks or inputs.uses_etrade_candidate_marks
+    position_mark_source = inputs.uses_implied_position_marks or inputs.uses_etrade_planning_marks
     leg_prices_exact: dict[str, Fraction] = {}
     for leg in legs:
         if position_mark_source:
@@ -759,19 +787,21 @@ def evaluate_portfolio(
                     f"Funding SELL {dependency_id} must precede {leg.leg_id}",
                 )
     cash = fraction_to_decimal(cash_exact)
-    current_positions = {
-        ticker: PositionBalance(
+    current_positions: dict[str, PositionBalance] = {}
+    for ticker, position in positions_by_ticker.items():
+        market_value = position_market_value(inputs, position)
+        if market_value is None:
+            raise _invalid("position_mark_unavailable", f"No usable market quote for {ticker}")
+        current_positions[ticker] = PositionBalance(
             position.ticker,
             position.asset_type,
             position.shares,
-            position.market_value_usd,
+            market_value,
             position_assignments[ticker],
         )
-        for ticker, position in positions_by_ticker.items()
-    }
     current_positions_exact = {
         ticker: Fraction(position.market_value_usd)
-        for ticker, position in positions_by_ticker.items()
+        for ticker, position in current_positions.items()
     }
     proposed_positions_exact = dict(current_positions_exact)
     proposed_assignments = dict(position_assignments)

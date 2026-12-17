@@ -30,6 +30,7 @@ from app.optimizer.runtime import (
     WorkerTimeoutError,
 )
 from app.optimizer.validation import CandidateValidation
+from app.services.sync import refresh_prices
 from tests.etrade_snapshot_support import (
     HISTORY_END,
     HISTORY_START,
@@ -131,6 +132,7 @@ def _app(
             response(
                 quote_response(
                     quote("ITOT", timestamp=int(NOW.timestamp())),
+                    quote("VTI", timestamp=int(NOW.timestamp()), last=Decimal("100.25")),
                 )
             ),
         ],
@@ -487,8 +489,9 @@ def test_optimizer_http_selection_search_incomplete_preserves_recommendations(
     app.state.runtime.engine.dispose()
 
 
+@pytest.mark.parametrize("changed_input", ["policy", "prices"])
 def test_optimizer_http_stale_initial_run_is_not_published(
-    app_factory: AppFactory, tmp_path: Path
+    app_factory: AppFactory, tmp_path: Path, changed_input: str
 ) -> None:
     app, client = _app(app_factory, tmp_path, "optimizer-stale-input.sqlite3")
     with client:
@@ -505,7 +508,17 @@ def test_optimizer_http_stale_initial_run_is_not_published(
         assert saved["optimizer_metrics"]["tax_region_search_complete"] is False
         assert saved["optimizer_metrics"]["quantity_grid_search_complete"] is False
 
-        def change_policy_revision(_request: OptimizerRequest) -> None:
+        def change_input(_request: OptimizerRequest) -> None:
+            if changed_input == "prices":
+                factory = app.state.runtime.session_factory
+                reader, _, _ = adapter(
+                    [response(quote_response(quote("VTI", timestamp=int(NOW.timestamp()))))],
+                    session_factory=factory,
+                    history_start_date=HISTORY_START,
+                    history_end_date=HISTORY_END,
+                )
+                refresh_prices(factory, reader)
+                return
             with app.state.runtime.session_factory.begin() as session:
                 policy = session.get(Policy, 1)
                 assert policy is not None
@@ -513,7 +526,7 @@ def test_optimizer_http_stale_initial_run_is_not_published(
 
         app.state.runtime.optimizer_supervisor = _InjectedOptimizerSupervisor(
             lambda request: _candidate_result(request, "search_incomplete"),
-            before_return=change_policy_revision,
+            before_return=change_input,
         )
         stale = client.post("/api/v1/optimizer/runs", json={})
         assert stale.status_code == 409

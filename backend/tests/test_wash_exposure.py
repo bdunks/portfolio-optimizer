@@ -20,6 +20,7 @@ from app.domain.financial_inputs import (
     LookThroughExposureInput,
     LotInput,
     PositionInput,
+    QuoteInput,
     TransactionInput,
     financial_inputs_from_provenance,
 )
@@ -672,6 +673,20 @@ def test_direct_equity_exposure_does_not_require_lookthrough_metadata() -> None:
     assert aggregate.coverage.complete is True
     assert aggregate.values[0].exposure_key == "AAA"
     assert aggregate.values[0].value_usd == Decimal(100)
+
+
+def test_lookthrough_uses_accepted_etrade_quotes_not_broker_position_value() -> None:
+    base = _inputs(positions=(_position("AAA", "100", asset_type="EQUITY"),))
+    quote = QuoteInput("AAA", None, None, Decimal("12.34"), "ETRADE", NOW, "good", 1)
+    inputs = replace(
+        base, account=replace(base.account, source="ETRADE"), pricing_mode="etrade_market_quotes_v1"
+    )
+    priced = aggregate_lookthrough_exposure(replace(inputs, quotes=(quote,)))
+    assert priced.values[0].value_usd == Decimal("12.34")
+
+    missing = aggregate_lookthrough_exposure(inputs)
+    assert not missing.values
+    assert missing.coverage.missing_tickers == ("AAA",)
 
 
 def test_cache_managed_equity_uses_cached_lookthrough_instead_of_direct_shortcut() -> None:

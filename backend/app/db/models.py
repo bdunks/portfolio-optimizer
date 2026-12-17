@@ -203,6 +203,7 @@ class CurrentQuote(Base):
     as_of: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
     quality: Mapped[str] = mapped_column(String(32), nullable=False, default="good")
     sync_generation: Mapped[int] = mapped_column(Integer, nullable=False)
+    quote_status: Mapped[str | None] = mapped_column(Text)
 
 
 class BrokerTransaction(Base):
@@ -246,6 +247,7 @@ class SyncState(Base):
     last_error_code: Mapped[str | None] = mapped_column(String(64))
     last_error_summary: Mapped[str | None] = mapped_column(String(500))
     last_attempted_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
+    prices_updated_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
 
 
 class LotCacheState(Base):

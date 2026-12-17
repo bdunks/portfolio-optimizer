@@ -1549,7 +1549,11 @@ def _model_region(
         if position.assignment is None:
             continue
         path = (position.assignment.sleeve_key,)
-        position_value_per_share = position.market_value_usd / position.shares
+        position_value_per_share = (
+            rows[0][1].execution_price
+            if inputs.uses_etrade_market_quotes
+            else position.market_value_usd / position.shares
+        )
         total_ticker_shares: Any = cp.Constant(0.0)
         for index, candidate in rows:
             variable = sell_vars[index]
@@ -1997,7 +2001,7 @@ def _repair_and_validate(
             )
         ):
             position_mark_source = (
-                inputs.uses_implied_position_marks or inputs.uses_etrade_candidate_marks
+                inputs.uses_implied_position_marks or inputs.uses_etrade_planning_marks
             )
             if validation.evaluation is not None:
                 cash_delta: Fraction | None = (

@@ -1,22 +1,24 @@
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any
 
 from fastapi import APIRouter, Depends, Request
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.broker.etrade_read import EtradeReadAdapter
 from app.db.models import Account, Policy, SyncState
 from app.dependencies import AppRuntime, get_runtime, get_session
 from app.domain.decimal_math import exact_difference
-from app.domain.portfolio_accounting import evaluate_portfolio
+from app.domain.portfolio_accounting import evaluate_portfolio, position_market_value
 from app.domain.trade_dates import resolve_proposed_trade_date
 from app.routers.responses import API_ERROR_RESPONSES
-from app.schemas import PortfolioResponse, SyncResponseDTO
+from app.schemas import PortfolioResponse, PriceRefreshResponse, SyncResponseDTO
 from app.services.errors import AppError
 from app.services.financial_input_loader import load_financial_inputs
 from app.services.portfolio_presentation import present_portfolio_evaluation
-from app.services.sync import sync_portfolio
+from app.services.sync import refresh_prices, sync_portfolio
 
 router = APIRouter()
 session_dependency = Depends(get_session)
@@ -40,6 +42,21 @@ def sync_endpoint(request: Request, runtime: AppRuntime = runtime_dependency) ->
         correlation_id=request.state.correlation_id,
         publication_hook=runtime.publication_hook,
     )
+
+
+@router.post(
+    "/api/v1/portfolio/refresh-prices",
+    response_model=PriceRefreshResponse,
+    responses=API_ERROR_RESPONSES,
+)
+def refresh_prices_endpoint(runtime: AppRuntime = runtime_dependency) -> dict[str, datetime]:
+    if not isinstance(runtime.broker, EtradeReadAdapter):
+        raise AppError(
+            "broker_unavailable",
+            "Refresh Prices requires a configured E*TRADE read adapter",
+            status_code=503,
+        )
+    return {"prices_updated_at": refresh_prices(runtime.session_factory, runtime.broker)}
 
 
 @router.get("/api/v1/portfolio", response_model=PortfolioResponse, responses=API_ERROR_RESPONSES)
@@ -77,13 +94,15 @@ def portfolio(
     positions = inputs.positions
     quotes_by_ticker = {row.ticker: row for row in inputs.quotes}
 
-    evaluation = evaluate_portfolio(inputs, allow_unassigned_current_positions=True)
-    portfolio_total = evaluation.current.portfolio_total_usd
-    total_positions = exact_difference(portfolio_total, account.cash_usd)
+    unpriced: list[str] = []
     position_rows: list[dict[str, Any]] = []
     unresolved: list[str] = []
     for position in positions:
+        market_value = position_market_value(inputs, position)
         quote = quotes_by_ticker.get(position.ticker)
+        if market_value is None:
+            unpriced.append(position.ticker)
+            quote = None
         assignment = position.assignment
         if assignment is None:
             unresolved.append(position.ticker)
@@ -92,7 +111,8 @@ def portfolio(
                 "ticker": position.ticker,
                 "asset_type": position.asset_type,
                 "shares": str(position.shares),
-                "market_value_usd": str(position.market_value_usd),
+                "market_value_usd": str(market_value) if market_value is not None else None,
+                "quote_status": quote.quote_status if quote else None,
                 "last_price_usd": str(quote.last_usd)
                 if quote and quote.last_usd is not None
                 else None,
@@ -104,7 +124,11 @@ def portfolio(
 
     allocation: Any = {"current": None, "proposed": None, "target": None}
     us_transition: Any = None
-    if active_policy:
+    evaluation = (
+        None if unpriced else evaluate_portfolio(inputs, allow_unassigned_current_positions=True)
+    )
+    portfolio_total = evaluation.current.portfolio_total_usd if evaluation else None
+    if active_policy and evaluation is not None:
         presentation = present_portfolio_evaluation(
             evaluation,
             policy=inputs.policy.allocation,
@@ -122,8 +146,14 @@ def portfolio(
         "as_of": account.as_of,
         "cash_usd": str(account.cash_usd),
         "settled_buying_power_usd": str(account.settled_buying_power_usd),
-        "positions_market_value_usd": str(total_positions),
-        "portfolio_total_usd": str(portfolio_total),
+        "positions_market_value_usd": (
+            str(exact_difference(portfolio_total, account.cash_usd))
+            if portfolio_total is not None
+            else None
+        ),
+        "portfolio_total_usd": str(portfolio_total) if portfolio_total is not None else None,
+        "unpriced_tickers": sorted(unpriced),
+        "prices_updated_at": state.prices_updated_at if state else None,
         "position_count": len(positions),
         "positions": position_rows,
         "unassigned_tickers": sorted(set(unresolved)),

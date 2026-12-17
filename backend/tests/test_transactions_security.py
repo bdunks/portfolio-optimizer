@@ -31,7 +31,7 @@ AS_OF = datetime(2026, 11, 5, 20, tzinfo=UTC)
 TRADE_DATE = date(2026, 11, 5)
 
 
-def _snapshot_with_values(cash: str, market_value: str) -> BrokerSnapshot:
+def _snapshot_with_values(cash: str, market_value: str, last_price: str = "100") -> BrokerSnapshot:
     return BrokerSnapshot(
         account_id_key="synthetic-account",
         display_name="Synthetic account",
@@ -68,7 +68,9 @@ def _snapshot_with_values(cash: str, market_value: str) -> BrokerSnapshot:
                 as_of=AS_OF,
             )
         ],
-        quotes=[QuoteInput(ticker="AAA", last_usd=100, source="ETRADE", as_of=AS_OF)],
+        quotes=[
+            QuoteInput(ticker="AAA", last_usd=Decimal(last_price), source="ETRADE", as_of=AS_OF)
+        ],
         transactions=[],
     )
 
@@ -239,7 +241,7 @@ def test_portfolio_response_keeps_one_read_snapshot_during_sync_commit(
     with TestClient(app, base_url="http://localhost:8000") as client:
         assert client.post("/api/v1/portfolio/sync").status_code == 200
         old_portfolio = client.get("/api/v1/portfolio").json()
-        broker.snapshot = _snapshot_with_values("4321", "7654")
+        broker.snapshot = _snapshot_with_values("4321", "7654", "112.33")
 
         account_read = Event()
         continue_read = Event()
@@ -293,4 +295,4 @@ def test_portfolio_response_keeps_one_read_snapshot_during_sync_commit(
         latest = client.get("/api/v1/portfolio").json()
         assert latest["cash_usd"] == "4321"
         assert latest["sync"]["generation"] == old_portfolio["sync"]["generation"] + 1
-        assert latest["positions"][0]["market_value_usd"] == "7654"
+        assert latest["positions"][0]["market_value_usd"] == "112.33"

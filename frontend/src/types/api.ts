@@ -207,6 +207,7 @@ export type OptimizerRecommendationsResponse = {
   "proposed_trade_date"?: string | null;
   "actionable": false;
   "input_fingerprint": string | null;
+  "prices_updated_at"?: string | null;
   "source_checksum": string | null;
   "batch_settings": Record<string, JSONValue>;
   "estimated_realized_st_usd": string;
@@ -345,8 +346,10 @@ export type PortfolioReadyResponse = {
   "as_of": string;
   "cash_usd": string;
   "settled_buying_power_usd": string;
-  "positions_market_value_usd": string;
-  "portfolio_total_usd": string;
+  "positions_market_value_usd": string | null;
+  "portfolio_total_usd": string | null;
+  "prices_updated_at"?: string | null;
+  "unpriced_tickers"?: Array<string>;
   "position_count": number;
   "positions": Array<PositionResponse>;
   "unassigned_tickers": Array<string>;
@@ -360,11 +363,16 @@ export type PositionResponse = {
   "ticker": string;
   "asset_type": "EQUITY" | "ETF" | "UNCLASSIFIED";
   "shares": string;
-  "market_value_usd": string;
+  "market_value_usd": string | null;
   "last_price_usd": string | null;
   "quote_source": string | null;
   "quote_as_of": string | null;
+  "quote_status"?: string | null;
   "sleeve_key": string | null;
+};
+
+export type PriceRefreshResponse = {
+  "prices_updated_at": string;
 };
 
 export type RecommendationGroupResponse = {
@@ -555,6 +563,21 @@ export interface ApiOperations {
     request: never;
     responses: {
       "200": SyncResponseDTO;
+      "403": ErrorEnvelope;
+      "404": ErrorEnvelope;
+      "409": ErrorEnvelope;
+      "422": ErrorEnvelope;
+      "500": ErrorEnvelope;
+      "502": ErrorEnvelope;
+      "503": ErrorEnvelope;
+    };
+  };
+  "POST /api/v1/portfolio/refresh-prices": {
+    path: Record<never, never>;
+    query: Record<never, never>;
+    request: never;
+    responses: {
+      "200": PriceRefreshResponse;
       "403": ErrorEnvelope;
       "404": ErrorEnvelope;
       "409": ErrorEnvelope;

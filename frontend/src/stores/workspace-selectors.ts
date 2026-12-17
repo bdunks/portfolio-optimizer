@@ -203,6 +203,7 @@ export function selectRunPresentation(input: RunPresentationInput) {
       state = 'unverified';
     } else if (
       run.source_generation !== portfolio.sync.generation ||
+      (run.prices_updated_at ?? null) !== (portfolio.prices_updated_at ?? null) ||
       run.policy_revision_id !== activePolicy.id
     ) {
       state = 'stale';

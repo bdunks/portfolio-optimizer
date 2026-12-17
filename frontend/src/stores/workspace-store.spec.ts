@@ -95,6 +95,40 @@ function optimizerRun(run_id: string): OptimizerRecommendationsResponse {
 
 afterEach(() => vi.useRealTimers());
 
+it('refreshes prices without syncing and makes an old run stale in the same generation', async () => {
+  const prices_updated_at = '2026-01-02T00:00:00Z';
+  const refreshed = { ...portfolio, prices_updated_at, portfolio_total_usd: '120' };
+  const getPortfolio = vi.fn<ApiClient['getPortfolio']>();
+  getPortfolio.mockResolvedValueOnce(portfolio).mockResolvedValueOnce(refreshed);
+  const syncPortfolio = vi.fn<ApiClient['syncPortfolio']>();
+  const { store } = workspace({
+    getHealth: () => Promise.resolve(health),
+    getPortfolio,
+    getPolicy: () => Promise.resolve({ policy: defaults, defaults, policyToken: 'policy-1' }),
+    refreshPrices: () => Promise.resolve({ prices_updated_at }),
+    getLots: () => Promise.resolve(lotPage(1, 1)),
+    syncPortfolio,
+    createRun: vi
+      .fn<ApiClient['createRun']>()
+      .mockResolvedValueOnce(optimizerRun('original'))
+      .mockResolvedValueOnce({ ...optimizerRun('new'), prices_updated_at }),
+  });
+  await store.ensureInitialWorkspace();
+  await store.runOptimizer();
+  expect(store.currentRunView).toBe('current');
+
+  await store.loadLots();
+  expect(store.resourceFreshness.lots.status).toBe('fresh');
+  await store.refreshPrices();
+  expect(syncPortfolio).not.toHaveBeenCalled();
+  expect(store.portfolio).toEqual(refreshed);
+  expect(store.resourceFreshness.lots.status).toBe('stale');
+  expect(store.currentRunView).toBe('stale');
+
+  await store.runOptimizer();
+  expect(store.currentRun?.run_id).toBe('new');
+  expect(store.currentRunView).toBe('current');
+});
 it('only publishes the latest lots request and keeps the last matching confirmation on error', async () => {
   const older = Promise.withResolvers<LotPageResponse>();
   const newer = Promise.withResolvers<LotPageResponse>();

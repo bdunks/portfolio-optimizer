@@ -35,41 +35,47 @@ from app.services.errors import AppError
 from app.services.financial_input_loader import load_allocation_policy
 
 
-def _with_etrade_candidate_quotes(
-    factory: sessionmaker[Session], broker: ReadOnlyBroker, snapshot: BrokerSnapshot
-) -> tuple[BrokerSnapshot, str | None]:
-    if not isinstance(broker, EtradeReadAdapter):
-        return snapshot, None
-    with factory() as session:
-        policy = session.get(Policy, 1)
-        if policy is None:
-            return snapshot, None
-        policy_save_token = policy.save_token
-        allocation = load_allocation_policy(session, policy.id)
-        candidate_tickers = {row.ticker.upper() for row in allocation.allowed_securities}
-        securities = (
-            tuple(
-                SecurityInput(
-                    SecurityIdentity(row.ticker, row.asset_type, row.is_completion_etf),
-                    row.id,
-                    row.tradable,
-                )
-                for row in session.scalars(
-                    select(Security).where(Security.ticker.in_(candidate_tickers))
-                ).all()
-            )
-            if candidate_tickers
-            else ()
+def _eligible_etrade_candidates(session: Session, policy: Policy) -> set[str]:
+    allocation = load_allocation_policy(session, policy.id)
+    candidate_tickers = {row.ticker.upper() for row in allocation.allowed_securities}
+    securities = tuple(
+        SecurityInput(
+            SecurityIdentity(row.ticker, row.asset_type, row.is_completion_etf),
+            row.id,
+            row.tradable,
         )
-        candidates = configured_buy_candidates_from(allocation, securities)
-    held = {position.ticker.upper() for position in snapshot.positions}
-    tickers = tuple(candidate.ticker for candidate in candidates if candidate.ticker not in held)
+        for row in session.scalars(select(Security).where(Security.ticker.in_(candidate_tickers)))
+    )
+    return {
+        candidate.ticker for candidate in configured_buy_candidates_from(allocation, securities)
+    }
+
+
+def _fetch_etrade_quotes(broker: EtradeReadAdapter, symbols: set[str]) -> list[SnapshotQuoteInput]:
+    tickers = sorted(symbols)
     if not tickers:
-        return snapshot, policy_save_token
-    quotes = broker.get_quotes((), tickers)
+        return []
+    try:
+        quotes = broker.get_quotes((), tickers)
+    except AppError:
+        raise
+    except Exception as exc:
+        raise AppError(
+            "etrade_quote_read_failed",
+            "E*TRADE quotes could not be fetched; prior prices were retained",
+            status_code=502,
+            details={"tickers": tickers},
+        ) from exc
     requested = set(tickers)
     accepted_records = tuple(
-        record for record in quotes.records if record.as_of is not None and record.quality == "good"
+        record
+        for record in quotes.records
+        if record.as_of is not None
+        and record.as_of.utcoffset() == UTC.utcoffset(record.as_of)
+        and record.quality == "good"
+        and record.last_usd is not None
+        and record.last_usd.is_finite()
+        and record.last_usd > 0
     )
     accepted_tickers = {record.ticker.upper() for record in accepted_records}
     failed = set(quotes.missing_symbols) | set(quotes.unusable_symbols)
@@ -84,7 +90,7 @@ def _with_etrade_candidate_quotes(
     ):
         raise AppError(
             "etrade_sync_quote_unavailable",
-            f"E*TRADE candidate quotes are missing or unusable for {', '.join(affected or tickers)}; prior snapshot was retained",
+            f"E*TRADE quotes are missing or unusable for {', '.join(affected or tickers)}; prior prices were retained",
             status_code=502,
             details={"tickers": affected or list(tickers)},
         )
@@ -98,11 +104,85 @@ def _with_etrade_candidate_quotes(
                 source="ETRADE",
                 as_of=record.as_of,
                 quality=record.quality,
+                quote_status=record.quote_status_source
+                if isinstance(record.quote_status_source, str)
+                else None,
             )
         )
-    snapshot_data = snapshot.model_dump(mode="python")
-    snapshot_data["quotes"] = [*snapshot.quotes, *snapshot_quotes]
-    return BrokerSnapshot.model_validate(snapshot_data), policy_save_token
+    return snapshot_quotes
+
+
+def _pricing_base(session: Session) -> tuple[int, datetime | None]:
+    state = session.get(SyncState, 1)
+    return (state.current_generation, state.prices_updated_at) if state else (0, None)
+
+
+def _assert_pricing_base(session: Session, expected: tuple[int, datetime | None]) -> None:
+    if _pricing_base(session) != expected:
+        raise AppError(
+            "etrade_pricing_inputs_changed",
+            "Portfolio or prices changed during the broker read; retry the requested action",
+            status_code=409,
+        )
+
+
+def _current_quote(security_id: int, quote: SnapshotQuoteInput, generation: int) -> CurrentQuote:
+    return CurrentQuote(
+        security_id=security_id,
+        bid_usd=quote.bid_usd,
+        ask_usd=quote.ask_usd,
+        last_usd=quote.last_usd,
+        source=quote.source,
+        as_of=quote.as_of,
+        quality=quote.quality,
+        quote_status=quote.quote_status,
+        sync_generation=generation,
+    )
+
+
+def refresh_prices(factory: sessionmaker[Session], broker: EtradeReadAdapter) -> datetime:
+    with factory() as session:
+        account = session.get(Account, 1)
+        state = session.get(SyncState, 1)
+        if (
+            account is None
+            or account.source.upper() != "ETRADE"
+            or state is None
+            or not state.complete
+            or state.current_generation < 1
+        ):
+            raise AppError(
+                "portfolio_sync_required",
+                "Run Sync Portfolio before refreshing prices",
+                status_code=409,
+            )
+        base = (state.current_generation, state.prices_updated_at)
+        holdings = {
+            ticker.upper(): security_id
+            for ticker, security_id in session.execute(
+                select(Security.ticker, Security.id)
+                .join(CurrentPosition, CurrentPosition.security_id == Security.id)
+                .where(CurrentPosition.account_id == account.id)
+            )
+        }
+
+    quotes = _fetch_etrade_quotes(broker, set(holdings))
+    with factory.begin() as session:
+        session.connection(execution_options={"sqlite_begin_mode": "IMMEDIATE"})
+        _assert_pricing_base(session, base)
+        state = session.get(SyncState, 1)
+        assert state is not None
+        if holdings:
+            session.execute(
+                delete(CurrentQuote).where(CurrentQuote.security_id.in_(holdings.values()))
+            )
+            session.add_all(
+                _current_quote(holdings[quote.ticker], quote, base[0]) for quote in quotes
+            )
+        updated_at = datetime.now(UTC)
+        state.prices_updated_at = updated_at
+        state.coverage = {**state.coverage, "quotes": True}
+        return updated_at
 
 
 def get_lot_cache_status(session: Session) -> LotCacheStatusResponse:
@@ -419,16 +499,30 @@ def sync_portfolio(
     """Capture and validate a broker snapshot before atomically publishing its full generation."""
     started_at = datetime.now(UTC)
     candidate_policy_save_token: str | None = None
+    pricing_base: tuple[int, datetime | None] = (0, None)
+    if isinstance(broker, EtradeReadAdapter):
+        with factory() as session:
+            pricing_base = _pricing_base(session)
     omitted_tickers: tuple[str, ...] = ()
     try:
         raw_snapshot = broker.fetch_snapshot()
         if isinstance(raw_snapshot, BrokerSnapshot):
             omitted_tickers = raw_snapshot._omitted_tickers
         snapshot = BrokerSnapshot.model_validate(raw_snapshot)
-        snapshot, candidate_policy_save_token = _with_etrade_candidate_quotes(
-            factory, broker, snapshot
-        )
         validate_snapshot(snapshot)
+        if isinstance(broker, EtradeReadAdapter):
+            with factory() as session:
+                policy = session.get(Policy, 1)
+                candidate_policy_save_token = policy.save_token if policy else None
+                candidates = _eligible_etrade_candidates(session, policy) if policy else set()
+            held = {position.ticker for position in snapshot.positions}
+            quotes = _fetch_etrade_quotes(broker, held | candidates)
+            snapshot = snapshot.model_copy(
+                update={
+                    "quotes": quotes,
+                    "coverage": snapshot.coverage.model_copy(update={"quotes": True}),
+                }
+            )
     except AppError as exc:
         _record_failure(
             factory,
@@ -472,6 +566,7 @@ def sync_portfolio(
                 current_policy_save_token = session.scalar(
                     select(Policy.save_token).where(Policy.id == 1)
                 )
+                _assert_pricing_base(session, pricing_base)
                 if current_policy_save_token != candidate_policy_save_token:
                     raise AppError(
                         "etrade_sync_policy_changed",
@@ -586,18 +681,7 @@ def sync_portfolio(
                 if security is None:
                     security = _security_for_ticker(session, quote.ticker, "ETF")
                     securities[quote.ticker] = security
-                session.add(
-                    CurrentQuote(
-                        security_id=security.id,
-                        bid_usd=quote.bid_usd,
-                        ask_usd=quote.ask_usd,
-                        last_usd=quote.last_usd,
-                        source=quote.source,
-                        as_of=quote.as_of,
-                        quality=quote.quality,
-                        sync_generation=generation,
-                    )
-                )
+                session.add(_current_quote(security.id, quote, generation))
 
             if snapshot.exposures:
                 session.execute(
@@ -669,6 +753,9 @@ def sync_portfolio(
             state.current_generation = generation
             state.started_at = started_at
             state.completed_at = datetime.now(UTC)
+            state.prices_updated_at = (
+                state.completed_at if isinstance(broker, EtradeReadAdapter) else None
+            )
             # Success publishes in commit order without rolling back attempt ordering.
             state.last_attempted_at = max(state.last_attempted_at or started_at, started_at)
             state.coverage = coverage

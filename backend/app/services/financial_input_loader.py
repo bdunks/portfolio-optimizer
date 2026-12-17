@@ -32,6 +32,7 @@ from app.domain.allocation import (
     resolve_holding,
 )
 from app.domain.financial_inputs import (
+    ETRADE_MARKET_QUOTES_MODE,
     AccountInput,
     ExposureCacheInput,
     ExposureDimensionCoverageInput,
@@ -96,6 +97,7 @@ def _source_metadata(
         sync_complete=sync_state.complete,
         sync_started_at=sync_state.started_at,
         sync_completed_at=sync_state.completed_at,
+        prices_updated_at=sync_state.prices_updated_at,
         transaction_history_complete=transactions_complete,
         transaction_history_start_date=_coverage_date(
             coverage.get("transaction_history_start_date")
@@ -332,6 +334,7 @@ def load_financial_inputs(
             as_of=row.as_of,
             quality=row.quality,
             sync_generation=row.sync_generation,
+            quote_status=row.quote_status,
         )
         for row in quotes
         if row.security_id in security_by_id
@@ -415,4 +418,5 @@ def load_financial_inputs(
         exposures=exposure_inputs,
         source_metadata=_source_metadata(sync_state, include_transactions=include_transactions),
         exposure_cache=exposure_cache_inputs,
+        pricing_mode=ETRADE_MARKET_QUOTES_MODE if account.source.upper() == "ETRADE" else None,
     )

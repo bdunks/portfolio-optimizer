@@ -76,7 +76,7 @@ from app.optimizer.runtime import (
     WorkerResult,
     WorkerTimeoutError,
 )
-from app.optimizer.validation import CandidateValidation, validate_candidate
+from app.optimizer.validation import CandidateValidation
 from app.schemas import (
     OptimizerRunInput,
     OptimizerSelectionInput,
@@ -84,6 +84,7 @@ from app.schemas import (
 )
 from app.services.errors import AppError
 from app.services.financial_input_loader import load_financial_inputs
+from app.services.optimizer_review import allocation_review, exact_notional, validate_review
 from app.services.policy import validate_saved_policy
 from app.services.portfolio_presentation import present_portfolio_evaluation
 from app.services.sync import get_lot_cache_status
@@ -270,6 +271,7 @@ class ValidatedOptimizerCandidate:
     validation: CandidateValidation | None
     overall_deadline: float
     status: str
+    cash_only: CandidateValidation | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -552,12 +554,21 @@ async def run_validated_candidate(
         )
 
     validation: CandidateValidation | None = None
+    cash_only: CandidateValidation | None = None
     if status in {"ready", "no_trade"} or has_incumbent:
-        raw_validation = await validation_executor.run(
-            validate_candidate, inputs, candidate.legs, deadline=worker_result.overall_deadline
+        checked = await validation_executor.run(
+            validate_review,
+            inputs,
+            candidate.legs,
+            metadata.cash_only_legs if sell_lot_ids is None else None,
+            deadline=worker_result.overall_deadline,
         )
+        raw_validation = None
+        if isinstance(checked, tuple) and len(checked) == 2:
+            raw_validation, cash_only = checked
         if (
             not isinstance(raw_validation, CandidateValidation)
+            or (cash_only is not None and not isinstance(cash_only, CandidateValidation))
             or not isinstance(raw_validation.accepted, bool)
             or not isinstance(raw_validation.reasons, tuple)
             or any(not isinstance(reason, str) for reason in raw_validation.reasons)
@@ -582,7 +593,11 @@ async def run_validated_candidate(
     if time.monotonic() >= worker_result.overall_deadline:
         raise WorkerTimeoutError("optimizer validation missed the shared deadline")
     return ValidatedOptimizerCandidate(
-        candidate, validation, worker_result.overall_deadline, "ready" if has_incumbent else status
+        candidate,
+        validation,
+        worker_result.overall_deadline,
+        "ready" if has_incumbent else status,
+        cash_only,
     )
 
 
@@ -1041,7 +1056,6 @@ def _validated_lot_effects(
 class _CandidatePublicationPlan:
     legs: tuple[ConsolidatedLeg, ...]
     group_ids: list[str]
-    group_priorities: Mapping[str, TradeGroupPriority]
     rank_for_group: Mapping[str, int]
     active_group_ids: list[str]
     universe: Mapping[str, list[str]]
@@ -1322,7 +1336,8 @@ def _prepare_candidate_publication(
         if priority is not None:
             group_priorities[owner_key] = priority
     universe = {key: list(value) for key, value in old_universe.items()}
-    alias_keys = set(universe) | set(old_selected)
+    # Only SELL-backed groups carry review intent. BUY-only groups are derived each time.
+    alias_keys = {key for key, lots in universe.items() if lots}
     sources_by_core: dict[str, set[str]] = {core_id: {core_id} for core_id in active_group_ids}
     assigned_aliases: set[str] = set()
     if outcome.status != "search_incomplete":
@@ -1395,6 +1410,14 @@ def _prepare_candidate_publication(
     prior_metrics = run.metrics if isinstance(run.metrics, dict) else {}
     basket_revision = int(prior_metrics.get("basket_revision", 0))
     metrics = _optimizer_metrics(prepared, outcome)
+    if outcome.validation is not None and outcome.validation.evaluation is not None:
+        metrics["allocation_review"] = allocation_review(
+            prepared.inputs,
+            candidate,
+            outcome.validation,
+            outcome.cash_only,
+            selection=selected_groups is not None,
+        )
 
     priority_metrics = metrics.get("trade_group_priorities")
     if isinstance(priority_metrics, list):
@@ -1424,7 +1447,9 @@ def _prepare_candidate_publication(
         prior_selected = [old_selected[key] for key in source_keys if key in old_selected]
         if selected_groups is not None:
             selected_values = [
-                selected_groups[key] for key in source_keys if key in selected_groups
+                selected_groups[key]
+                for key in source_keys
+                if key in alias_keys and key in selected_groups
             ]
             active_lots = set(sell_lots_by_core.get(core_group_id, ()))
             selected_by_core[core_group_id] = (
@@ -1457,7 +1482,6 @@ def _prepare_candidate_publication(
     return _CandidatePublicationPlan(
         legs=legs,
         group_ids=group_ids,
-        group_priorities=group_priorities,
         rank_for_group=rank_for_group,
         active_group_ids=active_group_ids,
         universe=universe,
@@ -1502,6 +1526,16 @@ def _persist_legs(
     lots_by_id = plan.lots_by_id
     validated_lot_effects = plan.validated_lot_effects
     leg_ids = {leg.leg_id: _stable_id(run.id, "leg", leg.leg_id) for leg in legs}
+    allocation = prepared.inputs.policy.allocation
+    sleeves = {s.key: s for s in allocation.sleeves}
+    sales = {
+        leg.ticker: position.assignment.sleeve_key
+        for leg in legs
+        if leg.side == "SELL"
+        and (position := prepared.inputs.position_for(leg.ticker)) is not None
+        and position.assignment is not None
+    }
+    buy_sleeves = {row.ticker.upper(): row.sleeve_key for row in allocation.allowed_securities}
     seen_leg_keys: set[tuple[str, str]] = set()
     for leg in legs:
         key = (leg.side, leg.ticker.upper())
@@ -1576,6 +1610,20 @@ def _persist_legs(
         if Fraction(lt_realized) != lt_realized_exact:
             lt_realized = fraction_to_decimal(lt_realized_exact)
         primary_group = min(core_groups, key=lambda group_id: rank_for_group[group_id])
+        if leg.side == "BUY":
+            leg_sleeve = buy_sleeves[leg.ticker.upper()]
+            purpose = (
+                "Required replacement, including any additional allocation"
+                if leg_sleeve in sales.values()
+                else "Fund an underweight sleeve"
+            )
+        else:
+            leg_sleeve = sales[leg.ticker]
+            purpose = (
+                "Harvest a zero-target loss; no replacement required"
+                if sleeves[leg_sleeve].target_pct == 0
+                else "Harvest a loss and restore sleeve exposure"
+            )
         persisted_leg = RecommendationLeg(
             id=persistent_id,
             group_id=groups_by_core[primary_group].id,
@@ -1589,6 +1637,8 @@ def _persist_legs(
             sequence=leg.sequence,
             details={
                 "core_leg_id": leg.leg_id,
+                "purpose": purpose,
+                "sleeve_label": sleeves[leg_sleeve].display_name,
                 "group_ids": [groups_by_core[group_id].id for group_id in core_groups],
                 "depends_on_leg_ids": persistent_dependencies,
                 "core_group_ids": core_groups,
@@ -1706,7 +1756,6 @@ def _persist_groups(
 ) -> dict[str, RecommendationGroup]:
     legs = plan.legs
     group_ids = plan.group_ids
-    group_priorities = plan.group_priorities
     rank_for_group = plan.rank_for_group
     active_group_ids = plan.active_group_ids
     universe = plan.universe
@@ -1717,19 +1766,8 @@ def _persist_groups(
     persisted_group_ids = plan.persisted_group_ids
     wash_reviews_by_group = _group_wash_history_reviews(run, legs, outcome.validation)
 
-    def exact_notional(leg: ConsolidatedLeg) -> Fraction:
-        mark = planning_mark_fraction_from_inputs(prepared.inputs, leg.ticker)
-        if mark is None:
-            raise AppError(
-                "optimizer_core_contract_error",
-                "Optimizer owner-validated planning mark is missing for a recommendation leg",
-                status_code=502,
-            )
-        return Fraction(leg.shares) * mark
-
     groups_by_core: dict[str, RecommendationGroup] = {}
     for core_group_id in group_ids:
-        priority = group_priorities.get(core_group_id)
         group_legs = [leg for leg in legs if core_group_id in leg.group_ids]
         group_sells = [leg for leg in group_legs if leg.side == "SELL"]
         group_buys = [leg for leg in group_legs if leg.side == "BUY"]
@@ -1743,7 +1781,7 @@ def _persist_groups(
             for allocation in leg.selected_lots
         ]
         proceeds = fraction_to_decimal(
-            sum((exact_notional(leg) for leg in group_sells), Fraction(0))
+            sum((exact_notional(prepared.inputs, leg) for leg in group_sells), Fraction(0))
         )
         realized_st_values: list[Fraction] = []
         realized_lt_values: list[Fraction] = []
@@ -1763,7 +1801,6 @@ def _persist_groups(
         realized_lt = fraction_to_decimal(sum(realized_lt_values, Fraction(0)))
         exclusive_buys = [leg for leg in group_buys if len(leg.group_ids) == 1]
         buy_is_fully_attributed = len(exclusive_buys) == len(group_buys)
-        rationale = priority.rationale if priority is not None else ()
         wash_reviews = wash_reviews_by_group.get(core_group_id, [])
         wash_status = (
             "manual_review"
@@ -1784,7 +1821,10 @@ def _persist_groups(
             "replacement_buy_cost_usd": (
                 str(
                     fraction_to_decimal(
-                        sum((exact_notional(leg) for leg in exclusive_buys), Fraction(0))
+                        sum(
+                            (exact_notional(prepared.inputs, leg) for leg in exclusive_buys),
+                            Fraction(0),
+                        )
                     )
                 )
                 if buy_is_fully_attributed
@@ -1810,7 +1850,7 @@ def _persist_groups(
                 review.model_dump(mode="json") for review in wash_reviews
             ]
         sleeve_key: str | None = None
-        for leg in group_sells:
+        for leg in group_sells or group_buys:
             security = prepared.inputs.security_for(leg.ticker)
             if security is not None:
                 resolution = resolve_holding(prepared.inputs.policy.allocation, security.identity)
@@ -1818,10 +1858,12 @@ def _persist_groups(
                     sleeve_key = resolution.assignment.sleeve_key
                     break
         group_id = persisted_group_ids[core_group_id]
-        rationale_text = (
-            " ".join(rationale).strip()
-            or "Production optimizer recommendation; see the saved solver diagnostics."
-        )
+        if group_sells:
+            rationale_text = "Harvest material fund losses with positive marginal tax value."
+        elif group_buys:
+            rationale_text = "Allocate available cash to an underweight sleeve."
+        else:
+            rationale_text = "Excluded from this selection."
         group = RecommendationGroup(
             id=group_id,
             run_id=run.id,

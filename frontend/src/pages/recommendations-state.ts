@@ -53,6 +53,22 @@ export function optimizerOutcomeMessage(
   }
 }
 
+export function dependencySummary(
+  leg: RecommendationLegResponse,
+  legs: readonly RecommendationLegResponse[],
+): string {
+  const ids = Array.isArray(leg.dependencies) ? leg.dependencies : [''];
+  if (!ids.length) return 'No dependency IDs returned';
+  return ids
+    .map((id) => {
+      const dependency = legs.find((row) => row.leg_id === id);
+      return dependency
+        ? `#${dependency.sequence} · ${dependency.side} ${dependency.ticker ?? 'Ticker unavailable'}`
+        : `Unresolved dependency ID: ${id || 'unavailable ID'}`;
+    })
+    .join(', ');
+}
+
 /** Return each canonical API leg once, ordered by the API execution sequence. */
 export function canonicalLegs(run: OptimizerRecommendationsResponse): RecommendationLegResponse[] {
   const unique = new Map<string, RecommendationLegResponse>();
@@ -150,22 +166,34 @@ export function selectionFromRun(run: OptimizerRecommendationsResponse): Optimiz
   };
 }
 
+/** A cleared SELL group is restorable; an automatic BUY is never a selection input. */
+export function selectableSellGroups(
+  run: OptimizerRecommendationsResponse,
+): RecommendationGroupResponse[] {
+  const sellIds = new Set(
+    run.consolidated_legs.filter((leg) => leg.side === 'SELL').map((leg) => leg.leg_id),
+  );
+  return run.groups.filter(
+    (group) =>
+      (!group.selected && !group.leg_ids.length) || group.leg_ids.some((id) => sellIds.has(id)),
+  );
+}
 export function requestGroupSelection(
   run: OptimizerRecommendationsResponse,
   groupId: string,
   selected: boolean,
 ): OptimizerSelectionInput {
-  const selectedGroups = new Set(selectionFromRun(run).selected_group_ids ?? []);
-  if (!run.groups.some((group) => group.group_id === groupId)) return selectionFromRun(run);
-  if (selected) selectedGroups.add(groupId);
-  else selectedGroups.delete(groupId);
-  return { selected_group_ids: [...selectedGroups] };
+  return {
+    selected_group_ids: selectableSellGroups(run)
+      .filter((group) => (group.group_id === groupId ? selected : group.selected))
+      .map((group) => group.group_id),
+  };
 }
 
 export function requestAllGroupSelection(
   run: OptimizerRecommendationsResponse,
 ): OptimizerSelectionInput {
-  return { selected_group_ids: run.groups.map((group) => group.group_id) };
+  return { selected_group_ids: selectableSellGroups(run).map((group) => group.group_id) };
 }
 
 export function unlinkedLegs(run: OptimizerRecommendationsResponse): RecommendationLegResponse[] {

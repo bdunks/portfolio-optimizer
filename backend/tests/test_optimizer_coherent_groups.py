@@ -52,7 +52,14 @@ class _PriorityMetric(TypedDict):
     rank: int
 
 
+class _AllocationReview(TypedDict):
+    decision: str
+    cash_only: dict[str, object] | None
+    harvest_values_usd: dict[str, str]
+
+
 class _OptimizerMetrics(TypedDict):
+    allocation_review: _AllocationReview
     selection_universe: dict[str, list[str]]
     trade_group_priorities: list[_PriorityMetric]
 
@@ -313,8 +320,8 @@ async def test_wash_review_uses_exact_sell_lots_and_shared_buy_funding_groups(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, review_runtime: _ReviewRuntime
 ) -> None:
     supervisor, validation_executor = review_runtime
-    inputs, (aapl, msft, buy) = _shared_funding_case()
-    loss_lot, msft_lot = inputs.lots
+    inputs, (fund, other, buy) = _shared_funding_case()
+    loss_lot, other_lot = inputs.lots
     trade_date = inputs.proposed_trade_date
     start, end = trade_date - timedelta(days=25), trade_date - timedelta(days=3)
     inputs = replace(
@@ -322,13 +329,7 @@ async def test_wash_review_uses_exact_sell_lots_and_shared_buy_funding_groups(
         lots=(
             replace(loss_lot, shares=Decimal(8)),
             replace(loss_lot, broker_lot_id="second-loss", shares=Decimal(1)),
-            replace(
-                loss_lot,
-                broker_lot_id="flat-lot",
-                shares=Decimal(1),
-                adjusted_unit_basis_usd=Decimal(100),
-            ),
-            replace(msft_lot, adjusted_unit_basis_usd=Decimal(100)),
+            other_lot,
         ),
         policy=replace(
             inputs.policy, settings=replace(inputs.policy.settings, max_sell_lots_per_batch=4)
@@ -339,18 +340,17 @@ async def test_wash_review_uses_exact_sell_lots_and_shared_buy_funding_groups(
             transaction_history_end_date=end,
         ),
     )
-    aapl = replace(
-        aapl,
-        shares=Decimal(3),
+    fund = replace(
+        fund,
+        shares=Decimal(2),
         selected_lots=(
-            *aapl.selected_lots,
+            *fund.selected_lots,
             LotAllocation("second-loss", Decimal(1)),
-            LotAllocation("flat-lot", Decimal(1)),
         ),
     )
     # An extra membership has no funding SELL and must not inherit the BUY notice.
-    buy = replace(buy, group_ids=(*buy.group_ids, "unrelated"))
-    initial = _service_outcome(inputs, (aapl, msft, buy), core_group_id="sale:AAPL")
+    buy = replace(buy, shares=Decimal(3), group_ids=(*buy.group_ids, "unrelated"))
+    initial = _service_outcome(inputs, (fund, other, buy), core_group_id="sale:FUND")
     engine, session_factory, _, run_id = await _seed_real_writer_run(
         tmp_path, inputs, initial, monkeypatch, supervisor, validation_executor
     )
@@ -360,22 +360,22 @@ async def test_wash_review_uses_exact_sell_lots_and_shared_buy_funding_groups(
             assert run is not None
             saved = _recommendations(session, run)
             _, exported = export_run(session, run, "csv")
-        aapl_leg, msft_leg, buy_leg = (
+        fund_leg, other_leg, buy_leg = (
             next(leg for leg in saved["consolidated_legs"] if leg["ticker"] == ticker)
-            for ticker in ("AAPL", "MSFT", "NEWETF")
+            for ticker in ("FUND", "SECOND", "NEWETF")
         )
-        aapl_id, msft_id = (leg["group_ids"][0] for leg in (aapl_leg, msft_leg))
+        fund_id, other_id = (leg["group_ids"][0] for leg in (fund_leg, other_leg))
         by_group = {group["group_id"]: group["wash_history_reviews"] for group in saved["groups"]}
         assert len(by_group) == 3
         assert all(
-            not reviews for key, reviews in by_group.items() if key not in {aapl_id, msft_id}
+            not reviews for key, reviews in by_group.items() if key not in {fund_id, other_id}
         )
-        (buy_notice,) = by_group[msft_id]
+        (buy_notice,) = [n for n in by_group[other_id] if n["side"] == "BUY"]
         assert buy_notice["leg_id"] == buy_leg["leg_id"]
         assert buy_notice["broker_lot_ids"] == []
-        (sell_notice,) = [notice for notice in by_group[aapl_id] if notice != buy_notice]
-        assert buy_notice in by_group[aapl_id]
-        assert sell_notice["leg_id"] == aapl_leg["leg_id"]
+        (sell_notice,) = [notice for notice in by_group[fund_id] if notice != buy_notice]
+        assert buy_notice in by_group[fund_id]
+        assert sell_notice["leg_id"] == fund_leg["leg_id"]
         assert sell_notice["broker_lot_ids"] == ["loss-lot", "second-loss"]
         assert sell_notice["verified_interval"] == [start.isoformat(), end.isoformat()]
         assert sell_notice["missing_intervals"] == [
@@ -389,23 +389,32 @@ async def test_wash_review_uses_exact_sell_lots_and_shared_buy_funding_groups(
         (buy_row,) = [row for row in csv.DictReader(io.StringIO(exported)) if row["side"] == "BUY"]
         csv_notices = json.loads(buy_row["wash_history_reviews_json"])
         assert sorted(csv_notices, key=lambda notice: notice["group_id"]) == [
-            {**buy_notice, "group_id": group_id} for group_id in sorted((aapl_id, msft_id))
+            {**buy_notice, "group_id": group_id} for group_id in sorted((fund_id, other_id))
         ]
 
-        subset = _service_outcome(inputs, (msft,), core_group_id="sale:MSFT")
-        _set_candidates(supervisor, {frozenset({"msft-loss-lot"}): subset})
+        resized = replace(
+            buy, shares=Decimal(1), depends_on_leg_ids=(other.leg_id,), group_ids=other.group_ids
+        )
+        subset = _service_outcome(inputs, (other, resized), core_group_id="sale:SECOND")
+        _set_candidates(supervisor, {frozenset({"second-loss-lot"}): subset})
         with session_factory() as session:
             run = await optimizer_service.apply_real_selection(
                 session,
                 run_id,
-                OptimizerSelectionInput(selected_group_ids=[msft_id]),
+                OptimizerSelectionInput(selected_group_ids=[other_id]),
                 supervisor,
                 validation_executor,
-                correlation_id="select-msft-only",
+                correlation_id="select-other-only",
             )
             revised = _recommendations(session, run)
-            assert [leg["leg_id"] for leg in revised["consolidated_legs"]] == [msft_leg["leg_id"]]
-            assert all(not group["wash_history_reviews"] for group in revised["groups"])
+            assert {leg["ticker"] for leg in revised["consolidated_legs"]} == {"SECOND", "NEWETF"}
+            review = revised["optimizer_metrics"]["allocation_review"]
+            assert review["cash_only"] is None
+            assert "not a fresh comparison" in review["decision"]
+            assert set(review["harvest_values_usd"]) == {"SECOND"}
+            assert {
+                n["ticker"] for group in revised["groups"] for n in group["wash_history_reviews"]
+            } == {"SECOND", "NEWETF"}
     finally:
         engine.dispose()
 
@@ -415,7 +424,7 @@ def _coherent_candidate_legs(
 ) -> tuple[ConsolidatedLeg, ...]:
     sells = tuple(leg for leg in legs if leg.side == "SELL")
     buys = tuple(leg for leg in legs if leg.side == "BUY")
-    group_id = "sale:AAPL"
+    group_id = "sale:FUND"
     sell_legs = tuple(
         replace(leg, sequence=index, group_ids=(group_id,))
         for index, leg in enumerate(sells, start=1)
@@ -440,7 +449,7 @@ async def test_public_writer_preserves_group_identity_through_review_and_reselec
     supervisor, validation_executor = review_runtime
     inputs, fixture_legs = _shared_funding_case()
     full_legs = _coherent_candidate_legs(fixture_legs)
-    full_outcome = _service_outcome(inputs, full_legs, core_group_id="sale:AAPL")
+    full_outcome = _service_outcome(inputs, full_legs, core_group_id="sale:FUND")
     no_trade = _service_outcome(inputs, (), core_group_id=None, status="no_trade")
     engine, session_factory, _, run_id = await _seed_real_writer_run(
         tmp_path, inputs, full_outcome, monkeypatch, supervisor, validation_executor
@@ -449,7 +458,7 @@ async def test_public_writer_preserves_group_identity_through_review_and_reselec
         supervisor,
         {
             frozenset(): no_trade,
-            frozenset({"loss-lot", "msft-loss-lot"}): full_outcome,
+            frozenset({"loss-lot", "second-loss-lot"}): full_outcome,
         },
     )
 
@@ -480,7 +489,7 @@ async def test_public_writer_preserves_group_identity_through_review_and_reselec
             assert set(group["dependencies"]) == sells
         return group_id
 
-    initial_id = assert_readback(selected=True, expected_lots={"loss-lot", "msft-loss-lot"})
+    initial_id = assert_readback(selected=True, expected_lots={"loss-lot", "second-loss-lot"})
 
     with session_factory() as session:
         await optimizer_service.apply_real_selection(
@@ -503,7 +512,9 @@ async def test_public_writer_preserves_group_identity_through_review_and_reselec
             validation_executor,
             correlation_id="reselect-original-group",
         )
-    assert assert_readback(selected=True, expected_lots={"loss-lot", "msft-loss-lot"}) == initial_id
+    assert (
+        assert_readback(selected=True, expected_lots={"loss-lot", "second-loss-lot"}) == initial_id
+    )
     engine.dispose()
 
 
@@ -514,12 +525,12 @@ async def test_public_writer_rejects_an_intervening_basket_revision(
     supervisor, validation_executor = review_runtime
     inputs, fixture_legs = _shared_funding_case()
     full_outcome = _service_outcome(
-        inputs, _coherent_candidate_legs(fixture_legs), core_group_id="sale:AAPL"
+        inputs, _coherent_candidate_legs(fixture_legs), core_group_id="sale:FUND"
     )
     engine, session_factory, _, run_id = await _seed_real_writer_run(
         tmp_path, inputs, full_outcome, monkeypatch, supervisor, validation_executor
     )
-    _set_candidates(supervisor, {frozenset({"loss-lot", "msft-loss-lot"}): full_outcome})
+    _set_candidates(supervisor, {frozenset({"loss-lot", "second-loss-lot"}): full_outcome})
     with session_factory() as session:
         run = session.get(OptimizerRun, run_id)
         assert run is not None
@@ -572,12 +583,12 @@ async def test_public_writer_rolls_back_after_post_flush_transaction_failure(
     supervisor, validation_executor = review_runtime
     inputs, fixture_legs = _shared_funding_case()
     full_outcome = _service_outcome(
-        inputs, _coherent_candidate_legs(fixture_legs), core_group_id="sale:AAPL"
+        inputs, _coherent_candidate_legs(fixture_legs), core_group_id="sale:FUND"
     )
     engine, session_factory, _, run_id = await _seed_real_writer_run(
         tmp_path, inputs, full_outcome, monkeypatch, supervisor, validation_executor
     )
-    _set_candidates(supervisor, {frozenset({"loss-lot", "msft-loss-lot"}): full_outcome})
+    _set_candidates(supervisor, {frozenset({"loss-lot", "second-loss-lot"}): full_outcome})
     with session_factory() as session:
         run = session.get(OptimizerRun, run_id)
         assert run is not None

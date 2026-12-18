@@ -156,12 +156,7 @@
               </p>
               <template v-if="leg.side === 'BUY'">
                 <p class="mb-0! mt-1 text-muted-foreground">
-                  Depends on:
-                  {{
-                    dependencyIds(leg).length
-                      ? dependencyIds(leg).map(dependencyLabel).join(', ')
-                      : 'No dependency IDs returned'
-                  }}
+                  Depends on: {{ dependencySummary(leg, selectedLegs) }}
                 </p>
               </template>
               <template v-else>
@@ -272,6 +267,7 @@ import type { OptimizerRecommendationsResponse, RecommendationLegResponse } from
 import type { ExportFormat } from '@/services/api';
 import {
   canonicalLegs,
+  dependencySummary,
   postTradeNetLossUsd,
   selectedSellGainUsd,
   selectedSellGrossLossUsd,
@@ -379,17 +375,6 @@ function focusReviewTitle(event: {
       : null) ??
     document.querySelector<HTMLElement>('[role="dialog"] h2[tabindex="-1"]');
   title?.focus();
-}
-
-function dependencyIds(leg: RecommendationLegResponse): string[] {
-  return Array.isArray(leg.dependencies) ? leg.dependencies : [''];
-}
-
-function dependencyLabel(dependencyId: string): string {
-  const dependency = selectedLegs.value.find((leg) => leg.leg_id === dependencyId);
-  return dependency
-    ? `#${dependency.sequence} · ${dependency.side} ${dependency.ticker ?? 'Ticker unavailable'}`
-    : `Unresolved dependency ID: ${dependencyId || 'unavailable ID'}`;
 }
 
 function saleWashRestriction(

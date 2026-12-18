@@ -160,15 +160,15 @@
             </dd>
           </div>
         </dl>
-        <p v-if="noTradeReason !== null || currentRun.status === 'no_trade'" class="m-0 text-sm">
-          <strong>No-trade reason:</strong>
-          {{ noTradeReason ?? 'No trade-specific reason returned.' }}
-        </p>
+        <p v-if="outcomeMessage" class="m-0 text-sm" role="status">{{ outcomeMessage }}</p>
+        <AllocationReview v-if="showConfirmedMetrics" :run="currentRun" />
         <ul
           v-if="currentRun.warnings.length"
           class="m-0 list-disc pl-5 text-sm text-warning wrap-anywhere"
         >
-          <li v-for="warning in currentRun.warnings" :key="warning">{{ warning }}</li>
+          <li v-for="warning in currentRun.warnings" :key="warning">
+            {{ warningLabels[warning] ?? warning }}
+          </li>
         </ul>
         <p v-if="!linkageValid" class="m-0 text-sm text-negative" role="alert">
           Recommendation leg references are missing or inconsistent. Group mutations and trade
@@ -245,7 +245,7 @@
             >
           </fieldset>
         </header>
-        <div class="mt-2 flex flex-wrap gap-2">
+        <div v-if="selectableSellGroups(currentRun).length" class="mt-2 flex flex-wrap gap-2">
           <Button
             type="button"
             variant="outline"
@@ -253,9 +253,9 @@
             :aria-disabled="!canChangeSelection"
             class="disabled:opacity-50 aria-disabled:opacity-50"
             @click="selectAll"
-            title="Select groups across all sleeves"
+            title="Select SELL groups across all sleeves"
           >
-            Select all
+            Select all SELL groups
           </Button>
           <Button
             type="button"
@@ -263,10 +263,10 @@
             size="sm"
             :aria-disabled="!canChangeSelection"
             class="disabled:opacity-50 aria-disabled:opacity-50"
-            title="Clear selection across all sleeves"
+            title="Clear SELL groups across all sleeves. Available cash can still fund BUYs."
             @click="clearSelection"
           >
-            Clear
+            Clear SELL groups
           </Button>
           <p v-if="!canChangeSelection" class="m-0 self-center text-sm text-muted-foreground">
             Saved, stale, pending, or unverified runs are read-only.
@@ -278,6 +278,7 @@
             :key="group.group_id"
             :group="group"
             :legs="groupDetailLegs(group)"
+            :all-legs="currentRun.consolidated_legs"
             :sleeve-label="group.sleeve_key ? sleeveLabel(group.sleeve_key) : 'Unavailable'"
             :can-change-selection="canChangeSelection"
             @group-selection="changeGroupSelection"
@@ -350,6 +351,7 @@
 
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue';
+import AllocationReview from '@/components/AllocationReview.vue';
 import ApiActionError from '@/components/ApiActionError.vue';
 import ResourceFreshnessNotice from '@/components/ResourceFreshnessNotice.vue';
 import ReviewTradesModal from '@/components/ReviewTradesModal.vue';
@@ -369,9 +371,11 @@ import { formatUsd } from '@/utils/display-values';
 import { isNegativeExactUsd, isZeroExactUsd, sumExactUsd } from '@/utils/exact-usd';
 import {
   groupLegs,
+  selectableSellGroups,
   requestGroupSelection,
   requestAllGroupSelection,
   extractNoTradeReason,
+  optimizerOutcomeMessage,
   hasValidRunLinkage,
   unlinkedLegs,
   canonicalLegs,
@@ -383,6 +387,19 @@ import {
 } from '@/stores/workspace-selectors';
 
 const store = useWorkspaceStore();
+
+const warningLabels: Record<string, string> = {
+  etf_harvest_variants_truncated: 'Some ETF harvest alternatives were skipped at the search limit.',
+  tax_region_search_incomplete_deadline_or_solver:
+    'The solver or deadline stopped part of the tax search.',
+  share_quantity_grid_search_incomplete_continuous_relaxation_repaired:
+    'Not every share quantity was searched. The result is not proof of optimality.',
+  search_incomplete_no_feasibility_claim: 'No basket was confirmed before the search stopped.',
+  tax_profile_incomplete_estimated_benefit_null:
+    'Tax rates are incomplete; modeled tax benefit is unavailable.',
+  tax_regions_not_enumerated_incomplete_rates:
+    'Tax alternatives were not searched with incomplete rates.',
+};
 
 const activeSleeve = ref<string | null>(null);
 const currentRun = computed(() => store.currentRun);
@@ -441,7 +458,10 @@ const showConfirmedMetrics = computed(
 const modalPresentationState = computed(() =>
   !currentRun.value || linkageValid.value ? runPresentation.value.state : 'unverified',
 );
-const noTradeReason = computed(() => extractNoTradeReason(currentRun.value?.no_trade_reason));
+const outcomeMessage = computed(() => {
+  const run = currentRun.value;
+  return run ? (optimizerOutcomeMessage(run) ?? extractNoTradeReason(run.no_trade_reason)) : null;
+});
 const returnedSleeves = computed(() =>
   [
     ...new Set(

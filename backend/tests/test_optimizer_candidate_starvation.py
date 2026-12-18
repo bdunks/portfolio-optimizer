@@ -193,6 +193,10 @@ def test_cross_sleeve_starvation() -> None:
             for ids in (None, muni_only, mixed):
                 finished = await supervisor.run(OptimizerRequest(inputs, ids), optimize_worker)
                 result = finished.value
+                if ids == mixed:
+                    assert result.status == "infeasible"
+                    assert "selected_lot_not_eligible:DI_A-1" in result.metadata.warnings
+                    continue
                 assert result.status == "ready", result.metadata.warnings
                 assert result.metadata.source_checksum == inputs.source_checksum
                 print(
@@ -240,33 +244,11 @@ def test_cross_sleeve_starvation() -> None:
     print("REFERENCE BEST", best.legs)
     _print_owner("whole-share optimum", best.validation)
 
-    # Hold the BUY and gross proceeds fixed so the support swap is the only basket change.
-    fixed_scores = []
-    for lot_ids in (muni_only, mixed):
-        (candidate,) = (
-            row
-            for row in reference.candidates
-            if tuple(lot.broker_lot_id for leg in row.legs for lot in leg.selected_lots) == lot_ids
-            and any(leg.side == "BUY" and leg.shares == Decimal(4) for leg in row.legs)
-        )
-        assert candidate.feasible
-        print("FIXED", candidate.legs)
-        _print_owner(f"fixed {lot_ids} + 4 US_ETF", candidate.validation)
-        score = candidate.validation.objective_value_exact
-        assert score is not None
-        fixed_scores.append(score)
-    # Verify the economic comparison, not that production must continue missing the better support.
-    assert fixed_scores[1] < fixed_scores[0]
-    best_score = best.validation.objective_value_exact
-    assert best_score is not None
-    assert best_score <= fixed_scores[1]
-    muni_scores = []
-    for row in reference.candidates:
-        if row.feasible:
-            score = row.validation.objective_value_exact
-            assert score is not None
-            assert score >= best_score
-            if all(lot.broker_lot_id in muni_only for leg in row.legs for lot in leg.selected_lots):
-                muni_scores.append(score)
-    assert min(muni_scores) == fixed_scores[0]
-    print("REFERENCE MUNI-1/2 ONLY", len(muni_scores), min(muni_scores))
+    # The historical mixed support is no longer permitted without whole-US evidence.
+    assert reference.complete
+    assert all(
+        not row.feasible
+        for row in reference.candidates
+        if any(leg.ticker.startswith("DI_") for leg in row.legs)
+    )
+    assert {leg.ticker for leg in best.legs if leg.side == "SELL"} == {"MUNI"}

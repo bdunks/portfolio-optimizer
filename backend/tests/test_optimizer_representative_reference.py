@@ -5,7 +5,7 @@ import time
 from dataclasses import replace
 from decimal import Decimal
 
-from app.domain.allocation import AllocationSleeve
+from app.domain.allocation import AllocationSleeve, SleeveAssignment
 from app.domain.financial_inputs import FinancialInputs
 from app.domain.portfolio_accounting import ConsolidatedLeg, LotAllocation
 from app.optimizer.validation import validate_candidate
@@ -15,22 +15,23 @@ from tests.optimizer_representative_reference import (
     _random_basket,
     search_representative_best_known,
 )
+from tests.optimizer_test_support import fund_inputs
 
 
-def _multi_lot_incumbent(inputs: FinancialInputs) -> tuple[ConsolidatedLeg, ...]:
+def _multi_lot_incumbent() -> tuple[ConsolidatedLeg, ...]:
     return (
         ConsolidatedLeg(
-            leg_id="sell:EQ1",
+            leg_id="sell:FUND",
             side="SELL",
-            ticker="EQ1",
+            ticker="FUND",
             shares=Decimal(2),
-            estimated_unit_price_usd=Decimal(10),
+            estimated_unit_price_usd=Decimal(100),
             selected_lots=(
-                LotAllocation("EQ1-L1", Decimal(1)),
-                LotAllocation("EQ1-L2", Decimal(1)),
+                LotAllocation("loss-lot", Decimal(1)),
+                LotAllocation("second", Decimal(1)),
             ),
             sequence=0,
-            group_ids=("sale:EQ1",),
+            group_ids=("sale:FUND",),
         ),
     )
 
@@ -48,7 +49,7 @@ def _coupled_trade_inputs() -> FinancialInputs:
     lots = (
         replace(inputs.lots[0], shares=Decimal(3)),
         replace(inputs.lots[1], shares=Decimal(4)),
-        replace(inputs.lots[2], shares=Decimal(3)),
+        replace(inputs.lots[2], shares=Decimal(3), adjusted_unit_basis_usd=Decimal(15)),
     )
 
     sleeves = tuple(
@@ -81,7 +82,16 @@ def _coupled_trade_inputs() -> FinancialInputs:
                 ),
             ),
         ),
-        positions=positions,
+        positions=(
+            positions[0],
+            replace(positions[1], asset_type="ETF", assignment=SleeveAssignment("equity", "etf")),
+        ),
+        securities=tuple(
+            replace(row, identity=replace(row.identity, asset_type="ETF"))
+            if row.identity.ticker == "EQ2"
+            else row
+            for row in inputs.securities
+        ),
         lots=lots,
     )
 
@@ -174,8 +184,10 @@ def test_coupled_sample_funding_uses_cash_settled_min_plus_sampled_proceeds() ->
 
 
 def test_incumbent_is_revalidated_and_kept_when_search_budget_stops() -> None:
-    inputs = build_small_quality_case("fee-consolidation", 20261114).inputs
-    incumbent = _multi_lot_incumbent(inputs)
+    inputs = fund_inputs(retired=True)
+    lot = replace(inputs.lots[0], shares=Decimal(1))
+    inputs = replace(inputs, lots=(lot, replace(lot, broker_lot_id="second")))
+    incumbent = _multi_lot_incumbent()
     direct = validate_candidate(inputs, incumbent)
     baseline = validate_candidate(inputs, ())
     assert direct.accepted

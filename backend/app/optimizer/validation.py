@@ -12,13 +12,19 @@ from dataclasses import dataclass
 from decimal import Decimal
 from fractions import Fraction
 
+from app.domain.allocation import SecurityIdentity
 from app.domain.decimal_math import (
     BUY_SHARE_INCREMENT,
     exact_sum,
     fraction_to_decimal,
     fraction_to_decimal_preserving_sign,
 )
-from app.domain.financial_inputs import FinancialInputs, configured_buy_rank_candidates
+from app.domain.financial_inputs import (
+    FinancialInputs,
+    PolicySettings,
+    PositionInput,
+    configured_buy_rank_candidates,
+)
 from app.domain.portfolio_accounting import (
     BasketValidationError,
     ConsolidatedLeg,
@@ -27,7 +33,7 @@ from app.domain.portfolio_accounting import (
     mark_price_from_quote,
     planning_mark_fraction_from_inputs,
 )
-from app.domain.tax import TaxEvaluation, TaxProfile, evaluate_tax
+from app.domain.tax import TaxEvaluation, TaxProfile, evaluate_tax, marginal_harvest_value
 from app.domain.wash import (
     BuyWashSaleAssessment,
     ProposedBuy,
@@ -83,6 +89,9 @@ class CandidateValidation:
     objective_value_exact: Fraction | None = None
     objective_components_exact: tuple[tuple[str, Fraction], ...] = ()
     wash_history_reviews: tuple[WashHistoryReviewEvidence, ...] = ()
+    harvest_values_usd: tuple[tuple[str, Fraction], ...] = ()
+    # Lexicographic comparison of feasible outcomes, independent of legacy solver diagnostics.
+    outcome_key: tuple[Fraction | int, ...] = ()
 
 
 def read_objective_policy(
@@ -237,20 +246,6 @@ def _distance_sum(
         if proposed < lower_bound or proposed > upper_bound:
             errors.append(f"sleeve_drift_worsened:{key}")
 
-    us_sleeve = next(
-        (row for row in inputs.policy.allocation.sleeves if row.direct_index_container), None
-    )
-    if us_sleeve is not None:
-        proposed_us_value = proposed_values.get(us_sleeve.key, Fraction(0))
-        if proposed_us_value > 0:
-            proposed_etf_value = dict(evaluation.proposed_exact.us_etf_values_usd).get(
-                us_sleeve.key, Fraction(0)
-            )
-            target_etf_value = (
-                proposed_us_value * Fraction(inputs.policy.allocation.us_etf_target_pct) / hundred
-            )
-            mix_residual = (proposed_etf_value - target_etf_value) / proposed_us_value
-            allocation_distance.append(mix_residual**2)
     return (
         sum(allocation_distance, Fraction(0)),
         sum(band_distance, Fraction(0)),
@@ -412,13 +407,47 @@ def _wash_validation(
     return reasons, sale_assessments, buy_assessments
 
 
-def _buy_preference_errors(
+def sale_blocker(
+    position: PositionInput,
+    identity: SecurityIdentity,
+    realized: Fraction,
+    notional: Fraction,
+    settings: PolicySettings,
+) -> str | None:
+    """Only a strategic fund loss can be sold until whole-US alignment is verified."""
+    if (
+        position.is_completion_etf
+        or identity.is_completion_etf
+        or position.ticker.upper() in {"VB", "VXF"}
+    ):
+        return "protected_completion_fund"
+    if position.asset_type.upper() == "EQUITY" or identity.asset_type.upper() == "EQUITY":
+        return "di_sale_deferred_whole_us_alignment_unknown"
+    if (
+        position.assignment is None
+        or position.assignment.us_bucket == "direct_index"
+        or position.asset_type.upper() != identity.asset_type.upper()
+        or identity.asset_type.upper() not in {"ETF", "MUTUAL_FUND"}
+    ):
+        return "unverified_fund_assignment"
+    if realized >= 0:
+        return "protected_etf_lot"
+    if -realized < settings.min_tlh_loss_usd or -realized * 100 < notional * Fraction(
+        settings.min_tlh_loss_pct
+    ):
+        return "below_harvest_threshold"
+    return None
+
+
+def _trade_policy_errors(
     inputs: FinancialInputs,
     legs: Sequence[ConsolidatedLeg],
     evaluation: PortfolioEvaluation,
     sales: tuple[ProposedLotSale, ...],
+    profile: TaxProfile,
+    tax: TaxEvaluation,
     deadline: float | None,
-) -> list[str]:
+) -> tuple[list[str], tuple[tuple[str, Fraction], ...]]:
     allocation = inputs.policy.allocation
     sleeve_by_ticker = {row.ticker.upper(): row.sleeve_key for row in allocation.allowed_securities}
     buys_by_sleeve: dict[str, set[str]] = {}
@@ -428,53 +457,47 @@ def _buy_preference_errors(
             buys_by_sleeve.setdefault(sleeve_by_ticker[ticker], set()).add(ticker)
 
     errors: list[str] = []
+    harvest_values: list[tuple[str, Fraction]] = []
     harvests: dict[str, str] = {}
+    required: dict[str, Fraction] = {}
     if sales:
-        direct_index_sleeves = {
-            sleeve.key for sleeve in allocation.sleeves if sleeve.direct_index_container
-        }
-        assignments = {row.ticker.upper(): row.assignment for row in inputs.positions}
-        funds = {
-            row.identity.ticker.upper()
-            for row in inputs.securities
-            if row.identity.asset_type.upper() in {"ETF", "MUTUAL_FUND"}
-            or row.identity.is_completion_etf
-        }
-        targets = {key: (target, band) for key, target, band in _target_rows(inputs, evaluation)}
-        total = evaluation.current_exact.portfolio_total_usd
-        values = dict(evaluation.current_exact.sleeve_values_usd)
-        etf_values = dict(evaluation.current_exact.us_etf_values_usd)
-        for sale in sales:
+        positions = {row.ticker.upper(): row for row in inputs.positions}
+        identities = {row.identity.ticker.upper(): row.identity for row in inputs.securities}
+        targets = {key: target for key, target, _ in _target_rows(inputs, evaluation)}
+        by_ticker: dict[str, dict[str, Fraction]] = {}
+        for effect in evaluation.lot_effects:
             if deadline is not None and time.monotonic() >= deadline:
-                raise WashAssessmentDeadlineError("ETF preference validation deadline exceeded")
-            ticker = sale.ticker.upper()
-            realized = sale.realized_pl_exact_usd
-            if realized is None:
-                realized = Fraction(sale.realized_pl_usd)
-            if ticker not in funds or realized >= 0:
+                raise WashAssessmentDeadlineError("ETF validation deadline exceeded")
+            ticker = effect.ticker.upper()
+            position = positions[ticker]
+            realized = effect.realized_pl_exact_usd
+            mark = planning_mark_fraction_from_inputs(inputs, ticker)
+            if realized is None or mark is None:
+                errors.append(f"unverified_harvest:{ticker}")
                 continue
-            assignment = assignments[ticker]
-            if assignment is None:
-                errors.append(f"etf_tlh_replacement_unavailable:{ticker}")
+            notional = Fraction(effect.shares_sold) * mark
+            blocker = sale_blocker(
+                position, identities[ticker], realized, notional, inputs.policy.settings
+            )
+            if blocker:
+                errors.append(f"{blocker}:{ticker}:{effect.broker_lot_id}")
                 continue
-            key = assignment.sleeve_key
-            target, band = targets[key]
-            sleeve_value = values.get(key, Fraction(0))
-            # Without a separate cleanup reason, an ETF loss sale is a harvest.
-            if target == 0 or sleeve_value * 100 > total * (Fraction(target) + Fraction(band)):
-                continue
-            if (
-                key in direct_index_sleeves
-                and assignment.us_bucket == "direct_index"
-                and (
-                    (sleeve_value - etf_values.get(key, Fraction(0))) * 100
-                    > sleeve_value * (100 - Fraction(allocation.us_etf_target_pct))
-                )
-            ):
-                continue
-            harvests[ticker] = key
+            terms = by_ticker.setdefault(ticker, {"ST": Fraction(0), "LT": Fraction(0)})
+            terms[effect.term] += realized
+            if position.assignment is not None and targets[position.assignment.sleeve_key] != 0:
+                key = position.assignment.sleeve_key
+                harvests[ticker] = key
+                required[key] = required.get(key, Fraction(0)) + notional
 
-    needed_sleeves = buys_by_sleeve.keys() | set(harvests.values())
+        # Remove one consolidated sale (including its clearances) at a time.
+        for ticker, terms in by_ticker.items():
+            value = marginal_harvest_value(profile, tax, terms["ST"], terms["LT"])
+            if value is None or value <= 0:
+                errors.append(f"no_verified_harvest_value:{ticker}")
+            else:
+                harvest_values.append((ticker, value))
+
+    needed_sleeves = buys_by_sleeve.keys() | required.keys()
     preferred_by_sleeve: dict[str, str] = {}
     if needed_sleeves:
         for row in configured_buy_rank_candidates(inputs):
@@ -508,25 +531,43 @@ def _buy_preference_errors(
             errors.append(f"etf_tlh_replacement_unavailable:{ticker}")
         elif preferred not in buys_by_sleeve.get(key, ()):
             errors.append(f"etf_tlh_replacement_missing:{ticker}:{preferred}")
-    return errors
+    for leg in legs:
+        ticker = leg.ticker.upper()
+        key = sleeve_by_ticker.get(ticker)
+        if leg.side != "BUY" or key is None or key not in required:
+            continue
+        mark = planning_mark_fraction_from_inputs(inputs, ticker)
+        # Flooring can leave less than one BUY step uncovered, once per sleeve.
+        if (
+            mark is None
+            or (Fraction(leg.shares) + Fraction(BUY_SHARE_INCREMENT)) * mark <= required[key]
+        ):
+            errors.append(f"etf_tlh_replacement_shortfall:{key}:{ticker}")
+        if any(
+            sale.leg_id not in leg.depends_on_leg_ids
+            for sale in legs
+            if sale.side == "SELL" and harvests.get(sale.ticker.upper()) == key
+        ):
+            errors.append(f"etf_tlh_missing_dependency:{key}:{ticker}")
+    return errors, tuple(harvest_values)
 
 
 def _objective(
-    inputs: FinancialInputs,
     evaluation: PortfolioEvaluation,
     tax: TaxEvaluation,
     config: ObjectivePolicy,
+    allocation_drift: Fraction,
+    band_slack: Fraction,
 ) -> tuple[
     Fraction,
     Decimal,
-    tuple[str, ...],
     tuple[tuple[str, Decimal], ...],
     tuple[tuple[str, Fraction], ...],
 ]:
-    allocation_drift, band_slack, drift_reasons = _distance_sum(inputs, evaluation)
+    """Legacy scalar diagnostics for saved metrics, never a basket comparison."""
     portfolio_value = evaluation.current_exact.portfolio_total_usd
     if portfolio_value <= 0:
-        return Fraction(0), _ZERO, ("invalid_portfolio_total",), (), ()
+        return Fraction(0), _ZERO, (), ()
     tax_cost_exact = (
         tax.incremental_tax_cost_exact_usd
         if tax.incremental_tax_cost_exact_usd is not None
@@ -567,7 +608,6 @@ def _objective(
     return (
         objective_exact,
         fraction_to_decimal(objective_exact),
-        drift_reasons,
         reported_components,
         components_exact,
     )
@@ -686,7 +726,10 @@ def validate_candidate(
             inputs, normalized_legs, sales, deadline
         )
         errors.extend(wash_errors)
-        errors.extend(_buy_preference_errors(inputs, normalized_legs, evaluation, sales, deadline))
+        policy_errors, harvest_values = _trade_policy_errors(
+            inputs, normalized_legs, evaluation, sales, validation_tax_profile, tax, deadline
+        )
+        errors.extend(policy_errors)
     except WashAssessmentDeadlineError:
         return CandidateValidation(
             accepted=False,
@@ -715,14 +758,11 @@ def validate_candidate(
             estimated_trading_cost_usd=None,
             buy_wash_assessments=buy_wash_assessments,
         )
-    (
-        objective_value_exact,
-        objective_value,
-        drift_errors,
-        objective_components,
-        objective_components_exact,
-    ) = _objective(inputs, evaluation, tax, config)
+    (allocation_drift, band_slack, drift_errors) = _distance_sum(inputs, evaluation)
     errors.extend(drift_errors)
+    objective_value_exact, objective_value, objective_components, objective_components_exact = (
+        _objective(evaluation, tax, config, allocation_drift, band_slack)
+    )
     wash_history_reviews = (
         _selected_wash_history_reviews(normalized_legs, wash_assessments, buy_wash_assessments)
         if not errors
@@ -747,4 +787,13 @@ def validate_candidate(
         objective_value_exact=objective_value_exact,
         objective_components_exact=objective_components_exact,
         wash_history_reviews=wash_history_reviews if not errors else (),
+        harvest_values_usd=harvest_values if not errors else (),
+        outcome_key=(
+            band_slack,
+            tax.incremental_tax_cost_exact_usd or Fraction(0),  # Incomplete rates permit cash only.
+            allocation_drift,
+            len(normalized_legs),
+            len(evaluation.lot_effects),
+            sum(not effect.lot_closed for effect in evaluation.lot_effects),
+        ),
     )

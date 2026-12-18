@@ -148,6 +148,21 @@ class TaxEvaluation:
     incremental_tax_cost_exact_usd: Fraction | None = None
 
 
+def marginal_harvest_value(
+    profile: TaxProfile, basket: TaxEvaluation, harvest_st: Fraction, harvest_lt: Fraction
+) -> Fraction | None:
+    """Tax saved by this sale bundle, not the value of a feasible alternative basket."""
+    cost = basket.incremental_tax_cost_exact_usd
+    if cost is None or basket.realized_st_exact_usd is None or basket.realized_lt_exact_usd is None:
+        return None
+    without = evaluate_tax(
+        profile,
+        basket.realized_st_exact_usd - harvest_st,
+        basket.realized_lt_exact_usd - harvest_lt,
+    ).incremental_tax_cost_exact_usd
+    return None if without is None else without - cost
+
+
 def tax_value(
     profile: TaxProfile,
     short_term_net_usd: Decimal,

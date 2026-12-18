@@ -83,7 +83,7 @@ class _InjectedValidationExecutor:
         del validator, args, deadline
         if isinstance(self.outcome, Exception):
             raise self.outcome
-        return self.outcome
+        return self.outcome, None
 
 
 def _candidate_result(request: OptimizerRequest, status: str) -> OptimizerResult:
@@ -121,18 +121,24 @@ def _app(
     *,
     transactions: tuple[dict[str, object], ...] = (),
     lots: tuple[dict[str, object], ...] | None = None,
+    holding: str = "VTI",
 ) -> tuple[FastAPI, TestClient]:
     engine = create_database_engine(f"sqlite:///{tmp_path / name}")
     upgrade_database(engine)
     broker, _, _ = adapter(
         [
             *http_responses(
-                position_rows=(position("VTI"),), lot_rows=lots, transaction_rows=transactions
+                position_rows=(position(holding),), lot_rows=lots, transaction_rows=transactions
             ),
             response(
                 quote_response(
                     quote("ITOT", timestamp=int(NOW.timestamp())),
                     quote("VTI", timestamp=int(NOW.timestamp()), last=Decimal("100.25")),
+                    *(
+                        [quote(holding, timestamp=int(NOW.timestamp()), last=Decimal("100.25"))]
+                        if holding != "VTI"
+                        else []
+                    ),
                 )
             ),
         ],
@@ -229,8 +235,6 @@ def test_optimizer_http_persists_wash_notices_for_reopen_and_export(
     trade_date = HISTORY_END + timedelta(days=7)
 
     def proposed_basket(request: OptimizerRequest) -> OptimizerResult:
-        if request.sell_lot_ids is not None:
-            return _candidate_result(request, "search_incomplete")
         return replace(
             _candidate_result(request, "ready"),
             legs=(
@@ -238,9 +242,11 @@ def test_optimizer_http_persists_wash_notices_for_reopen_and_export(
                     "sell:VTI",
                     "SELL",
                     "VTI",
-                    Decimal(1),
+                    Decimal("0.5") if request.sell_lot_ids is None else Decimal(1),
                     Decimal("100.25"),
-                    (
+                    (LotAllocation("synthetic-loss", Decimal("0.5")),)
+                    if request.sell_lot_ids is None
+                    else (
                         LotAllocation("synthetic-loss", Decimal("0.5")),
                         LotAllocation("synthetic-gain", Decimal("0.5")),
                     ),
@@ -251,7 +257,7 @@ def test_optimizer_http_persists_wash_notices_for_reopen_and_export(
                     "buy:ITOT",
                     "BUY",
                     "ITOT",
-                    Decimal("10.10"),
+                    Decimal("5.10"),
                     Decimal("10.02"),
                     depends_on_leg_ids=("sell:VTI",),
                     sequence=1,
@@ -269,6 +275,17 @@ def test_optimizer_http_persists_wash_notices_for_reopen_and_export(
         assert created.status_code == 201, created.text
         basket = created.json()
         metrics = basket["optimizer_metrics"]
+        review = metrics["allocation_review"]
+        assert review["cash_only"] is None
+        assert Decimal(review["sale_proceeds_usd"]) == Decimal("50.125")
+        assert (
+            Decimal(review["harvest_values_usd"]["VTI"])
+            == Decimal(basket["estimated_tax_benefit_usd"])
+            > 0
+        )
+        sell, buy = basket["consolidated_legs"]
+        assert buy["dependencies"] == [sell["leg_id"]]
+        assert "Required replacement" in buy["details"]["purpose"]
         sales_by_lot = {
             assessment["broker_lot_id"]: assessment
             for assessment in metrics["sale_wash_assessments"]
@@ -300,11 +317,7 @@ def test_optimizer_http_persists_wash_notices_for_reopen_and_export(
             "no_buy_through": (trade_date + timedelta(days=30)).isoformat(),
             "next_eligible_purchase_date": (trade_date + timedelta(days=31)).isoformat(),
         }
-        gain_assessment = sales_by_lot["synthetic-gain"]
-        assert gain_assessment["planning_eligible"] is True
-        assert gain_assessment["blocking_reasons"] == []
-        assert gain_assessment["manual_review_required"] is False
-        assert gain_assessment["review_reasons"] == []
+        assert "synthetic-gain" not in sales_by_lot
         (buy_assessment,) = metrics["buy_wash_assessments"]
         assert {
             key: buy_assessment[key]
@@ -359,7 +372,8 @@ def test_optimizer_http_persists_wash_notices_for_reopen_and_export(
 
         failed = client.post(f"{path}/selection", json={"selected_group_ids": [group["group_id"]]})
         assert failed.status_code == 422, failed.text
-        assert failed.json()["code"] == "optimizer_subset_rejected"
+        assert failed.json()["code"] == "optimizer_candidate_rejected"
+        assert "protected_etf_lot:VTI:synthetic-gain" in failed.json()["details"]["reasons"]
         wash_sales = client.get("/api/v1/wash-sales")
         assert wash_sales.status_code == 200, wash_sales.text
         (restriction,) = wash_sales.json()["proposed_restrictions"]
@@ -397,17 +411,53 @@ def test_optimizer_http_persists_wash_notices_for_reopen_and_export(
         csv_export = client.get(f"{path}/export?format=csv")
         assert csv_export.is_success
         rows = list(csv.DictReader(io.StringIO(csv_export.text)))
-        assert len(rows) == 4
+        assert len(rows) == 3
         assert rows[0]["wash_history_reviews_json"] == ""
         assert json.loads(rows[0]["optimizer_metrics_json"]) == metrics
         trades = {(row["side"], row["broker_lot_id"]): row for row in rows[1:]}
-        assert trades["SELL", "synthetic-gain"]["wash_history_reviews_json"] == ""
         for side, lot_id in (("SELL", "synthetic-loss"), ("BUY", "")):
             row = trades[side, lot_id]
             assert json.loads(row["wash_history_reviews_json"]) == [
                 {**notices[side], "group_id": group["group_id"]}
             ]
             assert row["leg_id"] == notices[side]["leg_id"]
+    app.state.runtime.engine.dispose()
+
+
+def test_cash_only_review_explains_deferred_stock_and_remaining_band_need(
+    app_factory: AppFactory, tmp_path: Path
+) -> None:
+    app, client = _app(app_factory, tmp_path, "cash-only.sqlite3", holding="AAA")
+    with client:
+        activate_test_policy(client, allocation_targets=("100", "0"))
+        created = client.post(
+            "/api/v1/optimizer/runs", json={"proposed_trade_date": HISTORY_END.isoformat()}
+        )
+        assert created.status_code == 201, created.text
+        run = created.json()
+        assert run["actionable"] is False
+        assert any(
+            "DI) sales deferred: whole-US alignment is unknown" in w for w in run["warnings"]
+        )
+        (buy,) = run["consolidated_legs"]
+        assert (buy["side"], buy["ticker"], buy["dependencies"]) == ("BUY", "VTI", [])
+        assert buy["details"]["purpose"] == "Fund an underweight sleeve"
+        review = run["optimizer_metrics"]["allocation_review"]
+        assert review["cash_only"] == review["proposed"]
+        assert "without selling" in review["decision"]
+        assert review["sale_proceeds_usd"] == "0"
+        assert Decimal(review["buy_cost_usd"]) == Decimal(buy["estimated_notional_usd"])
+        assert Decimal(review["net_out_of_us_usd"]) == -Decimal(buy["estimated_notional_usd"])
+        total = Decimal("1234.567890123456789") + Decimal("100.25")
+        assert Decimal(review["denominator_usd"]) == total
+        need = total * Decimal("0.9") - Decimal("100.25")
+        assert Decimal(review["no_trade"]["cash_needed_usd"]) == need
+        need -= Decimal(buy["estimated_notional_usd"])
+        assert need > 0
+        assert Decimal(review["proposed"]["cash_needed_usd"]) == need
+        assert Decimal(review["sleeves"]["equity"]["outside_band_usd"]) == -need
+        assert Decimal(review["sleeves"]["cash"]["outside_band_usd"]) == need
+        assert client.get(f"/api/v1/optimizer/runs/{run['run_id']}/recommendations").json() == run
     app.state.runtime.engine.dispose()
 
 
@@ -434,6 +484,7 @@ def test_optimizer_http_publishes_validated_incumbent_with_incomplete_search_evi
             client,
             allocation_weight="1",
             tax_weight="0",
+            replacement_ticker="ITOT",
             allocation_targets=("100", "0"),
         )
         app.state.runtime.optimizer_supervisor = _InjectedOptimizerSupervisor(truncated)
@@ -446,10 +497,52 @@ def test_optimizer_http_publishes_validated_incumbent_with_incomplete_search_evi
         assert saved["status"] == "complete"
         assert saved["consolidated_legs"]
         assert saved["optimizer_metrics"]["optimizer_status"] == "search_incomplete"
+        review = saved["optimizer_metrics"]["allocation_review"]
+        assert review["cash_only"]["orders"] == 1
+        assert review["cash_only"]["lots"] == 0
+        assert review["proposed"]["lots"] == 1, review
+        assert Decimal(review["cash_only"]["tax_benefit_usd"]) == 0
+        assert Decimal(review["proposed"]["tax_benefit_usd"]) > 0
         assert saved["optimizer_metrics"]["search_evidence"]["feasibility_proven"] is True
         assert "etf_harvest_variants_truncated" in saved["optimizer_metrics"]["warnings"]
         assert "etf_harvest_variants_truncated" in initial.json()["warnings"]
         assert saved["warnings"] == initial.json()["warnings"]
+    app.state.runtime.engine.dispose()
+
+
+def test_cash_only_recalculation_keeps_sell_groups_restorable(
+    app_factory: AppFactory, tmp_path: Path
+) -> None:
+    app, client = _app(app_factory, tmp_path, "cash-review.sqlite3")
+    with client:
+        activate_test_policy(client, replacement_ticker="ITOT", allocation_targets=("100", "0"))
+        created = client.post(
+            "/api/v1/optimizer/runs", json={"proposed_trade_date": HISTORY_END.isoformat()}
+        )
+        assert created.status_code == 201, created.text
+        run = created.json()
+        (original,) = run["groups"]
+        path = f"/api/v1/optimizer/runs/{run['run_id']}/selection"
+        for _ in range(2):
+            cleared = client.post(path, json={"selected_group_ids": []})
+            assert cleared.status_code == 200, cleared.text
+            basket = cleared.json()
+            (buy,) = basket["consolidated_legs"]
+            assert (buy["side"], buy["ticker"], buy["dependencies"]) == ("BUY", "VTI", [])
+            assert basket["optimizer_metrics"]["allocation_review"]["cash_only"] is None
+            assert [g["group_id"] for g in basket["groups"] if not g["selected"]] == [
+                original["group_id"]
+            ]
+
+        restored = client.post(path, json={"selected_group_ids": [original["group_id"]]})
+        assert restored.status_code == 200, restored.text
+        (group,) = restored.json()["groups"]
+        assert group["group_id"] == original["group_id"]
+        assert group["selected"]
+        assert [(leg["side"], leg["ticker"]) for leg in restored.json()["consolidated_legs"]] == [
+            ("SELL", "VTI"),
+            ("BUY", "ITOT"),
+        ]
     app.state.runtime.engine.dispose()
 
 
@@ -648,6 +741,9 @@ def test_optimizer_http_explains_fully_excluded_run_without_publishing_lot_diagn
         assert created.status_code == 201, created.text
         run = created.json()
         assert run["optimizer_metrics"]["optimizer_status"] == "no_trade"
+        review = run["optimizer_metrics"]["allocation_review"]
+        assert review["proposed"]["orders"] == 0
+        assert review["cash_only"] == review["no_trade"]
         assert run["groups"] == run["consolidated_legs"] == []
         assert "No SELL lots or BUY candidates remained" in run["no_trade_reason"]["message"]
         assert "Wash-sale checks" in run["no_trade_reason"]["message"]

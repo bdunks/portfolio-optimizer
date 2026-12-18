@@ -409,6 +409,24 @@ describe('recommendations selection state', () => {
     }
   });
 
+  it('restores SELL groups without requesting a cash-funded BUY group', () => {
+    const cleared: OptimizerRecommendationsResponse = {
+      ...run,
+      groups: [
+        { ...run.groups[0]!, selected: false, leg_ids: [] },
+        { ...run.groups[1]!, selected: true, leg_ids: ['buy-shared'] },
+      ],
+      consolidated_legs: [
+        { ...run.consolidated_legs[2]!, selected: true, group_ids: ['group-b'], dependencies: [] },
+      ],
+    };
+
+    expect(requestGroupSelection(cleared, 'group-a', true)).toEqual({
+      selected_group_ids: ['group-a'],
+    });
+    expect(requestAllGroupSelection(cleared)).toEqual({ selected_group_ids: ['group-a'] });
+  });
+
   it('recalculates selection for optimizer-produced groups only', () => {
     const selectedRun: OptimizerRecommendationsResponse = {
       ...run,

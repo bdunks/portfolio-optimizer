@@ -1338,9 +1338,13 @@ def test_refresh_prices_updates_overview_and_new_runs_without_syncing(
     first_held = _quote("AAA", timestamp=_epoch_seconds(older_quote), last=Decimal(30))
     later_held = _quote("AAA", timestamp=_epoch_seconds(NOW), status="DELAYED", last=Decimal(40))
     candidate = _quote("ITOT", timestamp=_epoch_seconds(older_quote), status="DELAYED")
+    held = _position(shares=Decimal(3))
+    product = held["Product"]
+    assert isinstance(product, dict)
+    product["securitySubType"] = "ETF"
     responses = [
         *_http_responses(
-            position_rows=(_position(shares=Decimal(3)),),
+            position_rows=(held,),
             lot_rows=({**_lot(shares=Decimal(3)), "availableQty": Decimal(0)},),
             # The broker balance may predate the holdings read in the same sync.
             balance_source=int((NOW - timedelta(seconds=1)).timestamp() * 1000),
@@ -1361,6 +1365,7 @@ def test_refresh_prices_updates_overview_and_new_runs_without_syncing(
             activate_test_policy(
                 client,
                 candidate_ticker="ITOT",
+                replacement_ticker="AAA",
                 allocation_weight="1",
                 tax_weight="1",
                 allocation_targets=("100", "0"),
@@ -1415,12 +1420,11 @@ def test_refresh_prices_updates_overview_and_new_runs_without_syncing(
             assert result["prices_updated_at"] == current["prices_updated_at"]
             sell = next(leg for leg in result["consolidated_legs"] if leg["side"] == "SELL")
             buy = next(leg for leg in result["consolidated_legs"] if leg["side"] == "BUY")
-            assert (sell["estimated_unit_price_usd"], sell["estimated_notional_usd"]) == (
-                "40",
-                "120",
-            )
+            assert sell["estimated_unit_price_usd"] == "40"
+            assert Decimal(sell["estimated_notional_usd"]) == Decimal(40) * Decimal(sell["shares"])
             assert [lot["broker_lot_id"] for lot in sell["selected_lots"]] == ["lot-aaa-1"]
-            assert sell["shares"] == sell["selected_lots"][0]["shares"] == "3"
+            assert sell["shares"] == sell["selected_lots"][0]["shares"]
+            assert 0 < Decimal(sell["shares"]) <= 3
             assert sell["leg_id"] in buy["dependencies"]
             assert (buy["ticker"], buy["estimated_unit_price_usd"]) == ("ITOT", "10.02")
             reopened = client.get(f"/api/v1/optimizer/runs/{original['run_id']}/recommendations")

@@ -3,7 +3,7 @@
 **Scope:** Local, single-user, single-account decision-support app for one managed E\*TRADE brokerage account.
 **UI reference:** `docs/portfolio_tax_optimizer_reference.html` (visual/layout reference only; illustrative numbers never override this spec).
 
-> **Approved target:** [Cash-first rebalancing and DI exit](optimizer_transition_proposal.md), Backlog `m-020`, `d-0067`–`d-0071`, `d-0075`, `d-0077`–`d-0082`. No production deadline increase or broker writes are authorized.
+> **Approved target, not deployment status:** [Cash-first rebalancing and DI exit](optimizer_transition_proposal.md), Backlog `m-020`. Apply `d-0084`–`d-0089` to the earlier `d-0067`–`d-0071`, `d-0075`, `d-0077`–`d-0082` design. Recording an external fill is not an order instruction. Broker writes remain disabled.
 
 ## 1. Purpose and boundaries
 
@@ -40,14 +40,14 @@ Allocation Policy is a single complete configuration saved atomically with **Sav
 **Save in Allocation Policy** (`d-0071`):
 
 - ST/LT tax rates (exact fractions), loss carryforwards and YTD realized ST/LT P/L. Missing rates mean unavailable tax estimates, not zero tax.
-- **Gross gains allowed per basket** and **Maximum added tax** side by side. Blank removes that ceiling; zero is binding. Sum positive realized gains per lot without offsets. A $100 gain and $100 loss consume $100 of gain allowance even if the modeled tax change is $0. A zero tax ceiling does not block a permitted DI gain with nonpositive incremental cost.
-- After confirming full exit and reviewing both ceilings, there is no separate gain switch (`d-0077`). A basket with $500 gross gains and $75 incremental tax passes $600/$100 ceilings, but still needs worthwhile additional progress and all other checks.
+- **Gross gains allowed** and **Maximum added tax** side by side. Enforce each per basket and across the active transition (§4.2). Blank removes that ceiling; zero is binding. Sum positive realized gains per lot without offsets. A $100 gain and $100 loss consume $100 of gain allowance even if the modeled tax change is $0. A zero tax ceiling does not block a permitted DI gain with nonpositive incremental cost.
+- After confirming full exit and reviewing both ceilings, there is no separate gain switch (`d-0077`). A basket with $500 gross gains and $75 incremental tax passes unused $600/$100 ceilings, but still needs worthwhile additional progress and all other checks.
 - **Retained-loss target** limits discounted carryforward credit, not harvesting or realized losses. Keep the fixed $3,000 ordinary deduction limit and 0.50 discount factor.
 - **What counts as a harvest?** Group the minimum loss percentage and dollars per lot. Both enabled tests must pass; zero disables that test. These do not set a minimum size for a DI transition sale.
 - Stock-exit intent, protected holdings, IVV comparison and warning thresholds. Replace the four user-tuned objective weights with the priorities in §2.3. Do not turn a saved ETF target into a liquidation instruction.
 - This is a new application: no legacy ETF-target workflow, compatibility mode or conversion is needed (`d-0078`). Without explicit full-exit intent, defer DI recommendations.
 
-**Choose on Recommendations:** maximum consolidated orders to review (BUYs **and** SELLs), with an optional tighter lot limit. Retire the separate sell-ticker control. Keep existing binding ticker, lot and order limits visible and effective until an explicit migration; per-run overrides may only tighten them. Preserve saved assumptions and do not hide still-operative settings.
+**Review size (`d-0084`):** Overview and Recommendations share exactly two choices. **20 orders** (default) means at most 20 consolidated orders including both BUYs and SELLs. **Full portfolio** allows as many orders as the eligible book supports. Neither has a separate SELL-ticker or lot-count limit. No custom size or time setting. Full portfolio is not a full sync, permission to liquidate, or a requirement to spend the budget. Both choices use the same financial rules and explicit stock-exit intent. Show the chosen mode, actual order count and underlying lot count.
 
 ### 2.3 Ordinary sale permissions and choice of basket
 
@@ -88,19 +88,21 @@ Wide desktop is primary, with usable tablet layouts, keyboard navigation, and cl
 | Screen | Required behavior |
 | --- | --- |
 | **Overview** | Show portfolio as-of and held quote freshness separately; Sync Portfolio and Refresh Prices are separate actions. Include tax benefit, ST/LT results, counts, direct-stock progress, ETF composition, current/proposed/target allocations, Run Optimizer with visible shared defaults and Review Trades. Show exposure coverage and source dates with manual refresh only. |
-| **Recommendations** | Set review limits (§2.2), explicitly run, compare results (§4.1), and review ranked open group cards. Sleeve pills filter display only. Group selection (including select-all/clear) triggers a backend re-solve. No manual lot selection or independent BUY toggles. Show auto-sized BUYs, confirmed totals, dependencies, details and CSV/JSON export. No order approval or placement. |
+| **Recommendations** | Choose mode, plan or replan explicitly, compare results (§4.1), review ranked groups and record completed external trades (§4.2). Sleeve pills filter display only. Group selection triggers a backend re-solve. No manual lot selection for optimization or independent BUY toggles. Show auto-sized BUYs, confirmed totals, dependencies, details and CSV/JSON export. No order approval or placement. |
 | **Tax Lots** | Server-driven account-wide search, filter, sort, security → lot grouping, and pagination showing broker lot ID, acquired date, remaining shares, total and per-share adjusted basis (flagged when approximate), quote-backed price and unrealized dollar/% P/L when available, or a visibly flagged same-generation position-value price/P&L estimate for quote-free E*TRADE syncs; ST/LT, cleanup, sleeve, and restriction flags. Lots are read-only for optimizer selection; the page may indicate which lots are included in the loaded recommendation run. |
 | **Allocation Policy** | Flat editable sleeves, explicit cash, ranked ETF lists with wash warnings, transition goal, concentration warnings and Tax & transition settings (§2). One atomic Save Policy with inline validation errors. |
 | **Wash Sales** | Managed-account acquisition/loss history, active and proposed security-specific restrictions, conflicting transactions, affected lots, and do-not-buy-through dates. |
-| **Activity** | Audit log of syncs, policy saves, optimizer runs, and basket selections with timestamps and errors; reopen saved runs read-only with their frozen assumptions. Delete all activity permanently clears every Activity event and saved optimizer run/basket regardless of filters or page. An accessible confirmation explains the scope; broker transactions/wash history, synced account/portfolio/current pricing, sync status, and policy remain. |
+| **Activity** | Audit syncs, saves, runs, selections and local recording with timestamps and errors. Reopen current-format saved runs read-only with frozen assumptions. Delete all activity permanently clears all events and saved runs/baskets regardless of filters or page. The confirmation states that transition progress, fill and reconciliation records, budgets, broker/wash history, current data, sync status and policy remain. |
 
 ### 4.1 Trade groups, batching, and review
 
 Groups explain why the basket uses cash, harvests an ETF loss, exits a retired fund at a loss or retires individual stocks. Show the source of funds, any net transfer out of US equities, deferred sales, remaining drift and cash needed to restore bands. Explain required dependencies separately from economic priority.
 
-**Review size is not search breadth.** Count consolidated SELL and BUY orders once each and show the underlying lot count. A broader opportunity is informational, not a list to execute in order. Solve and validate a self-contained batch at the requested limit. Never take the first N legs of a larger solution. After real portfolio changes, refresh and replan.
+**Review size is not search breadth.** Count a shared BUY once, not once per group. Solve and validate a self-contained funded basket. A broader opportunity is informational. Never take the first N legs of a larger result or treat a plan as a queue of future trades.
 
-Show the best permitted basket found alongside cash-only and loss-first results where available. Report extra DI dollars retired, gross gains, modeled tax change, use of offsets, alignment change and orders/lots. A missing comparison is unavailable, not a zero. Explain whether search stopped because planned work finished, alternatives were skipped or time ran out. Offer longer search only if approved after measurement; it must show progress, allow cancellation and never alter permissions.
+On a fresh run compare the best permitted basket with cash-only and loss-first alternatives. Include a funded no-gain alternative grouping eligible loss/flat stock lots by ticker, prioritizing marked dollars and keeping room for necessary purchases. Compare gains against the strongest validated no-gain result, not just the solver's own baseline (`d-0086`). Report extra DI dollars retired, gross gains, modeled tax change, loss offsets, alignment and orders/lots. Unavailable is not zero.
+
+**Progress and cancellation (`d-0085`):** show the stage and allow cancellation for either mode and for group changes. Finish the search work without an elapsed-time limit or countdown. Explain completed and skipped comparisons, inconclusive results and failures. Cancellation must stop work without applying a result. Never change a selection or financial permission just to get a basket.
 
 Each confirmed basket includes:
 
@@ -109,12 +111,21 @@ Each confirmed basket includes:
 - **Group:** priority and concise rationale (separate from execution dependency order), net tax impact, gain-budget usage, cash/drift/exposure effects, position and lot reduction, wash status, and execution dependencies.
 - **Manual wash review:** On each affected group card and in basket review, identify the ticker, loss SELL lot(s) or BUY, proposed date, verified coverage and uncovered dates. Ask the user to check acquisitions for a loss SELL or executed loss sales for a BUY. Combine repeated notices without losing affected lots. Do not show these notices or rejected-candidate details as basket-header warnings. Preserve genuine run-wide warnings and meaningful no-trade explanations. Review is informational during planning; no new acknowledgment, selection or export gate is introduced.
 
-
 For E*TRADE, value each published holding at exact last synced shares × the latest accepted last-trade quote. Do not use broker-reported position value to infer a price. The quote uses the actual E*TRADE timestamp and status, which may reflect delayed or prior-session trading; it is not an executable price. Neither age nor status blocks an otherwise usable quote. When a holding lacks a usable quote, show the affected symbols and Refresh Prices guidance rather than displaying an incomplete account total as complete.
 
-New E*TRADE runs use the same held prices for valuation and held SELL/BUY estimates, and the latest cached eligible unheld candidate quotes from Sync Portfolio. Freeze all prices and their provenance for each run. Run Optimizer and review make no broker requests; a successful price refresh makes a previously current basket stale without repricing it. Saved runs retain their original prices.
+New E*TRADE runs use the same held prices for valuation and held SELL/BUY estimates, and the latest cached eligible unheld candidate quotes from Sync Portfolio. Apply confirmed changes to quantities and cash separately (§4.2). Freeze all prices and provenance. Run Optimizer and review make no broker requests. Accepted price changes, new fills and corrections invalidate affected proposals without repricing saved runs.
 
 Retain no-trade, infeasible, stale-data, and incomplete-tax-profile states honestly without fabricating figures. Never present an orphaned sell or replacement buy as executable.
+
+### 4.2 Repeated planning and external fills
+
+**One transition (`d-0088`).** Start with the saved ceilings and an opening reference. Show filled to date, proposed next and totals if filled separately: direct stock retired and remaining, names exited, orders/lots, gross gains used and available, ST/LT results, modeled tax change and headroom, cash, drift and IVV warnings. Measure progress from actual stock sales, not deposits, price moves, ETF purchases or plans. Only explicitly finishing and starting a new transition renews the allowances. Pause/resume, changing mode, replanning, restarts, sync and clearing Activity do not. Starting over does not erase YTD or wash facts.
+
+**Record completed trades (`d-0089`).** In review, separately from optimizer group selection, check each SELL lot actually traded and each completed consolidated BUY. Checking stages the **recommended shares**, not the whole available lot. Show the proposed price as an editable default, not a verified fill. Enter the actual price once per order when shared. **Adjust** supports partial shares, different fill prices, date and fees. Show changed cash, gains, tax and remaining allowances before one explicit local confirmation of the checked rows. Unchecked or merely proposed trades, cancelled remainders and rejects are not fills. Show unresolved outcomes and allow correction without counting the trade twice.
+
+Apply confirmed actuals immediately for planning, labeled manual until reconciled. Keep the last broker snapshot distinct. Record valid facts even if execution exceeded a limit or changed a loss into a gain; warn, update allowances and reconsider affected recommendations, including BUY funding. Never imply that an unverified balance has settled or that an unmatched purchase has a verified broker lot ID. Later voluntary syncs must match each fill once, surface discrepancies and never silently double-count or discard it. Do not infer execution from a changed balance alone.
+
+**Plan Next Batch (`d-0087`).** Start a new plan from the latest local data and confirmed changes, even when nothing traded. Show last portfolio sync, price freshness and manual changes separately. Warn inline that other activity since sync may be missing. No acknowledgment, automatic read, age gate or mandatory sync/price refresh. An unchanged book may produce the same plan. Missing inputs, known conflicts and changes during computation still require the protections in §7. No automatic continuation.
 
 ## 5. Manual E\*TRADE order placement (deferred / disabled)
 
@@ -126,6 +137,8 @@ Order preview and submission are currently disabled and will only be enabled whe
 
 ## 6. Point-in-time workflow
 
+Start from the latest usable local snapshot. Steps 1 and 2 are independent manual actions, not prerequisites to repeat before each plan.
+
 1. **Sync Portfolio:** Read the managed account’s 30-day transaction history, then balances, positions, and exact per-position lots. As the final broker read, fetch quotes for the newly validated holdings and eligible unheld BUY candidates. Keep the last decoded row per transaction ID and skip rows dated after the local history end date; skipped rows do not block sync or enter the snapshot. Use investable cash (`Computed.cashAvailableForInvestment`) and settled cash (`Computed.settledCashForInvestment`); if the balance has no broker as-of, label the snapshot using the response receipt time. Validate everything required before publishing atomically.
    If an individual position-lot detail read returns a non-auth HTTP/transport failure or no detail/lots, omit that holding and its lots from this refresh, continue reading the other positions, and warn in Overview that E*TRADE did not return tax lots and totals/analysis exclude the listed ticker(s). The next successful sync retries every listed holding and clears the warning when none are omitted; account-wide, authentication, malformed-lot, exact-basis, and reconciliation failures still preserve the prior complete snapshot.
    Keep omissions a sync-time warning only, without additional persisted scope flags or optimizer restrictions (`d-0046`, `d-0082`).
@@ -133,7 +146,8 @@ Order preview and submission are currently disabled and will only be enabled whe
 3. **Create a run** only on explicit optimizer request. Validate saved policy, holding resolution, remaining lot quantities, wash history, cash, restrictions and required marks. The optimizer can use refreshed held prices without another portfolio sync. Missing or unusable quotes block and name affected symbols: Refresh Prices for held-only gaps, or Sync Portfolio if unheld candidate quotes are needed. Other sources keep their existing price inputs.
 4. **Optimize** across eligible choices, comparing the alternatives in §2.3. Recommend a manageable self-contained batch under the effective limits, exact tax, drift, cash and wash constraints. Permit full or partial remaining-lot quantities (prefer full exits for otherwise comparable results) and BUYs in 0.01-share increments. Independently validate the actual basket.
 5. **Review** ranked groups and export CSV/JSON without placing orders. Adjust recommendation group selection and re-solve replacement buys from frozen inputs without network access. Reopen saved results with their original review notices. On permitted re-solves, refresh notices for the resulting groups using frozen history and the proposed date. Include affected-group notices in CSV and JSON exports. Activity can permanently clear all events and saved runs/baskets after confirmation.
-6. **Execute (when enabled)** individually approved orders one at a time, reconcile fills, re-sync, and run the next batch.
+6. **Record and replan:** if trades occurred externally, record actual fills (§4.2). Plan Next Batch is available without recording trades or refreshing first. Sync Portfolio and Refresh Prices remain separate optional actions.
+7. **Broker submission (deferred):** §5 still requires fresh checks and individual approval. Neither a planning warning nor a local recording substitutes for broker verification.
 
 ## 7. Failure behavior and verification
 
@@ -152,9 +166,11 @@ Order preview and submission are currently disabled and will only be enabled whe
 | Missing, partial or stale IVV data | Give a short warning. Use available dated weights and known sectors without rescaling. When unavailable, use tax economics alone. No mandatory file, fund refresh or additional broker sync. |
 | Drift cannot be repaired with permitted funds | Show the remaining gap and cash need; never relax protection to fund the repair. |
 | No improvement in the completed comparisons | Return **No beneficial trades identified** with scope and reasons. Do not claim global optimality. |
-| Search cut short | Distinguish a validated best-found basket from no validated result. Report skipped work and distinguish timeout from infeasibility. |
+| Incomplete search | Distinguish a validated eligible best-found result with omissions from no validated result. Do not claim infeasibility from incomplete work. |
+| Cancelled, failed or superseded work | Do not publish; preserve the last confirmed basket, read-only when stale. |
+| Conflicting or unknown execution details | Explain the discrepancy and affected funds, lots and dependencies. Do not recommend an action relying on an unverified amount. A dated snapshot alone is not a conflict. |
 
-Automated tests cover local financial semantics, exact policy validation, IRS netting, wash-sale logic, optimizer small-batch constraints, subset re-solves, and UI workflows. **Real E\*TRADE OAuth, sync, market-data fetches, and future order flows must be tested by a human against a live account.**
+Automated tests cover local financial semantics, exact policy validation, IRS netting, wash-sale logic, both optimizer modes, external fill accounting, shared allowances, subset re-solves, and UI workflows. **Real E\*TRADE OAuth, sync, market-data fetches, and future order flows must be tested by a human against a live account.**
 
 ## 8. External references
 

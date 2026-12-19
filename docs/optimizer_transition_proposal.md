@@ -1,6 +1,6 @@
 # Cash-first rebalancing and a measured DI exit
 
-**Owner-approved design · Phase B corrected by `d-0081` and `d-0082` · Backlog `m-020`**
+**Backlog `m-020` · Phase B corrections `d-0081`–`d-0082` · Phase C plan `d-0084`–`d-0089` · Implementation on hold**
 
 The goal is to **retire individual stocks without losing the market exposure they provided**. Use cash to rebalance. Harvest worthwhile fund losses. Do not sell an appreciated ETF to improve a percentage on a dashboard.
 
@@ -17,7 +17,7 @@ Two saved baskets exposed different failures. These are aggregate observations f
 | The earlier basket raised the approved US ETF share by 2.42 percentage points without selling any individual stocks. | ETF share measures composition, not a direct-indexing (DI) exit. |
 | The workers reported 3.71 and 2.11 seconds. Both finished their scheduled tax regions but warned that ETF alternatives were skipped. | Neither result establishes that a longer deadline alone would help. |
 
-The old [screen](../backend/app/optimizer/core.py) admits profitable funds as `allowed_etf_swap_exit` even inside a band. [Scoring](../backend/app/optimizer/validation.py) rewards moving toward the approved ETF share and reducing **total** lots or positions. Selling an unrelated fund to buy a US ETF can look attractive without retiring a single stock.
+The prototype screen admitted profitable funds as `allowed_etf_swap_exit` even inside a band. Its scoring rewarded moving toward the approved ETF share and reducing **total** lots or positions. Selling an unrelated fund to buy a US ETF could look attractive without retiring a single stock.
 
 In the newer run, the US ETF share rose 10.42 percentage points. Direct-stock sales amounted to only 31% of the increase in US ETF dollars. Despite a cleanup weight 100 times each other weight, final scoring gave no net cleanup credit: the sizing model rewards partial reductions, but validation counts net closures. This is not evidence that a different weight would have found a good basket.
 
@@ -71,15 +71,25 @@ Measure direct-stock dollars sold at frozen prices divided by opening direct-sto
 
 **Allocation Policy — save financial intent.** Keep allocation, fund rank, stock-exit goal, benchmark, concentration warnings, tax facts, both ceilings and harvest criteria. A $100 gain offset by a $100 loss still consumes $100 of gross gain allowance. The retained-loss target caps discounted credit; it does not stop harvesting.
 
-**Recommendations — choose the work to review.** Show total orders including BUYs, with an optional tighter lot limit. One SELL order can cover many lots. Retire the four solver weights and separate sell-ticker knob without hiding or widening existing constraints. The [current API](../backend/app/services/optimizer_service.py) already supports tightening per-run limits; both UI entry points currently send defaults.
+**Overview and Recommendations — choose one of two modes (`d-0084`).** **20 orders** is the default, not a quota. A basket of 19 SELLs and one shared BUY uses all 20 orders, even if those SELLs cover hundreds of lots. **Full portfolio** removes the order limit, not the tax, funding or sale rules. Neither mode has a SELL-ticker cap, lot cap or time selector. Retire the prototype controls rather than hiding them. Full portfolio does not sync the account or opt the owner into a stock exit.
 
 **The search can consider more trades than it recommends.** Size a self-contained, funded batch. Never take the first few orders of a larger plan: that can strip out funding, an offsetting loss or a required replacement.
 
-## 5. What is worth testing?
+## 5. How does another batch work?
 
-The [historical tight-lot case](optimizer_candidate_starvation.md) lost useful stocks before sizing. A separate zero-tax-cap case in `d-0066` admitted the right stocks but missed a feasible quantity. These require different remedies.
+1. **Plan and review.** Show the last portfolio sync, price freshness and any manual changes. Warn that other activity may be missing. Keep Sync Portfolio and Refresh Prices independent. No full sync, refresh or acknowledgment is required just because the snapshot is old (`d-0087`).
+2. **Trade externally, if desired.** In review, check the SELL lots and BUYs actually filled. Start with the recommended shares and price. Change a shared order price once, adjust partial quantities or other actuals, check the financial effects and confirm together (`d-0089`). This records facts locally; it never places an order or changes optimizer group selection.
+3. **Plan Next Batch.** Solve again from local holdings, cash, tax and wash facts adjusted for confirmed trades. If nothing filled, the same plan may return. A later voluntary sync reconciles each fill once. Flag conflicts instead of guessing quantities, broker lot IDs or settled funds.
 
-Start with alternative baskets using the existing solver. Measure **10, 60 and 300 seconds as offline ceilings**, not mandatory waits. Bound attempts too. Record time to a valid result, what better outcomes extra work found, and what was skipped. Keep today's 10-second production limit until evidence and owner approval justify a change. No automatic solver rewrite.
+**One transition, one allowance for each ceiling (`d-0088`).** For example, $600 of positive realized gains against a $1,800 gross limit leaves $1,200, even with offsetting losses. Show actual versus proposed progress, incremental and cumulative modeled tax and remaining limits. Only explicitly finishing and starting another transition renews the allowances. It does not reset YTD facts. Clearing Activity removes saved plans, not financial facts.
+
+## 6. What did the search studies change?
+
+The [order-size sweep](optimizer_order_sweep.md) found that removing two separate SELL caps mattered even at the same order count. At 100 orders a funded no-gain basket retired $53,481 and $110,117 more stock than the solver on the two synthetic books. **Add that comparison on fresh runs** (`d-0086`): group eligible loss/flat stock lots by ticker and marked dollars, leave room for purchases and check gains against the strongest validated no-gain alternative. Keep the current solver. Defer broader variants and the [zero-tax sizing miss](optimizer_search_results.md).
+
+In the [sequential study](optimizer_order_sequence.md), five reviews of 20 came within 5% of the best observed single 100-order result on each book, using the same allowance throughout. The full-book solves finished in 140–148 seconds. They retired more stock but consumed gains and left more concentration on one book. These fixed-price simulations do not predict live fills or establish optimality.
+
+**Let the finite search finish or cancel it (`d-0085`).** Show progress and keep cancellation effective during native work and validation. Never publish cancelled or stale results. The [earlier time ceilings](optimizer_search_plan.md) were research controls, not application modes, deadlines or test requirements.
 
 The earlier planners in `~/dev/portfolio-transition/di-exit-plan/` are references, not dependencies:
 
@@ -95,18 +105,20 @@ Use the worktree containing this document. Read `AGENTS.md` and the Backlog skil
 ```sh
 backlog milestone show m-020 --json
 backlog task list --milestone m-020 --json
-backlog task show t-0228 --verbose --json
+backlog task show t-0243 --json
+backlog task show t-0257 --json
 ```
 
 | Phase | Tasks | Outcome |
 | --- | --- | --- |
 | A · Protect and fund | `t-0228`–`t-0231` | Block prohibited sales, validate useful harvests, compare cash only and explain deferrals. |
 | B · Measure and align | `t-0232`–`t-0239` | Establish coverage and actual exit metrics, review snapshots, then enable aligned DI baskets. |
-| C · Evaluate search | `t-0240`–`t-0244` | Compare breadth, time and review limits separately under the [quality protocol](optimizer_quality_protocol.md). |
-| D · Simplify and verify | `t-0245`–`t-0247` | Migrate controls safely and verify the complete review experience. |
+| C · Search decision | `t-0240`–`t-0243` | Review the [Phase C evidence](optimizer_search_results.md) and the approved planning decisions. No further experiments. |
+| C · Authorization and integration | `t-0257` → `t-0258` → `t-0259` → `t-0244` | Record human review and authorization first. Then cancellation, funded comparisons and integration. |
+| D · Simplify and repeat | `t-0245` → `t-0246` → `t-0260`–`t-0263` → `t-0247` | Retire prototype controls, expose both modes, account for external fills, reconcile, replan and verify. |
 
-**Settled:** full exit, IVV guidance and tax prioritization, no separate gains switch or legacy ETF-target workflow, minimum additional dollars for gains (`d-0075`, `d-0077`–`d-0081`), fund protection (`d-0067`), stock progress (`d-0068`), pooled proceeds and best-permitted default (`d-0069`), sync-time omission warning only (`d-0082`). Search evaluation (`d-0070`) and later control changes (`d-0071`) are outside Phase B.
+**Before implementation:** record human review of the recommendations from `t-0234` and obtain separate authorization (`t-0257`). The Done status of `t-0234` is not human sign-off. Agree the run lifecycle before coding, and resolve YTD updates, corrections, settlement and disputed matches before transition storage. Use the clean-history precondition in `t-0245`, not a legacy reader or automatic purge.
 
 **Approved policy:** explicit full exit. Warn for worsening gaps over 1 pp per ticker or 2 pp per sector. Require $1,000 extra retirement versus loss-first or finish the exit with positive extra progress, subject to both caps.
 
-Tasks start in Draft. Follow native prerequisites and read the referenced decisions before implementation. Use synthetic fixtures and isolated databases. No live broker calls, order placement, activity reset or implementation approval follows from this document.
+Follow native prerequisites and read the referenced decisions. Use synthetic fixtures and isolated databases. This plan authorizes no implementation, live calls, broker order workflow, Activity reset or release.

@@ -30,6 +30,7 @@ from app.optimizer.runtime import (
     WorkerTimeoutError,
 )
 from app.optimizer.validation import CandidateValidation
+from app.services.exposure_cache import LocalCsvExposureConfig, refresh_exposure_cache
 from app.services.sync import refresh_prices
 from tests.etrade_snapshot_support import (
     HISTORY_END,
@@ -424,7 +425,7 @@ def test_optimizer_http_persists_wash_notices_for_reopen_and_export(
     app.state.runtime.engine.dispose()
 
 
-def test_cash_only_review_explains_deferred_stock_and_remaining_band_need(
+def test_cash_only_review_explains_stock_hold_and_remaining_band_need(
     app_factory: AppFactory, tmp_path: Path
 ) -> None:
     app, client = _app(app_factory, tmp_path, "cash-only.sqlite3", holding="AAA")
@@ -436,18 +437,31 @@ def test_cash_only_review_explains_deferred_stock_and_remaining_band_need(
         assert created.status_code == 201, created.text
         run = created.json()
         assert run["actionable"] is False
-        assert any(
-            "DI) sales deferred: whole-US alignment is unknown" in w for w in run["warnings"]
-        )
+        assert any("Individual stocks are on hold" in w for w in run["warnings"])
         (buy,) = run["consolidated_legs"]
         assert (buy["side"], buy["ticker"], buy["dependencies"]) == ("BUY", "VTI", [])
         assert buy["details"]["purpose"] == "Fund an underweight sleeve"
         review = run["optimizer_metrics"]["allocation_review"]
         assert review["cash_only"] == review["proposed"]
+        frozen = run["frozen_display_context"]["settings"]
+        assert frozen["stock_exit"] == "hold"
+        assert review["loss_first"] is None
+        assert review["versus_loss_first"] is None
+        assert review["proposed"]["ticker_gap_pp"] is None
         assert "without selling" in review["decision"]
         assert review["sale_proceeds_usd"] == "0"
         assert Decimal(review["buy_cost_usd"]) == Decimal(buy["estimated_notional_usd"])
         assert Decimal(review["net_out_of_us_usd"]) == -Decimal(buy["estimated_notional_usd"])
+        transition = run["portfolio_effects"]["us_transition"]
+        assert transition["net_out_of_us_usd"] == review["net_out_of_us_usd"]
+        assert transition["stock_exit"] == {
+            "opening_usd": "100.25",
+            "remaining_usd": "100.25",
+            "retired_usd": "0",
+            "retired_pct": "0",
+            "already_exited": False,
+            "exited_tickers": [],
+        }
         total = Decimal("1234.567890123456789") + Decimal("100.25")
         assert Decimal(review["denominator_usd"]) == total
         need = total * Decimal("0.9") - Decimal("100.25")
@@ -582,11 +596,45 @@ def test_optimizer_http_selection_search_incomplete_preserves_recommendations(
     app.state.runtime.engine.dispose()
 
 
-@pytest.mark.parametrize("changed_input", ["policy", "prices"])
+def _publish_weights(app: FastAPI, tmp_path: Path) -> None:
+    path = tmp_path / "weights.csv"
+    path.write_text(
+        f"ticker,as_of_date,dimension,exposure_key,weight\nITOT,{NOW.date()},security,AAA,1\n"
+    )
+    refresh_exposure_cache(
+        app.state.runtime.session_factory, [LocalCsvExposureConfig("ITOT", path)], clock=lambda: NOW
+    )
+
+
+def test_republished_weights_require_a_new_run_without_changing_history(
+    app_factory: AppFactory, tmp_path: Path
+) -> None:
+    app, client = _app(app_factory, tmp_path, "republished.sqlite3")
+    with client:
+        _publish_weights(app, tmp_path)
+        app.state.runtime.optimizer_supervisor = _InjectedOptimizerSupervisor(
+            lambda request: _candidate_result(request, "no_trade")
+        )
+        created = client.post("/api/v1/optimizer/runs", json={})
+        assert created.status_code == 201, created.text
+        path = f"/api/v1/optimizer/runs/{created.json()['run_id']}"
+        saved = client.get(f"{path}/recommendations").json()
+        _publish_weights(app, tmp_path)
+        response = client.post(f"{path}/selection", json={"selected_group_ids": []})
+        assert response.status_code == 409
+        assert response.json()["code"] == "stale_optimizer_input"
+        assert client.get(f"{path}/recommendations").json() == saved
+    app.state.runtime.engine.dispose()
+
+
+@pytest.mark.parametrize("changed_input", ["policy", "prices", "exposures"])
 def test_optimizer_http_stale_initial_run_is_not_published(
     app_factory: AppFactory, tmp_path: Path, changed_input: str
 ) -> None:
     app, client = _app(app_factory, tmp_path, "optimizer-stale-input.sqlite3")
+
+    if changed_input == "exposures":
+        _publish_weights(app, tmp_path)
     with client:
         app.state.runtime.optimizer_supervisor = _InjectedOptimizerSupervisor(
             lambda request: _candidate_result(request, "search_incomplete")
@@ -602,6 +650,10 @@ def test_optimizer_http_stale_initial_run_is_not_published(
         assert saved["optimizer_metrics"]["quantity_grid_search_complete"] is False
 
         def change_input(_request: OptimizerRequest) -> None:
+            if changed_input == "exposures":
+                # Even identical effective dates and weights are a new publication.
+                _publish_weights(app, tmp_path)
+                return
             if changed_input == "prices":
                 factory = app.state.runtime.session_factory
                 reader, _, _ = adapter(

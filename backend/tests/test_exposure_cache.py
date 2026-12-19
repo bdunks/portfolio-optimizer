@@ -19,6 +19,7 @@ from app.db.models import (
     Account,
     ExposureCacheState,
     ExposureDimensionCoverage,
+    ExposureListing,
     Security,
     SecurityExposure,
     SyncState,
@@ -37,7 +38,7 @@ from app.services.exposure_cache import (
     refresh_exposure_cache,
 )
 from app.services.financial_input_loader import load_financial_inputs
-from app.services.ishares_market_data import ITOT_URL, IsharesFundConfig
+from app.services.ishares_market_data import ITOT_URL, IVV_URL, IsharesFundConfig
 from app.services.market_data import VanguardFundConfig
 from app.services.sync import sync_portfolio
 
@@ -808,6 +809,46 @@ def test_success_survives_process_restart_with_sqlite_migration(tmp_path: Path) 
 ITOT_SOURCE_DATE = date(2026, 11, 17)
 
 
+def _account() -> Account:
+    return Account(
+        id=1,
+        broker_account_id_key="test-managed-account",
+        display_name="Test account",
+        account_type="BROKERAGE",
+        tax_treatment="TAXABLE",
+        cash_usd=Decimal(100),
+        settled_buying_power_usd=Decimal(100),
+        source="TEST",
+        as_of=FETCHED_AT,
+    )
+
+
+def test_ivv_freezes_only_unambiguous_us_sectors_in_either_listing_order(tmp_path: Path) -> None:
+    engine, factory = _database(tmp_path)
+    source = IsharesFundConfig("IVV", IVV_URL)
+    rows = [
+        "AAA,US Stock,Technology,Equity,40,United States,NYSE",
+        "AAA,Canadian Stock,Energy,Equity,30,Canada,TSX",
+        "BBB,First,Energy,Equity,20,United States,NYSE",
+        "BBB,Second,Technology,Equity,10,United States,NASDAQ",
+    ]
+    for order in (rows, rows[::-1]):
+        body = "\n".join(
+            [
+                'Fund Holdings as of,"Nov 17, 2026"',
+                "Ticker,Name,Sector,Asset Class,Market Value,Location,Exchange",
+                *order,
+                '"The content contained herein is owned or licensed by BlackRock"',
+            ]
+        )
+        with _client(body.encode(), IVV_URL) as client:
+            refresh_exposure_cache(factory, [source], client=client, clock=lambda: FETCHED_AT)
+        with factory() as session:
+            inputs = load_financial_inputs(session, _account(), None, None, FETCHED_AT.date())
+            assert inputs.exposure_cache[0].sector_by_ticker == (("AAA", "Technology"),)
+    engine.dispose()
+
+
 def test_itot_cache_evidence_loads_and_freezes_after_restart(tmp_path: Path) -> None:
     engine, factory = _database(tmp_path, "itot-cache-restart.sqlite3")
     database_url = str(engine.url)
@@ -823,19 +864,7 @@ def test_itot_cache_evidence_loads_and_freezes_after_restart(tmp_path: Path) -> 
         return httpx.Client(transport=httpx.MockTransport(handle))
 
     with factory.begin() as session:
-        session.add(
-            Account(
-                id=1,
-                broker_account_id_key="test-managed-account",
-                display_name="Test account",
-                account_type="BROKERAGE",
-                tax_treatment="TAXABLE",
-                cash_usd=Decimal(100),
-                settled_buying_power_usd=Decimal(100),
-                source="TEST",
-                as_of=FETCHED_AT,
-            )
-        )
+        session.add(_account())
         session.add(
             SyncState(
                 id=1,
@@ -899,6 +928,17 @@ def test_itot_cache_evidence_loads_and_freezes_after_restart(tmp_path: Path) -> 
                 for row in inputs.exposure_cache[0].dimensions
             )
             evidence = inputs.exposure_cache[0]
+            assert evidence.publication_revision == 2
+            security = next(row for row in evidence.dimensions if row.dimension == "security")
+            assert not security.provider_universe_verified
+            assert security.observed_item_count == 2
+            listings = session.scalars(select(ExposureListing)).all()
+            assert security.scope_item_count == len(listings) == 6
+            assert {(row.exchange, row.sector) for row in listings if row.ticker == "SOC"} == {
+                ("NYSE", "Energy"),
+                ("NASDAQ", "Information Technology"),
+            }
+            assert not evidence.sector_by_ticker
             assert (evidence.ticker, evidence.provider, evidence.as_of_date) == (
                 "ITOT",
                 "ishares",
@@ -923,7 +963,7 @@ def test_itot_cache_evidence_loads_and_freezes_after_restart(tmp_path: Path) -> 
             assert security_exposure.coverage.invalid_tickers == ("ITOT",)
 
             frozen = json.loads(json.dumps(inputs.to_provenance()))
-            assert "exposure_cache" in frozen
+            assert "listings" not in frozen["exposure_cache"][0]
             assert financial_inputs_from_provenance(frozen) == inputs
         assert len(requested_urls) == 3
         assert all(url == ITOT_URL for url in requested_urls)

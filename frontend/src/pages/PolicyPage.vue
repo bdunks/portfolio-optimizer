@@ -78,29 +78,63 @@
           <CardHeader
             ><CardTitle id="us-transition-policy-title">US Equities Transition Policy</CardTitle
             ><CardDescription
-              >Target mix within the US sleeve; these strategic targets guide gradual,
-              tax-constrained recommendations and are not immediate liquidation
-              instructions.</CardDescription
+              >Full exit means eventually replacing all individual equities, not selling them all in
+              one batch.</CardDescription
             ></CardHeader
           >
           <CardContent class="grid gap-4">
+            <Field orientation="horizontal">
+              <Checkbox
+                id="full-stock-exit"
+                :model-value="settings.stock_exit === 'full'"
+                aria-describedby="stock-exit-terms"
+                @update:model-value="
+                  updateSettings('stock_exit', $event === true ? 'full' : 'hold')
+                "
+              />
+              <FieldLabel for="full-stock-exit"
+                >Recommend a full exit from individual stocks</FieldLabel
+              >
+            </Field>
+            <div v-if="limits" id="stock-exit-terms" class="grid gap-1 text-sm">
+              <p>
+                IVV guides which stocks to trim alongside tax cost. We warn when a gap widens beyond
+                {{ limits.ticker_warning_pp }} percentage point per ticker or
+                {{ limits.sector_warning_pp }} per sector. These warnings never block a sale.
+              </p>
+              <p>
+                Gains must retire at least ${{ limits.extra_retirement_usd }} more than loss-first
+                or finish the exit. Loss-first considers only sales at a loss or breakeven.
+              </p>
+              <p>
+                Gross gain cap:
+                {{ settings.gain_budget_usd ? '$' + settings.gain_budget_usd : 'Uncapped' }} · Added
+                tax cap:
+                {{
+                  settings.max_incremental_tax_cost_usd
+                    ? '$' + settings.max_incremental_tax_cost_usd
+                    : 'Uncapped'
+                }}. Review both in Tax &amp; batch settings before saving.
+              </p>
+            </div>
             <div class="grid gap-3 md:grid-cols-2">
               <div class="rounded-md border bg-muted/20 p-3">
                 <h3 class="m-0! text-sm font-semibold">Current mix</h3>
                 <p class="m-0! mt-2 text-sm">
-                  ETF: {{ currentUsMix.etf }} · Direct index: {{ currentUsMix.directIndex }}
+                  Approved ETFs: {{ currentUsMix.etf }} · Stocks and completion funds:
+                  {{ currentUsMix.directIndex }}
                 </p>
               </div>
               <div class="rounded-md border bg-info-surface/30 p-3">
                 <h3 class="m-0! text-sm font-semibold">Proposed target mix</h3>
                 <p class="m-0! mt-2 text-sm">
-                  ETF:
+                  Approved ETFs:
                   {{
                     directIndexTarget === null
                       ? 'unavailable'
                       : `${settings.us_etf_target_pct.trim()}%`
                   }}
-                  · Direct index:
+                  · Stocks and completion funds:
                   {{ directIndexTargetDisplay }}
                 </p>
               </div>
@@ -124,16 +158,13 @@
                   :aria-describedby="etfTargetErrors.length ? 'us-etf-target-error' : undefined"
                   :model-value="settings.us_etf_target_pct"
                   @update:model-value="updateEtfTarget(String($event ?? ''))" /><FieldDescription
-                  >Enter an exact decimal from 0 to 100. Direct index is its exact 100%
-                  complement.</FieldDescription
+                  >Enter an exact decimal from 0 to 100. The remainder includes both individual
+                  stocks and completion funds.</FieldDescription
                 ><FieldError
                   v-if="etfTargetErrors.length"
                   id="us-etf-target-error"
                   :errors="etfTargetErrors" /></Field
             ></FieldGroup>
-            <p class="m-0! text-sm">
-              Direct index target: <strong>{{ directIndexTargetDisplay }}</strong>
-            </p>
             <div>
               <h3 class="m-0! text-sm font-semibold">Preferred replacement ETFs</h3>
               <div v-if="usCandidates.length" class="mt-2 flex flex-wrap gap-2">
@@ -150,10 +181,8 @@
             </div>
             <Alert
               ><AlertDescription
-                >ETF membership is resolved before routing. Existing individual US equities and
-                VB/VXF positions route to direct indexing if no configured ETF membership matches.
-                VB/VXF are reserved direct-index holdings, not replacement purchase
-                candidates.</AlertDescription
+                >VB and VXF are protected completion funds, not individual stocks or replacement
+                purchase candidates.</AlertDescription
               ></Alert
             >
           </CardContent>
@@ -276,6 +305,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field';
+import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import {
   Table,
@@ -300,6 +330,7 @@ import {
 } from './policy-form';
 
 const store = useWorkspaceStore();
+const limits = computed(() => store.policy?.stock_exit_limits);
 const editor = store.policyEditor;
 const editorState = editor.state;
 const settings = computed(() => editorState.form.settings);

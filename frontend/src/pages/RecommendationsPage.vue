@@ -162,6 +162,11 @@
         </dl>
         <p v-if="outcomeMessage" class="m-0 text-sm" role="status">{{ outcomeMessage }}</p>
         <AllocationReview v-if="showConfirmedMetrics" :run="currentRun" />
+        <USAllocationTransition
+          v-if="showConfirmedMetrics"
+          :transition="currentRun.portfolio_effects?.us_transition ?? null"
+          review
+        />
         <ul
           v-if="currentRun.warnings.length"
           class="m-0 list-disc pl-5 text-sm text-warning wrap-anywhere"
@@ -352,6 +357,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue';
 import AllocationReview from '@/components/AllocationReview.vue';
+import USAllocationTransition from '@/components/USAllocationTransition.vue';
 import ApiActionError from '@/components/ApiActionError.vue';
 import ResourceFreshnessNotice from '@/components/ResourceFreshnessNotice.vue';
 import ReviewTradesModal from '@/components/ReviewTradesModal.vue';
@@ -389,7 +395,7 @@ import {
 const store = useWorkspaceStore();
 
 const warningLabels: Record<string, string> = {
-  etf_harvest_variants_truncated: 'Some ETF harvest alternatives were skipped at the search limit.',
+  etf_harvest_variants_truncated: 'Some basket alternatives were skipped at the search limit.',
   tax_region_search_incomplete_deadline_or_solver:
     'The solver or deadline stopped part of the tax search.',
   share_quantity_grid_search_incomplete_continuous_relaxation_repaired:

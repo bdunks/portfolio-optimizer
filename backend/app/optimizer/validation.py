@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal
 from fractions import Fraction
 
@@ -34,6 +34,7 @@ from app.domain.portfolio_accounting import (
     planning_mark_fraction_from_inputs,
 )
 from app.domain.tax import TaxEvaluation, TaxProfile, evaluate_tax, marginal_harvest_value
+from app.domain.us_exposure import StockAlignment, compare_stock_exposure
 from app.domain.wash import (
     BuyWashSaleAssessment,
     ProposedBuy,
@@ -92,6 +93,8 @@ class CandidateValidation:
     harvest_values_usd: tuple[tuple[str, Fraction], ...] = ()
     # Lexicographic comparison of feasible outcomes, independent of legacy solver diagnostics.
     outcome_key: tuple[Fraction | int, ...] = ()
+    alignment: StockAlignment | None = None
+    loss_first: CandidateValidation | None = None
 
 
 def read_objective_policy(
@@ -310,19 +313,7 @@ def _cash_and_limits(
         ):
             reasons.append(f"buy_not_etf:{leg.ticker}")
 
-    positive_gains = [
-        effect.realized_pl_exact_usd
-        if effect.realized_pl_exact_usd is not None
-        else Fraction(effect.realized_pl_usd)
-        for effect in evaluation.lot_effects
-        if (
-            effect.realized_pl_exact_usd
-            if effect.realized_pl_exact_usd is not None
-            else Fraction(effect.realized_pl_usd)
-        )
-        > 0
-    ]
-    gross_gain = sum(positive_gains, Fraction(0))
+    gross_gain = evaluation.gross_gain_usd
 
     gain_budget = settings.gain_budget_usd
     if gain_budget is not None:
@@ -413,8 +404,9 @@ def sale_blocker(
     realized: Fraction,
     notional: Fraction,
     settings: PolicySettings,
+    stock_sleeve: str | None,
 ) -> str | None:
-    """Only a strategic fund loss can be sold until whole-US alignment is verified."""
+    """Shared eligibility before sizing and on each exact realized lot."""
     if (
         position.is_completion_etf
         or identity.is_completion_etf
@@ -422,7 +414,17 @@ def sale_blocker(
     ):
         return "protected_completion_fund"
     if position.asset_type.upper() == "EQUITY" or identity.asset_type.upper() == "EQUITY":
-        return "di_sale_deferred_whole_us_alignment_unknown"
+        if settings.stock_exit != "full":
+            return "di_sale_deferred_stock_exit_not_enabled"
+        if (
+            position.asset_type != "EQUITY"
+            or identity.asset_type != "EQUITY"
+            or position.assignment is None
+            or position.assignment.us_bucket != "direct_index"
+            or position.assignment.sleeve_key != stock_sleeve
+        ):
+            return "unverified_stock_assignment"
+        return None
     if (
         position.assignment is None
         or position.assignment.us_bucket == "direct_index"
@@ -477,11 +479,20 @@ def _trade_policy_errors(
                 continue
             notional = Fraction(effect.shares_sold) * mark
             blocker = sale_blocker(
-                position, identities[ticker], realized, notional, inputs.policy.settings
+                position,
+                identities[ticker],
+                realized,
+                notional,
+                inputs.policy.settings,
+                evaluation.transition.sleeve_key
+                if evaluation.transition and evaluation.transition.stock_exit
+                else None,
             )
             if blocker:
                 errors.append(f"{blocker}:{ticker}:{effect.broker_lot_id}")
                 continue
+            if position.asset_type == "EQUITY":
+                continue  # Stock proceeds are pooled, not a mandatory fund swap.
             terms = by_ticker.setdefault(ticker, {"ST": Fraction(0), "LT": Fraction(0)})
             terms[effect.term] += realized
             if position.assignment is not None and targets[position.assignment.sleeve_key] != 0:
@@ -635,7 +646,7 @@ def _selected_wash_history_reviews(
     )
 
 
-def validate_candidate(
+def validate_basket(
     inputs: FinancialInputs,
     legs: Sequence[ConsolidatedLeg],
     deadline: float | None = None,
@@ -707,6 +718,17 @@ def validate_candidate(
     tax = evaluate_tax(validation_tax_profile, realized_st_for_tax, realized_lt_for_tax)
     limit_errors = _cash_and_limits(inputs, normalized_legs, evaluation, tax)
     errors.extend(limit_errors)
+    alignment = None
+    if (
+        inputs.policy.settings.stock_exit == "full"
+        and evaluation.transition
+        and evaluation.transition.direct_equity_count
+    ):
+        alignment = compare_stock_exposure(inputs, evaluation)
+        if alignment:
+            warnings.extend(alignment.warnings)
+        else:
+            warnings.append("IVV comparison unavailable. Refresh ETF look-through.")
     if deadline is not None and time.monotonic() >= deadline:
         errors.append("validation_deadline_exceeded")
         return CandidateValidation(
@@ -727,7 +749,13 @@ def validate_candidate(
         )
         errors.extend(wash_errors)
         policy_errors, harvest_values = _trade_policy_errors(
-            inputs, normalized_legs, evaluation, sales, validation_tax_profile, tax, deadline
+            inputs,
+            normalized_legs,
+            evaluation,
+            sales,
+            validation_tax_profile,
+            tax,
+            deadline,
         )
         errors.extend(policy_errors)
     except WashAssessmentDeadlineError:
@@ -788,12 +816,72 @@ def validate_candidate(
         objective_components_exact=objective_components_exact,
         wash_history_reviews=wash_history_reviews if not errors else (),
         harvest_values_usd=harvest_values if not errors else (),
+        alignment=alignment,
         outcome_key=(
             band_slack,
+            -evaluation.retired_usd,
             tax.incremental_tax_cost_exact_usd or Fraction(0),  # Incomplete rates permit cash only.
+            evaluation.gross_gain_usd,
+            abs(alignment.proposed.tickers[alignment.proposed.largest_ticker])
+            if alignment and alignment.proposed and evaluation.retired_usd
+            else Fraction(0),
             allocation_drift,
             len(normalized_legs),
             len(evaluation.lot_effects),
             sum(not effect.lot_closed for effect in evaluation.lot_effects),
         ),
     )
+
+
+def gain_progress_error(
+    inputs: FinancialInputs, proposed: PortfolioEvaluation, loss_first: CandidateValidation | None
+) -> str | None:
+    """Compare actual stock dollars, never the change in a fund percentage."""
+    if not proposed.gross_gain_usd:
+        return None
+    if (
+        loss_first is None
+        or not loss_first.accepted
+        or loss_first.evaluation is None
+        or loss_first.evaluation.gross_gain_usd
+    ):
+        return "loss_first_comparison_unavailable"
+    extra = proposed.retired_usd - loss_first.evaluation.retired_usd
+    progress = proposed.transition.stock_exit if proposed.transition else None
+    if (
+        extra > 0
+        and progress is not None
+        and (
+            extra >= inputs.policy.stock_exit_limits.extra_retirement_usd
+            or not progress.remaining_usd
+        )
+    ):
+        return None
+    return "insufficient_additional_stock_retirement"
+
+
+def validate_candidate(
+    inputs: FinancialInputs,
+    legs: Sequence[ConsolidatedLeg],
+    deadline: float | None = None,
+    *,
+    loss_first_legs: tuple[ConsolidatedLeg, ...] | None = None,
+) -> CandidateValidation:
+    """Publication requires independent validation of both sides of any gain comparison."""
+    chosen = validate_basket(inputs, legs, deadline)
+    if not chosen.accepted or chosen.evaluation is None:
+        return chosen
+    comparison = None
+    if isinstance(loss_first_legs, tuple) and all(
+        isinstance(leg, ConsolidatedLeg) for leg in loss_first_legs
+    ):
+        other = (
+            chosen
+            if loss_first_legs == tuple(legs)
+            else validate_basket(inputs, loss_first_legs, deadline)
+        )
+        if other.accepted and other.evaluation is not None and not other.evaluation.gross_gain_usd:
+            comparison = other
+    if error := gain_progress_error(inputs, chosen.evaluation, comparison):
+        return replace(chosen, accepted=False, reasons=(error,), wash_history_reviews=())
+    return replace(chosen, loss_first=comparison) if comparison is not None else chosen

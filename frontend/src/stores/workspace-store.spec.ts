@@ -95,6 +95,21 @@ function optimizerRun(run_id: string): OptimizerRecommendationsResponse {
 
 afterEach(() => vi.useRealTimers());
 
+it('makes a current run stale only after a successful exposure refresh', async () => {
+  const { store } = workspace({
+    createRun: () => Promise.resolve(optimizerRun('original')),
+    refreshExposureCache: vi
+      .fn<ApiClient['refreshExposureCache']>()
+      .mockRejectedValueOnce(new Error('Refresh failed'))
+      .mockResolvedValueOnce([]),
+  });
+  await store.runOptimizer();
+  await expect(store.refreshExposureCache()).rejects.toThrow('Refresh failed');
+  expect(store.currentRunView).toBe('current');
+  await store.refreshExposureCache();
+  expect(store.currentRunView).toBe('stale');
+});
+
 it('refreshes prices without syncing and makes an old run stale in the same generation', async () => {
   const prices_updated_at = '2026-01-02T00:00:00Z';
   const refreshed = { ...portfolio, prices_updated_at, portfolio_total_usd: '120' };

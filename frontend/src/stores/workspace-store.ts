@@ -418,6 +418,12 @@ export function createWorkspaceStore(client: ApiClient = api) {
       });
     }
 
+    async function refreshExposureCache() {
+      const cache = await client.refreshExposureCache();
+      review.markCurrentRunStale();
+      return cache;
+    }
+
     function refreshPrices() {
       return perform('refreshPrices', async (isCurrent) => {
         const result = await client.refreshPrices();
@@ -533,6 +539,7 @@ export function createWorkspaceStore(client: ApiClient = api) {
       refreshWorkspace,
       syncPortfolio,
       refreshPrices,
+      refreshExposureCache,
       savePolicy,
       exportRun,
       runOptimizer: review.runOptimizer,

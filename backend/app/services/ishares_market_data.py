@@ -1,4 +1,4 @@
-"""Bounded, injected iShares holdings adapter for observed ITOT CSV responses."""
+"""Bounded iShares holdings adapter for ITOT and IVV."""
 
 from __future__ import annotations
 
@@ -18,6 +18,7 @@ from app.domain.exposure import DimensionCoverage
 from app.schemas import ExposureInput
 
 ITOT_URL = "https://www.ishares.com/us/products/239724/ishares-core-s-p-total-u-s-stock-market-etf/latest-holdings.csv"
+IVV_URL = "https://www.ishares.com/us/products/239726/ishares-core-sp-500-etf/latest-holdings.csv"
 MAX_RESPONSE_BYTES = 8 * 1024 * 1024
 _WEIGHT_PLACES = 24
 _REQUIRED = {"Ticker", "Name", "Sector", "Asset Class", "Market Value", "Location", "Exchange"}
@@ -41,8 +42,11 @@ class IsharesFundConfig:
     url: str
 
     def __post_init__(self) -> None:
-        if self.ticker != "ITOT" or self.url != ITOT_URL:
-            raise IsharesMarketDataError("only the verified ITOT fund and §5 URL are supported")
+        if (self.ticker, self.url) not in {("ITOT", ITOT_URL), ("IVV", IVV_URL)}:
+            raise IsharesMarketDataError("Expected the configured ITOT or IVV holdings URL")
+
+
+DEFAULT_ISHARES_FUNDS = (IsharesFundConfig("ITOT", ITOT_URL), IsharesFundConfig("IVV", IVV_URL))
 
 
 @dataclass(frozen=True, slots=True)
@@ -194,6 +198,13 @@ def _normalized_weights(
     return tuple(values)
 
 
+def us_equity_ticker(ticker: str | None, location: str | None) -> str | None:
+    if not ticker or not location or location.casefold() != "united states":
+        return None
+    key = ticker.strip().upper()
+    return key if re.fullmatch(r"[A-Z][A-Z0-9.]{0,9}", key) else None
+
+
 def fetch_ishares_exposures(
     config: IsharesFundConfig,
     client: httpx.Client,
@@ -252,25 +263,12 @@ def fetch_ishares_exposures(
     eligible = [
         row for row in holdings if row.asset_class.casefold() == "equity" and row.market_value > 0
     ]
-    ticker_counts = Counter(
-        row.ticker.strip().upper()
-        for row in eligible
-        if row.location.casefold() == "united states" and row.ticker.strip() not in {"-", "—"}
-    )
-
-    def usable_ticker(row: IsharesHolding) -> bool:
-        ticker = row.ticker.strip().upper()
-        return (
-            row.location.casefold() == "united states"
-            and ticker not in {"-", "—"}
-            and ticker_counts[ticker] == 1
-            and re.fullmatch(r"[A-Z][A-Z0-9.]{0,9}", ticker) is not None
-        )
-
+    ticker_counts = Counter(us_equity_ticker(row.ticker, row.location) for row in eligible)
     dimensions: dict[tuple[str, str], list[Decimal]] = {}
     for row in eligible:
-        if usable_ticker(row):
-            dimensions.setdefault(("security", row.ticker.strip().upper()), []).append(row.weight)
+        ticker = us_equity_ticker(row.ticker, row.location)
+        if ticker and ticker_counts[ticker] == 1:
+            dimensions.setdefault(("security", ticker), []).append(row.weight)
         if row.sector not in {"", "-", "—"}:
             dimensions.setdefault(("sector", row.sector), []).append(row.weight)
         if row.location not in {"", "-", "—"}:

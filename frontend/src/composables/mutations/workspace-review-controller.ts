@@ -227,6 +227,7 @@ export function createWorkspaceReviewController({
     observeSourceGeneration,
     observeActivePolicyRevision,
     observePricesUpdatedAt,
+    markCurrentRunStale,
     runOptimizer,
     openSavedRun,
     clearCurrentRun,

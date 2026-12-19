@@ -133,6 +133,10 @@
               </dd>
             </div>
           </dl>
+          <USAllocationTransition
+            :transition="run.portfolio_effects?.us_transition ?? null"
+            review
+          />
         </section>
 
         <WorkspaceEmptyState v-if="selectedLegs.length === 0" title="No orders selected">
@@ -260,6 +264,7 @@ import {
   DialogTrigger,
 } from '@/components/ui/dialog';
 import ApiActionError from '@/components/ApiActionError.vue';
+import USAllocationTransition from '@/components/USAllocationTransition.vue';
 import WashHistoryReview from '@/components/WashHistoryReview.vue';
 import WorkspaceEmptyState from '@/components/WorkspaceEmptyState.vue';
 import { useWorkspaceStore } from '@/stores/workspace-store';

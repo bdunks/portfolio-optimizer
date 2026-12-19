@@ -29,7 +29,13 @@ def test_policy_get_is_read_only_and_returns_unsaved_defaults(
     assert "ETag" not in first.headers
     body = first.json()
     assert body["policy"] is None
-    assert set(body) == {"policy", "defaults"}
+    assert body["defaults"]["settings"]["stock_exit"] == "hold"
+    assert body["stock_exit_limits"] == {
+        "benchmark": "IVV",
+        "ticker_warning_pp": "1",
+        "sector_warning_pp": "2",
+        "extra_retirement_usd": "1000",
+    }
     assert body["defaults"]["sleeves"] == []
     assert "allowed_securities" not in body["defaults"]
     with app.state.runtime.session_factory() as session:

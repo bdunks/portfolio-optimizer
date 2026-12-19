@@ -49,15 +49,16 @@ it('withholds a matching-generation run with contradictory reverse leg ownership
     us_transition: {
       sleeve_key: 'equity',
       label: 'US equities',
-      current: { etf_pct: '10.00', direct_index_pct: '90.00' },
+      current: { etf_pct: '10.00', direct_index_pct: '90.00', completion_etf_value_usd: '65.106' },
+      stock_exit: { opening_usd: '0', already_exited: true },
       proposed_basket: null,
       target: {
         us_sleeve_whole_portfolio_pct: '100.00',
         etf_pct: '60.00',
         direct_index_pct: '40.00',
       },
-      direct_equity_count: 1,
-      completion_etf_tickers: ['NEWETF'],
+      direct_equity_count: 0,
+      completion_etf_tickers: ['VB'],
     },
   };
   const run = {
@@ -195,6 +196,9 @@ it('withholds a matching-generation run with contradictory reverse leg ownership
   expect(html).toContain('No confirmed recommendations are available.');
   expect(html).toContain('No selected current recommendation basket');
   expect(html).toContain('72.34');
+  expect(html).toContain('Already exited');
+  expect(html).toContain('Completion ETFs: 65.106 USD');
+  expect(html).not.toContain('Proposed retirement');
   expect(html).not.toContain('91.23');
   expect(html).not.toContain('987,654.32');
   expect(html).not.toContain('RUN_ONLY_GROUP_SENTINEL');

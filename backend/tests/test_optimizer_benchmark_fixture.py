@@ -105,11 +105,11 @@ def test_recent_loss_scenario_links_recent_acquisition_to_lot_and_old_loss() -> 
 
 
 @pytest.mark.parametrize("scenario", ["replacement_buy", "recent_loss"])
-def test_full_sized_stock_scenarios_defer_di_without_whole_us_evidence(scenario: str) -> None:
+def test_full_sized_stock_scenarios_hold_stocks_by_default(scenario: str) -> None:
     inputs = build_optimizer_benchmark_inputs(seed=17, scenario=scenario)
     result = optimize_worker(OptimizerRequest(inputs), time.monotonic() + 10.0)
 
     assert result.status in {"ready", "no_trade"}, result.metadata.warnings
-    assert any("whole-US alignment is unknown" in reason for reason in result.metadata.warnings)
+    assert any("Individual stocks are on hold" in reason for reason in result.metadata.warnings)
     assert not any(leg.side == "SELL" and leg.ticker.startswith("EQ") for leg in result.legs)
     assert validate_candidate(inputs, result.legs).accepted

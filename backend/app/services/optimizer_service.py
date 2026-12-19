@@ -225,6 +225,9 @@ def _run_display_context(run: OptimizerRun) -> dict[str, object]:
                 ]
                 display_settings = dict(settings)
                 display_settings["us_etf_target_pct"] = allocation.get("us_etf_target_pct")
+                limits = policy.get("stock_exit_limits")
+                if settings.get("stock_exit") == "full" and isinstance(limits, dict):
+                    display_settings.update(limits)
                 return {
                     "available": True,
                     "source": "frozen_input_bundle",
@@ -561,6 +564,7 @@ async def run_validated_candidate(
             inputs,
             candidate.legs,
             metadata.cash_only_legs if sell_lot_ids is None else None,
+            metadata.loss_first_legs,
             deadline=worker_result.overall_deadline,
         )
         raw_validation = None
@@ -1055,6 +1059,7 @@ def _validated_lot_effects(
 @dataclass(frozen=True, slots=True)
 class _CandidatePublicationPlan:
     legs: tuple[ConsolidatedLeg, ...]
+    stock_tickers: frozenset[str]
     group_ids: list[str]
     rank_for_group: Mapping[str, int]
     active_group_ids: list[str]
@@ -1481,6 +1486,9 @@ def _prepare_candidate_publication(
     )
     return _CandidatePublicationPlan(
         legs=legs,
+        stock_tickers=frozenset(
+            row.ticker.upper() for row in prepared.inputs.positions if row.asset_type == "EQUITY"
+        ),
         group_ids=group_ids,
         rank_for_group=rank_for_group,
         active_group_ids=active_group_ids,
@@ -1535,6 +1543,7 @@ def _persist_legs(
         and (position := prepared.inputs.position_for(leg.ticker)) is not None
         and position.assignment is not None
     }
+    replacement_sleeves = {key for ticker, key in sales.items() if ticker not in plan.stock_tickers}
     buy_sleeves = {row.ticker.upper(): row.sleeve_key for row in allocation.allowed_securities}
     seen_leg_keys: set[tuple[str, str]] = set()
     for leg in legs:
@@ -1614,13 +1623,17 @@ def _persist_legs(
             leg_sleeve = buy_sleeves[leg.ticker.upper()]
             purpose = (
                 "Required replacement, including any additional allocation"
+                if leg_sleeve in replacement_sleeves
+                else "Reinvest pooled proceeds in US equities"
                 if leg_sleeve in sales.values()
                 else "Fund an underweight sleeve"
             )
         else:
             leg_sleeve = sales[leg.ticker]
             purpose = (
-                "Harvest a zero-target loss; no replacement required"
+                "Reduce individual stock exposure; proceeds join available cash"
+                if leg.ticker in plan.stock_tickers
+                else "Harvest a zero-target loss; no replacement required"
                 if sleeves[leg_sleeve].target_pct == 0
                 else "Harvest a loss and restore sleeve exposure"
             )
@@ -1858,7 +1871,12 @@ def _persist_groups(
                     sleeve_key = resolution.assignment.sleeve_key
                     break
         group_id = persisted_group_ids[core_group_id]
-        if group_sells:
+        stock_sales = sum(leg.ticker in plan.stock_tickers for leg in group_sells)
+        if stock_sales and stock_sales < len(group_sells):
+            rationale_text = "Reduce individual stock exposure and harvest material fund losses."
+        elif stock_sales:
+            rationale_text = "Reduce individual stock exposure; proceeds join available cash."
+        elif group_sells:
             rationale_text = "Harvest material fund losses with positive marginal tax value."
         elif group_buys:
             rationale_text = "Allocate available cash to an underweight sleeve."

@@ -249,6 +249,7 @@ export type PolicyDocument = {
 export type PolicyResponse = {
   "policy": PolicyDocument | null;
   "defaults": PolicyDocument;
+  "stock_exit_limits"?: StockExitLimits;
 };
 
 export type PolicySaveResponse = {
@@ -256,6 +257,7 @@ export type PolicySaveResponse = {
 };
 
 export type PolicySettingsInput = {
+  "stock_exit"?: "hold" | "full";
   "short_term_tax_rate": string | null;
   "us_etf_target_pct": string;
   "long_term_tax_rate": string | null;
@@ -278,6 +280,7 @@ export type PolicySettingsInput = {
 };
 
 export type PolicySettingsResponse = {
+  "stock_exit"?: "hold" | "full";
   "short_term_tax_rate": string | null;
   "us_etf_target_pct": string;
   "long_term_tax_rate": string | null;
@@ -444,6 +447,22 @@ export type SleeveInput = {
   "etfs": Array<string>;
 };
 
+export type StockExitLimits = {
+  "benchmark"?: "IVV";
+  "ticker_warning_pp"?: string;
+  "sector_warning_pp"?: string;
+  "extra_retirement_usd"?: string;
+};
+
+export type StockExitResponse = {
+  "opening_usd": string;
+  "remaining_usd": string;
+  "retired_usd": string;
+  "retired_pct": string | null;
+  "already_exited": boolean;
+  "exited_tickers": Array<string>;
+};
+
 export type SyncResponseDTO = {
   "generation": number;
   "status": "complete";
@@ -469,6 +488,7 @@ export type TransitionStateResponse = {
   "etf_pct": string | null;
   "direct_index_value_usd": string;
   "direct_index_pct": string | null;
+  "completion_etf_value_usd"?: string | null;
 };
 
 export type TransitionTargetResponse = {
@@ -485,6 +505,8 @@ export type USTransitionResponse = {
   "target": TransitionTargetResponse;
   "direct_equity_count": number;
   "completion_etf_tickers": Array<string>;
+  "stock_exit"?: StockExitResponse | null;
+  "net_out_of_us_usd"?: string | null;
 };
 
 export type WashAcquisitionResponse = {

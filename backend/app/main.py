@@ -34,7 +34,7 @@ from app.routers import (
 )
 from app.schemas import SQLITE_INT_MAX, SQLITE_INT_MIN
 from app.services.errors import AppError
-from app.services.ishares_market_data import ITOT_URL, IsharesFundConfig
+from app.services.ishares_market_data import DEFAULT_ISHARES_FUNDS, IsharesFundConfig
 from app.services.market_data import VanguardFundConfig
 
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
@@ -145,9 +145,7 @@ def create_app(overrides: AppOverrides | None = None) -> FastAPI:
     publication_hook = configuration.publication_hook
     etrade_oauth = configuration.etrade_oauth
     exposure_sources = (
-        (IsharesFundConfig("ITOT", ITOT_URL),)
-        if overrides is None
-        else configuration.exposure_sources
+        DEFAULT_ISHARES_FUNDS if overrides is None else configuration.exposure_sources
     )
     exposure_client = configuration.exposure_client
     exposure_clock = configuration.exposure_clock
@@ -368,7 +366,7 @@ def _standard_app(*, exposure_clock: Callable[[], datetime] | None = None) -> Fa
     return create_app(
         AppOverrides(
             exposure_clock=exposure_clock,
-            exposure_sources=(IsharesFundConfig("ITOT", ITOT_URL),),
+            exposure_sources=DEFAULT_ISHARES_FUNDS,
             use_environment_etrade=True,
         )
     )

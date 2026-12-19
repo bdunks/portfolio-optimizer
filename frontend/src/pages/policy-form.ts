@@ -127,6 +127,7 @@ export function createEmptyPolicySettings(
   return {
     short_term_tax_rate: '',
     us_etf_target_pct: '100',
+    stock_exit: 'hold',
     long_term_tax_rate: '',
     st_loss_carryforward_usd: '',
     lt_loss_carryforward_usd: '',
@@ -274,6 +275,7 @@ export function policySettingsToInput(
   const value: PolicySettingsInput = {
     short_term_tax_rate: nullable(percentToFractionString(settings.short_term_tax_rate)),
     us_etf_target_pct: required(settings.us_etf_target_pct),
+    stock_exit: settings.stock_exit === 'full' ? 'full' : 'hold',
     long_term_tax_rate: nullable(percentToFractionString(settings.long_term_tax_rate)),
     st_loss_carryforward_usd: required(settings.st_loss_carryforward_usd),
     lt_loss_carryforward_usd: required(settings.lt_loss_carryforward_usd),

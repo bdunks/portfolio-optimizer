@@ -1658,6 +1658,15 @@
                 "type": "null"
               }
             ]
+          },
+          "stock_exit_limits": {
+            "$ref": "#/components/schemas/StockExitLimits",
+            "default": {
+              "benchmark": "IVV",
+              "extra_retirement_usd": "1000",
+              "sector_warning_pp": "2",
+              "ticker_warning_pp": "1"
+            }
           }
         },
         "required": [
@@ -1775,6 +1784,15 @@
           },
           "st_loss_carryforward_usd": {
             "title": "St Loss Carryforward Usd",
+            "type": "string"
+          },
+          "stock_exit": {
+            "default": "hold",
+            "enum": [
+              "hold",
+              "full"
+            ],
+            "title": "Stock Exit",
             "type": "string"
           },
           "target_retained_net_loss_usd": {
@@ -1907,6 +1925,15 @@
           },
           "st_loss_carryforward_usd": {
             "title": "St Loss Carryforward Usd",
+            "type": "string"
+          },
+          "stock_exit": {
+            "default": "hold",
+            "enum": [
+              "hold",
+              "full"
+            ],
+            "title": "Stock Exit",
             "type": "string"
           },
           "target_retained_net_loss_usd": {
@@ -2801,6 +2828,84 @@
         "title": "SleeveInput",
         "type": "object"
       },
+      "StockExitLimits": {
+        "additionalProperties": false,
+        "description": "One owner-approved policy; freeze its exact terms rather than exposing more knobs.",
+        "properties": {
+          "benchmark": {
+            "const": "IVV",
+            "default": "IVV",
+            "title": "Benchmark",
+            "type": "string"
+          },
+          "extra_retirement_usd": {
+            "default": "1000",
+            "title": "Extra Retirement Usd",
+            "type": "string"
+          },
+          "sector_warning_pp": {
+            "default": "2",
+            "title": "Sector Warning Pp",
+            "type": "string"
+          },
+          "ticker_warning_pp": {
+            "default": "1",
+            "title": "Ticker Warning Pp",
+            "type": "string"
+          }
+        },
+        "title": "StockExitLimits",
+        "type": "object"
+      },
+      "StockExitResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "already_exited": {
+            "title": "Already Exited",
+            "type": "boolean"
+          },
+          "exited_tickers": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Exited Tickers",
+            "type": "array"
+          },
+          "opening_usd": {
+            "title": "Opening Usd",
+            "type": "string"
+          },
+          "remaining_usd": {
+            "title": "Remaining Usd",
+            "type": "string"
+          },
+          "retired_pct": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Retired Pct"
+          },
+          "retired_usd": {
+            "title": "Retired Usd",
+            "type": "string"
+          }
+        },
+        "required": [
+          "opening_usd",
+          "remaining_usd",
+          "retired_usd",
+          "retired_pct",
+          "already_exited",
+          "exited_tickers"
+        ],
+        "title": "StockExitResponse",
+        "type": "object"
+      },
       "SyncResponseDTO": {
         "additionalProperties": false,
         "properties": {
@@ -2915,6 +3020,17 @@
       "TransitionStateResponse": {
         "additionalProperties": false,
         "properties": {
+          "completion_etf_value_usd": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Completion Etf Value Usd"
+          },
           "direct_index_pct": {
             "anyOf": [
               {
@@ -3010,6 +3126,17 @@
             "title": "Label",
             "type": "string"
           },
+          "net_out_of_us_usd": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Net Out Of Us Usd"
+          },
           "proposed_basket": {
             "anyOf": [
               {
@@ -3023,6 +3150,16 @@
           "sleeve_key": {
             "title": "Sleeve Key",
             "type": "string"
+          },
+          "stock_exit": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StockExitResponse"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "target": {
             "$ref": "#/components/schemas/TransitionTargetResponse"

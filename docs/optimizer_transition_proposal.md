@@ -1,6 +1,6 @@
 # Cash-first rebalancing and a measured DI exit
 
-**Owner-approved design · Implementation pending · Backlog `m-020`**
+**Owner-approved design · Phase B corrected by `d-0081` and `d-0082` · Backlog `m-020`**
 
 The goal is to **retire individual stocks without losing the market exposure they provided**. Use cash to rebalance. Harvest worthwhile fund losses. Do not sell an appreciated ETF to improve a percentage on a dashboard.
 
@@ -29,8 +29,8 @@ Wider bands leave that path open. A zero gain budget also blocks desired DI gain
 | --- | --- |
 | Strategic ETF at a gain or breakeven | **Hold.** No exception for drift, zero target, changed preference or a favorable net tax result. |
 | Strategic ETF at a loss | Harvest only if the actual sale is material and saves modeled tax. Replace its exposure at the highest eligible saved rank. A retired sleeve can exit at a qualifying loss without buying back. |
-| Completion ETF, including VB or VXF | **Hold for now**, even at a loss. Count the exposure it still provides. |
-| Individual DI stock | Prefer losses and flat lots. Allow gains for worthwhile extra progress within the tax, gain and alignment limits. |
+| Completion ETF, including VB or VXF | **Hold for now**, even at a loss. Count it in the US allocation, not in direct stocks. |
+| Individual DI stock | Prefer losses and flat lots. Allow gains for worthwhile extra progress within the tax and gain limits. |
 
 Apply protection **per lot**, including after rounding and when the user changes selected groups. If clearing a recent purchase for a wash sale would require selling a protected ETF lot, skip the harvest. Never disguise a large sale with a token replacement BUY.
 
@@ -51,36 +51,17 @@ If no permitted sale helps, show the remaining cash need. Waiting is an acceptab
 
 Keep three questions separate.
 
-### Which stocks might be worth trimming?
+### Which individual equity lots should be evaluated first?
 
-Compare **individual stocks only** with a large-cap proxy such as IVV or VOO. Flag overweights and low-cost lots. This is optional: a benchmark need not be purchased, and selling a proxy overweight is not automatically good for the whole portfolio.
+Every individual equity is in scope for eventual full exit (`d-0075`). There is no residual stock target. Prefer tax-efficient trims that reduce overweights versus IVV. Once full exit is confirmed and both existing caps reviewed, there is no additional gain switch (`d-0077`).
 
-### What will the US sleeve actually own?
+### What concentration is left in the direct stocks?
 
-Use one broad reference, such as ITOT or VTI. For each issuer, sector and size segment:
+The direct stocks approximate IVV. VTI and ITOT are possible destinations for the proceeds, not the yardstick for the remaining stock book. Exclude VB and all other ETFs from this comparison.
 
-```text
-Desired direct-stock dollars = whole-US target dollars − exposure already in funds
-Active dollars               = actual direct-stock dollars − desired direct-stock dollars
-```
+If $100,000 remains in stocks, a $7,000 position has a 7% weight. If IVV holds 5%, the gap is +2 percentage points. Selling $10,000 of other stocks increases the weight to 7.78%, widening the gap to +2.78 points. Warn, but don't veto an otherwise worthwhile sale. A hard percentage limit could strand the last few stocks as the denominator shrinks. At zero stocks the exit is complete.
 
-Use the actual holdings of every retained or proposed fund. [VB](https://fund-docs.vanguard.com/F0969.pdf) covers small caps; [VXF](https://fund-docs.vanguard.com/F0965.pdf) is designed to complement the S&P 500. Neither justifies subtracting a flat “tail” percentage from every segment. Buying the exact benchmark with new cash can dilute a percentage mismatch without reducing its dollar size.
-
-**Worked example — why the stock-only comparison is insufficient**
-
-A synthetic $100 US sleeve holds two stocks and a completion fund. Sell $10 of each stock and buy $20 of the broad benchmark. Keep the completion fund.
-
-| Exposure | Target | Before | After |
-| --- | ---: | ---: | ---: |
-| A | 40% | 40% | 38% |
-| B | 40% | 40% | 38% |
-| Other | 20% | 20% | 24% |
-
-The remaining direct stocks still match a 50/50 proxy. Yet whole-sleeve active share (half the sum of absolute weight gaps) rose from **0% to 4%**. That is a holdings difference, not forecast tracking error. If retaining a fund limits further progress, show the conflict rather than overriding protection.
-
-**Missing data means no DI sales.** If required whole-US coverage is missing, stale or unreliable, defer even loss and flat DI lots. Explain the gap. Cash deployment and independently eligible ETF harvests can still proceed. A missing optional proxy is different: skip that comparison only.
-
-At review time both local cache-status endpoints showed ITOT configured but missing. The standard application does not supply the complete set of required exposures by default. **Expect DI sales to pause in Phase A.** Phase B must establish coverage, approve the alignment limits and verify the actual basket before resuming them. We have not established whether VB is correctly sized.
+Use the [cached IVV comparison](optimizer_exposure_coverage.md) when available. Missing evidence does not block a sale. The [earlier experiment](optimizer_alignment_comparison.md) studied a different question: alignment of the whole US sleeve.
 
 ### How much stock exposure actually went away?
 
@@ -88,7 +69,7 @@ Measure direct-stock dollars sold at frozen prices divided by opening direct-sto
 
 ## 4. What should the user set?
 
-**Allocation Policy — save financial intent.** Keep allocation, fund rank, stock-exit goal, benchmark, alignment protections, tax facts, both ceilings and harvest criteria. A $100 gain offset by a $100 loss still consumes $100 of gross gain allowance. The retained-loss target caps discounted credit; it does not stop harvesting.
+**Allocation Policy — save financial intent.** Keep allocation, fund rank, stock-exit goal, benchmark, concentration warnings, tax facts, both ceilings and harvest criteria. A $100 gain offset by a $100 loss still consumes $100 of gross gain allowance. The retained-loss target caps discounted credit; it does not stop harvesting.
 
 **Recommendations — choose the work to review.** Show total orders including BUYs, with an optional tighter lot limit. One SELL order can cover many lots. Retire the four solver weights and separate sell-ticker knob without hiding or widening existing constraints. The [current API](../backend/app/services/optimizer_service.py) already supports tightening per-run limits; both UI entry points currently send defaults.
 
@@ -102,7 +83,7 @@ Start with alternative baskets using the existing solver. Measure **10, 60 and 3
 
 The earlier planners in `~/dev/portfolio-transition/di-exit-plan/` are references, not dependencies:
 
-- `simple_planner.py` coordinates overweight trims and checks active share, assuming proceeds buy [IVV](https://www.ishares.com/us/products/239726/ivv-ishares-core-sp-500-etf).
+- `simple_planner.py` coordinates sales of overweight positions and checks active share, assuming proceeds buy [IVV](https://www.ishares.com/us/products/239726/ivv-ishares-core-sp-500-etf).
 - `planner.py` delegates to `optimizer.py` to compare conversion first, then alignment, pace and tax, assuming [ITOT](https://www.ishares.com/us/products/239724/ITOT).
 
 Both exclude existing ETFs from the modeled stock book. Borrow the ideas, not those assumptions, projected years or execution shortcuts.
@@ -124,8 +105,8 @@ backlog task show t-0228 --verbose --json
 | C · Evaluate search | `t-0240`–`t-0244` | Compare breadth, time and review limits separately under the [quality protocol](optimizer_quality_protocol.md). |
 | D · Simplify and verify | `t-0245`–`t-0247` | Migrate controls safely and verify the complete review experience. |
 
-**Settled:** fund protection (`d-0067`), coverage and progress (`d-0068`), pooled proceeds and best-permitted default (`d-0069`), search evaluation (`d-0070`), policy vs review controls (`d-0071`).
+**Settled:** full exit, IVV guidance and tax prioritization, no separate gains switch or legacy ETF-target workflow, minimum additional dollars for gains (`d-0075`, `d-0077`–`d-0081`), fund protection (`d-0067`), stock progress (`d-0068`), pooled proceeds and best-permitted default (`d-0069`), sync-time omission warning only (`d-0082`). Search evaluation (`d-0070`) and later control changes (`d-0071`) are outside Phase B.
 
-**Still needs owner input:** data sources and coverage rules (`t-0233`); numerical alignment tolerances, meaningful progress and existing stock goals (`t-0236`); benchmark effort and production search choice (`t-0240`, `t-0243`); migration of saved limits (`t-0245`). Do not guess these values.
+**Approved policy:** explicit full exit. Warn for worsening gaps over 1 pp per ticker or 2 pp per sector. Require $1,000 extra retirement versus loss-first or finish the exit with positive extra progress, subject to both caps.
 
 Tasks start in Draft. Follow native prerequisites and read the referenced decisions before implementation. Use synthetic fixtures and isolated databases. No live broker calls, order placement, activity reset or implementation approval follows from this document.

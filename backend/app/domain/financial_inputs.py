@@ -59,6 +59,17 @@ class PolicySettings:
     objective_allocation_weight: Decimal | None = None
     objective_tax_weight: Decimal | None = None
     objective_cleanup_weight: Decimal | None = None
+    stock_exit: Literal["hold", "full"] = "hold"
+
+
+@dataclass(frozen=True, slots=True)
+class StockExitLimits:
+    """One owner-approved policy; freeze its exact terms rather than exposing more knobs."""
+
+    benchmark: Literal["IVV"] = "IVV"
+    ticker_warning_pp: Decimal = Decimal(1)
+    sector_warning_pp: Decimal = Decimal(2)
+    extra_retirement_usd: Decimal = Decimal(1000)
 
 
 @dataclass(frozen=True, slots=True)
@@ -70,6 +81,7 @@ class PolicyInput:
     status: str = ""
     created_at: ProvenanceDateTime | None = None
     activated_at: ProvenanceDateTime | None = None
+    stock_exit_limits: StockExitLimits = StockExitLimits()
 
 
 @dataclass(frozen=True, slots=True)
@@ -212,6 +224,10 @@ class LookThroughExposureInput:
 class ExposureDimensionCoverageInput:
     dimension: str
     complete: StrictBool
+    covered_weight: Decimal | None = None
+    observed_item_count: StrictInt | None = None
+    scope_item_count: StrictInt | None = None
+    provider_universe_verified: StrictBool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -220,6 +236,8 @@ class ExposureCacheInput:
     provider: str
     as_of_date: date
     dimensions: tuple[ExposureDimensionCoverageInput, ...]
+    publication_revision: StrictInt = 0
+    sector_by_ticker: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

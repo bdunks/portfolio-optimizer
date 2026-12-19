@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import UTC, date, datetime
 from decimal import Decimal
-from typing import Any, override
+from typing import Any, Literal, override
 from uuid import uuid4
 
 from sqlalchemy import (
@@ -341,6 +341,25 @@ class ExposureDimensionCoverage(Base):
     provider_universe_verified: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
 
 
+class ExposureListing(Base):
+    __tablename__ = "exposure_listing"
+
+    fund_ticker: Mapped[str] = mapped_column(
+        ForeignKey("exposure_cache_state.ticker", ondelete="CASCADE"), primary_key=True
+    )
+    ordinal: Mapped[int] = mapped_column(Integer, primary_key=True)
+    ticker: Mapped[str | None] = mapped_column(Text)
+    name: Mapped[str | None] = mapped_column(Text)
+    asset_class: Mapped[str] = mapped_column(Text)
+    weight: Mapped[Decimal | None] = mapped_column(DecimalText())
+    country: Mapped[str | None] = mapped_column(Text)
+    exchange: Mapped[str | None] = mapped_column(Text)
+    cusip: Mapped[str | None] = mapped_column(Text)
+    sedol: Mapped[str | None] = mapped_column(Text)
+    sector: Mapped[str | None] = mapped_column(Text)
+    industry: Mapped[str | None] = mapped_column(Text)
+
+
 class Policy(Base):
     __tablename__ = "policy"
     __table_args__ = (CheckConstraint("id = 1", name="ck_policy_singleton"),)
@@ -394,6 +413,9 @@ class Policy(Base):
     )
     objective_cleanup_weight: Mapped[Decimal] = mapped_column(
         DecimalText(), nullable=False, default=Decimal("1.0")
+    )
+    stock_exit: Mapped[Literal["hold", "full"]] = mapped_column(
+        String(4), nullable=False, default="hold", server_default=text("'hold'")
     )
 
 

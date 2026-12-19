@@ -116,6 +116,9 @@ test('policy saves exact percentages and retained loss through the API', async (
   await page.goto(new URL('/#/policy', seededApp.baseUrl).toString());
   const etfTarget = page.getByRole('textbox', { name: 'ETF target within US sleeve' });
   await etfTarget.fill('65.00000000000000000001');
+  const exit = page.getByRole('checkbox', { name: 'Recommend a full exit from individual stocks' });
+  await expect(exit).not.toBeChecked();
+  await exit.click();
   const retainedLoss = page.getByRole('textbox', { name: 'Target retained net loss (USD)' });
   await retainedLoss.fill('2345.670000000000001');
   const save = page.waitForResponse(
@@ -130,6 +133,7 @@ test('policy saves exact percentages and retained loss through the API', async (
   expect(saved.policy.settings.target_retained_net_loss_usd).toBe('2345.670000000000001');
   await page.reload();
   await expect(etfTarget).toHaveValue('65.00000000000000000001');
+  await expect(exit).toBeChecked();
   await expect(retainedLoss).toHaveValue('2345.670000000000001');
   await expect(page.getByText('Require individual manual order approval: Always on')).toBeVisible();
   await page.setViewportSize({ width: 390, height: 844 });

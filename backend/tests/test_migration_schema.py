@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import Engine, text
+from sqlalchemy import Connection, Engine, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -22,6 +22,8 @@ from app.db.models import (
     Base,
     BrokerTransaction,
     CurrentPosition,
+    ExposureCacheState,
+    ExposureListing,
     OptimizerRun,
     Policy,
     PolicyAllowedSecurity,
@@ -53,6 +55,53 @@ def _upgrade_to_initial_schema(engine: Engine) -> None:
     with engine.begin() as connection:
         config.attributes["connection"] = connection
         command.upgrade(config, "0001_initial_schema")
+
+
+def test_listing_upgrade_preserves_cached_publication_and_saved_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    engine = create_database_engine(f"sqlite:///{tmp_path / 'listings.sqlite3'}")
+    root = Path(__file__).resolve().parents[1]
+    config = Config(str(root / "alembic.ini"))
+    config.set_main_option("script_location", str(root / "migrations"))
+    now = datetime(2026, 1, 1, tzinfo=UTC)
+    try:
+        monkeypatch.setenv("PORTFOLIO_DATABASE_URL", str(engine.url))
+        command.upgrade(config, "0006_market_quote_refresh")
+        with Session(engine) as session, session.begin():
+            session.add(
+                ExposureCacheState(
+                    ticker="ITOT",
+                    provider="ishares",
+                    as_of_date=now.date(),
+                    cached_at=now,
+                    publication_revision=3,
+                    last_attempt_status="success",
+                )
+            )
+            session.add(
+                OptimizerRun(
+                    id="saved",
+                    policy_revision_id="policy",
+                    source_generation=1,
+                    as_of=now,
+                    status="COMPLETE",
+                    frozen_input_bundle={"original": "0.333333333333333333"},
+                )
+            )
+
+        upgrade_database(engine)
+
+        with Session(engine) as session:
+            state = session.get(ExposureCacheState, "ITOT")
+            run = session.get(OptimizerRun, "saved")
+            assert state is not None
+            assert state.publication_revision == 3
+            assert run is not None
+            assert run.frozen_input_bundle == {"original": "0.333333333333333333"}
+            assert session.get(ExposureListing, ("ITOT", 0)) is None
+    finally:
+        engine.dispose()
 
 
 def test_upgrade_removes_legacy_recommendation_annotations(tmp_path: Path) -> None:
@@ -109,6 +158,53 @@ def test_upgrade_removes_legacy_recommendation_annotations(tmp_path: Path) -> No
         engine.dispose()
 
 
+def _insert_policy_without_exit_intent(connection: Connection) -> None:
+    connection.execute(
+        text(
+            "INSERT INTO policy ("
+            "id, save_token, saved_at, short_term_tax_rate, long_term_tax_rate, "
+            "st_loss_carryforward_usd, lt_loss_carryforward_usd, "
+            "ytd_realized_st_usd, ytd_realized_lt_usd, target_retained_net_loss_usd, "
+            "min_tlh_loss_pct, min_tlh_loss_usd, gain_budget_usd, "
+            "max_sell_tickers_per_batch, max_sell_lots_per_batch, "
+            "max_incremental_tax_cost_usd, max_total_orders_per_batch, "
+            "objective_band_weight, objective_allocation_weight, objective_tax_weight, "
+            "objective_cleanup_weight) VALUES ("
+            ":id, :save_token, :saved_at, :short_term_tax_rate, :long_term_tax_rate, "
+            ":st_loss_carryforward_usd, :lt_loss_carryforward_usd, "
+            ":ytd_realized_st_usd, :ytd_realized_lt_usd, :target_retained_net_loss_usd, "
+            ":min_tlh_loss_pct, :min_tlh_loss_usd, :gain_budget_usd, "
+            ":max_sell_tickers_per_batch, :max_sell_lots_per_batch, "
+            ":max_incremental_tax_cost_usd, :max_total_orders_per_batch, "
+            ":objective_band_weight, :objective_allocation_weight, :objective_tax_weight, "
+            ":objective_cleanup_weight)"
+        ),
+        {
+            "id": 1,
+            "save_token": "server-default-test",
+            "saved_at": "2026-01-01 00:00:00",
+            "short_term_tax_rate": None,
+            "long_term_tax_rate": None,
+            "st_loss_carryforward_usd": "0",
+            "lt_loss_carryforward_usd": "0",
+            "ytd_realized_st_usd": "0",
+            "ytd_realized_lt_usd": "0",
+            "target_retained_net_loss_usd": "3000",
+            "min_tlh_loss_pct": "3",
+            "min_tlh_loss_usd": "100",
+            "gain_budget_usd": None,
+            "max_incremental_tax_cost_usd": None,
+            "max_sell_tickers_per_batch": 10,
+            "max_sell_lots_per_batch": 20,
+            "max_total_orders_per_batch": 12,
+            "objective_band_weight": "1",
+            "objective_allocation_weight": "1",
+            "objective_tax_weight": "1",
+            "objective_cleanup_weight": "1",
+        },
+    )
+
+
 def test_fresh_migration_schema_matches_current_sqlalchemy_metadata(tmp_path: Path) -> None:
     migrated = create_database_engine(f"sqlite:///{tmp_path / 'fresh.sqlite3'}")
     reference = create_database_engine("sqlite:///:memory:")
@@ -121,14 +217,14 @@ def test_fresh_migration_schema_matches_current_sqlalchemy_metadata(tmp_path: Pa
         migrated_schema.pop(("table", "current_tax_lot"))
         reference_schema.pop(("table", "current_tax_lot"))
         # SQLite appends nullable columns with different whitespace in sqlite_master.
-        for table in ("sync_state", "current_quote"):
+        for table in ("sync_state", "current_quote", "policy"):
             key = ("table", table)
             assert migrated_schema.pop(key).split() == reference_schema.pop(key).split()
         assert migrated_schema == reference_schema
         with migrated.connect() as connection:
             assert (
                 connection.scalar(text("SELECT version_num FROM alembic_version"))
-                == "0006_market_quote_refresh"
+                == "0008_stock_exit_policy"
             )
             lot_columns = {
                 str(row[1])
@@ -142,50 +238,7 @@ def test_fresh_migration_schema_matches_current_sqlalchemy_metadata(tmp_path: Pa
             )
             assert isinstance(lot_schema, str)
             assert "ck_lot_shares_positive" in lot_schema
-            connection.execute(
-                text(
-                    "INSERT INTO policy ("
-                    "id, save_token, saved_at, short_term_tax_rate, long_term_tax_rate, "
-                    "st_loss_carryforward_usd, lt_loss_carryforward_usd, "
-                    "ytd_realized_st_usd, ytd_realized_lt_usd, target_retained_net_loss_usd, "
-                    "min_tlh_loss_pct, min_tlh_loss_usd, gain_budget_usd, "
-                    "max_sell_tickers_per_batch, max_sell_lots_per_batch, "
-                    "max_incremental_tax_cost_usd, max_total_orders_per_batch, "
-                    "objective_band_weight, objective_allocation_weight, objective_tax_weight, "
-                    "objective_cleanup_weight) VALUES ("
-                    ":id, :save_token, :saved_at, :short_term_tax_rate, :long_term_tax_rate, "
-                    ":st_loss_carryforward_usd, :lt_loss_carryforward_usd, "
-                    ":ytd_realized_st_usd, :ytd_realized_lt_usd, :target_retained_net_loss_usd, "
-                    ":min_tlh_loss_pct, :min_tlh_loss_usd, :gain_budget_usd, "
-                    ":max_sell_tickers_per_batch, :max_sell_lots_per_batch, "
-                    ":max_incremental_tax_cost_usd, :max_total_orders_per_batch, "
-                    ":objective_band_weight, :objective_allocation_weight, :objective_tax_weight, "
-                    ":objective_cleanup_weight)"
-                ),
-                {
-                    "id": 1,
-                    "save_token": "server-default-test",
-                    "saved_at": "2026-01-01 00:00:00",
-                    "short_term_tax_rate": None,
-                    "long_term_tax_rate": None,
-                    "st_loss_carryforward_usd": "0",
-                    "lt_loss_carryforward_usd": "0",
-                    "ytd_realized_st_usd": "0",
-                    "ytd_realized_lt_usd": "0",
-                    "target_retained_net_loss_usd": "3000",
-                    "min_tlh_loss_pct": "3",
-                    "min_tlh_loss_usd": "100",
-                    "gain_budget_usd": None,
-                    "max_incremental_tax_cost_usd": None,
-                    "max_sell_tickers_per_batch": 10,
-                    "max_sell_lots_per_batch": 20,
-                    "max_total_orders_per_batch": 12,
-                    "objective_band_weight": "1",
-                    "objective_allocation_weight": "1",
-                    "objective_tax_weight": "1",
-                    "objective_cleanup_weight": "1",
-                },
-            )
+            _insert_policy_without_exit_intent(connection)
             persisted_target = connection.scalar(
                 text("SELECT us_etf_target_pct FROM policy WHERE id = 1")
             )
@@ -226,11 +279,11 @@ def test_unclassified_asset_type_migration_preserves_security_dependents(tmp_pat
                 isin="US1234567890",
                 asset_type="ETF",
             )
+            _insert_policy_without_exit_intent(session.connection())
             session.add_all(
                 [
                     account,
                     security,
-                    Policy(id=1, saved_at=timestamp),
                     PolicySleeve(
                         policy_id=1,
                         sleeve_key="us",
@@ -305,6 +358,9 @@ def test_unclassified_asset_type_migration_preserves_security_dependents(tmp_pat
 
         upgrade_database(engine)
         with engine.connect() as connection:
+            assert connection.execute(
+                text("SELECT us_etf_target_pct, stock_exit FROM policy")
+            ).one() == ("100", "hold")
             for table in (
                 "current_position",
                 "current_tax_lot",
@@ -645,7 +701,7 @@ def test_alembic_cli_uses_private_protected_engine_and_environment_url(tmp_path:
             assert connection.scalar(text("PRAGMA busy_timeout")) == 5000
             assert (
                 connection.scalar(text("SELECT version_num FROM alembic_version"))
-                == "0006_market_quote_refresh"
+                == "0008_stock_exit_policy"
             )
     finally:
         engine.dispose()

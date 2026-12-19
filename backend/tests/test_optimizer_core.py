@@ -366,9 +366,7 @@ def test_completion_funds_are_held_at_any_sign(basis: int) -> None:
 @pytest.mark.parametrize(
     ("basis", "position_type"), [(90, "EQUITY"), (100, "EQUITY"), (110, "EQUITY"), (110, "ETF")]
 )
-def test_unknown_whole_us_alignment_defers_all_stock_sales_but_not_cash(
-    basis: int, position_type: str
-) -> None:
+def test_stock_hold_defers_all_stock_sales_but_not_cash(basis: int, position_type: str) -> None:
     inputs = _inputs()
     inputs = replace(
         inputs,
@@ -386,7 +384,7 @@ def test_unknown_whole_us_alignment_defers_all_stock_sales_but_not_cash(
     )
     result = optimize_worker(OptimizerRequest(inputs), time.monotonic() + 10)
     assert [(leg.side, leg.ticker) for leg in result.legs] == [("BUY", "NEWETF")]
-    assert any("whole-US alignment is unknown" in warning for warning in result.metadata.warnings)
+    assert any("Individual stocks are on hold" in warning for warning in result.metadata.warnings)
     assert result.status == "ready"
     assert result.metadata.tax_region_search_complete
     assert result.metadata.tax_regions_considered == result.metadata.tax_regions_solved == 0
@@ -395,7 +393,7 @@ def test_unknown_whole_us_alignment_defers_all_stock_sales_but_not_cash(
         "sell", "SELL", "AAPL", Decimal(1), Decimal(100), (LotAllocation("loss-lot", Decimal(1)),)
     )
     assert (
-        "di_sale_deferred_whole_us_alignment_unknown:AAPL:loss-lot"
+        "di_sale_deferred_stock_exit_not_enabled:AAPL:loss-lot"
         in validate_candidate(inputs, (sale,)).reasons
     )
     assert (
@@ -1701,7 +1699,7 @@ def test_unfundable_etf_harvest_never_falls_back_to_a_di_loss() -> None:
     result = optimize_worker(OptimizerRequest(inputs), time.monotonic() + 10)
 
     assert not result.legs
-    assert any("whole-US alignment" in warning for warning in result.metadata.warnings)
+    assert any("Individual stocks are on hold" in warning for warning in result.metadata.warnings)
 
 
 @pytest.mark.parametrize("has_replacement", [True, False])

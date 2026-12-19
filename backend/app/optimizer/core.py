@@ -58,6 +58,7 @@ from app.domain.tax import (
     tax_value,
 )
 from app.domain.trade_dates import classify_holding_period
+from app.domain.us_exposure import compare_stock_exposure
 from app.domain.wash import (
     ProposedBuy,
     ProposedLotSale,
@@ -78,8 +79,10 @@ from app.optimizer.validation import (
     CandidateValidation,
     ObjectivePolicy,
     WashHistoryReviewEvidence,
+    gain_progress_error,
     read_objective_policy,
     sale_blocker,
+    validate_basket,
     validate_candidate,
 )
 
@@ -97,11 +100,7 @@ type _HarvestDepth = tuple[tuple[str, ...], frozenset[str], str | None]
 
 _HARVEST_VARIANT_LIMIT = 4
 _HARVEST_VARIANTS_TRUNCATED = "etf_harvest_variants_truncated"
-OPTIMIZER_IMPLEMENTATION_VERSION = "m-020-phase-a"
-_DI_DEFERRED = (
-    "Direct-stock (DI) sales deferred: whole-US alignment is unknown. "
-    "Verified whole-US holdings coverage and approved alignment limits are required."
-)
+OPTIMIZER_IMPLEMENTATION_VERSION = "m-020-phase-b-ivv"
 
 
 @dataclass(frozen=True, slots=True)
@@ -150,6 +149,7 @@ class OptimizerMetadata:
     no_trade_message: str | None = None
     cash_only_legs: tuple[ConsolidatedLeg, ...] | None = None
     protection_message: str | None = None
+    loss_first_legs: tuple[ConsolidatedLeg, ...] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -175,6 +175,14 @@ class _SaleCandidate:
     sleeve: str | None = None
     rank_components: tuple[Fraction, ...] = ()
 
+    def share_ceiling(self, gain_budget: Decimal | None) -> Decimal:
+        """An individual gain cannot exceed the entire gross cap, even with offset losses."""
+        if gain_budget is not None and self.gain_total_exact > gain_budget:
+            ceiling = Fraction(self.maximum_shares) * Fraction(gain_budget) / self.gain_total_exact
+            if fraction_is_decimal_terminating(ceiling):
+                return fraction_to_decimal(ceiling)
+        return self.maximum_shares
+
     def diagnostic_row(self) -> dict[str, object]:
         return {
             "ticker": self.lot.ticker.upper(),
@@ -185,7 +193,9 @@ class _SaleCandidate:
             "weighted_components": {
                 name: exact_text(value)
                 for name, value in zip(
-                    ("tax", "band", "allocation"),
+                    ("tax_per_dollar", "ivv_overweight")
+                    if "stock_exit" in self.categories
+                    else ("tax", "band", "allocation"),
                     self.rank_components,
                     strict=True,
                 )
@@ -227,6 +237,10 @@ class _Screen:
     harvest_buy_blockers: tuple[tuple[str, tuple[frozenset[str], ...]], ...] = ()
     diagnostic_variant: int = 0
     cash_buys: tuple[_BuyCandidate, ...] = ()
+
+    @property
+    def gain_enabled(self) -> bool:
+        return any(sale.gain_total_exact > 0 for sale in self.sales)
 
 
 @dataclass(frozen=True, slots=True)
@@ -338,15 +352,17 @@ def _screen(
     position_by_ticker = {row.ticker.upper(): row for row in inputs.positions}
     security_by_ticker = {row.identity.ticker.upper(): row for row in inputs.securities}
     inputs_profile = TaxProfile.from_policy_settings(inputs.policy.settings)
-    if any(
-        position.asset_type.upper() == "EQUITY"
+    full_exit = inputs.policy.settings.stock_exit == "full"
+    opening = compare_stock_exposure(inputs, baseline) if full_exit else None
+    if not full_exit and any(
+        position.asset_type == "EQUITY"
         or (
-            (security := security_by_ticker.get(ticker)) is not None
-            and security.identity.asset_type.upper() == "EQUITY"
+            ticker in security_by_ticker
+            and security_by_ticker[ticker].identity.asset_type == "EQUITY"
         )
         for ticker, position in position_by_ticker.items()
     ):
-        warnings.append(_DI_DEFERRED)
+        warnings.append("Individual stocks are on hold. Full exit has not been enabled in Policy.")
     retired = {row.key for row in inputs.policy.allocation.sleeves if row.target_pct == 0}
     total = baseline.current.portfolio_total_usd
     target_errors = _validate_target_sums(inputs)
@@ -386,16 +402,25 @@ def _screen(
         )
         notional = sell_price_exact * Fraction(maximum_shares)
         blocker = sale_blocker(
-            position, security.identity, gain_total_exact, notional, inputs.policy.settings
+            position,
+            security.identity,
+            gain_total_exact,
+            notional,
+            inputs.policy.settings,
+            baseline.transition.sleeve_key
+            if baseline.transition and baseline.transition.stock_exit
+            else None,
         )
         if blocker:
             counts.record(blocker, "SELL", ticker, sleeve)
             continue
         gain_per_share = fraction_to_decimal(gain_total_exact / Fraction(maximum_shares))
-        band_bonus, allocation_bonus = _current_overweight_rank(
-            inputs, baseline, position, fraction_to_decimal(notional)
-        )
         types = ("etf_tlh", "retired_sleeve_exit") if sleeve in retired else ("etf_tlh",)
+        if position.asset_type == "EQUITY":
+            if gain_total_exact > 0 and inputs.policy.settings.gain_budget_usd == 0:
+                counts.record("gain_budget_usd_exceeded", "SELL", ticker, sleeve)
+                continue
+            types = ("stock_exit",)
         counts.record("qualified", "SELL", ticker, sleeve, types)
 
         if not inputs_profile.tax_rates_complete:
@@ -411,13 +436,25 @@ def _screen(
             if tax_eval.incremental_tax_cost_exact_usd is not None
             else Fraction(0)
         )
-        rank_components = (
-            Fraction(config.weight("objective_tax_weight")) * tax_benefit_exact / Fraction(total)
-            if total
-            else Fraction(0),
-            Fraction(config.weight("objective_band_weight")) * Fraction(band_bonus),
-            Fraction(config.weight("objective_allocation_weight")) * Fraction(allocation_bonus),
-        )
+        if "stock_exit" in types:
+            # IVV overweights guide the shortlist; neither the benchmark nor a gap limits a sale.
+            rank_components = (
+                tax_benefit_exact / notional,
+                opening.overweight(ticker) if opening else Fraction(0),
+            )
+        else:
+            band_bonus, allocation_bonus = _current_overweight_rank(
+                inputs, baseline, position, fraction_to_decimal(notional)
+            )
+            rank_components = (
+                Fraction(config.weight("objective_tax_weight"))
+                * tax_benefit_exact
+                / Fraction(total)
+                if total
+                else Fraction(0),
+                Fraction(config.weight("objective_band_weight")) * Fraction(band_bonus),
+                Fraction(config.weight("objective_allocation_weight")) * Fraction(allocation_bonus),
+            )
         rank = sum(rank_components, Fraction(0))
         candidates.append(
             _SaleCandidate(
@@ -698,19 +735,43 @@ def _screen(
             )
     if time.monotonic() >= deadline:
         return None, ("deadline_during_sell_wash_screening",)
-    sale_units.sort(key=lambda unit: (-unit.priority, unit.tie_ticker, unit.tie_lot_id))
+    sale_units.sort(
+        key=lambda unit: (
+            unit.trigger.gain_total_exact > 0,
+            -unit.priority,
+            max(Fraction(), unit.trigger.gain_total_exact)
+            / (unit.trigger.mark_price_exact * Fraction(unit.trigger.maximum_shares)),
+            unit.tie_ticker,
+            unit.tie_lot_id,
+        )
+    )
     if time.monotonic() >= deadline:
         return None, ("deadline_during_sell_wash_screening",)
 
+    values = dict(baseline.current_exact.sleeve_values_usd)
+    total_exact = baseline.current_exact.portfolio_total_usd
+    gaps: dict[str, Fraction] = {}
+    breaches: dict[str, Fraction] = {}
+    stock_sale_needs_buy = False
+    for sleeve in inputs.policy.allocation.sleeves:
+        gap = total_exact * Fraction(sleeve.target_pct or 0) / 100 - values.get(
+            sleeve.key, Fraction()
+        )
+        band = total_exact * Fraction(sleeve.drift_band_pp or 0) / 100
+        gaps[sleeve.key] = gap
+        breaches[sleeve.key] = max(Fraction(), gap - band)
+        # Only reserve an order if even a partial stock sale would breach a drift bound.
+        if (sleeve.cash_sleeve and gap <= -band) or (sleeve.direct_index_container and gap >= band):
+            stock_sale_needs_buy = True
+
     def select_sales(
-        order_capacity: int,
-        excluded_losses: frozenset[str] = frozenset(),
+        excluded_lot_ids: frozenset[str] = frozenset(),
     ) -> tuple[list[_SaleCandidate], set[str], dict[str, object]] | None:
-        trace: dict[str, object] = {"effective_sell_ticker_slots": order_capacity}
-        if request.sell_lot_ids is not None:
-            selected = list(candidates)
+        trace: dict[str, object] = {"effective_sell_ticker_slots": sell_order_capacity}
+        # Only the requested basket is fixed. Its comparator must exclude whole clearance bundles.
+        if requested_lots is not None and not excluded_lot_ids:
             trace["selection"] = "requested_subset"
-            return selected, {candidate.lot.ticker.upper() for candidate in selected}, trace
+            return candidates, {row.lot.ticker.upper() for row in candidates}, trace
         misses: dict[str, Samples] = defaultdict(Samples)
         cutoff: _SaleUnit | None = None
 
@@ -734,8 +795,8 @@ def _screen(
             if unit_index % 64 == 0 and time.monotonic() >= deadline:
                 return None
             if (
-                unit.trigger.lot.broker_lot_id in excluded_losses
-                or not unit.clearance_lot_ids.isdisjoint(excluded_losses)
+                unit.trigger.lot.broker_lot_id in excluded_lot_ids
+                or not unit.clearance_lot_ids.isdisjoint(excluded_lot_ids)
             ):
                 prune("harvest_variant_exclusion", unit)
                 continue
@@ -760,16 +821,21 @@ def _screen(
                 continue
             ticker = unit.trigger.lot.ticker.upper()
             sleeve = unit.trigger.sleeve
-            needs_swap = sleeve is not None and "retired_sleeve_exit" not in unit.trigger.categories
+            needs_swap = (
+                "etf_tlh" in unit.trigger.categories
+                and "retired_sleeve_exit" not in unit.trigger.categories
+            )
             orders = len(selected_tickers) + (ticker not in selected_tickers) + len(swap_sleeves)
-            if orders + (needs_swap and sleeve not in swap_sleeves) > order_limit:
+            needs_buy = (needs_swap and sleeve not in swap_sleeves) or (
+                stock_sale_needs_buy
+                and "stock_exit" in unit.trigger.categories
+                and not swap_sleeves
+            )
+            if orders + needs_buy > order_limit:
                 prune("order_slots", unit)
                 continue
-            if ticker not in selected_tickers and len(selected_tickers) + 1 > order_capacity:
-                prune(
-                    "sell_ticker_cap" if order_capacity == sell_ticker_limit else "order_slots",
-                    unit,
-                )
+            if ticker not in selected_tickers and len(selected_tickers) >= sell_ticker_limit:
+                prune("sell_ticker_cap", unit)
                 continue
             for clearance_index, candidate in enumerate(unit.clearance_candidates):
                 if clearance_index % 64 == 0 and time.monotonic() >= deadline:
@@ -799,7 +865,7 @@ def _screen(
         )
         return selected, selected_tickers, trace
 
-    selection = select_sales(sell_order_capacity)
+    selection = select_sales()
     if selection is None:
         return None, ("deadline_during_sell_wash_screening",)
     selected_sales, selected_tickers, sell_trace = selection
@@ -875,20 +941,6 @@ def _screen(
             ("ranked_etf",),
         )
         ranked_buys[sleeve].append((ticker, buy))
-
-    values = dict(baseline.current_exact.sleeve_values_usd)
-    total_exact = baseline.current_exact.portfolio_total_usd
-    gaps = {
-        row.key: total_exact * Fraction(row.target_pct or 0) / 100
-        - values.get(row.key, Fraction(0))
-        for row in inputs.policy.allocation.sleeves
-    }
-    breaches = {
-        row.key: max(
-            Fraction(0), gaps[row.key] - total_exact * Fraction(row.drift_band_pp or 0) / 100
-        )
-        for row in inputs.policy.allocation.sleeves
-    }
 
     def ranked_picks(sales: list[_SaleCandidate]) -> list[_BuyCandidate]:
         losses = sale_losses(sales)
@@ -1132,30 +1184,58 @@ def _screen(
     evidence["plan_prefixes_pruned_by_order_cap"] = order_cap_pruned_prefixes
     evidence["plans_retained"] = len(plans)
     screens: list[_Screen] = []
-    for _, combination in plans:
+    # Refill freed slots, including when a wash clearance itself would realize a gain.
+    stocks = frozenset(
+        row.lot.broker_lot_id for row in candidates if "stock_exit" in row.categories
+    )
+    gains = frozenset(row.lot.broker_lot_id for row in candidates if row.gain_total_exact > 0)
+    pools = [frozenset[str]()]
+    if gains:
+        pools.insert(0, gains)
+        if request.sell_lot_ids is None and not any(
+            row.gain_total_exact > 0 for row in selected_sales
+        ):
+            # A full loss shortlist is not evidence that no gain can improve progress.
+            pools.append(frozenset(candidate_by_id) - gains)
+    if stocks and request.sell_lot_ids is None and len(stocks) < len(candidates):
+        funds = frozenset(candidate_by_id) - stocks
+        pools.extend((stocks, funds, funds | gains))
+    seen: set[tuple[frozenset[str], tuple[str, ...]]] = set()
+    for excluded_pool, (_, combination) in product(dict.fromkeys(pools), plans):
         if combination and time.monotonic() >= deadline:
             return tuple(screens), (_HARVEST_VARIANTS_TRUNCATED,)
-        excluded_losses = frozenset(
-            candidate.lot.broker_lot_id
-            for _, excluded, _ in combination
-            for ticker in excluded
-            for candidate in candidates_by_ticker.get(ticker, ())
-            if candidate.gain_total_exact < 0
+        excluded_lot_ids = (
+            frozenset(
+                candidate.lot.broker_lot_id
+                for _, excluded, _ in combination
+                for ticker in excluded
+                for candidate in candidates_by_ticker.get(ticker, ())
+                if candidate.gain_total_exact < 0
+            )
+            | excluded_pool
         )
         replacements = {buy: prefix for prefix, _, buy in combination if buy is not None}
         selection = (
-            select_sales(sell_order_capacity, excluded_losses)
-            if excluded_losses
+            select_sales(excluded_lot_ids)
+            if excluded_lot_ids
             else (selected_sales, selected_tickers, sell_trace)
         )
         if selection is None:
             return tuple(screens), (_HARVEST_VARIANTS_TRUNCATED,)
+        if stocks:
+            signature = (
+                frozenset(row.lot.broker_lot_id for row in selection[0]),
+                tuple(replacements),
+            )
+            if signature in seen:
+                continue
+            seen.add(signature)
         detail: dict[str, object] = {
             "id": len(variants),
             "status": "screening",
             "regions_attempted": 0,
             "replacement_buys": bounded(iter(replacements), len(replacements)),
-            "variant_excluded_loss_lots": len(excluded_losses),
+            "variant_excluded_loss_lots": len(excluded_lot_ids),
         }
         variants.append(detail)
         screen, errors = finish_screen(*selection, replacements, detail)
@@ -1188,6 +1268,7 @@ def _screen(
         )
         variants.append({"id": len(variants), "status": "queued", "regions_attempted": 0})
         truncated = True
+    screens.sort(key=lambda screen: screen.gain_enabled)
     return tuple(screens), (_HARVEST_VARIANTS_TRUNCATED,) if truncated else ()
 
 
@@ -1235,6 +1316,7 @@ def _model_region(
         (cash_resolution.assignment.sleeve_key,) if cash_resolution.assignment is not None else ()
     )
     sell_proceeds: Any = cp.Constant(0.0)
+    retirement: Any = cp.Constant(0.0)
     required_swaps: dict[str, Any] = defaultdict(lambda: cp.Constant(0.0))
     buy_spend: Any = cp.Constant(0.0)
     realized_st: Any = cp.Constant(0.0)
@@ -1255,7 +1337,12 @@ def _model_region(
         for index, candidate in rows:
             variable = sell_vars[index]
             sell_proceeds += _cp_float(candidate.execution_price) * variable
-            if "retired_sleeve_exit" not in candidate.categories:
+            if "stock_exit" in candidate.categories:
+                retirement += _cp_float(candidate.execution_price) * variable
+            if (
+                "etf_tlh" in candidate.categories
+                and "retired_sleeve_exit" not in candidate.categories
+            ):
                 required_swaps[position.assignment.sleeve_key] += (
                     _cp_float(candidate.execution_price) * variable
                 )
@@ -1354,7 +1441,7 @@ def _model_region(
         _cp_float(config.weight("objective_band_weight")) * sum(band_terms, cp.Constant(0.0))
         + _cp_float(config.weight("objective_allocation_weight"))
         * sum(allocation_terms, cp.Constant(0.0))
-        + incremental_tax / _cp_float(total)
+        + (incremental_tax - retirement) / _cp_float(total)
     )
     problem = cp.Problem(objective, constraints)
     return problem, sell_vars, buy_vars
@@ -1540,6 +1627,7 @@ def _decimal_solution(
     maximum: Decimal,
     minimum: Decimal = _ZERO,
     snap_tolerance: Decimal = _ZERO,
+    relative_ceiling: bool = False,
 ) -> Decimal:
     if value is None:
         return _ZERO
@@ -1568,7 +1656,9 @@ def _decimal_solution(
         return _ZERO
     if minimum > raw and minimum - raw <= snap_tolerance:
         raw = minimum
-    if snap_tolerance > _ZERO and maximum - raw <= snap_tolerance:
+    # Solver error near a full stock exit or binding cap scales with the quantity.
+    ceiling_tolerance = snap_tolerance * max(_ONE, maximum) if relative_ceiling else snap_tolerance
+    if ceiling_tolerance > _ZERO and maximum - raw <= ceiling_tolerance:
         raw = maximum
     return raw
 
@@ -1661,7 +1751,7 @@ def _repair_and_validate(
     ) -> tuple[tuple[ConsolidatedLeg, ...], CandidateValidation]:
         nonlocal attempts
         filtered = with_dependencies(rows)
-        validation = validate_candidate(inputs, filtered, deadline)
+        validation = validate_basket(inputs, filtered, deadline)
         if trace is not None:
             trace.add(
                 {
@@ -1686,7 +1776,7 @@ def _repair_and_validate(
             )
             if fallback != filtered:
                 attempts += 1
-                fallback_validation = validate_candidate(inputs, fallback, deadline)
+                fallback_validation = validate_basket(inputs, fallback, deadline)
                 if trace is not None:
                     trace.add(
                         {
@@ -2031,7 +2121,7 @@ def _group_priorities(
             component_deltas: tuple[tuple[str, Decimal], ...] = ()
             rationale = ("Exact objective recomputation skipped at the shared deadline.",)
         else:
-            validation = validate_candidate(inputs, component_legs, deadline)
+            validation = validate_basket(inputs, component_legs, deadline)
             key = validation.outcome_key if validation.accepted else ()
             rationale_parts = [
                 "Score is the exact no-trade objective minus the connected trade group's objective, recomputed from owner-validated inputs.",
@@ -2379,6 +2469,7 @@ def _optimize(
     baseline_key = baseline_result.outcome_key
     profile = TaxProfile.from_policy_settings(inputs.policy.settings)
     sale_screens = tuple(row for row in screens if row.sales)
+    has_gains = any(row.gain_enabled for row in sale_screens)
     if profile.tax_rates_complete:
         tax_regions = (enumerate_tax_regions(profile) or ()) if sale_screens else ()
         region_list: tuple[TaxAffineRegion | None, ...] = tuple(tax_regions)
@@ -2394,12 +2485,14 @@ def _optimize(
     best_validation = baseline_result
     best_key = baseline_key
     cash_only_legs: tuple[ConsolidatedLeg, ...] | None = None
-    # An explicit empty SELL set still sizes ranked BUYs, but isn't a fresh comparison.
+    loss_first = baseline_result
+    loss_first_legs: tuple[ConsolidatedLeg, ...] = ()
+    # Cash remains a loss-first comparator on re-solve, never a substitute for selected lots.
     fresh = request.sell_lot_ids is None
-    if fresh or request.sell_lot_ids == ():
+    if not request.sell_lot_ids or has_gains:
         cash_screen = (
             replace(screen, sales=(), buys=screen.cash_buys, diagnostic_variant=-1)
-            if fresh
+            if fresh or has_gains
             else screen
         )
         cash_legs = _canonical_legs(inputs, cash_screen, ())
@@ -2413,15 +2506,20 @@ def _optimize(
             if cash_result.accepted:
                 cash_only_legs = cash_legs
         if cash_result.accepted and cash_result.outcome_key < best_key:
-            best_key = cash_result.outcome_key
-            best_validation = cash_result
-            best_legs = cash_legs
-            best_screen = cash_screen
-            evidence["winning_region"] = {
-                "decision": "incumbent",
-                "source": "cash_only" if fresh else "empty_subset",
-            }
+            loss_first, loss_first_legs = cash_result, cash_legs
+            if not request.sell_lot_ids:
+                best_key = cash_result.outcome_key
+                best_validation = cash_result
+                best_legs = cash_legs
+                best_screen = cash_screen
+                evidence["winning_region"] = {
+                    "decision": "incumbent",
+                    "source": "cash_only" if fresh else "empty_subset",
+                }
     best_selected: tuple[str, ...] = ()
+    # Holding is a real comparison when there are no eligible loss/flat sales.
+    # A skipped or failed loss-first solve is not evidence of zero opportunity.
+    compared = not any(not row.gain_enabled for row in sale_screens)
     rounding_attempts = 0
     solve_seconds = 0.0
     region_count = len(sale_screens) * len(region_list)
@@ -2440,6 +2538,7 @@ def _optimize(
         else:
             variant.update(status="no_sales", regions_planned=0, regions_skipped=0)
     for index, (screen, region) in enumerate(product(sale_screens, region_list)):
+        comparison_only = has_gains and not screen.gain_enabled and bool(request.sell_lot_ids)
         remaining = computation_deadline - time.monotonic()
         # Keep the existing downstream reserve when starting another variant.
         if remaining <= 0 or (
@@ -2462,7 +2561,13 @@ def _optimize(
         variant["regions_attempted"] = sample.count
         continuous_stage_started = time.monotonic()
         try:
-            problem, sell_vars, buy_vars = _model_region(request, screen, config, profile, region)
+            problem, sell_vars, buy_vars = _model_region(
+                OptimizerRequest(inputs) if comparison_only else request,
+                screen,
+                config,
+                profile,
+                region,
+            )
         except (ValueError, TypeError, ArithmeticError, cp.error.DCPError) as error:
             region_complete = False
             solver_statuses.append(f"model_error:{type(error).__name__}")
@@ -2508,7 +2613,7 @@ def _optimize(
         solved_regions += 1
         repair_started = time.monotonic()
         mandatory_clearance_shares = dict(screen.mandatory_clearance_shares)
-        requested_lot_ids = set(request.sell_lot_ids or ())
+        requested_lot_ids = set() if comparison_only else set(request.sell_lot_ids or ())
         sale_limits = tuple(
             max(
                 mandatory_clearance_shares.get(candidate.lot.broker_lot_id, _ZERO),
@@ -2532,9 +2637,10 @@ def _optimize(
                 mandatory_clearance_shares.get(candidate.lot.broker_lot_id, _ZERO),
                 _decimal_solution(
                     variable.value,
-                    candidate.maximum_shares,
+                    candidate.share_ceiling(inputs.policy.settings.gain_budget_usd),
                     minimum_shares,
                     snap_tolerance=_SOLVER_ROUNDING_TOLERANCE,
+                    relative_ceiling="stock_exit" in candidate.categories,
                 ),
             )
             for variable, candidate, minimum_shares in zip(
@@ -2591,7 +2697,11 @@ def _optimize(
             }
             repair_rows.append(repair_row)
             rounding_attempts += attempts
-            if repaired_try is not None and request.sell_lot_ids is not None:
+            if (
+                repaired_try is not None
+                and request.sell_lot_ids is not None
+                and not comparison_only
+            ):
                 actual_lot_ids = {
                     allocation.broker_lot_id
                     for leg in repaired_try
@@ -2649,6 +2759,19 @@ def _optimize(
             if validation.outcome_key >= baseline_key
             else "did_not_displace_incumbent"
         )
+        if not screen.gain_enabled:
+            compared = True
+            if validation.outcome_key < loss_first.outcome_key:
+                loss_first, loss_first_legs = validation, repaired
+            if comparison_only:
+                region_row["decision"] = "loss_first_comparison_only"
+                continue
+        assert validation.evaluation is not None
+        if reason := gain_progress_error(
+            inputs, validation.evaluation, loss_first if compared else None
+        ):
+            region_row["decision"] = reason
+            continue
         if validation.outcome_key < best_key or (request.sell_lot_ids and not best_legs):
             previous = evidence["winning_region"]
             if isinstance(previous, dict):
@@ -2674,6 +2797,15 @@ def _optimize(
         and solved_regions < region_count
     ):
         variants_truncated = True
+    comparison = None
+    if inputs.policy.settings.stock_exit == "full" and compared:
+        comparison = loss_first_legs
+        if (
+            best_legs
+            and best_validation.evaluation
+            and not best_validation.evaluation.gross_gain_usd
+        ):
+            comparison = best_legs
     evidence["harvest_variant_search_truncated"] = variants_truncated
     for variant_id, sample in region_samples.items():
         variant = variants[variant_id]
@@ -2762,7 +2894,9 @@ def _optimize(
             if ("clearance_lot_cap", "SELL", None, None) in counts.rows:
                 message += " Some loss sales require more clearance lots than the batch allows."
             meta = replace(meta, no_trade_message=message)
-        return OptimizerResult(status, (), replace(meta, cash_only_legs=cash_only_legs))
+        return OptimizerResult(
+            status, (), replace(meta, cash_only_legs=cash_only_legs, loss_first_legs=comparison)
+        )
     final_counts = ScreeningCounts()
     emitted_buys = {leg.ticker for leg in best_legs if leg.side == "BUY"}
     emitted_sales = set(best_selected)
@@ -2857,7 +2991,7 @@ def _optimize(
     return OptimizerResult(
         status,
         best_legs,
-        replace(meta, cash_only_legs=cash_only_legs),
+        replace(meta, cash_only_legs=cash_only_legs, loss_first_legs=comparison),
         best_validation.wash_history_reviews,
     )
 

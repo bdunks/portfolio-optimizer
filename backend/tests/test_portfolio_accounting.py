@@ -284,6 +284,67 @@ def test_transition_metadata_counts_only_current_direct_index_holdings() -> None
     assert evaluation.transition is not None
     assert evaluation.transition.direct_equity_count == 2
     assert evaluation.transition.completion_etf_tickers == ("VB", "VXF")
+    assert evaluation.transition.current.completion_etf_value_usd == 40
+    assert evaluation.transition.stock_exit is not None
+    assert evaluation.transition.stock_exit.opening_usd == 1040
+
+
+def test_fractional_stock_retirement_uses_unrounded_position_mark() -> None:
+    inputs = _inputs()
+    stock = replace(inputs.positions[0], shares=Decimal(3), market_value_usd=Decimal(100))
+    lot = replace(inputs.lots[0], shares=stock.shares)
+    sale = _sell(shares="0.5", allocations=((lot.broker_lot_id, "0.5"),))
+    result = evaluate_portfolio(replace(inputs, positions=(stock,), lots=(lot,)), (sale,))
+
+    assert result.transition is not None
+    progress = result.transition.stock_exit
+    assert progress is not None
+    assert progress.retired_usd == Fraction(50, 3)
+    assert progress.remaining_usd == Fraction(250, 3)
+    assert progress.retired_fraction == Fraction(1, 6)
+
+
+def test_changes_to_funds_and_cash_do_not_retire_stocks() -> None:
+    inputs = _inputs()
+    fund = replace(inputs.positions[1], market_value_usd=Decimal(600))
+    lot = replace(inputs.lots[0], ticker=fund.ticker, broker_lot_id="fund", shares=fund.shares)
+    appreciated = replace(
+        inputs,
+        account=replace(
+            inputs.account, cash_usd=Decimal(200), settled_buying_power_usd=Decimal(200)
+        ),
+        positions=(inputs.positions[0], fund, *inputs.positions[2:]),
+        lots=(*inputs.lots, lot),
+    )
+    sell = ConsolidatedLeg(
+        "sell",
+        "SELL",
+        fund.ticker,
+        fund.shares,
+        Decimal(200),
+        (LotAllocation("fund", fund.shares),),
+    )
+    buy = ConsolidatedLeg("buy", "BUY", "NEWBUY", Decimal(8), Decimal(100), sequence=1)
+    transition = evaluate_portfolio(appreciated, (sell, buy)).transition
+
+    assert transition is not None
+    assert transition.proposed_basket is not None
+    assert transition.proposed_basket.etf_value_usd == 1000
+    assert transition.net_out_of_us_usd == -200
+    assert transition.stock_exit is not None
+    assert transition.stock_exit.opening_usd == transition.stock_exit.remaining_usd == 1040
+    assert transition.stock_exit.retired_usd == transition.stock_exit.retired_fraction == 0
+    assert transition.stock_exit.exited_tickers == ()
+
+
+def test_unresolved_opening_book_is_not_an_empty_stock_book() -> None:
+    inputs = _inputs()
+    unknown = replace(inputs.positions[0], asset_type="UNCLASSIFIED", assignment=None)
+    evaluation = evaluate_portfolio(
+        replace(inputs, positions=(unknown,)), allow_unassigned_current_positions=True
+    )
+    assert evaluation.transition is not None
+    assert evaluation.transition.stock_exit is None
 
 
 def test_zero_us_sleeve_has_null_within_sleeve_percentages() -> None:
@@ -304,6 +365,9 @@ def test_zero_us_sleeve_has_null_within_sleeve_percentages() -> None:
     assert evaluation.transition.current.us_sleeve_value_usd == Decimal(0)
     assert evaluation.transition.current.etf_pct is None
     assert evaluation.transition.current.direct_index_pct is None
+    assert evaluation.transition.stock_exit is not None
+    assert evaluation.transition.stock_exit.already_exited
+    assert evaluation.transition.stock_exit.retired_fraction is None
 
 
 def test_consolidated_lots_funding_cash_and_proposed_transition_are_recomputed_exactly() -> None:
@@ -338,6 +402,14 @@ def test_consolidated_lots_funding_cash_and_proposed_transition_are_recomputed_e
     assert result.transition.proposed_basket.etf_pct == Decimal("48.61")
     assert result.transition.direct_equity_count == 2
     assert result.transition.completion_etf_tickers == ()
+    progress = result.transition.stock_exit
+    assert progress is not None
+    assert progress.opening_usd == 1040
+    assert progress.remaining_usd == 740
+    assert progress.retired_usd == 300
+    assert progress.retired_fraction == Fraction(300, 1040)
+    assert progress.exited_tickers == ()
+    assert result.transition.net_out_of_us_usd == 100
     assert result.realized_st_usd == Decimal(120)
     assert result.realized_lt_usd == Decimal(30)
     assert result.position_count_before == 5
@@ -452,6 +524,12 @@ def test_full_position_exit_closes_lots_and_preserves_exact_account_value() -> N
     assert result.lot_count_after == 0
     assert all(row.position_exited for row in result.position_effects if row.ticker == "AAPL")
     assert all(row.lot_closed for row in result.lot_effects)
+    assert result.transition is not None
+    progress = result.transition.stock_exit
+    assert progress is not None
+    assert progress.retired_usd == 1000
+    assert progress.remaining_usd == 40
+    assert progress.exited_tickers == ("AAPL",)
 
 
 def test_unassigned_current_state_is_explicitly_display_only() -> None:

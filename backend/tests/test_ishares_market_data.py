@@ -240,7 +240,8 @@ def test_unknown_asset_class_fails_closed(asset_class: str) -> None:
 
 
 @pytest.mark.parametrize(
-    ("ticker", "url"), [("DGRO", URL), ("ITOT", URL + "?other"), ("ITOT", "https://example.com")]
+    ("ticker", "url"),
+    [("IVV", URL), ("DGRO", URL), ("ITOT", URL + "?other"), ("ITOT", "https://example.com")],
 )
 def test_unverified_fund_or_url_rejected_before_transport(ticker: str, url: str) -> None:
     with pytest.raises(IsharesMarketDataError):

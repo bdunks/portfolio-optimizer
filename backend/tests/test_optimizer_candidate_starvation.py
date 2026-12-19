@@ -244,7 +244,7 @@ def test_cross_sleeve_starvation() -> None:
     print("REFERENCE BEST", best.legs)
     _print_owner("whole-share optimum", best.validation)
 
-    # The historical mixed support is no longer permitted without whole-US evidence.
+    # The historical mixed basket has no explicit full-exit opt-in.
     assert reference.complete
     assert all(
         not row.feasible

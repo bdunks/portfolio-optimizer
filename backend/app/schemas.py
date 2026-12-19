@@ -14,6 +14,8 @@ from pydantic import (
     field_validator,
 )
 
+from app.domain.financial_inputs import StockExitLimits
+
 SQLITE_INT_MIN = -(2**63)
 SQLITE_INT_MAX = 2**63 - 1
 SQLiteInt = Annotated[int, Field(ge=SQLITE_INT_MIN, le=SQLITE_INT_MAX)]
@@ -187,6 +189,7 @@ class SleeveInput(StrictModel):
 
 
 class PolicySettingsInput(StrictModel):
+    stock_exit: Literal["hold", "full"] = "hold"
     short_term_tax_rate: ExactDecimal | None
     us_etf_target_pct: ExactDecimal
     long_term_tax_rate: ExactDecimal | None
@@ -318,12 +321,22 @@ class TransitionStateResponse(StrictModel):
     etf_pct: str | None
     direct_index_value_usd: str
     direct_index_pct: str | None
+    completion_etf_value_usd: str | None = None
 
 
 class TransitionTargetResponse(StrictModel):
     us_sleeve_whole_portfolio_pct: str
     etf_pct: str
     direct_index_pct: str
+
+
+class StockExitResponse(StrictModel):
+    opening_usd: str
+    remaining_usd: str
+    retired_usd: str
+    retired_pct: str | None
+    already_exited: bool
+    exited_tickers: list[str]
 
 
 class USTransitionResponse(StrictModel):
@@ -334,6 +347,8 @@ class USTransitionResponse(StrictModel):
     target: TransitionTargetResponse
     direct_equity_count: int
     completion_etf_tickers: list[str]
+    stock_exit: StockExitResponse | None = None
+    net_out_of_us_usd: str | None = None
 
 
 class PortfolioAccountResponse(StrictModel):
@@ -459,6 +474,7 @@ class LotPageResponse(StrictModel):
 
 
 class PolicySettingsResponse(StrictModel):
+    stock_exit: Literal["hold", "full"] = "hold"
     short_term_tax_rate: str | None
     us_etf_target_pct: str
     long_term_tax_rate: str | None
@@ -515,6 +531,7 @@ class PolicyDocument(StrictModel):
 class PolicyResponse(StrictModel):
     policy: PolicyDocument | None
     defaults: PolicyDocument
+    stock_exit_limits: StockExitLimits = StockExitLimits()
 
 
 class PolicySaveResponse(StrictModel):

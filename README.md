@@ -2,6 +2,8 @@
 
 Local, single-user, **single-account**, tax-aware decision-support app for one managed E\*TRADE brokerage account. It produces ranked, small-batch, lot-specific SELL proposals at exact full or partial remaining-lot quantities and BUY proposals in 0.01-share increments for configurable allocations and gradual US direct-indexing-to-ETF consolidation. **Nothing trades automatically; live order placement is currently disabled.**
 
+**Individual stocks are on hold by default.** To enable tax-aware exits, save the full-exit goal in Policy. Use Refresh ETF Look-Through to compare remaining stocks with IVV. Ticker and sector gaps guide trims and produce warnings, not sale restrictions. VB and VXF remain protected. See [concentration guidance](docs/optimizer_exposure_coverage.md).
+
 ## Prerequisites
 
 - Linux with [mise](https://mise.jdx.dev/) installed (`mise.toml` manages Python 3.14, Node 24, and `uv`).
@@ -14,7 +16,7 @@ Local, single-user, **single-account**, tax-aware decision-support app for one m
 cd backend
 uv sync
 uv run alembic upgrade head
-uv run uvicorn app.main:app --reload --host 127.0.0.1 --port 8000 --env-file .env  # ITOT refresh is available manually by default
+uv run uvicorn app.main:app --reload --host 127.0.0.1 --port 8000 --env-file .env  # ITOT and IVV refresh is available manually by default
 # Terminal 2 — Frontend UI (http://127.0.0.1:9000)
 cd frontend
 npm install
@@ -85,3 +87,4 @@ Activity returns newest first; use `limit=1` for just the latest run. Both reque
 - [Frontend runbook](frontend/README.md)
 - [Functional specification](docs/01_functional_specification.md)
 - [Technical specification](docs/02_technical_specification.md)
+- [Read-only US exposure and data coverage check](docs/optimizer_exposure_coverage.md#local-calibration-check-owner-only)

@@ -223,10 +223,94 @@ it.each([
   }
 });
 
+it('distinguishes frozen stock retirement, sleeve flows and fund composition in saved review', async () => {
+  const saved = fixture();
+  saved.optimizer_metrics = {
+    allocation_review: {
+      stock_exit: 'full',
+      decision: 'Reduce individual stock exposure without realizing gains.',
+      ivv_as_of_date: '2025-01-30',
+      loss_first: { retired_usd: '50' },
+      proposed: {
+        retired_usd: '50',
+        direct_usd: '150',
+        largest_ticker: 'TESTB',
+        ticker_gap_pp: '0.93',
+        largest_sector: 'Technology',
+        sector_gap_pp: '-3.5',
+      },
+      versus_loss_first: null,
+      gains_matched_by_basket_losses_usd: '0',
+    },
+  };
+  const current = {
+    us_sleeve_value_usd: '500',
+    us_sleeve_whole_portfolio_pct: '50',
+    etf_value_usd: '250',
+    etf_pct: '50',
+    completion_etf_value_usd: '50',
+    direct_index_value_usd: '250',
+    direct_index_pct: '50',
+  };
+  saved.portfolio_effects = {
+    allocation: { current: null, proposed: null, target: null },
+    us_transition: {
+      sleeve_key: 'us',
+      label: 'US',
+      current,
+      proposed_basket: {
+        ...current,
+        etf_value_usd: '300',
+        etf_pct: '60',
+        direct_index_value_usd: '200',
+        direct_index_pct: '40',
+      },
+      target: { us_sleeve_whole_portfolio_pct: '55', etf_pct: '100', direct_index_pct: '0' },
+      completion_etf_tickers: ['VB'],
+      direct_equity_count: 2,
+      net_out_of_us_usd: '0',
+      stock_exit: {
+        opening_usd: '200',
+        remaining_usd: '150',
+        retired_usd: '50',
+        retired_pct: '25',
+        already_exited: false,
+        exited_tickers: ['TESTA'],
+      },
+    },
+  };
+  const { store, render } = setup({ getRecommendations: () => Promise.resolve(saved) });
+  await store.openSavedRun(saved.run_id);
+  const html = await render(RecommendationsPage);
+  expect(html).toContain('25% of opening stock value');
+  expect(html).toContain('The confirmed basket is loss-first');
+  expect(html).toContain('Loss-first');
+  expect(html).toContain('Direct stocks vs IVV');
+  expect(html).toContain('2025-01-30');
+  expect(html).toContain('Technology');
+  expect(html).toContain('-3.5 pp');
+  expect(html).toContain('0.93 pp');
+  expect(html).toContain('Remaining: 150 USD');
+  expect(html).toContain('Names fully exited: 1');
+  expect(html).toContain('60% of US sleeve');
+  expect(html).toContain('Completion ETFs: 50 USD');
+  expect(html).toContain('Net out of US equities (negative means inflow): 0 USD');
+  expect(html).toContain('not executed trades');
+
+  delete saved.portfolio_effects.us_transition!.stock_exit;
+  const historical = await render(
+    ReviewTradesModal,
+    { run: saved, presentationState: 'saved' },
+    true,
+  );
+  expect(historical).toContain('Stock exit metrics unavailable');
+  expect(historical).not.toContain('Proposed retirement');
+});
+
 it('shows the saved cash comparison separately from search limits, DI deferral and dependencies', async () => {
   const saved = fixture();
   saved.warnings = [
-    'Direct-stock (DI) sales deferred: whole-US alignment is unknown.',
+    'Individual stocks are on hold. Full exit has not been enabled in Policy.',
     'etf_harvest_variants_truncated',
   ];
   saved.optimizer_metrics = {
@@ -256,7 +340,7 @@ it('shows the saved cash comparison separately from search limits, DI deferral a
   const html = await render(RecommendationsPage);
   expect(html).toContain('best validated basket found');
   expect(html).toContain('skipped at the search limit');
-  expect(html).toContain('whole-US alignment is unknown');
+  expect(html).toContain('Individual stocks are on hold');
   expect(html).toContain('Completion funds are protected.');
   expect(html).toContain('12.123456789123456789 USD');
   expect(html).toContain('-4 USD outside band');

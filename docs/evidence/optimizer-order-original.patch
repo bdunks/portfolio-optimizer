@@ -1,0 +1,49 @@
+--- a/backend/tests/optimizer_order_sweep.py
++++ b/backend/tests/optimizer_order_sweep.py
+@@ -21 +20,0 @@
+-    exact_sum,
+@@ -88 +87 @@
+-        qty = exact_sum(a.shares for a in selected)
++        qty = sum((a.shares for a in selected), D(0))
+@@ -102,6 +101,4 @@
+-    # After an earlier batch there may also be international ETF holdings.
+-    opening = {"us": F(0), "intl": F(0)}
+-    for p in x.positions:
+-        assert p.assignment
+-        opening[p.assignment.sleeve_key] += F(p.shares) * prices[p.ticker]
+-    total = sum(opening.values(), F(x.account.cash_usd))
++    # All holdings here are US. First repair band shortfalls, then fund to target.
++    # Reserve room for any resulting BUYs before settling on the SELL set.
++    us = sum(F(p.shares) * prices[p.ticker] for p in x.positions)
++    total = us + F(x.account.cash_usd)
+@@ -119 +116 @@
+-        held = {**opening, "us": opening["us"] - proceeds}
++        held = {"us": us - proceeds, "intl": F(0)}
+@@ -155,3 +152,2 @@
+-async def extended(x: FinancialInputs, seconds: int = 60) -> Record:
+-    """One longer offline call. Leave the 10 s production supervisor untouched."""
+-    assert seconds in (60, 300)
++async def extended(x: FinancialInputs) -> Record:
++    """One real 60 s call, not six restarts. Leave the 10 s production supervisor untouched."""
+@@ -165,2 +161 @@
+-            cutoff = start + seconds - 2
+-            work = pool.submit(optimize_worker, OptimizerRequest(x), cutoff)
++            work = pool.submit(optimize_worker, OptimizerRequest(x), start + 58)
+@@ -168 +163 @@
+-                candidate = work.result(timeout=max(0, cutoff - monotonic()))
++                candidate = work.result(timeout=max(0, start + 58 - monotonic()))
+@@ -181 +176 @@
+-        if job["supervisor"] >= seconds - 2:
++        if job["supervisor"] >= 58:
+@@ -193 +188 @@
+-                deadline=start + seconds,
++                deadline=start + 60,
+@@ -197,2 +191,0 @@
+-            assert isinstance(owner, CandidateValidation)
+-            assert cash is None or isinstance(cash, CandidateValidation)
+@@ -200 +193 @@
+-            if owner.accepted and first < seconds:
++            if owner.accepted and first < 60:
+@@ -215 +208 @@
+-    if row["wall"] >= seconds and row["winner"]:
++    if row["wall"] >= 60 and row["winner"]:

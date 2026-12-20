@@ -6,7 +6,6 @@ trusted by this module. Every value is recomputed from the frozen FinancialInput
 
 from __future__ import annotations
 
-import time
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from decimal import Decimal
@@ -39,12 +38,12 @@ from app.domain.wash import (
     BuyWashSaleAssessment,
     ProposedBuy,
     ProposedLotSale,
-    WashAssessmentDeadlineError,
     WashHistoryReview,
     WashSaleAssessment,
     assess_proposed_buys,
     assess_wash_sales,
 )
+from app.schemas import OptimizerMode
 
 _ZERO = Decimal(0)
 _HUNDRED = Decimal(100)
@@ -54,6 +53,10 @@ _OBJECTIVE_WEIGHT_KEYS = (
     "objective_tax_weight",
     "objective_cleanup_weight",
 )
+
+
+def consolidated_order_limit(mode: OptimizerMode) -> int | None:
+    return 20 if mode == "orders_20" else None
 
 
 @dataclass(frozen=True, slots=True)
@@ -95,6 +98,19 @@ class CandidateValidation:
     outcome_key: tuple[Fraction | int, ...] = ()
     alignment: StockAlignment | None = None
     loss_first: CandidateValidation | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ReviewValidation:
+    chosen: CandidateValidation
+    legs: tuple[ConsolidatedLeg, ...]
+    cash_only: CandidateValidation | None
+    loss_first_legs: tuple[ConsolidatedLeg, ...] | None
+    loss_first_source: str | None
+    comparisons: tuple[tuple[str, bool], ...]
+    funded_no_gain: CandidateValidation | None
+    primary_warnings: tuple[str, ...]
+    gain_rejection: str | None
 
 
 def read_objective_policy(
@@ -261,28 +277,13 @@ def _cash_and_limits(
     legs: Sequence[ConsolidatedLeg],
     evaluation: PortfolioEvaluation,
     tax: TaxEvaluation,
+    mode: OptimizerMode,
 ) -> list[str]:
     reasons: list[str] = []
-    sells = tuple(leg for leg in legs if leg.side == "SELL")
     buys = tuple(leg for leg in legs if leg.side == "BUY")
-    settings = inputs.policy.settings
-    max_tickers = settings.max_sell_tickers_per_batch
-    max_lots = settings.max_sell_lots_per_batch
-    max_orders = settings.max_total_orders_per_batch
-    if max_tickers is None or max_tickers <= 0:
-        reasons.append("configuration_required:max_sell_tickers_per_batch")
-    if max_lots is None or max_lots <= 0:
-        reasons.append("configuration_required:max_sell_lots_per_batch")
-    if max_orders is None or max_orders <= 0:
-        reasons.append("configuration_required:max_total_orders_per_batch")
-    if max_tickers is not None and len(sells) > max_tickers:
-        reasons.append("max_sell_tickers_exceeded")
-    sell_lot_count = sum(len(leg.selected_lots) for leg in sells)
-    if max_lots is not None and sell_lot_count > max_lots:
-        reasons.append("max_sell_lots_exceeded")
+    max_orders = consolidated_order_limit(mode)
     if max_orders is not None and len(legs) > max_orders:
         reasons.append("max_total_orders_exceeded")
-
     if evaluation.proposed_exact.cash_usd < 0:
         reasons.append("insufficient_cash")
 
@@ -315,6 +316,7 @@ def _cash_and_limits(
 
     gross_gain = evaluation.gross_gain_usd
 
+    settings = inputs.policy.settings
     gain_budget = settings.gain_budget_usd
     if gain_budget is not None:
         if not gain_budget.is_finite() or gain_budget < 0:
@@ -371,7 +373,6 @@ def _wash_validation(
     inputs: FinancialInputs,
     legs: Sequence[ConsolidatedLeg],
     sales: tuple[ProposedLotSale, ...],
-    deadline: float | None,
 ) -> tuple[list[str], tuple[WashSaleAssessment, ...], tuple[BuyWashSaleAssessment, ...]]:
     buys = tuple(
         ProposedBuy(
@@ -383,7 +384,7 @@ def _wash_validation(
         for leg in legs
         if leg.side == "BUY"
     )
-    sale_assessments = assess_wash_sales(inputs, sales, buys, deadline=deadline)
+    sale_assessments = assess_wash_sales(inputs, sales, buys)
     reasons = [
         f"wash_sale_ineligible:{assessment.ticker}:{assessment.broker_lot_id}:{reason}"
         for assessment in sale_assessments
@@ -448,7 +449,6 @@ def _trade_policy_errors(
     sales: tuple[ProposedLotSale, ...],
     profile: TaxProfile,
     tax: TaxEvaluation,
-    deadline: float | None,
 ) -> tuple[list[str], tuple[tuple[str, Fraction], ...]]:
     allocation = inputs.policy.allocation
     sleeve_by_ticker = {row.ticker.upper(): row.sleeve_key for row in allocation.allowed_securities}
@@ -468,8 +468,6 @@ def _trade_policy_errors(
         targets = {key: target for key, target, _ in _target_rows(inputs, evaluation)}
         by_ticker: dict[str, dict[str, Fraction]] = {}
         for effect in evaluation.lot_effects:
-            if deadline is not None and time.monotonic() >= deadline:
-                raise WashAssessmentDeadlineError("ETF validation deadline exceeded")
             ticker = effect.ticker.upper()
             position = positions[ticker]
             realized = effect.realized_pl_exact_usd
@@ -512,8 +510,6 @@ def _trade_policy_errors(
     preferred_by_sleeve: dict[str, str] = {}
     if needed_sleeves:
         for row in configured_buy_rank_candidates(inputs):
-            if deadline is not None and time.monotonic() >= deadline:
-                raise WashAssessmentDeadlineError("ETF preference validation deadline exceeded")
             if row.sleeve_key not in needed_sleeves:
                 continue
             ticker = row.ticker.upper()
@@ -649,13 +645,10 @@ def _selected_wash_history_reviews(
 def validate_basket(
     inputs: FinancialInputs,
     legs: Sequence[ConsolidatedLeg],
-    deadline: float | None = None,
+    *,
+    mode: OptimizerMode = "orders_20",
 ) -> CandidateValidation:
     """Recompute exact planning feasibility and selected-action wash reviews from frozen inputs."""
-    if deadline is not None and time.monotonic() >= deadline:
-        return CandidateValidation(
-            False, ("validation_deadline_exceeded",), (), None, None, (), None, None, None
-        )
     config, config_errors = read_objective_policy(inputs)
     if config is None:
         return CandidateValidation(False, config_errors, (), None, None, (), None, None, None)
@@ -663,8 +656,6 @@ def validate_basket(
     warnings: list[str] = []
     normalized_legs = tuple(legs)
     errors.extend(_frozen_leg_input_errors(inputs, normalized_legs))
-    if deadline is not None and time.monotonic() >= deadline:
-        errors.append("validation_deadline_exceeded")
     if errors:
         return CandidateValidation(
             False, tuple(errors), tuple(warnings), None, None, (), None, None, None
@@ -690,18 +681,6 @@ def validate_basket(
         for effect in evaluation.lot_effects
     ):
         warnings.append("nonterminating_lot_realized_pl_reported_to_12_decimal_places")
-    if deadline is not None and time.monotonic() >= deadline:
-        return CandidateValidation(
-            False,
-            ("validation_deadline_exceeded",),
-            (),
-            evaluation,
-            None,
-            (),
-            None,
-            None,
-            None,
-        )
     validation_tax_profile = TaxProfile.from_policy_settings(inputs.policy.settings)
     realized_st_exact = evaluation.realized_st_exact_usd
     realized_lt_exact = evaluation.realized_lt_exact_usd
@@ -716,7 +695,7 @@ def validate_basket(
         else realized_lt_exact
     )
     tax = evaluate_tax(validation_tax_profile, realized_st_for_tax, realized_lt_for_tax)
-    limit_errors = _cash_and_limits(inputs, normalized_legs, evaluation, tax)
+    limit_errors = _cash_and_limits(inputs, normalized_legs, evaluation, tax, mode)
     errors.extend(limit_errors)
     alignment = None
     if (
@@ -729,63 +708,20 @@ def validate_basket(
             warnings.extend(alignment.warnings)
         else:
             warnings.append("IVV comparison unavailable. Refresh ETF look-through.")
-    if deadline is not None and time.monotonic() >= deadline:
-        errors.append("validation_deadline_exceeded")
-        return CandidateValidation(
-            accepted=False,
-            reasons=tuple(dict.fromkeys(errors)),
-            warnings=tuple(dict.fromkeys(warnings)),
-            evaluation=evaluation,
-            tax=tax,
-            wash_assessments=(),
-            objective_value=None,
-            estimated_tax_benefit_usd=tax.estimated_tax_benefit_usd,
-            estimated_trading_cost_usd=None,
-        )
-    try:
-        sales = _proposed_sales_from_evaluation(inputs, normalized_legs, evaluation)
-        wash_errors, wash_assessments, buy_wash_assessments = _wash_validation(
-            inputs, normalized_legs, sales, deadline
-        )
-        errors.extend(wash_errors)
-        policy_errors, harvest_values = _trade_policy_errors(
-            inputs,
-            normalized_legs,
-            evaluation,
-            sales,
-            validation_tax_profile,
-            tax,
-            deadline,
-        )
-        errors.extend(policy_errors)
-    except WashAssessmentDeadlineError:
-        return CandidateValidation(
-            accepted=False,
-            reasons=tuple(dict.fromkeys((*errors, "validation_deadline_exceeded"))),
-            warnings=tuple(dict.fromkeys(warnings)),
-            evaluation=evaluation,
-            tax=tax,
-            wash_assessments=(),
-            objective_value=None,
-            estimated_tax_benefit_usd=None,
-            estimated_trading_cost_usd=None,
-            buy_wash_assessments=(),
-        )
-
-    if deadline is not None and time.monotonic() >= deadline:
-        errors.append("validation_deadline_exceeded")
-        return CandidateValidation(
-            accepted=False,
-            reasons=tuple(dict.fromkeys(errors)),
-            warnings=tuple(dict.fromkeys(warnings)),
-            evaluation=evaluation,
-            tax=tax,
-            wash_assessments=wash_assessments,
-            objective_value=None,
-            estimated_tax_benefit_usd=tax.estimated_tax_benefit_usd,
-            estimated_trading_cost_usd=None,
-            buy_wash_assessments=buy_wash_assessments,
-        )
+    sales = _proposed_sales_from_evaluation(inputs, normalized_legs, evaluation)
+    wash_errors, wash_assessments, buy_wash_assessments = _wash_validation(
+        inputs, normalized_legs, sales
+    )
+    errors.extend(wash_errors)
+    policy_errors, harvest_values = _trade_policy_errors(
+        inputs,
+        normalized_legs,
+        evaluation,
+        sales,
+        validation_tax_profile,
+        tax,
+    )
+    errors.extend(policy_errors)
     (allocation_drift, band_slack, drift_errors) = _distance_sum(inputs, evaluation)
     errors.extend(drift_errors)
     objective_value_exact, objective_value, objective_components, objective_components_exact = (
@@ -796,8 +732,6 @@ def validate_basket(
         if not errors
         else ()
     )
-    if deadline is not None and time.monotonic() >= deadline:
-        errors.append("validation_deadline_exceeded")
     if tax.estimated_tax_benefit_usd is None:
         warnings.append("tax_profile_incomplete_estimated_benefit_null")
     return CandidateValidation(
@@ -863,12 +797,12 @@ def gain_progress_error(
 def validate_candidate(
     inputs: FinancialInputs,
     legs: Sequence[ConsolidatedLeg],
-    deadline: float | None = None,
     *,
+    mode: OptimizerMode = "orders_20",
     loss_first_legs: tuple[ConsolidatedLeg, ...] | None = None,
 ) -> CandidateValidation:
     """Publication requires independent validation of both sides of any gain comparison."""
-    chosen = validate_basket(inputs, legs, deadline)
+    chosen = validate_basket(inputs, legs, mode=mode)
     if not chosen.accepted or chosen.evaluation is None:
         return chosen
     comparison = None
@@ -878,7 +812,7 @@ def validate_candidate(
         other = (
             chosen
             if loss_first_legs == tuple(legs)
-            else validate_basket(inputs, loss_first_legs, deadline)
+            else validate_basket(inputs, loss_first_legs, mode=mode)
         )
         if other.accepted and other.evaluation is not None and not other.evaluation.gross_gain_usd:
             comparison = other

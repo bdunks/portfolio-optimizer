@@ -7,11 +7,11 @@
       <p v-if="pending" class="m-0 text-sm text-muted-foreground" role="status">
         {{ pendingCopy }}
       </p>
-      <p v-else-if="!run" class="m-0 text-sm text-muted-foreground">
+      <p v-if="!pending && !run" class="m-0 text-sm text-muted-foreground">
         No confirmed recommendations are available. Sync the portfolio or run the optimizer to
         review recommendations.
       </p>
-      <template v-else>
+      <template v-if="run">
         <p v-if="outcomeMessage" class="m-0 text-sm" role="status">
           {{ outcomeMessage }}
         </p>
@@ -205,10 +205,10 @@ watch(
 );
 const pendingCopy = computed(() =>
   store.actionState.syncPortfolio.pending
-    ? 'Portfolio sync is pending; recommendations are withheld until current data is confirmed.'
+    ? 'Portfolio sync is pending; any displayed confirmed basket is read-only.'
     : store.reviewMutationPending || store.actionState.recalculateSelection.pending
-      ? 'Selection recalculation is pending API confirmation; recommendations are withheld.'
-      : 'Recommendations are being refreshed; the prior run is not shown as current.',
+      ? 'Selection recalculation is pending; the last confirmed recommendations are read-only.'
+      : 'An update is pending; the last confirmed basket remains read-only.',
 );
 const displayedGroups = computed(() =>
   (props.run?.groups ?? [])
@@ -300,15 +300,14 @@ const canChangeSelection = computed(
   () =>
     Boolean(props.run) &&
     !props.pending &&
-    !store.reviewMutationPending &&
-    !store.actionState.recalculateSelection.pending &&
-    !store.actionState.syncPortfolio.pending,
+    store.canChangeOptimizerSelection &&
+    selectWorkspaceRunPresentation(store, props.run).currentRunMatches,
 );
 const selectedCanonicalLegCount = computed(() =>
   props.run ? canonicalLegs(props.run).filter((leg) => leg.selected).length : 0,
 );
 const confirmedNetRealized = computed(() =>
-  props.run && !props.pending && selectedCanonicalLegCount.value > 0
+  props.run && selectedCanonicalLegCount.value > 0
     ? sumExactUsd([props.run.estimated_realized_st_usd, props.run.estimated_realized_lt_usd])
     : null,
 );
@@ -362,7 +361,7 @@ const modalPresentationState = computed(() => {
     ? 'current'
     : 'none';
 });
-const canReview = computed(() => Boolean(props.run) && modalPresentationState.value === 'current');
+const canReview = computed(() => Boolean(props.run) && modalPresentationState.value !== 'none');
 function usdTone(value: string | null | undefined): string {
   if (isZeroExactUsd(value) !== false) return '';
   return isNegativeExactUsd(value) ? 'text-negative' : 'text-positive';

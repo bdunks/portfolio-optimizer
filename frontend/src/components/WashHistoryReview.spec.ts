@@ -108,6 +108,7 @@ function leg(
 function fixture(): OptimizerRecommendationsResponse {
   return {
     run_id: 'test-run',
+    basket_revision: 1,
     status: 'complete',
     policy_revision_id: 'test-policy',
     source_generation: 1,
@@ -177,7 +178,7 @@ function setup(client: Partial<ApiClient> = {}) {
   const pinia = createPinia();
   const store = createWorkspaceStore({
     ...api,
-    createRun: () => Promise.resolve(fixture()),
+    getRecommendations: () => Promise.resolve(fixture()),
     ...client,
   })(pinia);
   function render(component: Component, props = {}, showDialogContent = false) {
@@ -195,7 +196,7 @@ it.each([
   ['Overview', OverviewRecommendations],
 ] as const)('shows grouped, non-blocking review evidence on %s', async (_, page) => {
   const { store, render } = setup();
-  await store.runOptimizer();
+  await store.openSavedRun('test-run');
   const html = await render(
     page,
     page === OverviewRecommendations ? { run: store.currentRun, pending: false } : {},
@@ -221,6 +222,23 @@ it.each([
     expect(html.split('Ranked trade groups')[0]).toContain('Synthetic run-wide warning');
     expect(html.split('Ranked trade groups')[0]).not.toContain('Manual wash history review');
   }
+});
+
+it('shows the confirmed Overview basket with disabled SELL controls during another operation', async () => {
+  const { store, render } = setup({
+    getActiveOptimizerOperation: () =>
+      Promise.resolve({ starts_available: false, operation: null }),
+  });
+  await store.openSavedRun('test-run');
+  await store.observeOptimizer();
+  const html = await render(OverviewRecommendations, { run: store.currentRun, pending: true });
+  const control = html.match(
+    /<button[^>]*aria-label="Select SELL group rank 1 for run test-run"[^>]*>/,
+  )?.[0];
+  expect(control).toMatch(/\bdisabled\b/);
+  expect(html).toContain('the last confirmed basket remains read-only');
+  expect(html).toContain('TESTA');
+  expect(html).toContain('4 orders selected');
 });
 
 it('distinguishes frozen stock retirement, sleeve flows and fund composition in saved review', async () => {

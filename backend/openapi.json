@@ -1196,6 +1196,31 @@
         "title": "LotResponse",
         "type": "object"
       },
+      "OptimizerActiveOperationResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "operation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OptimizerOperationResponse"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "starts_available": {
+            "title": "Starts Available",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "starts_available",
+          "operation"
+        ],
+        "title": "OptimizerActiveOperationResponse",
+        "type": "object"
+      },
       "OptimizerExportJSONResponse": {
         "additionalProperties": false,
         "properties": {
@@ -1226,6 +1251,10 @@
             "title": "As Of",
             "type": "string"
           },
+          "basket_revision": {
+            "title": "Basket Revision",
+            "type": "integer"
+          },
           "frozen_display_context": {
             "$ref": "#/components/schemas/FrozenRunDisplayContextResponse"
           },
@@ -1239,6 +1268,21 @@
               }
             ],
             "title": "Input Fingerprint"
+          },
+          "mode": {
+            "anyOf": [
+              {
+                "enum": [
+                  "orders_20",
+                  "full_portfolio"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mode"
           },
           "optimizer_metrics": {
             "additionalProperties": {
@@ -1296,6 +1340,7 @@
         },
         "required": [
           "run_id",
+          "basket_revision",
           "policy_revision_id",
           "source_generation",
           "as_of",
@@ -1310,6 +1355,187 @@
         "title": "OptimizerExportMetadataResponse",
         "type": "object"
       },
+      "OptimizerOperationAccepted": {
+        "additionalProperties": false,
+        "properties": {
+          "operation_id": {
+            "format": "uuid",
+            "title": "Operation Id",
+            "type": "string"
+          },
+          "status_url": {
+            "title": "Status Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "operation_id",
+          "status_url"
+        ],
+        "title": "OptimizerOperationAccepted",
+        "type": "object"
+      },
+      "OptimizerOperationResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "basket_revision": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Basket Revision"
+          },
+          "details": {
+            "$ref": "#/components/schemas/JSONValue"
+          },
+          "kind": {
+            "enum": [
+              "fresh",
+              "selection"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Message"
+          },
+          "mode": {
+            "enum": [
+              "orders_20",
+              "full_portfolio"
+            ],
+            "title": "Mode",
+            "type": "string"
+          },
+          "operation_id": {
+            "format": "uuid",
+            "title": "Operation Id",
+            "type": "string"
+          },
+          "outcome": {
+            "anyOf": [
+              {
+                "enum": [
+                  "validated",
+                  "validated_with_omissions",
+                  "no_beneficial_trades",
+                  "inconclusive",
+                  "infeasible"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Outcome"
+          },
+          "proposed_trade_date": {
+            "format": "date",
+            "title": "Proposed Trade Date",
+            "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "result_run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Result Run Id"
+          },
+          "source_run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Run Id"
+          },
+          "stage": {
+            "anyOf": [
+              {
+                "enum": [
+                  "preparing",
+                  "comparing",
+                  "sizing",
+                  "validating",
+                  "publishing",
+                  "stopping"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stage"
+          },
+          "status": {
+            "enum": [
+              "active",
+              "stopping",
+              "completed",
+              "cancelled",
+              "failed",
+              "superseded",
+              "stale"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "status_url": {
+            "title": "Status Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "operation_id",
+          "status_url",
+          "kind",
+          "status",
+          "stage",
+          "mode",
+          "proposed_trade_date",
+          "source_run_id",
+          "result_run_id",
+          "basket_revision",
+          "outcome",
+          "reason",
+          "message",
+          "details"
+        ],
+        "title": "OptimizerOperationResponse",
+        "type": "object"
+      },
       "OptimizerRecommendationsResponse": {
         "additionalProperties": false,
         "properties": {
@@ -1322,6 +1548,10 @@
             "format": "date-time",
             "title": "As Of",
             "type": "string"
+          },
+          "basket_revision": {
+            "title": "Basket Revision",
+            "type": "integer"
           },
           "batch_settings": {
             "additionalProperties": {
@@ -1417,6 +1647,21 @@
           "lots_sold_count": {
             "title": "Lots Sold Count",
             "type": "integer"
+          },
+          "mode": {
+            "anyOf": [
+              {
+                "enum": [
+                  "orders_20",
+                  "full_portfolio"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mode"
           },
           "no_trade_reason": {
             "anyOf": [
@@ -1522,6 +1767,7 @@
         },
         "required": [
           "run_id",
+          "basket_revision",
           "status",
           "policy_revision_id",
           "source_generation",
@@ -1555,41 +1801,14 @@
       "OptimizerRunInput": {
         "additionalProperties": false,
         "properties": {
-          "max_sell_lots_per_batch": {
-            "anyOf": [
-              {
-                "exclusiveMinimum": 0.0,
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
+          "mode": {
+            "default": "orders_20",
+            "enum": [
+              "orders_20",
+              "full_portfolio"
             ],
-            "title": "Max Sell Lots Per Batch"
-          },
-          "max_sell_tickers_per_batch": {
-            "anyOf": [
-              {
-                "exclusiveMinimum": 0.0,
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Max Sell Tickers Per Batch"
-          },
-          "max_total_orders_per_batch": {
-            "anyOf": [
-              {
-                "exclusiveMinimum": 0.0,
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Max Total Orders Per Batch"
+            "title": "Mode",
+            "type": "string"
           },
           "proposed_trade_date": {
             "anyOf": [
@@ -1602,23 +1821,45 @@
               }
             ],
             "title": "Proposed Trade Date"
+          },
+          "request_id": {
+            "format": "uuid",
+            "title": "Request Id",
+            "type": "string"
           }
         },
+        "required": [
+          "request_id"
+        ],
         "title": "OptimizerRunInput",
         "type": "object"
       },
       "OptimizerSelectionInput": {
         "additionalProperties": false,
         "properties": {
+          "basket_revision": {
+            "minimum": 0.0,
+            "title": "Basket Revision",
+            "type": "integer"
+          },
+          "request_id": {
+            "format": "uuid",
+            "title": "Request Id",
+            "type": "string"
+          },
           "selected_group_ids": {
             "items": {
               "type": "string"
             },
-            "maxItems": 100,
             "title": "Selected Group Ids",
             "type": "array"
           }
         },
+        "required": [
+          "request_id",
+          "basket_revision",
+          "selected_group_ids"
+        ],
         "title": "OptimizerSelectionInput",
         "type": "object"
       },
@@ -4476,6 +4717,294 @@
         "summary": "Refresh Exposure Cache Endpoint"
       }
     },
+    "/api/v1/optimizer/operations/active": {
+      "get": {
+        "operationId": "active_optimizer_operation_api_v1_optimizer_operations_active_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OptimizerActiveOperationResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Consistent API error envelope"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Consistent API error envelope"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Consistent API error envelope"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Consistent API error envelope"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Consistent API error envelope"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Consistent API error envelope"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Consistent API error envelope"
+          }
+        },
+        "summary": "Active Optimizer Operation"
+      }
+    },
+    "/api/v1/optimizer/operations/{operation_id}": {
+      "get": {
+        "operationId": "optimizer_operation_status_api_v1_optimizer_operations__operation_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "operation_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Operation Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OptimizerOperationResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Consistent API error envelope"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Consistent API error envelope"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Consistent API error envelope"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Consistent API error envelope"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Consistent API error envelope"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Consistent API error envelope"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Consistent API error envelope"
+          }
+        },
+        "summary": "Optimizer Operation Status"
+      }
+    },
+    "/api/v1/optimizer/operations/{operation_id}/cancel": {
+      "post": {
+        "operationId": "cancel_optimizer_operation_api_v1_optimizer_operations__operation_id__cancel_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "operation_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Operation Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OptimizerOperationResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Consistent API error envelope"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Consistent API error envelope"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Consistent API error envelope"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Consistent API error envelope"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Consistent API error envelope"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Consistent API error envelope"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Consistent API error envelope"
+          }
+        },
+        "summary": "Cancel Optimizer Operation"
+      }
+    },
     "/api/v1/optimizer/runs": {
       "post": {
         "operationId": "create_optimizer_run_api_v1_optimizer_runs_post",
@@ -4490,11 +5019,11 @@
           "required": true
         },
         "responses": {
-          "201": {
+          "202": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/OptimizerRecommendationsResponse"
+                  "$ref": "#/components/schemas/OptimizerOperationAccepted"
                 }
               }
             },
@@ -4585,6 +5114,16 @@
             "schema": {
               "title": "Run Id",
               "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "basket_revision",
+            "required": true,
+            "schema": {
+              "minimum": 0,
+              "title": "Basket Revision",
+              "type": "integer"
             }
           },
           {
@@ -4701,6 +5240,23 @@
               "title": "Run Id",
               "type": "string"
             }
+          },
+          {
+            "in": "query",
+            "name": "basket_revision",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Basket Revision"
+            }
           }
         ],
         "responses": {
@@ -4813,11 +5369,11 @@
           "required": true
         },
         "responses": {
-          "200": {
+          "202": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/OptimizerRecommendationsResponse"
+                  "$ref": "#/components/schemas/OptimizerOperationAccepted"
                 }
               }
             },

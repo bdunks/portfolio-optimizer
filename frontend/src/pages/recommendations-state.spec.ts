@@ -31,6 +31,7 @@ const frozenDisplayContext = {
 } satisfies FrozenRunDisplayContextResponse;
 const run = {
   run_id: 'run-fixture',
+  basket_revision: 1,
   status: 'complete',
   policy_revision_id: 'policy-fixture',
   source_generation: 1,
@@ -353,8 +354,8 @@ describe('recommendations selection state', () => {
         no_trade_reason: null,
       }),
     ).toBeNull();
-    expect(optimizerOutcomeMessage({ status: 'timeout', no_trade_reason: null })).toContain(
-      'time limit',
+    expect(optimizerOutcomeMessage({ status: 'failed', no_trade_reason: null })).toContain(
+      'failed',
     );
     expect(optimizerOutcomeMessage({ status: 'failed', no_trade_reason: null })).toContain(
       'failed',

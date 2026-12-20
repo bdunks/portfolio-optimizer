@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import time
 from datetime import timedelta
 from decimal import Decimal
 
@@ -107,7 +106,7 @@ def test_recent_loss_scenario_links_recent_acquisition_to_lot_and_old_loss() -> 
 @pytest.mark.parametrize("scenario", ["replacement_buy", "recent_loss"])
 def test_full_sized_stock_scenarios_hold_stocks_by_default(scenario: str) -> None:
     inputs = build_optimizer_benchmark_inputs(seed=17, scenario=scenario)
-    result = optimize_worker(OptimizerRequest(inputs), time.monotonic() + 10.0)
+    result = optimize_worker(OptimizerRequest(inputs))
 
     assert result.status in {"ready", "no_trade"}, result.metadata.warnings
     assert any("Individual stocks are on hold" in reason for reason in result.metadata.warnings)

@@ -177,6 +177,11 @@ export type LotResponse = {
   "has_fractional_shares": boolean;
 };
 
+export type OptimizerActiveOperationResponse = {
+  "starts_available": boolean;
+  "operation": OptimizerOperationResponse | null;
+};
+
 export type OptimizerExportJSONResponse = {
   "metadata": OptimizerExportMetadataResponse;
   "run": OptimizerRecommendationsResponse;
@@ -184,6 +189,8 @@ export type OptimizerExportJSONResponse = {
 
 export type OptimizerExportMetadataResponse = {
   "run_id": string;
+  "basket_revision": number;
+  "mode"?: "orders_20" | "full_portfolio" | null;
   "policy_revision_id": string;
   "source_generation": number;
   "as_of": string;
@@ -197,8 +204,32 @@ export type OptimizerExportMetadataResponse = {
   "optimizer_metrics"?: Record<string, JSONValue>;
 };
 
+export type OptimizerOperationAccepted = {
+  "operation_id": string;
+  "status_url": string;
+};
+
+export type OptimizerOperationResponse = {
+  "operation_id": string;
+  "status_url": string;
+  "kind": "fresh" | "selection";
+  "status": "active" | "stopping" | "completed" | "cancelled" | "failed" | "superseded" | "stale";
+  "stage": "preparing" | "comparing" | "sizing" | "validating" | "publishing" | "stopping" | null;
+  "mode": "orders_20" | "full_portfolio";
+  "proposed_trade_date": string;
+  "source_run_id": string | null;
+  "result_run_id": string | null;
+  "basket_revision": number | null;
+  "outcome": "validated" | "validated_with_omissions" | "no_beneficial_trades" | "inconclusive" | "infeasible" | null;
+  "reason": string | null;
+  "message": string | null;
+  "details": JSONValue;
+};
+
 export type OptimizerRecommendationsResponse = {
   "run_id": string;
+  "basket_revision": number;
+  "mode"?: "orders_20" | "full_portfolio" | null;
   "status": string;
   "policy_revision_id": string;
   "source_generation": number;
@@ -231,14 +262,15 @@ export type OptimizerRecommendationsResponse = {
 };
 
 export type OptimizerRunInput = {
+  "request_id": string;
+  "mode"?: "orders_20" | "full_portfolio";
   "proposed_trade_date"?: string | null;
-  "max_sell_tickers_per_batch"?: number | null;
-  "max_sell_lots_per_batch"?: number | null;
-  "max_total_orders_per_batch"?: number | null;
 };
 
 export type OptimizerSelectionInput = {
-  "selected_group_ids"?: Array<string>;
+  "request_id": string;
+  "basket_revision": number;
+  "selected_group_ids": Array<string>;
 };
 
 export type PolicyDocument = {
@@ -751,24 +783,7 @@ export interface ApiOperations {
     query: Record<never, never>;
     request: OptimizerRunInput;
     responses: {
-      "201": OptimizerRecommendationsResponse;
-      "403": ErrorEnvelope;
-      "404": ErrorEnvelope;
-      "409": ErrorEnvelope;
-      "422": ErrorEnvelope;
-      "500": ErrorEnvelope;
-      "502": ErrorEnvelope;
-      "503": ErrorEnvelope;
-    };
-  };
-  "GET /api/v1/optimizer/runs/{run_id}/recommendations": {
-    path: {
-  "run_id": string;
-};
-    query: Record<never, never>;
-    request: never;
-    responses: {
-      "200": OptimizerRecommendationsResponse;
+      "202": OptimizerOperationAccepted;
       "403": ErrorEnvelope;
       "404": ErrorEnvelope;
       "409": ErrorEnvelope;
@@ -785,6 +800,74 @@ export interface ApiOperations {
     query: Record<never, never>;
     request: OptimizerSelectionInput;
     responses: {
+      "202": OptimizerOperationAccepted;
+      "403": ErrorEnvelope;
+      "404": ErrorEnvelope;
+      "409": ErrorEnvelope;
+      "422": ErrorEnvelope;
+      "500": ErrorEnvelope;
+      "502": ErrorEnvelope;
+      "503": ErrorEnvelope;
+    };
+  };
+  "GET /api/v1/optimizer/operations/active": {
+    path: Record<never, never>;
+    query: Record<never, never>;
+    request: never;
+    responses: {
+      "200": OptimizerActiveOperationResponse;
+      "403": ErrorEnvelope;
+      "404": ErrorEnvelope;
+      "409": ErrorEnvelope;
+      "422": ErrorEnvelope;
+      "500": ErrorEnvelope;
+      "502": ErrorEnvelope;
+      "503": ErrorEnvelope;
+    };
+  };
+  "GET /api/v1/optimizer/operations/{operation_id}": {
+    path: {
+  "operation_id": string;
+};
+    query: Record<never, never>;
+    request: never;
+    responses: {
+      "200": OptimizerOperationResponse;
+      "403": ErrorEnvelope;
+      "404": ErrorEnvelope;
+      "409": ErrorEnvelope;
+      "422": ErrorEnvelope;
+      "500": ErrorEnvelope;
+      "502": ErrorEnvelope;
+      "503": ErrorEnvelope;
+    };
+  };
+  "POST /api/v1/optimizer/operations/{operation_id}/cancel": {
+    path: {
+  "operation_id": string;
+};
+    query: Record<never, never>;
+    request: never;
+    responses: {
+      "200": OptimizerOperationResponse;
+      "403": ErrorEnvelope;
+      "404": ErrorEnvelope;
+      "409": ErrorEnvelope;
+      "422": ErrorEnvelope;
+      "500": ErrorEnvelope;
+      "502": ErrorEnvelope;
+      "503": ErrorEnvelope;
+    };
+  };
+  "GET /api/v1/optimizer/runs/{run_id}/recommendations": {
+    path: {
+  "run_id": string;
+};
+    query: {
+  "basket_revision"?: number | null;
+};
+    request: never;
+    responses: {
       "200": OptimizerRecommendationsResponse;
       "403": ErrorEnvelope;
       "404": ErrorEnvelope;
@@ -800,6 +883,7 @@ export interface ApiOperations {
   "run_id": string;
 };
     query: {
+  "basket_revision": number;
   "format"?: string;
 };
     request: never;

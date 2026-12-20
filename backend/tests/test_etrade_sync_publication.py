@@ -33,6 +33,7 @@ from app.db.models import (
     SyncState,
 )
 from app.db.session import create_database_engine, make_session_factory
+from app.optimizer.core import optimize_worker
 from app.schemas import (
     BrokerSnapshot,
     CoverageInput,
@@ -43,6 +44,7 @@ from app.schemas import (
     TransactionInput,
 )
 from app.services.errors import AppError
+from app.services.optimizer_operations import SearchWorker
 from app.services.sync import refresh_prices, sync_portfolio
 from tests.etrade_snapshot_support import (
     ACCOUNT_ID,
@@ -63,6 +65,12 @@ from tests.etrade_snapshot_support import quote_response as _quote_response
 from tests.etrade_snapshot_support import response as _response
 from tests.etrade_snapshot_support import seed_policy as _seed_policy
 from tests.etrade_snapshot_support import transaction as _transaction
+from tests.optimizer_operation_support import (
+    confirmed_basket,
+    start_fresh,
+    start_selection,
+    terminal_operation,
+)
 from tests.policy_fixture import activate_test_policy
 from tests.test_support import AppFactory
 
@@ -165,6 +173,7 @@ def _publication_app(
     *,
     before_send: Callable[[requests.PreparedRequest], None] | None = None,
     oauth_out: list[EtradeOAuthService] | None = None,
+    phase_c_worker: SearchWorker | None = None,
 ) -> tuple[FastAPI, Engine, sessionmaker[Session], StubTransport, EtradeReadAdapter]:
     engine = create_database_engine(f"sqlite:///{tmp_path / 'etrade-sync.sqlite3'}")
 
@@ -191,6 +200,7 @@ def _publication_app(
         engine=engine,
         broker=adapter,
         etrade_oauth=oauth if oauth_out is not None else None,
+        phase_c_worker=phase_c_worker,
     )
     return app, engine, factory, transport, adapter
 
@@ -527,17 +537,14 @@ def test_unclassified_position_is_published_but_blocks_recommendations_and_recov
             *_successful_cycle(position_rows=(unclassified_position,)),
             *_successful_cycle(position_rows=(known_etf_position,)),
         ],
+        phase_c_worker=optimize_worker,
     )
     try:
         with TestClient(app, base_url="http://localhost:8000") as client:
             activate_test_policy(client)
             initial_sync = client.post("/api/v1/portfolio/sync")
             assert initial_sync.status_code == 200, initial_sync.text
-            created = client.post(
-                "/api/v1/optimizer/runs", json={"proposed_trade_date": "2026-11-13"}
-            )
-            assert created.status_code == 201, created.text
-            run_id = created.json()["run_id"]
+            original = confirmed_basket(client, start_fresh(client, date(2026, 11, 13))).json()
 
             unclassified_sync = client.post("/api/v1/portfolio/sync")
             assert unclassified_sync.status_code == 200, unclassified_sync.text
@@ -551,15 +558,11 @@ def test_unclassified_position_is_published_but_blocks_recommendations_and_recov
                 "UNCLASSIFIED"
             )
 
-            blocked_run = client.post(
-                "/api/v1/optimizer/runs", json={"proposed_trade_date": "2026-11-13"}
-            )
-            assert blocked_run.status_code == 422
-            assert blocked_run.json()["code"] == "unclassified_holdings_present"
-            blocked_selection = client.post(
-                f"/api/v1/optimizer/runs/{run_id}/selection",
-                json={"selected_group_ids": []},
-            )
+            blocked_run = start_fresh(client, date(2026, 11, 13))
+            blocked = terminal_operation(client, blocked_run)
+            assert blocked["status"] == "failed"
+            assert blocked["reason"] == "unclassified_holdings_present"
+            blocked_selection = start_selection(client, original, [])
             assert blocked_selection.status_code == 409
             assert blocked_selection.json()["code"] == "stale_run_source"
             assert blocked_selection.json()["details"]["basket_unchanged"] is True
@@ -1358,7 +1361,7 @@ def test_refresh_prices_updates_overview_and_new_runs_without_syncing(
     ]
     oauth_services: list[EtradeOAuthService] = []
     app, engine, factory, transport, _ = _publication_app(
-        app_factory, tmp_path, responses, oauth_out=oauth_services
+        app_factory, tmp_path, responses, oauth_out=oauth_services, phase_c_worker=optimize_worker
     )
     try:
         with TestClient(app, base_url="http://localhost:8000") as client:
@@ -1374,9 +1377,8 @@ def test_refresh_prices_updates_overview_and_new_runs_without_syncing(
             prior = client.get("/api/v1/portfolio").json()
             assert prior["portfolio_total_usd"] == "90"
             lots_before = client.get("/api/v1/lots").json()["items"]
-            request = {"proposed_trade_date": str(HISTORY_END)}
-            first = client.post("/api/v1/optimizer/runs", json=request)
-            assert first.status_code == 201, first.text
+            first = confirmed_basket(client, start_fresh(client, HISTORY_END))
+            assert first.status_code == 200, first.text
             original = first.json()
             calls_before = len(transport.calls)
 
@@ -1413,8 +1415,8 @@ def test_refresh_prices_updates_overview_and_new_runs_without_syncing(
 
             oauth_services[0].close()
             calls_after = len(transport.calls)
-            second = client.post("/api/v1/optimizer/runs", json=request)
-            assert second.status_code == 201, second.text
+            second = confirmed_basket(client, start_fresh(client, HISTORY_END))
+            assert second.status_code == 200, second.text
             result = second.json()
             assert result["source_generation"] == original["source_generation"]
             assert result["prices_updated_at"] == current["prices_updated_at"]
@@ -1530,20 +1532,22 @@ def test_newly_configured_candidate_requires_another_sync(
     position = _position()
     position["marketValue"] = Decimal(0)
     app, engine, _, transport, _ = _publication_app(
-        app_factory, tmp_path, _successful_cycle(position_rows=(position,))
+        app_factory,
+        tmp_path,
+        _successful_cycle(position_rows=(position,)),
+        phase_c_worker=optimize_worker,
     )
     try:
         with TestClient(app, base_url="http://localhost:8000") as client:
             synced = client.post("/api/v1/portfolio/sync")
             assert synced.status_code == 200, synced.text
             activate_test_policy(client, candidate_ticker="ITOT")
-            created = client.post(
-                "/api/v1/optimizer/runs", json={"proposed_trade_date": str(HISTORY_END)}
-            )
-            assert created.status_code == 422, created.text
-            assert created.json()["code"] == "etrade_planning_mark_unavailable"
-            assert created.json()["details"]["tickers"] == ["ITOT"]
-            assert "Sync Portfolio" in created.json()["message"]
+            created = start_fresh(client, HISTORY_END)
+            blocked = terminal_operation(client, created)
+            assert blocked["status"] == "failed"
+            assert blocked["reason"] == "etrade_planning_mark_unavailable"
+            assert blocked["details"]["tickers"] == ["ITOT"]
+            assert "Sync Portfolio" in blocked["message"]
             assert urlsplit(transport.calls[-1].url or "").path == "/v1/market/quote/AAA"
     finally:
         engine.dispose()

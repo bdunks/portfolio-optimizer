@@ -24,6 +24,7 @@ from app.db.models import (
     CurrentPosition,
     ExposureCacheState,
     ExposureListing,
+    OptimizerOperation,
     OptimizerRun,
     Policy,
     PolicyAllowedSecurity,
@@ -55,6 +56,53 @@ def _upgrade_to_initial_schema(engine: Engine) -> None:
     with engine.begin() as connection:
         config.attributes["connection"] = connection
         command.upgrade(config, "0001_initial_schema")
+
+
+def test_optimizer_operation_upgrade_preserves_confirmed_run_and_activity(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    engine = create_database_engine(f"sqlite:///{tmp_path / 'optimizer-operation.sqlite3'}")
+    root = Path(__file__).resolve().parents[1]
+    config = Config(str(root / "alembic.ini"))
+    config.set_main_option("script_location", str(root / "migrations"))
+    now = datetime(2026, 1, 1, tzinfo=UTC)
+    try:
+        monkeypatch.setenv("PORTFOLIO_DATABASE_URL", str(engine.url))
+        command.upgrade(config, "0008_stock_exit_policy")
+        with Session(engine) as session, session.begin():
+            session.add(
+                OptimizerRun(
+                    id="confirmed",
+                    policy_revision_id="policy",
+                    source_generation=1,
+                    as_of=now,
+                    status="COMPLETE",
+                    metrics={"basket_revision": 3},
+                    frozen_input_bundle={"precision": "0.333333333333333333"},
+                )
+            )
+            session.add(
+                ActivityEvent(
+                    id="saved-planning-event",
+                    event_type="production_optimizer_run",
+                    status="complete",
+                    created_at=now,
+                    correlation_id="correlation",
+                    details={"run_id": "confirmed"},
+                )
+            )
+        upgrade_database(engine)
+        with Session(engine) as session:
+            run = session.get(OptimizerRun, "confirmed")
+            assert run is not None
+            assert run.metrics == {"basket_revision": 3}
+            assert run.frozen_input_bundle == {"precision": "0.333333333333333333"}
+            (event,) = session.query(ActivityEvent).all()
+            assert event.details == {"run_id": "confirmed"}
+            assert session.query(OptimizerOperation).all() == []
+    finally:
+        engine.dispose()
 
 
 def test_listing_upgrade_preserves_cached_publication_and_saved_run(
@@ -224,7 +272,7 @@ def test_fresh_migration_schema_matches_current_sqlalchemy_metadata(tmp_path: Pa
         with migrated.connect() as connection:
             assert (
                 connection.scalar(text("SELECT version_num FROM alembic_version"))
-                == "0008_stock_exit_policy"
+                == "0009_optimizer_operation"
             )
             lot_columns = {
                 str(row[1])
@@ -701,7 +749,7 @@ def test_alembic_cli_uses_private_protected_engine_and_environment_url(tmp_path:
             assert connection.scalar(text("PRAGMA busy_timeout")) == 5000
             assert (
                 connection.scalar(text("SELECT version_num FROM alembic_version"))
-                == "0008_stock_exit_policy"
+                == "0009_optimizer_operation"
             )
     finally:
         engine.dispose()

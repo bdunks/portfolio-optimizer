@@ -42,7 +42,6 @@ export function optimizerOutcomeMessage(
     }
     case 'deadline_exceeded':
     case 'timeout':
-      return 'The optimizer exceeded its time limit.';
     case 'failed':
     case 'error':
       return `The confirmed optimizer run failed (${code}).`;
@@ -160,7 +159,9 @@ export function groupLegs(
   });
 }
 
-export function selectionFromRun(run: OptimizerRecommendationsResponse): OptimizerSelectionInput {
+export function selectionFromRun(
+  run: OptimizerRecommendationsResponse,
+): Pick<OptimizerSelectionInput, 'selected_group_ids'> {
   return {
     selected_group_ids: run.groups.filter((group) => group.selected).map((group) => group.group_id),
   };
@@ -182,7 +183,7 @@ export function requestGroupSelection(
   run: OptimizerRecommendationsResponse,
   groupId: string,
   selected: boolean,
-): OptimizerSelectionInput {
+): Pick<OptimizerSelectionInput, 'selected_group_ids'> {
   return {
     selected_group_ids: selectableSellGroups(run)
       .filter((group) => (group.group_id === groupId ? selected : group.selected))
@@ -192,7 +193,7 @@ export function requestGroupSelection(
 
 export function requestAllGroupSelection(
   run: OptimizerRecommendationsResponse,
-): OptimizerSelectionInput {
+): Pick<OptimizerSelectionInput, 'selected_group_ids'> {
   return { selected_group_ids: selectableSellGroups(run).map((group) => group.group_id) };
 }
 

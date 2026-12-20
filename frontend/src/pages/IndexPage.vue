@@ -69,15 +69,22 @@
           {{ store.actionState.runOptimizer.pending ? 'Running optimizer…' : 'Run Optimizer' }}
         </Button>
         <ReviewTradesModal
-          :run="overviewRun"
-          :presentation-state="overviewRun ? 'current' : overviewPending ? 'pending' : 'none'"
+          :run="overviewReviewRun"
+          :presentation-state="
+            overviewPending && overviewReviewRun
+              ? 'pending'
+              : overviewReviewRun
+                ? 'current'
+                : 'none'
+          "
         >
-          <Button variant="default" size="sm" :disabled="!overviewRun">
+          <Button variant="default" size="sm" :disabled="!overviewReviewRun">
             Review Trades <span aria-hidden="true">→</span>
           </Button>
         </ReviewTradesModal>
       </template>
     </WorkspacePageHeader>
+    <OptimizerOperationNotice />
     <EtradeOAuthPanel />
 
     <OverviewStatusAlert :data-ready="workspaceReadiness.dataReady" />
@@ -288,7 +295,11 @@
           </CardContent>
         </Card>
       </div>
-      <OverviewRecommendations :run="overviewRun" :pending="overviewPending" class="min-w-0" />
+      <OverviewRecommendations
+        :run="overviewReviewRun"
+        :pending="overviewPending"
+        class="min-w-0"
+      />
     </section>
   </section>
 </template>
@@ -298,6 +309,7 @@ import { computed, onMounted, ref, watch } from 'vue';
 
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import OptimizerOperationNotice from '@/components/OptimizerOperationNotice.vue';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { LoaderCircle, Play, RefreshCw } from '@lucide/vue';
 import { RouterLink } from 'vue-router';
@@ -374,12 +386,17 @@ const overviewPending = computed(
     store.workspaceResourceLoadPending ||
     store.actionState.syncPortfolio.pending ||
     store.actionState.runOptimizer.pending ||
-    store.reviewMutationPending,
+    store.optimizerOperationPending,
 );
 const overviewRun = computed(() => {
   const run = store.currentRun;
-  if (!run || !currentRunMatches.value || overviewPending.value) return null;
+  if (!run || !currentRunMatches.value) return null;
   return hasValidRunLinkage(run) ? run : null;
+});
+const overviewReviewRun = computed(() => {
+  const run = store.currentRun;
+  if (store.optimizerOperationPending && run && hasValidRunLinkage(run)) return run;
+  return overviewRun.value;
 });
 const overviewSelection = computed(() => {
   const run = overviewRun.value;
@@ -483,7 +500,9 @@ const workspaceReadiness = computed(() =>
     runPending: store.actionState.runOptimizer.pending,
   }),
 );
-const canRunOptimizer = computed(() => workspaceReadiness.value.canRunOptimizer);
+const canRunOptimizer = computed(
+  () => store.optimizerControlsAvailable && workspaceReadiness.value.canRunOptimizer,
+);
 const accountCounts = computed(() => {
   const confirmedPortfolio = store.overviewLotCountGeneration !== null ? portfolio.value : null;
   return {
@@ -521,6 +540,7 @@ async function runOptimizer(): Promise<void> {
 onMounted(() => {
   void loadExposureCache();
   void store.ensureInitialWorkspace();
+  void store.observeOptimizer();
   watch(
     () => store.overviewLotCountGeneration,
     (generation, _previous, onCleanup) => {

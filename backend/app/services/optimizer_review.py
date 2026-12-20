@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from decimal import Decimal
 from fractions import Fraction
 
@@ -12,7 +13,13 @@ from app.domain.portfolio_accounting import (
     planning_mark_fraction_from_inputs,
 )
 from app.optimizer.core import OptimizerResult
-from app.optimizer.validation import CandidateValidation, validate_candidate
+from app.optimizer.validation import (
+    CandidateValidation,
+    ReviewValidation,
+    gain_progress_error,
+    validate_basket,
+)
+from app.schemas import OptimizerMode
 from app.services.errors import AppError
 
 
@@ -21,19 +28,106 @@ def validate_review(
     legs: tuple[ConsolidatedLeg, ...],
     cash_legs: tuple[ConsolidatedLeg, ...] | None,
     loss_first_legs: tuple[ConsolidatedLeg, ...] | None = None,
-    *,
-    deadline: float,
-) -> tuple[CandidateValidation, CandidateValidation | None]:
-    """Recompute the recommendation and comparisons in one bounded validation job."""
-    chosen = validate_candidate(inputs, legs, deadline, loss_first_legs=loss_first_legs)
-    if (
-        not chosen.accepted
-        or not isinstance(cash_legs, tuple)
-        or not all(isinstance(leg, ConsolidatedLeg) and leg.side == "BUY" for leg in cash_legs)
+    funded_legs: tuple[ConsolidatedLeg, ...] | None = None,
+    mode: OptimizerMode = "orders_20",
+    sell_lot_ids: tuple[str, ...] | None = None,
+) -> ReviewValidation:
+    """Recompute actual baskets, including the publishable fresh no-gain fallback."""
+
+    def check_basket(rows: tuple[ConsolidatedLeg, ...]) -> CandidateValidation:
+        result = validate_basket(inputs, rows, mode=mode)
+        if not result.accepted:
+            return result
+        sells = tuple(leg for leg in rows if leg.side == "SELL")
+        if any(
+            set(buy.depends_on_leg_ids)
+            != {
+                sell.leg_id
+                for sell in sells
+                if (sell.sequence, sell.leg_id) < (buy.sequence, buy.leg_id)
+            }
+            for buy in rows
+            if buy.side == "BUY"
+        ):
+            return replace(
+                result,
+                accepted=False,
+                reasons=("noncanonical_pooled_funding_dependencies",),
+                wash_history_reviews=(),
+            )
+        return result
+
+    primary = check_basket(legs)
+    checked = {legs: primary}
+    fresh = sell_lot_ids is None
+    selected = set(sell_lot_ids or ())
+    stocks = {row.ticker.upper() for row in inputs.positions if row.asset_type == "EQUITY"}
+    evidence: list[tuple[str, bool]] = []
+    alternatives: list[tuple[str, tuple[ConsolidatedLeg, ...], CandidateValidation]] = []
+    cash = None
+    funded = None
+    required = False
+    for name, comparison in (
+        ("loss_first", loss_first_legs),
+        ("funded_no_gain", funded_legs if fresh else None),
+        ("cash_only", cash_legs if fresh else None),
+        ("no_trade", ()),
     ):
-        return chosen, None
-    cash = chosen if cash_legs == legs else validate_candidate(inputs, cash_legs, deadline)
-    return chosen, cash if cash.accepted else None
+        if comparison is None:
+            continue
+        scoped = all(
+            leg.side == "BUY"
+            or (
+                name != "cash_only"
+                and (name != "funded_no_gain" or leg.ticker.upper() in stocks)
+                and (fresh or all(lot.broker_lot_id in selected for lot in leg.selected_lots))
+            )
+            for leg in comparison
+        )
+        result = checked.get(comparison) if scoped else None
+        if scoped and result is None:
+            result = checked[comparison] = check_basket(comparison)
+        eligible = bool(
+            result
+            and result.accepted
+            and result.evaluation
+            and not result.evaluation.gross_gain_usd
+        )
+        evidence.append((name, eligible))
+        if eligible and result is not None:
+            if name == "no_trade" and not fresh:
+                continue  # Holding is evidence, not a substitute for a fixed selection.
+            alternatives.append((name, comparison, result))
+            if name == "cash_only":
+                cash = result
+            elif name == "funded_no_gain":
+                funded = result
+            elif name == "loss_first":
+                required = True
+
+    if fresh and primary.accepted and primary.evaluation and not primary.evaluation.gross_gain_usd:
+        alternatives.append(("proposed_no_gain", legs, primary))
+    strongest = min(alternatives, key=lambda entry: entry[2].outcome_key, default=None)
+    source, baseline_legs, baseline = strongest if strongest is not None else (None, None, None)
+    chosen = primary
+    error = None
+    if primary.accepted and primary.evaluation is not None:
+        error = gain_progress_error(inputs, primary.evaluation, baseline if required else None)
+        if (
+            fresh
+            and strongest is not None
+            and (error or strongest[2].outcome_key < primary.outcome_key)
+        ):
+            _, legs, chosen = strongest
+        elif error:
+            chosen = replace(primary, accepted=False, reasons=(error,), wash_history_reviews=())
+        if baseline is not None and inputs.policy.settings.stock_exit == "full":
+            chosen = replace(chosen, loss_first=baseline)
+    if inputs.policy.settings.stock_exit != "full":
+        source, baseline_legs = None, None
+    return ReviewValidation(
+        chosen, legs, cash, baseline_legs, source, tuple(evidence), funded, primary.warnings, error
+    )
 
 
 def exact_notional(inputs: FinancialInputs, leg: ConsolidatedLeg) -> Fraction:
@@ -61,6 +155,7 @@ def allocation_review(
     chosen: CandidateValidation,
     cash_only: CandidateValidation | None,
     *,
+    funded_no_gain: CandidateValidation | None = None,
     selection: bool,
 ) -> dict[str, object]:
     evaluation = chosen.evaluation
@@ -180,7 +275,11 @@ def allocation_review(
         "ivv_as_of_date": chosen.alignment.as_of_date.isoformat() if chosen.alignment else None,
         "no_trade": scenario(chosen, 0, opening=True),
         "cash_only": scenario(cash_only, len(candidate.metadata.cash_only_legs or ())),
+        "funded_no_gain": scenario(
+            funded_no_gain, len(candidate.metadata.funded_no_gain_legs or ())
+        ),
         "loss_first": scenario(loss_first, len(candidate.metadata.loss_first_legs or ())),
+        "loss_first_source": candidate.metadata.loss_first_source,
         "proposed": scenario(chosen, len(candidate.legs), include_sleeves=True),
         "versus_loss_first": difference,
         "gains_matched_by_basket_losses_usd": _usd(min(evaluation.gross_gain_usd, losses)),

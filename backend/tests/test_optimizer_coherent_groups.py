@@ -3,16 +3,14 @@ from __future__ import annotations
 import csv
 import io
 import json
-import time
-from collections.abc import AsyncIterator, Callable, Mapping
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import TypedDict, cast
+from uuid import uuid4
 
 import pytest
-import pytest_asyncio
 from sqlalchemy import Engine, event
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -31,14 +29,12 @@ from app.domain.portfolio_accounting import ConsolidatedLeg, LotAllocation
 from app.optimizer.core import (
     OPTIMIZER_IMPLEMENTATION_VERSION,
     OptimizerMetadata,
-    OptimizerRequest,
     OptimizerResult,
     TradeGroupPriority,
 )
-from app.optimizer.runtime import BoundedValidationExecutor, ProcessSupervisor, WorkerResult
 from app.optimizer.validation import validate_candidate
 from app.schemas import (
-    OptimizerRunInput,
+    OptimizerMode,
     OptimizerSelectionInput,
 )
 from app.services import optimizer_service
@@ -104,51 +100,6 @@ class _Recommendations(TypedDict):
     optimizer_metrics: _OptimizerMetrics
 
 
-type _ReviewRuntime = tuple[ProcessSupervisor, BoundedValidationExecutor]
-
-
-class _CandidateSupervisor:
-    def __init__(self) -> None:
-        self.candidates: dict[frozenset[str], OptimizerResult] = {}
-        self.before_run: Callable[[OptimizerRequest], None] | None = None
-
-    async def run(
-        self, request: OptimizerRequest, _worker: object
-    ) -> WorkerResult[OptimizerResult]:
-        if self.before_run is not None:
-            self.before_run(request)
-        candidate = self.candidates[frozenset(request.sell_lot_ids or ())]
-        now = time.monotonic()
-        return WorkerResult(candidate, now + 30, now + 60)
-
-    async def aclose(self) -> None:
-        return None
-
-
-def _candidate_supervisor(supervisor: ProcessSupervisor) -> _CandidateSupervisor:
-    return cast(_CandidateSupervisor, supervisor)
-
-
-def _set_candidates(
-    supervisor: ProcessSupervisor,
-    outcomes: Mapping[frozenset[str], optimizer_service.ValidatedOptimizerCandidate],
-) -> None:
-    _candidate_supervisor(supervisor).candidates = {
-        selected_lots: outcome.candidate for selected_lots, outcome in outcomes.items()
-    }
-
-
-@pytest_asyncio.fixture
-async def review_runtime() -> AsyncIterator[_ReviewRuntime]:
-    supervisor = _CandidateSupervisor()
-    validation_executor = BoundedValidationExecutor()
-    try:
-        yield cast(ProcessSupervisor, supervisor), validation_executor
-    finally:
-        await validation_executor.aclose()
-        await supervisor.aclose()
-
-
 def _recommendations(session: Session, run: OptimizerRun) -> _Recommendations:
     response = optimizer_service.real_run_recommendations(session, run)
     assert isinstance(response.get("groups"), list)
@@ -191,9 +142,6 @@ def _service_outcome(
         status=status,
         solver="test-solver",
         solver_statuses=(),
-        elapsed_seconds=0.01,
-        screening_seconds=0.005,
-        solve_seconds=0.005,
         tax_regions_considered=1,
         tax_regions_solved=1,
         tax_region_search_complete=True,
@@ -218,18 +166,14 @@ def _service_outcome(
     candidate = OptimizerResult(status=status, legs=legs, metadata=metadata)
     validation = validate_candidate(inputs, legs)
     assert validation.accepted, validation.reasons
-    return optimizer_service.ValidatedOptimizerCandidate(
-        candidate, validation, time.monotonic() + 60, status
-    )
+    return optimizer_service.ValidatedOptimizerCandidate(candidate, validation, status)
 
 
-async def _seed_real_writer_run(
+def _seed_real_writer_run(
     tmp_path: Path,
     inputs: FinancialInputs,
     outcome: optimizer_service.ValidatedOptimizerCandidate,
     monkeypatch: pytest.MonkeyPatch,
-    supervisor: ProcessSupervisor,
-    validation_executor: BoundedValidationExecutor,
 ) -> tuple[Engine, sessionmaker[Session], optimizer_service.PreparedOptimizerRun, str]:
     engine = create_database_engine(f"sqlite:///{tmp_path / 'real-review-writer.db'}")
     Base.metadata.create_all(engine)
@@ -238,7 +182,9 @@ async def _seed_real_writer_run(
         assert connection.exec_driver_sql("PRAGMA foreign_keys").scalar_one() == 1
 
     now = datetime.now(UTC)
-    batch_settings: dict[str, int | str] = {
+    batch_settings: dict[str, int | str | None] = {
+        "mode": "orders_20",
+        "order_limit": 20,
         "max_sell_tickers_per_batch": 2,
         "max_sell_lots_per_batch": 2,
         "max_total_orders_per_batch": 3,
@@ -253,6 +199,7 @@ async def _seed_real_writer_run(
     prepared = optimizer_service.PreparedOptimizerRun(
         inputs=inputs,
         batch_settings=batch_settings,
+        mode="orders_20",
         frozen_input_bundle=frozen_input_bundle,
         input_fingerprint=input_fingerprint,
         policy_revision_id="1",
@@ -285,41 +232,58 @@ async def _seed_real_writer_run(
 
     def prepared_again(
         _session: Session,
-        _request: OptimizerRunInput,
-        *,
-        proposed_trade_date: date | None = None,
-        batch_limits: Mapping[str, object] | None = None,
+        _mode: OptimizerMode,
+        _trade_date: date | None,
     ) -> optimizer_service.PreparedOptimizerRun:
-        del proposed_trade_date, batch_limits
         return prepared
 
-    def current_again(
-        _session: Session,
-        _prepared: optimizer_service.PreparedOptimizerRun,
-        *,
-        deadline: float | None = None,
-    ) -> None:
-        del deadline
-
     monkeypatch.setattr(optimizer_service, "prepare_optimizer_run", prepared_again)
-    monkeypatch.setattr(optimizer_service, "assert_optimizer_run_current", current_again)
-    _set_candidates(supervisor, {frozenset(): outcome})
-    with session_factory() as session:
-        run = await optimizer_service.create_production_run(
+    with session_factory.begin() as session:
+        run = optimizer_service.publish_optimizer_result(
             session,
-            OptimizerRunInput(proposed_trade_date=prepared.proposed_trade_date),
-            supervisor,
-            validation_executor,
+            prepared,
+            outcome,
+            selection=None,
             correlation_id="create-real-writer-test-run",
         )
     return engine, session_factory, prepared, run.id
 
 
-@pytest.mark.asyncio
-async def test_wash_review_uses_exact_sell_lots_and_shared_buy_funding_groups(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, review_runtime: _ReviewRuntime
+def _prepare_selection(
+    session: Session,
+    run_id: str,
+    groups: list[str],
+) -> optimizer_service.PreparedSelection:
+    run = optimizer_service.get_run(session, run_id)
+    return optimizer_service.prepare_selection(
+        session,
+        run_id,
+        OptimizerSelectionInput(
+            request_id=uuid4(),
+            basket_revision=optimizer_service.basket_revision(run),
+            selected_group_ids=groups,
+        ),
+    )
+
+
+def _publish_selection(
+    session: Session,
+    selection: optimizer_service.PreparedSelection,
+    outcome: optimizer_service.ValidatedOptimizerCandidate,
+) -> OptimizerRun:
+    optimizer_service.assert_selection_result(selection, outcome)
+    return optimizer_service.publish_optimizer_result(
+        session,
+        selection.state.prepared,
+        outcome,
+        selection=selection,
+        correlation_id="selection-test",
+    )
+
+
+def test_wash_review_uses_exact_sell_lots_and_shared_buy_funding_groups(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    supervisor, validation_executor = review_runtime
     inputs, (fund, other, buy) = _shared_funding_case()
     loss_lot, other_lot = inputs.lots
     trade_date = inputs.proposed_trade_date
@@ -351,8 +315,8 @@ async def test_wash_review_uses_exact_sell_lots_and_shared_buy_funding_groups(
     # An extra membership has no funding SELL and must not inherit the BUY notice.
     buy = replace(buy, shares=Decimal(3), group_ids=(*buy.group_ids, "unrelated"))
     initial = _service_outcome(inputs, (fund, other, buy), core_group_id="sale:FUND")
-    engine, session_factory, _, run_id = await _seed_real_writer_run(
-        tmp_path, inputs, initial, monkeypatch, supervisor, validation_executor
+    engine, session_factory, _, run_id = _seed_real_writer_run(
+        tmp_path, inputs, initial, monkeypatch
     )
     try:
         with session_factory() as session:
@@ -396,16 +360,10 @@ async def test_wash_review_uses_exact_sell_lots_and_shared_buy_funding_groups(
             buy, shares=Decimal(1), depends_on_leg_ids=(other.leg_id,), group_ids=other.group_ids
         )
         subset = _service_outcome(inputs, (other, resized), core_group_id="sale:SECOND")
-        _set_candidates(supervisor, {frozenset({"second-loss-lot"}): subset})
-        with session_factory() as session:
-            run = await optimizer_service.apply_real_selection(
-                session,
-                run_id,
-                OptimizerSelectionInput(selected_group_ids=[other_id]),
-                supervisor,
-                validation_executor,
-                correlation_id="select-other-only",
-            )
+        with session_factory.begin() as session:
+            selection = _prepare_selection(session, run_id, [other_id])
+            assert selection.lot_ids == ("second-loss-lot",)
+            run = _publish_selection(session, selection, subset)
             revised = _recommendations(session, run)
             assert {leg["ticker"] for leg in revised["consolidated_legs"]} == {"SECOND", "NEWETF"}
             review = revised["optimizer_metrics"]["allocation_review"]
@@ -442,29 +400,15 @@ def _coherent_candidate_legs(
     return (*sell_legs, *buy_legs)
 
 
-@pytest.mark.asyncio
-async def test_public_writer_preserves_group_identity_through_review_and_reselection(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, review_runtime: _ReviewRuntime
+def test_public_writer_preserves_group_identity_through_review_and_reselection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    supervisor, validation_executor = review_runtime
     inputs, fixture_legs = _shared_funding_case()
     full_legs = _coherent_candidate_legs(fixture_legs)
     full_outcome = _service_outcome(inputs, full_legs, core_group_id="sale:FUND")
     no_trade = _service_outcome(inputs, (), core_group_id=None, status="no_trade")
-    engine, session_factory, _, run_id = await _seed_real_writer_run(
-        tmp_path, inputs, full_outcome, monkeypatch, supervisor, validation_executor
-    )
-    _set_candidates(
-        supervisor,
-        {
-            frozenset(): no_trade,
-            frozenset({"loss-lot", "second-loss-lot"}): full_outcome,
-        },
-    )
-
-    seen_sell_lot_ids: list[tuple[str, ...] | None] = []
-    _candidate_supervisor(supervisor).before_run = lambda request: seen_sell_lot_ids.append(
-        request.sell_lot_ids
+    engine, session_factory, _, run_id = _seed_real_writer_run(
+        tmp_path, inputs, full_outcome, monkeypatch
     )
 
     def assert_readback(*, selected: bool, expected_lots: set[str]) -> str:
@@ -491,80 +435,47 @@ async def test_public_writer_preserves_group_identity_through_review_and_reselec
 
     initial_id = assert_readback(selected=True, expected_lots={"loss-lot", "second-loss-lot"})
 
-    with session_factory() as session:
-        await optimizer_service.apply_real_selection(
-            session,
-            run_id,
-            OptimizerSelectionInput(selected_group_ids=[]),
-            supervisor,
-            validation_executor,
-            correlation_id="deselect-coherent-group",
-        )
+    with session_factory.begin() as session:
+        selection = _prepare_selection(session, run_id, [])
+        assert selection.lot_ids == ()
+        _publish_selection(session, selection, no_trade)
     assert assert_readback(selected=False, expected_lots=set()) == initial_id
-    assert seen_sell_lot_ids == [()]
 
-    with session_factory() as session:
-        await optimizer_service.apply_real_selection(
-            session,
-            run_id,
-            OptimizerSelectionInput(selected_group_ids=[initial_id]),
-            supervisor,
-            validation_executor,
-            correlation_id="reselect-original-group",
-        )
+    with session_factory.begin() as session:
+        selection = _prepare_selection(session, run_id, [initial_id])
+        _publish_selection(session, selection, full_outcome)
     assert (
         assert_readback(selected=True, expected_lots={"loss-lot", "second-loss-lot"}) == initial_id
     )
     engine.dispose()
 
 
-@pytest.mark.asyncio
-async def test_public_writer_rejects_an_intervening_basket_revision(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, review_runtime: _ReviewRuntime
+def test_public_writer_rejects_an_intervening_basket_revision(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    supervisor, validation_executor = review_runtime
     inputs, fixture_legs = _shared_funding_case()
     full_outcome = _service_outcome(
         inputs, _coherent_candidate_legs(fixture_legs), core_group_id="sale:FUND"
     )
-    engine, session_factory, _, run_id = await _seed_real_writer_run(
-        tmp_path, inputs, full_outcome, monkeypatch, supervisor, validation_executor
+    engine, session_factory, _, run_id = _seed_real_writer_run(
+        tmp_path, inputs, full_outcome, monkeypatch
     )
-    _set_candidates(supervisor, {frozenset({"loss-lot", "second-loss-lot"}): full_outcome})
     with session_factory() as session:
         run = session.get(OptimizerRun, run_id)
         assert run is not None
         before = _recommendations(session, run)
         before_revision = run.metrics["basket_revision"]
 
-    raced = False
-
-    def publish_competing_revision(_request: OptimizerRequest) -> None:
-        nonlocal raced
-        with session_factory.begin() as competing_session:
-            competing_run = competing_session.get(OptimizerRun, run_id)
-            assert competing_run is not None
-            metrics = dict(competing_run.metrics)
-            metrics["basket_revision"] += 1
-            competing_run.metrics = metrics
-        raced = True
-
-    _candidate_supervisor(supervisor).before_run = publish_competing_revision
-    with pytest.raises(AppError) as stale_error, session_factory() as session:
-        await optimizer_service.apply_real_selection(
-            session,
-            run_id,
-            OptimizerSelectionInput(
-                selected_group_ids=[
-                    group["group_id"] for group in before["groups"] if group["selected"]
-                ]
-            ),
-            supervisor,
-            validation_executor,
-            correlation_id="public-writer-cas-race",
+    with session_factory() as session:
+        selection = _prepare_selection(
+            session, run_id, [group["group_id"] for group in before["groups"] if group["selected"]]
         )
-    _candidate_supervisor(supervisor).before_run = None
-    assert raced
+    with session_factory.begin() as session:
+        run = optimizer_service.get_run(session, run_id)
+        run.metrics = {**run.metrics, "basket_revision": before_revision + 1}
+
+    with pytest.raises(AppError) as stale_error, session_factory.begin() as session:
+        _publish_selection(session, selection, full_outcome)
     assert stale_error.value.code == "stale_optimizer_basket"
     with session_factory() as session:
         run = session.get(OptimizerRun, run_id)
@@ -576,19 +487,16 @@ async def test_public_writer_rejects_an_intervening_basket_revision(
     engine.dispose()
 
 
-@pytest.mark.asyncio
-async def test_public_writer_rolls_back_after_post_flush_transaction_failure(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, review_runtime: _ReviewRuntime
+def test_public_writer_rolls_back_after_post_flush_transaction_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    supervisor, validation_executor = review_runtime
     inputs, fixture_legs = _shared_funding_case()
     full_outcome = _service_outcome(
         inputs, _coherent_candidate_legs(fixture_legs), core_group_id="sale:FUND"
     )
-    engine, session_factory, _, run_id = await _seed_real_writer_run(
-        tmp_path, inputs, full_outcome, monkeypatch, supervisor, validation_executor
+    engine, session_factory, _, run_id = _seed_real_writer_run(
+        tmp_path, inputs, full_outcome, monkeypatch
     )
-    _set_candidates(supervisor, {frozenset({"loss-lot", "second-loss-lot"}): full_outcome})
     with session_factory() as session:
         run = session.get(OptimizerRun, run_id)
         assert run is not None
@@ -605,22 +513,17 @@ async def test_public_writer_rolls_back_after_post_flush_transaction_failure(
 
     event.listen(Session, "after_flush_postexec", fail_after_flush)
     try:
-        with (
-            pytest.raises(RuntimeError, match="injected post-flush transaction failure"),
-            session_factory() as session,
-        ):
-            await optimizer_service.apply_real_selection(
+        with session_factory() as session:
+            selection = _prepare_selection(
                 session,
                 run_id,
-                OptimizerSelectionInput(
-                    selected_group_ids=[
-                        group["group_id"] for group in before_result["groups"] if group["selected"]
-                    ]
-                ),
-                supervisor,
-                validation_executor,
-                correlation_id="public-writer-post-flush-rollback",
+                [group["group_id"] for group in before_result["groups"] if group["selected"]],
             )
+        with (
+            pytest.raises(RuntimeError, match="injected post-flush transaction failure"),
+            session_factory.begin() as session,
+        ):
+            _publish_selection(session, selection, full_outcome)
     finally:
         event.remove(Session, "after_flush_postexec", fail_after_flush)
 

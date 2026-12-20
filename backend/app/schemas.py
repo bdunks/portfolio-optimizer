@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Annotated, Literal
+from uuid import UUID
 
 from pydantic import (
     BaseModel,
@@ -216,15 +217,26 @@ class PolicyUpdateInput(StrictModel):
     sleeves: list[SleeveInput]
 
 
+OptimizerMode = Literal["orders_20", "full_portfolio"]
+OptimizerStage = Literal["preparing", "comparing", "sizing", "validating", "publishing", "stopping"]
+OptimizerOperationStatus = Literal[
+    "active", "stopping", "completed", "cancelled", "failed", "superseded", "stale"
+]
+OptimizerOutcome = Literal[
+    "validated", "validated_with_omissions", "no_beneficial_trades", "inconclusive", "infeasible"
+]
+
+
 class OptimizerRunInput(StrictModel):
+    request_id: UUID
+    mode: OptimizerMode = "orders_20"
     proposed_trade_date: date | None = None
-    max_sell_tickers_per_batch: int | None = Field(default=None, gt=0)
-    max_sell_lots_per_batch: int | None = Field(default=None, gt=0)
-    max_total_orders_per_batch: int | None = Field(default=None, gt=0)
 
 
 class OptimizerSelectionInput(StrictModel):
-    selected_group_ids: list[str] = Field(default_factory=list, max_length=100)
+    request_id: UUID
+    basket_revision: Annotated[StrictInt, Field(ge=0)]
+    selected_group_ids: list[str]
 
     @field_validator("selected_group_ids")
     @classmethod
@@ -237,6 +249,31 @@ class OptimizerSelectionInput(StrictModel):
 # Response DTOs are the authoritative HTTP contracts. Monetary and share values
 # are serialized as exact decimal strings; only provenance/details are open JSON.
 type JSONValue = str | int | float | bool | list[JSONValue] | dict[str, JSONValue] | None
+
+
+class OptimizerOperationAccepted(StrictModel):
+    operation_id: UUID
+    status_url: str
+
+
+class OptimizerOperationResponse(OptimizerOperationAccepted):
+    kind: Literal["fresh", "selection"]
+    status: OptimizerOperationStatus
+    stage: OptimizerStage | None
+    mode: OptimizerMode
+    proposed_trade_date: date
+    source_run_id: str | None
+    result_run_id: str | None
+    basket_revision: int | None
+    outcome: OptimizerOutcome | None
+    reason: str | None
+    message: str | None
+    details: JSONValue
+
+
+class OptimizerActiveOperationResponse(StrictModel):
+    starts_available: bool
+    operation: OptimizerOperationResponse | None
 
 
 class ErrorEnvelope(StrictModel):
@@ -660,6 +697,8 @@ class FrozenRunDisplayContextResponse(StrictModel):
 
 class OptimizerRunResponse(StrictModel):
     run_id: str
+    basket_revision: int
+    mode: OptimizerMode | None = None
     status: str
 
     policy_revision_id: str
@@ -756,6 +795,8 @@ class EtradeAuthStatusResponse(StrictModel):
 
 class OptimizerExportMetadataResponse(StrictModel):
     run_id: str
+    basket_revision: int
+    mode: OptimizerMode | None = None
     policy_revision_id: str
     source_generation: int
     as_of: datetime

@@ -23,6 +23,8 @@ def export_run(session: Session, run: OptimizerRun, file_format: str) -> tuple[s
         key: response[key]
         for key in (
             "run_id",
+            "basket_revision",
+            "mode",
             "policy_revision_id",
             "source_generation",
             "as_of",
@@ -47,7 +49,14 @@ def export_run(session: Session, run: OptimizerRun, file_format: str) -> tuple[s
     output = io.StringIO(newline="")
     fields = [
         "run_id",
+        "basket_revision",
+        "mode",
         "record_type",
+        "status",
+        "prices_updated_at",
+        "batch_settings_json",
+        "constraints_satisfied",
+        "no_trade_reason_json",
         "policy_revision_id",
         "source_generation",
         "as_of",
@@ -98,6 +107,11 @@ def export_run(session: Session, run: OptimizerRun, file_format: str) -> tuple[s
         {
             **{key: metadata.get(key) for key in fields if key in metadata},
             "record_type": "metadata",
+            "status": response["status"],
+            "prices_updated_at": response["prices_updated_at"],
+            "batch_settings_json": json.dumps(response["batch_settings"], sort_keys=True),
+            "constraints_satisfied": response["constraints_satisfied"],
+            "no_trade_reason_json": json.dumps(response["no_trade_reason"], sort_keys=True),
             "warnings": ";".join(cast(list[str], metadata["warnings"])),
             "estimated_tax_benefit_status": response["estimated_tax_benefit_status"],
             "optimizer_metrics_json": json.dumps(

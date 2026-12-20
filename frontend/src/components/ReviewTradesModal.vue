@@ -289,7 +289,7 @@ const open = ref(false);
 const canReview = computed(
   () =>
     props.run !== null &&
-    (props.presentationState === 'current' || props.presentationState === 'saved'),
+    ['current', 'saved', 'pending', 'stale'].includes(props.presentationState),
 );
 const canShowRunDetails = computed(
   () =>
@@ -352,10 +352,10 @@ const stateMessage = computed(() => {
       : 'Historical run details are unavailable. No orders or totals are shown.';
   }
   if (props.presentationState === 'pending') {
-    return 'A selection update is pending API confirmation. Previous orders and totals are withheld.';
+    return 'An optimizer operation is pending. The last confirmed basket is unchanged and remains read-only.';
   }
   if (props.presentationState === 'stale') {
-    return 'This run is stale. Orders and totals are withheld until a current run is verified.';
+    return 'Stale basket · frozen API context · read-only. These are not current portfolio recommendations.';
   }
   if (props.presentationState === 'unverified') {
     return 'Run provenance could not be verified. Orders and totals are withheld.';
@@ -436,7 +436,7 @@ function frozenSetting(key: string, nullableMeansNotConfigured = false): string 
 async function exportRun(format: ExportFormat): Promise<void> {
   if (exportBlocked.value || !props.run) return;
   try {
-    const result = await store.exportRun(props.run.run_id, format);
+    const result = await store.exportRun(props.run.run_id, props.run.basket_revision, format);
     const url = URL.createObjectURL(result.blob);
     const anchor = document.createElement('a');
     anchor.href = url;

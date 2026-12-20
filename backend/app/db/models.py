@@ -507,6 +507,25 @@ class OptimizerRun(Base):
     frozen_input_bundle: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
 
 
+class OptimizerOperation(Base):
+    __tablename__ = "optimizer_operation"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    request: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False)
+    stage: Mapped[str | None] = mapped_column(String(16))
+    mode: Mapped[str] = mapped_column(String(16), nullable=False)
+    proposed_trade_date: Mapped[date] = mapped_column(Date, nullable=False)
+    source_fingerprint: Mapped[str] = mapped_column(String(128), nullable=False)
+    correlation_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    result_run_id: Mapped[str | None] = mapped_column(String(36))
+    basket_revision: Mapped[int | None] = mapped_column(Integer)
+    outcome: Mapped[str | None] = mapped_column(String(32))
+    reason: Mapped[str | None] = mapped_column(String(64))
+    message: Mapped[str | None] = mapped_column(Text)
+    details: Mapped[Any] = mapped_column(JSON, nullable=True)
+
+
 class RecommendationGroup(Base):
     __tablename__ = "recommendation_group"
     __table_args__ = (

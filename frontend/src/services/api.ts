@@ -12,6 +12,7 @@ import type {
   HealthResponse,
   LotPageResponse,
   OptimizerExportJSONResponse,
+  OptimizerOperationAccepted,
   OptimizerRecommendationsResponse,
   OptimizerRunInput,
   OptimizerSelectionInput,
@@ -324,9 +325,7 @@ export function createApiClient(fetchOverride?: typeof fetch) {
     return { ...result.value, policyToken: result.policyToken };
   }
 
-  async function createRun(
-    input: OptimizerRunInput = {},
-  ): Promise<OptimizerRecommendationsResponse> {
+  async function createRun(input: OptimizerRunInput): Promise<OptimizerOperationAccepted> {
     return jsonRequest({
       operation: 'POST /api/v1/optimizer/runs',
       path: '/api/v1/optimizer/runs',
@@ -335,18 +334,22 @@ export function createApiClient(fetchOverride?: typeof fetch) {
     });
   }
 
-  async function getRecommendations(runId: string): Promise<OptimizerRecommendationsResponse> {
+  async function getRecommendations(
+    runId: string,
+    revision?: number,
+  ): Promise<OptimizerRecommendationsResponse> {
     return jsonRequest({
       operation: 'GET /api/v1/optimizer/runs/{run_id}/recommendations',
       path: `/api/v1/optimizer/runs/${encodeURIComponent(runId)}/recommendations`,
       method: 'GET',
+      query: revision === undefined ? {} : { basket_revision: revision },
     });
   }
 
   async function recalculateSelection(
     runId: string,
     selection: OptimizerSelectionInput,
-  ): Promise<OptimizerRecommendationsResponse> {
+  ): Promise<OptimizerOperationAccepted> {
     return jsonRequest({
       operation: 'POST /api/v1/optimizer/runs/{run_id}/selection',
       path: `/api/v1/optimizer/runs/${encodeURIComponent(runId)}/selection`,
@@ -355,12 +358,40 @@ export function createApiClient(fetchOverride?: typeof fetch) {
     });
   }
 
-  async function exportRun(runId: string, format: ExportFormat = 'json'): Promise<ExportDownload> {
+  function getActiveOptimizerOperation() {
+    return jsonRequest({
+      operation: 'GET /api/v1/optimizer/operations/active',
+      path: '/api/v1/optimizer/operations/active',
+      method: 'GET',
+    });
+  }
+
+  function getOptimizerOperation(id: string) {
+    return jsonRequest({
+      operation: 'GET /api/v1/optimizer/operations/{operation_id}',
+      path: `/api/v1/optimizer/operations/${encodeURIComponent(id)}`,
+      method: 'GET',
+    });
+  }
+
+  function cancelOptimizerOperation(id: string) {
+    return jsonRequest({
+      operation: 'POST /api/v1/optimizer/operations/{operation_id}/cancel',
+      path: `/api/v1/optimizer/operations/${encodeURIComponent(id)}/cancel`,
+      method: 'POST',
+    });
+  }
+
+  async function exportRun(
+    runId: string,
+    revision: number,
+    format: ExportFormat = 'json',
+  ): Promise<ExportDownload> {
     const response = await send({
       operation: 'GET /api/v1/optimizer/runs/{run_id}/export',
       path: `/api/v1/optimizer/runs/${encodeURIComponent(runId)}/export`,
       method: 'GET',
-      query: { format },
+      query: { format, basket_revision: revision },
     });
     const contentType = response.headers.get('content-type') ?? 'application/octet-stream';
     const filename = `optimizer-run-${safeRunId(runId)}.${format}`;
@@ -456,6 +487,9 @@ export function createApiClient(fetchOverride?: typeof fetch) {
     createRun,
     getRecommendations,
     recalculateSelection,
+    getActiveOptimizerOperation,
+    getOptimizerOperation,
+    cancelOptimizerOperation,
 
     exportRun,
     getWashSales,

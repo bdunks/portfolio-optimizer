@@ -13,8 +13,13 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.broker.etrade_oauth import EtradeOAuthService
 from app.broker.protocol import ReadOnlyBroker
-from app.optimizer.runtime import BoundedValidationExecutor, ProcessSupervisor
 from app.services.exposure_cache import ExposureSourceConfig
+from app.services.optimizer_operations import (
+    OptimizerOperations,
+    PreparationWorker,
+    SearchWorker,
+    Validator,
+)
 
 
 @dataclass
@@ -32,6 +37,10 @@ class AppOverrides:
     etrade_transport: BaseAdapter | None = None
     etrade_clock: Callable[[], datetime] | None = None
     etrade_oauth_clock: Callable[[], datetime] | None = None
+    # No environment or policy setting enables this pre-activation composition.
+    phase_c_worker: SearchWorker | None = None
+    phase_c_validator: Validator | None = None
+    phase_c_prepare: PreparationWorker | None = None
 
 
 @dataclass
@@ -45,8 +54,7 @@ class AppRuntime:
     exposure_client: httpx.Client | None
     exposure_clock: Callable[[], datetime] | None
     publication_hook: Callable[[], None] | None
-    optimizer_supervisor: ProcessSupervisor
-    optimizer_validation_executor: BoundedValidationExecutor
+    optimizer_operations: OptimizerOperations
 
 
 def get_runtime(request: Request) -> AppRuntime:

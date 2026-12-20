@@ -1,5 +1,6 @@
 import {
   computed,
+  onScopeDispose,
   reactive,
   readonly,
   ref,
@@ -113,12 +114,40 @@ export function createWorkspaceStore(client: ApiClient = api) {
     const currentRun = shallowRef<OptimizerRecommendationsResponse | null>(null);
     const lastSync = shallowRef<SyncResponseDTO | null>(null);
     const etradeAuthStatus = shallowRef<EtradeAuthStatusResponse | null>(null);
-    const reviewState = reactive<WorkspaceReviewState>({
+    const reviewState = shallowReactive<WorkspaceReviewState>({
       currentRunView: null,
-      reviewMutationCount: 0,
+      operation: null,
+      operationId: null,
+      operationUnknown: false,
+      canStopTrackingOptimizer: false,
+      optimizerStartsAvailable: null,
+      operationNotice: null,
+      operationObserving: false,
       observedSourceGeneration: null,
     });
-    const reviewMutationPending = computed(() => reviewState.reviewMutationCount > 0);
+    const optimizerOperationTracked = computed(() => reviewState.operationId !== null);
+    const optimizerOperationPending = computed(
+      () => optimizerOperationTracked.value && !reviewState.operationUnknown,
+    );
+    const reviewMutationPending = computed(
+      () => optimizerOperationPending.value && reviewState.operation?.kind === 'selection',
+    );
+    const optimizerControlsAvailable = computed(
+      () =>
+        reviewState.optimizerStartsAvailable === true &&
+        !optimizerOperationTracked.value &&
+        !reviewState.operationObserving &&
+        !actionState.runOptimizer.pending &&
+        !actionState.recalculateSelection.pending,
+    );
+    const canChangeOptimizerSelection = computed(
+      () =>
+        optimizerControlsAvailable.value &&
+        Boolean(currentRun.value?.mode) &&
+        reviewState.currentRunView === 'current' &&
+        !actionState.syncPortfolio.pending &&
+        !actionState.refreshPrices.pending,
+    );
     const proposedRunIsStale = computed(() => reviewState.currentRunView === 'stale');
 
     const healthResource = resource<HealthResponse>();
@@ -186,7 +215,12 @@ export function createWorkspaceStore(client: ApiClient = api) {
       currentRun,
       state: reviewState,
       perform,
+      dismissActionError(action) {
+        actionSequence.set(action, (actionSequence.get(action) ?? 0) + 1);
+        actionState[action].error = null;
+      },
     });
+    onScopeDispose(review.dispose);
 
     function load<T>(
       action: WorkspaceAction,
@@ -420,7 +454,7 @@ export function createWorkspaceStore(client: ApiClient = api) {
 
     async function refreshExposureCache() {
       const cache = await client.refreshExposureCache();
-      review.markCurrentRunStale();
+      review.invalidateExposure();
       return cache;
     }
 
@@ -497,8 +531,8 @@ export function createWorkspaceStore(client: ApiClient = api) {
       });
     }
 
-    function exportRun(runId: string, format: ExportFormat = 'json') {
-      return perform('exportRun', () => client.exportRun(runId, format));
+    function exportRun(runId: string, revision: number, format: ExportFormat = 'json') {
+      return perform('exportRun', () => client.exportRun(runId, revision, format));
     }
 
     const reviewRefs = toRefs(reviewState);
@@ -510,6 +544,18 @@ export function createWorkspaceStore(client: ApiClient = api) {
       currentRun,
       proposedRunIsStale,
       reviewMutationPending,
+      optimizerOperationPending,
+      optimizerOperationTracked,
+      optimizerControlsAvailable,
+      canChangeOptimizerSelection,
+      optimizerOperation: reviewRefs.operation,
+      optimizerStartsAvailable: reviewRefs.optimizerStartsAvailable,
+      optimizerOperationNotice: reviewRefs.operationNotice,
+      optimizerOperationObserving: reviewRefs.operationObserving,
+      observeOptimizer: review.observeOptimizer,
+      cancelOptimizer: review.cancelOptimizer,
+      canStopTrackingOptimizer: computed(() => reviewState.canStopTrackingOptimizer),
+      stopTrackingOptimizer: review.stopTrackingOptimizer,
       policyEditor,
       actionState: readonly(actionState),
       workspaceResourceLoadPending,

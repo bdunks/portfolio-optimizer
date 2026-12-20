@@ -25,9 +25,10 @@
         </Button>
       </template>
     </WorkspacePageHeader>
+    <OptimizerOperationNotice />
 
     <section
-      v-if="!canRunOptimizer"
+      v-if="store.optimizerStartsAvailable === true && !workspaceReadiness.canRunOptimizer"
       class="mt-4 grid min-w-0 gap-3"
       aria-label="Recommendation controls"
     >
@@ -76,7 +77,11 @@
       :title="loadingRun ? 'Loading recommendations' : 'No recommendation run loaded'"
     >
       <template v-if="loadingRun">The local API is preparing or reopening a run.</template>
-      <template v-else>Run the optimizer above, or reopen a saved run from Activity.</template>
+      <template v-else
+        >Reopen a saved run from Activity<span v-if="store.optimizerStartsAvailable">
+          or run the optimizer above</span
+        >.</template
+      >
     </WorkspaceEmptyState>
 
     <template v-else>
@@ -97,13 +102,14 @@
             >Historical saved run · frozen API context · read-only. This is not the current
             portfolio basket.</template
           >
+          <template
+            v-else-if="runPresentation.state === 'stale' || store.currentRunView === 'stale'"
+            >This run is stale and read-only. Returned values are not current portfolio
+            recommendations.</template
+          >
           <template v-else-if="runPresentation.state === 'pending'"
             >Selection update is awaiting API confirmation. Showing the last confirmed run and
             selection; selection is disabled.</template
-          >
-          <template v-else-if="runPresentation.state === 'stale'"
-            >This run is stale and read-only. Returned values are not current portfolio
-            recommendations.</template
           >
           <template v-else-if="runPresentation.state === 'unverified'"
             >Run provenance or recommendation linkage could not be verified. Values are not
@@ -122,11 +128,7 @@
           {{ currentRun.solver_version }}
         </h2>
         <p v-if="!showConfirmedMetrics" class="m-0 text-sm text-muted-foreground">
-          {{
-            runPresentation.state === 'pending'
-              ? 'Prior metrics and basket totals are withheld while the re-solve is pending.'
-              : 'Metrics and basket totals are withheld because this run is stale or unverified.'
-          }}
+          Metrics and basket totals are unavailable because this run could not be verified.
         </p>
         <dl v-else class="m-0 grid grid-cols-1 gap-x-4 gap-y-2 text-sm sm:grid-cols-3">
           <div>
@@ -366,6 +368,7 @@ import WorkspaceEmptyState from '@/components/WorkspaceEmptyState.vue';
 import WorkspacePageHeader from '@/components/WorkspacePageHeader.vue';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
+import OptimizerOperationNotice from '@/components/OptimizerOperationNotice.vue';
 
 import { useWorkspaceStore } from '@/stores/workspace-store';
 import type {
@@ -396,8 +399,7 @@ const store = useWorkspaceStore();
 
 const warningLabels: Record<string, string> = {
   etf_harvest_variants_truncated: 'Some basket alternatives were skipped at the search limit.',
-  tax_region_search_incomplete_deadline_or_solver:
-    'The solver or deadline stopped part of the tax search.',
+  tax_region_search_incomplete_solver: 'The solver did not complete part of the tax search.',
   share_quantity_grid_search_incomplete_continuous_relaxation_repaired:
     'Not every share quantity was searched. The result is not proof of optimality.',
   search_incomplete_no_feasibility_claim: 'No basket was confirmed before the search stopped.',
@@ -423,7 +425,9 @@ const workspaceReadiness = computed(() =>
     openSavedRunPending: store.actionState.openSavedRun.pending,
   }),
 );
-const canRunOptimizer = computed(() => workspaceReadiness.value.canRunOptimizer);
+const canRunOptimizer = computed(
+  () => store.optimizerControlsAvailable && workspaceReadiness.value.canRunOptimizer,
+);
 const loadingRun = computed(
   () => store.actionState.runOptimizer.pending || store.actionState.openSavedRun.pending,
 );
@@ -448,7 +452,7 @@ const linkageValid = computed(() =>
 const invalidLegIds = computed(() => new Set(visibleUnlinkedLegs.value.map((leg) => leg.leg_id)));
 const canChangeSelection = computed(
   () =>
-    Boolean(currentRun.value) &&
+    store.canChangeOptimizerSelection &&
     runPresentation.value.currentRunMatches &&
     store.currentRunView === 'current' &&
     !workspaceReadiness.value.unclassifiedHoldings &&
@@ -459,10 +463,14 @@ const canChangeSelection = computed(
 const showConfirmedMetrics = computed(
   () =>
     linkageValid.value &&
-    (runPresentation.value.state === 'current' || runPresentation.value.state === 'saved'),
+    ['current', 'saved', 'pending', 'stale'].includes(runPresentation.value.state),
 );
 const modalPresentationState = computed(() =>
-  !currentRun.value || linkageValid.value ? runPresentation.value.state : 'unverified',
+  !currentRun.value || linkageValid.value
+    ? store.currentRunView === 'stale'
+      ? 'stale'
+      : runPresentation.value.state
+    : 'unverified',
 );
 const outcomeMessage = computed(() => {
   const run = currentRun.value;
@@ -547,6 +555,7 @@ function clearSelection(): void {
 }
 onMounted(() => {
   void store.ensureInitialWorkspace();
+  void store.observeOptimizer();
 });
 function usdTone(value: string | null | undefined): string {
   if (isZeroExactUsd(value) !== false) return '';

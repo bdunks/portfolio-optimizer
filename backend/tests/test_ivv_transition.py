@@ -7,8 +7,10 @@ from pathlib import Path
 import httpx
 from fastapi.testclient import TestClient
 
+from app.optimizer.core import optimize_worker
 from app.schemas import BrokerSnapshot, CoverageInput, LotInput, PositionInput, QuoteInput
 from app.services.ishares_market_data import DEFAULT_ISHARES_FUNDS, ITOT_URL, IVV_URL
+from tests.optimizer_operation_support import confirmed_basket, start_fresh
 from tests.policy_fixture import activate_test_policy
 from tests.test_support import AppFactory
 from tests.test_transactions_security import SnapshotBroker
@@ -115,6 +117,7 @@ def test_ivv_guides_a_realistic_stock_exit_from_the_published_cache(
             exposure_sources=DEFAULT_ISHARES_FUNDS,
             exposure_client=transport,
             exposure_clock=lambda: AS_OF,
+            phase_c_worker=optimize_worker,
         )
         with TestClient(app, base_url="http://localhost") as client:
             activate_test_policy(client, allocation_targets=("100", "0"), allocation_weight="1")
@@ -131,10 +134,8 @@ def test_ivv_guides_a_realistic_stock_exit_from_the_published_cache(
             refresh = client.post("/api/v1/market-data/exposures/refresh")
             assert refresh.is_success, refresh.text
             assert not files
-            response = client.post(
-                "/api/v1/optimizer/runs", json={"proposed_trade_date": AS_OF.date().isoformat()}
-            )
-            assert response.status_code == 201, response.text
+            response = confirmed_basket(client, start_fresh(client, AS_OF.date()))
+            assert response.status_code == 200, response.text
             run = response.json()
             assert run["status"] == "complete", run["warnings"]
             legs = run["consolidated_legs"]

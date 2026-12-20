@@ -181,7 +181,12 @@ def test_exact_decimal_openapi_input_and_runtime_float_rejection() -> None:
     settings["target_retained_net_loss_usd"] = 12.5
     with pytest.raises(ValidationError, match="exact strings or integers"):
         PolicySettingsInput.model_validate(settings)
-    assert OptimizerRunInput.model_validate(dict[str, object]()).proposed_trade_date is None
+    assert (
+        OptimizerRunInput.model_validate(
+            {"request_id": "9137cae9-f3d1-42bb-8f54-b2ce0d8e3562"}
+        ).proposed_trade_date
+        is None
+    )
 
 
 def test_errors_are_consistently_serialized_and_future_routes_fail_closed(

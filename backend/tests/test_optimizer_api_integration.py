@@ -18,8 +18,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from httpx2 import Response
-from requests import PreparedRequest
-from sqlalchemy import Connection, event, func, select, text
+from sqlalchemy import Connection, event, func, select
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
@@ -536,7 +535,6 @@ def test_transition_estimate_uses_whole_exact_basket_after_price_refresh_and_syn
         assert preview.status_code == 200, preview.text
         estimate = preview.json()
         assert estimate["order_count"] == 2
-        assert estimate["later_full_sync_generation"] is None
         assert estimate["fits_current_limits"] is True
         assert [
             (
@@ -615,9 +613,7 @@ def test_transition_estimate_uses_whole_exact_basket_after_price_refresh_and_syn
         assert sync.status_code == 200, sync.text
         calls_after_sync = len(transport.calls)
         activity_after_sync = client.get("/api/v1/activity").json()
-        post_sync = {**estimate, "later_full_sync_generation": sync.json()["generation"]}
-        assert client.post(preview_path, json=payload).json() == post_sync
-        assert client.post(preview_path, json=payload).json() == post_sync
+        assert client.post(preview_path, json=payload).json() == estimate
         assert len(transport.calls) == calls_after_sync
         assert client.get(TRANSITION).json() == opened
         assert client.get("/api/v1/activity").json() == activity_after_sync
@@ -657,7 +653,7 @@ def _advance_preview_input(client: TestClient, trade_date: date) -> dict[str, ob
     }
 
 
-def _sync_for_advance(app: FastAPI, client: TestClient, clock: datetime) -> int:
+def _sync_for_advance(app: FastAPI, client: TestClient, clock: datetime) -> None:
     timestamp = int(clock.timestamp())
     app.state.runtime.broker, _, _ = adapter(
         [
@@ -688,10 +684,9 @@ def _sync_for_advance(app: FastAPI, client: TestClient, clock: datetime) -> int:
     )
     synced = client.post("/api/v1/portfolio/sync")
     assert synced.is_success, synced.text
-    return int(synced.json()["generation"])
 
 
-def test_transition_confirmation_requires_current_review_and_rolls_back_on_failed_write(
+def test_transition_confirmation_without_sync_requires_current_review_and_is_atomic(
     app_factory: AppFactory, tmp_path: Path
 ) -> None:
     app, client, clock = _mixed_estimate_app(app_factory, tmp_path)
@@ -720,25 +715,7 @@ def test_transition_confirmation_requires_current_review_and_rolls_back_on_faile
             payload = {
                 **preview_input,
                 "reviewed_policy_save_token": preview["policy_save_token"],
-                "reviewed_full_sync_generation": preview["frozen_source_generation"] + 1,
             }
-            assert client.post(path, json=payload).json()["code"] == "transition_full_sync_required"
-            sessions = app.state.runtime.session_factory
-            app.state.runtime.broker, _, _ = adapter(
-                [response(quote_response(quote("AAPL", timestamp=int(clock.timestamp()))))],
-                session_factory=sessions,
-            )
-            assert client.post("/api/v1/portfolio/refresh-prices").is_success
-            assert client.post(path, json=payload).json()["code"] == "transition_full_sync_required"
-            app.state.runtime.broker, _, _ = adapter(
-                [response({}, status=500)], session_factory=sessions
-            )
-            assert not client.post("/api/v1/portfolio/sync").is_success
-            assert client.post(path, json=payload).json()["code"] == "transition_full_sync_required"
-            assert _sync_for_advance(app, client, clock) == payload["reviewed_full_sync_generation"]
-            latest = _sync_for_advance(app, client, clock)
-            assert client.post(path, json=payload).json()["code"] == "transition_full_sync_required"
-            payload["reviewed_full_sync_generation"] = latest
             assert client.get(TRANSITION).json() == prior
             assert (
                 client.post(path, json={**payload, "transition_id": str(uuid4())}).status_code
@@ -807,12 +784,11 @@ def test_transition_confirmation_counts_once_and_fences_real_planning(
             policy["settings"]["gain_budget_usd"] = "1.5"
             assert client.put("/api/v1/policy", json=policy).is_success
             preview_input = _advance_preview_input(client, clock.date())
-            generation = _sync_for_advance(app, client, clock)
+            _sync_for_advance(app, client, clock)
             estimate = client.post(f"{TRANSITION}/estimate-preview", json=preview_input).json()
             payload = {
                 **preview_input,
                 "reviewed_policy_save_token": estimate["policy_save_token"],
-                "reviewed_full_sync_generation": generation,
             }
 
             uncharged = _fresh(client, trade_date=clock.date())
@@ -1101,84 +1077,6 @@ def test_transition_estimate_cannot_borrow_gain_approval(
             ).status_code
             == 200
         )
-    app.state.runtime.engine.dispose()
-
-
-def test_transition_estimate_requires_post_publication_sync_start(
-    app_factory: AppFactory, tmp_path: Path
-) -> None:
-    app, client = _app(app_factory, tmp_path, "overlap-preview.sqlite3")
-    sessions = app.state.runtime.session_factory
-    waiting, release = Event(), Event()
-
-    def gate_quotes(request: PreparedRequest) -> None:
-        if "/market/quote/" in (request.url or ""):
-            waiting.set()
-            assert release.wait(30)
-
-    def build_reader(*, overlap: bool = False) -> None:
-        reader, _, _ = adapter(
-            [
-                *http_responses(position_rows=(position("VTI"),)),
-                response(
-                    quote_response(
-                        quote("VTI", timestamp=int(NOW.timestamp()), last=Decimal("100.25")),
-                    )
-                ),
-            ],
-            before_send=gate_quotes if overlap else None,
-            session_factory=sessions,
-            history_start_date=HISTORY_START,
-            history_end_date=HISTORY_END,
-        )
-        app.state.runtime.broker = reader
-
-    with client, ThreadPoolExecutor(max_workers=1) as pool:
-        opened = _open_transition(client).json()
-        build_reader(overlap=True)
-        pending = pool.submit(client.post, "/api/v1/portfolio/sync")
-        try:
-            assert waiting.wait(30)
-            basket = confirmed_basket(
-                client, client.post(RUNS, json={"request_id": str(uuid4())})
-            ).json()
-        finally:
-            release.set()
-        overlap = pending.result()
-        assert overlap.status_code == 200, overlap.text
-        path = f"{TRANSITION}/estimate-preview"
-        payload = {
-            "run_id": basket["run_id"],
-            "basket_revision": basket["basket_revision"],
-            "transition_id": opened["provisional"]["budget"]["transition_id"],
-            "expected_transition_revision": opened["revision"],
-        }
-        preview = client.post(path, json=payload)
-        assert preview.status_code == 200, preview.text
-        estimate = preview.json()
-        assert overlap.json()["generation"] > estimate["frozen_source_generation"]
-        assert estimate["later_full_sync_generation"] is None
-        build_reader()
-        later = client.post("/api/v1/portfolio/sync")
-        assert later.status_code == 200, later.text
-        proven = {**estimate, "later_full_sync_generation": later.json()["generation"]}
-        assert client.post(path, json=payload).json() == proven
-        app.state.runtime.broker, _, _ = adapter(
-            [response({}, status=500)], session_factory=sessions
-        )
-        assert client.post("/api/v1/portfolio/sync").status_code >= 400
-        assert client.post(path, json=payload).json() == proven
-        with sessions.begin() as session:
-            # A nominally successful generation can still lack trustworthy coverage evidence.
-            session.execute(text("UPDATE sync_state SET coverage = '[]' WHERE id = 1"))
-        assert client.post(path, json=payload).json() == estimate
-        build_reader()
-        assert client.post("/api/v1/portfolio/sync").status_code == 200
-        with sessions.begin() as session:
-            sync = session.get(SyncState, 1)
-            assert sync is not None
-            sync.started_at = None
-        assert client.post(path, json=payload).json() == estimate
     app.state.runtime.engine.dispose()
 
 

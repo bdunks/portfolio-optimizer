@@ -1,12 +1,11 @@
 """Review and count whole-basket estimates; never execution or matching evidence."""
 
 from dataclasses import replace
-from datetime import UTC, datetime
 from fractions import Fraction
 
 from sqlalchemy.orm import Session
 
-from app.db.models import Account, ManagedTransition, Policy, SyncState
+from app.db.models import Account, ManagedTransition, Policy
 from app.domain.financial_inputs import lot_basis_per_share_fraction
 from app.domain.portfolio_accounting import planning_mark_fraction_from_inputs
 from app.domain.transition import ProvisionalTotals
@@ -38,7 +37,7 @@ def _invalid_evidence() -> AppError:
 def preview_transition_estimate(
     session: Session, payload: TransitionEstimatePreviewInput
 ) -> TransitionEstimatePreviewResponse:
-    """Use one caller-owned snapshot; safe before or after a new local sync publication."""
+    """Review the frozen basket and current policy without consulting broker sync state."""
     row = session.get(ManagedTransition, 1)
     if row is None or row.status != "active" or row.transition_id != str(payload.transition_id):
         raise _invalid_evidence()
@@ -53,7 +52,7 @@ def preview_transition_estimate(
     if account is None or policy is None:
         raise _invalid_evidence()
     run = get_run(session, str(payload.run_id), expected_revision=payload.basket_revision)
-    inputs, legs, validated, published_at = read_frozen_basket(session, run, account)
+    inputs, legs, validated = read_frozen_basket(session, run, account)
     try:
         budget = transition_budget(row)
     except ValueError as exc:
@@ -129,29 +128,6 @@ def preview_transition_estimate(
                 )
             )
 
-    try:
-        sync = session.get(SyncState, 1)
-    except TypeError, ValueError:
-        sync = None  # Malformed persisted sync timestamps do not invalidate the frozen estimate.
-    later_sync = (
-        sync.current_generation
-        if sync is not None
-        and sync.complete is True
-        and type(sync.current_generation) is int
-        and sync.current_generation > inputs.source_generation
-        and sync.started_at is not None
-        and sync.started_at.utcoffset() is not None
-        and sync.completed_at is not None
-        and sync.completed_at.utcoffset() is not None
-        and published_at is not None
-        and published_at < sync.started_at < sync.completed_at <= datetime.now(UTC)
-        and isinstance(sync.coverage, dict)
-        and all(
-            sync.coverage.get(key) is True
-            for key in ("positions", "lots", "transactions", "balances", "quotes")
-        )
-        else None
-    )
     return TransitionEstimatePreviewResponse(
         run_id=run.id,
         basket_revision=payload.basket_revision,
@@ -159,8 +135,6 @@ def preview_transition_estimate(
         transition_revision=row.revision,
         policy_save_token=policy.save_token,
         proposed_trade_date=inputs.proposed_trade_date,
-        frozen_source_generation=inputs.source_generation,
-        later_full_sync_generation=later_sync,
         order_count=len(legs),
         sell_lots=sells,
         proposed=proposed,
@@ -187,14 +161,8 @@ def confirm_transition_estimate(
             "Review the frozen estimate against the current policy before confirming",
             status_code=409,
         )
-    if estimate.later_full_sync_generation != payload.reviewed_full_sync_generation:
-        raise AppError(
-            "transition_full_sync_required",
-            "Review the latest successful full portfolio sync after this basket was published",
-            status_code=409,
-        )
 
-    # Count the reviewed estimate even if limits tightened since the already external trades.
+    # Current limits are a disclosure, not a gate for counting the reviewed estimate.
     # Advancing the frozen revision also fences retries, competing baskets and in-flight solves.
     after = estimate.projected_after
     record_transition_advance(session, row, after.budget.counted, correlation_id)

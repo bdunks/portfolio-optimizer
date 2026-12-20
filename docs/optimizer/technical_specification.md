@@ -8,7 +8,7 @@ The worker proposes trades. The backend independently evaluates the resulting or
 
 Use local holdings, exact basis, cash, saved policy, cached exposures, wash evidence, accepted quotes and [transition state](../02_technical_specification.md#45-provisional-transition-state). Freeze and recheck the holdings generation, price publication, policy, exposure and transition inputs.
 
-- **Replan:** Plan Next Batch starts a fresh run without requiring a sync. Advancing after trading requires separate post-sync confirmation.
+- **Replan:** Plan Next Batch starts a fresh run on usable local data. Count a reviewed frozen estimate separately without requiring a new sync. Recommend a full sync before planning again after external trades; it is not a gate (`d-0100`).
 - **Block:** Refuse a run without saved policy or with unclassified or unresolved holdings. For missing required marks, direct users to Refresh Prices for holdings or Sync Portfolio for unheld candidates.
 - **Freshness:** Never call the broker during optimization. Snapshot age alone does not block planning.
 

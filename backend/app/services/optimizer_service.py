@@ -12,7 +12,7 @@ import json
 import subprocess
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, fields, replace
-from datetime import UTC, date, datetime
+from datetime import date, datetime
 from decimal import Decimal
 from fractions import Fraction
 from functools import cache
@@ -2153,7 +2153,6 @@ def seal_frozen_basket(
     basket = _published_basket(session, run)
     details = cast(dict[str, object], operation.details)
     evidence: dict[str, object] = {
-        "published_at": datetime.now(UTC).isoformat(),
         "strongest_loss_first": list(strongest) if strongest is not None else None,
     }
     operation.details = {
@@ -2167,7 +2166,7 @@ def seal_frozen_basket(
 
 def read_frozen_basket(
     session: Session, run: OptimizerRun, account: Account
-) -> tuple[FinancialInputs, tuple[ConsolidatedLeg, ...], CandidateValidation, datetime | None]:
+) -> tuple[FinancialInputs, tuple[ConsolidatedLeg, ...], CandidateValidation]:
     """Read the latest confirmed publication without requiring current planning inputs."""
     inputs = _financial_inputs_for_saved_run(run)
     if (
@@ -2211,12 +2210,6 @@ def read_frozen_basket(
     basket = _published_basket(session, run)
     if digest != _basket_proof_digest(run, publication, basket, evidence, operation_details):
         raise _saved_input_error()
-    try:
-        published_at = datetime.fromisoformat(evidence["published_at"])
-        if published_at.utcoffset() is None:
-            raise ValueError("publication time has no offset")
-    except KeyError, TypeError, ValueError:
-        published_at = None
 
     rows = basket.legs
     if not rows or len(rows) != metrics.get("orders_count"):
@@ -2308,7 +2301,7 @@ def read_frozen_basket(
         or len(strongest) != 2
     ):
         raise _saved_input_error()
-    return inputs, tuple(legs), validation, published_at
+    return inputs, tuple(legs), validation
 
 
 def _review_input_projection(bundle: dict[str, object]) -> dict[str, object]:

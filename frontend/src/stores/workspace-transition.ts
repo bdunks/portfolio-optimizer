@@ -2,7 +2,6 @@ import { onScopeDispose, reactive, watch } from 'vue';
 import { ApiError, type ApiClient } from '@/services/api';
 import type {
   ManagedTransitionResponse,
-  OptimizerRecommendationsResponse,
   TransitionEstimatePreviewInput,
   TransitionEstimatePreviewResponse,
   TransitionStartInput,
@@ -21,11 +20,9 @@ export function createWorkspaceTransition(
   client: ApiClient,
   context: () => {
     policyToken: string | null;
-    syncGeneration: number | null;
     inputBlockReason: string | null;
     policyDraftDirty: boolean;
     busy: boolean;
-    run: OptimizerRecommendationsResponse | null;
   },
   observeRevision: (revision: number) => void,
   refreshLocalInputs: () => Promise<void>,
@@ -66,7 +63,7 @@ export function createWorkspaceTransition(
     state.previewing = false;
   }
 
-  watch(context, clearPreview, { flush: 'sync' });
+  watch(() => context().policyToken, clearPreview, { flush: 'sync' });
 
   function resetHistory() {
     historyEpoch += 1;
@@ -157,7 +154,6 @@ export function createWorkspaceTransition(
       state.value.planning_block_reason === null &&
       state.value.revision === identity.expected_transition_revision &&
       state.value.provisional?.budget.transition_id === identity.transition_id &&
-      !context().inputBlockReason &&
       !!currentBudget()
     );
   }
@@ -182,12 +178,7 @@ export function createWorkspaceTransition(
     try {
       const result = await client.previewTransitionEstimate(identity);
       if (sequence !== previewSequence || !canReview(identity)) return;
-      if (
-        !matches(identity, result) ||
-        result.policy_save_token !== context().policyToken ||
-        (result.later_full_sync_generation !== null &&
-          result.later_full_sync_generation !== context().syncGeneration)
-      ) {
+      if (!matches(identity, result) || result.policy_save_token !== context().policyToken) {
         throw new ApiError(
           'stale_transition_preview',
           'Local evidence changed. Refresh the local workspace and review this basket again.',
@@ -263,16 +254,13 @@ export function createWorkspaceTransition(
       !!result &&
       canReview(identity) &&
       matches(identity, result) &&
-      result.policy_save_token === context().policyToken &&
-      result.later_full_sync_generation !== null &&
-      result.later_full_sync_generation === context().syncGeneration
+      result.policy_save_token === context().policyToken
     );
   }
 
   function count(identity: TransitionEstimatePreviewInput) {
     const reviewed = state.preview;
-    const generation = reviewed?.later_full_sync_generation;
-    if (!reviewed || generation == null || !canConfirm(identity)) return;
+    if (!reviewed || !canConfirm(identity)) return;
     const epoch = historyEpoch;
     return write(async () => {
       const result = await client.confirmTransitionEstimate({
@@ -281,7 +269,6 @@ export function createWorkspaceTransition(
         transition_id: identity.transition_id,
         expected_transition_revision: identity.expected_transition_revision,
         reviewed_policy_save_token: reviewed.policy_save_token,
-        reviewed_full_sync_generation: generation,
       });
       if (
         result.transition_revision !== identity.expected_transition_revision + 1 ||

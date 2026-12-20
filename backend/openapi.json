@@ -3481,12 +3481,6 @@
             "title": "Expected Transition Revision",
             "type": "integer"
           },
-          "reviewed_full_sync_generation": {
-            "maximum": 9.223372036854776e+18,
-            "minimum": 1.0,
-            "title": "Reviewed Full Sync Generation",
-            "type": "integer"
-          },
           "reviewed_policy_save_token": {
             "format": "uuid",
             "title": "Reviewed Policy Save Token",
@@ -3508,8 +3502,7 @@
           "basket_revision",
           "transition_id",
           "expected_transition_revision",
-          "reviewed_policy_save_token",
-          "reviewed_full_sync_generation"
+          "reviewed_policy_save_token"
         ],
         "title": "TransitionEstimateConfirmationInput",
         "type": "object"
@@ -3671,10 +3664,6 @@
             "title": "Fits Current Limits",
             "type": "boolean"
           },
-          "frozen_source_generation": {
-            "title": "Frozen Source Generation",
-            "type": "integer"
-          },
           "incremental_tax_cost_usd": {
             "anyOf": [
               {
@@ -3686,18 +3675,6 @@
               }
             ],
             "title": "Incremental Tax Cost Usd"
-          },
-          "later_full_sync_generation": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "Later published full sync, not execution or re-solve evidence.",
-            "title": "Later Full Sync Generation"
           },
           "order_count": {
             "title": "Order Count",
@@ -3745,8 +3722,6 @@
           "transition_revision",
           "policy_save_token",
           "proposed_trade_date",
-          "frozen_source_generation",
-          "later_full_sync_generation",
           "order_count",
           "sell_lots",
           "proposed",

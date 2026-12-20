@@ -286,11 +286,7 @@ function transitionWorkspace(overrides: Partial<ApiClient> = {}) {
         account: 'synthetic',
         coverage: { positions: true, lots: true, transactions: true, balances: true, quotes: true },
       }),
-    previewTransitionEstimate: () =>
-      Promise.resolve({
-        ...estimatePreview,
-        later_full_sync_generation: generation > 1 ? generation : null,
-      }),
+    previewTransitionEstimate: () => Promise.resolve(estimatePreview),
     confirmTransitionEstimate: () => {
       value = { ...value, revision: 5, provisional: estimatePreview.projected_after };
       return Promise.resolve({
@@ -309,7 +305,7 @@ function transitionWorkspace(overrides: Partial<ApiClient> = {}) {
   };
 }
 
-it('reviews the same frozen revision after a manual sync and counts it separately from both planning modes', async () => {
+it('counts a reviewed basket without syncing and can plan the next batch in both modes', async () => {
   const createRun = vi.fn<ApiClient['createRun']>(({ request_id }) =>
     Promise.resolve(operation(request_id, 'active')),
   );
@@ -319,9 +315,7 @@ it('reviews the same frozen revision after a manual sync and counts it separatel
     getOptimizerOperation: (id) => Promise.resolve(operation(id, 'completed')),
   });
   const preview = vi.spyOn(client, 'previewTransitionEstimate');
-  const sync = vi
-    .spyOn(client, 'syncPortfolio')
-    .mockRejectedValueOnce(new ApiError('sync_failed', 'Synthetic sync failure'));
+  const sync = vi.spyOn(client, 'syncPortfolio');
   const count = vi.spyOn(client, 'confirmTransitionEstimate');
   const { store: active, pinia: activePinia, fetch } = workspace(client);
   try {
@@ -347,26 +341,11 @@ it('reviews the same frozen revision after a manual sync and counts it separatel
     } satisfies OptimizerRecommendationsResponse;
     active.currentRun = frozen;
     active.currentRunView = 'current';
-    await active.transition.preview(transitionIdentity);
     expect(active.transition.canConfirm(transitionIdentity)).toBe(false);
-    await active.transition.count(transitionIdentity);
-    expect(sync).not.toHaveBeenCalled();
+    await active.transition.preview(transitionIdentity);
+    expect(active.transition.canConfirm(transitionIdentity)).toBe(true);
+    expect(preview.mock.calls).toEqual([[transitionIdentity]]);
     expect(count).not.toHaveBeenCalled();
-
-    await active.refreshPrices();
-    await expect(active.syncPortfolio()).rejects.toMatchObject({ code: 'sync_failed' });
-    await active.transition.preview(transitionIdentity);
-    expect(active.transition.canConfirm(transitionIdentity)).toBe(false);
-    await active.syncPortfolio();
-    expect(active.currentRunView).toBe('stale');
-    expect(preview).toHaveBeenCalledTimes(2);
-    expect(active.transition.canConfirm(transitionIdentity)).toBe(false);
-    await active.transition.preview(transitionIdentity);
-    expect(preview.mock.calls).toEqual([
-      [transitionIdentity],
-      [transitionIdentity],
-      [transitionIdentity],
-    ]);
     const app = createSSRApp(TransitionEstimateReview, { identity: transitionIdentity }).use(
       activePinia,
     );
@@ -381,7 +360,6 @@ it('reviews the same frozen revision after a manual sync and counts it separatel
       'Uncapped',
       '0 USD incremental tax',
       'does not fit current limits',
-      'Qualifying full sync: generation 2',
       'Skipped losses',
     ]) {
       expect(html).toContain(copy);
@@ -391,19 +369,17 @@ it('reviews the same frozen revision after a manual sync and counts it separatel
       [
         {
           ...transitionIdentity,
-          reviewed_full_sync_generation: 2,
           reviewed_policy_save_token: 'policy-1',
         },
       ],
     ]);
     expect(active.transition.state.value?.provisional?.remaining_gain_budget_usd).toBe('2/3');
     expect(createRun).not.toHaveBeenCalled();
-    expect(sync).toHaveBeenCalledTimes(2);
+    expect(sync).not.toHaveBeenCalled();
     expect(active.policy?.policy?.settings.ytd_realized_st_usd).toBe(
       defaults.settings.ytd_realized_st_usd,
     );
     expect(active.currentRun).toBe(frozen);
-    expect(active.currentRunView).toBe('stale');
     expect(
       (
         await renderToString(
@@ -415,6 +391,7 @@ it('reviews the same frozen revision after a manual sync and counts it separatel
     await active.observeOptimizer();
     const first = await renderPlanEntry(RecommendationsPage, activePinia);
     expect(first.html).toContain('Plan Next Batch');
+    expect(first.html).toContain('Sync is recommended, not required.');
     await first.start!();
     await active.observeOptimizer();
     (await renderPlanEntry(IndexPage, activePinia)).chooseFull!();
@@ -425,7 +402,7 @@ it('reviews the same frozen revision after a manual sync and counts it separatel
       'orders_20',
       'full_portfolio',
     ]);
-    expect(sync).toHaveBeenCalledTimes(2);
+    expect(sync).not.toHaveBeenCalled();
     expect(fetch).not.toHaveBeenCalled();
   } finally {
     active.$dispose();
@@ -557,7 +534,7 @@ it('recovers local evidence after an uncertain count and a failed input reload w
   let failRead = false;
   const preview = vi
     .fn<ApiClient['previewTransitionEstimate']>()
-    .mockResolvedValue({ ...estimatePreview, later_full_sync_generation: 2 });
+    .mockResolvedValue(estimatePreview);
   const count = vi.fn<ApiClient['confirmTransitionEstimate']>(() => {
     failRead = true;
     return Promise.reject(new ApiError('network_error', 'Connection lost'));
@@ -607,7 +584,7 @@ it('withholds stale evidence across reset and refreshes state after an uncertain
   const preview = vi
     .fn<ApiClient['previewTransitionEstimate']>()
     .mockReturnValueOnce(late.promise)
-    .mockResolvedValue({ ...estimatePreview, later_full_sync_generation: 2 });
+    .mockResolvedValue(estimatePreview);
   const count = vi.fn<ApiClient['confirmTransitionEstimate']>();
   const { client, updateTransition } = transitionWorkspace({
     previewTransitionEstimate: preview,

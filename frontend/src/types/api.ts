@@ -549,7 +549,6 @@ export type TransitionEstimateConfirmationInput = {
   "transition_id": string;
   "expected_transition_revision": number;
   "reviewed_policy_save_token": string;
-  "reviewed_full_sync_generation": number;
 };
 
 export type TransitionEstimateConfirmationResponse = {
@@ -584,8 +583,6 @@ export type TransitionEstimatePreviewResponse = {
   "transition_revision": number;
   "policy_save_token": string;
   "proposed_trade_date": string;
-  "frozen_source_generation": number;
-  "later_full_sync_generation": number | null;
   "order_count": number;
   "sell_lots": Array<TransitionEstimateLotResponse>;
   "proposed": ProvisionalTotals;

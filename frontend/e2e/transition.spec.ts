@@ -12,7 +12,6 @@ import type {
 
 const api = '/api/v1';
 const runs = `${api}/optimizer/runs`;
-const sync = `${api}/portfolio/sync`;
 const refresh = `${api}/portfolio/refresh-prices`;
 const transition = `${api}/transition`;
 const preview = `${transition}/estimate-preview`;
@@ -157,56 +156,33 @@ test('two local planning modes share one explicitly advanced provisional transit
   expect(before).toMatchObject({
     run_id: basket.run_id,
     basket_revision: basket.basket_revision,
-    later_full_sync_generation: null,
-  });
-  await expect(confirm).toBeDisabled();
-
-  const syncing = post(sync);
-  await dialog.getByRole('button', { name: 'Sync Portfolio' }).click();
-  expect((await syncing).ok()).toBe(true);
-  await expect(dialog).toContainText('Stale basket · frozen API context · read-only');
-  await expect(dialog).toContainText(
-    `Run ${basket.run_id} · basket revision ${basket.basket_revision}`,
-  );
-  await expect(checkedLot).toBeChecked();
-  await expect(uncheckedLot).not.toBeChecked();
-  await expect(confirm).toBeDisabled();
-  expect(await state()).toEqual(opening);
-  const syncedPreview = post(preview);
-  await reviewEstimate.click();
-  const syncedPreviewResponse = await syncedPreview;
-  expect(syncedPreviewResponse.ok(), await syncedPreviewResponse.text()).toBe(true);
-  const after = (await syncedPreviewResponse.json()) as TransitionEstimatePreviewResponse;
-  expect(after).toMatchObject({
-    run_id: before.run_id,
-    basket_revision: before.basket_revision,
-    sell_lots: before.sell_lots,
     proposed: { gross_gain_usd: '1', realized_st_usd: '0', realized_lt_usd: '1' },
-    later_full_sync_generation: basket.source_generation + 1,
   });
-  const writesBeforeAdvance = [`${transition}/start`, runs, runs, refresh, preview, sync, preview];
+  await expect(confirm).toBeEnabled();
+  expect(await state()).toEqual(opening);
+  const writesBeforeAdvance = [`${transition}/start`, runs, runs, refresh, preview];
   expect(writes).toEqual(writesBeforeAdvance);
   const counting = post(confirmation);
   await confirm.click();
   const countedResponse = await counting;
   expect(countedResponse.ok(), await countedResponse.text()).toBe(true);
   const counted = (await countedResponse.json()) as TransitionEstimateConfirmationResponse;
-  expect(counted.provisional).toEqual(after.projected_after);
+  expect(counted.provisional).toEqual(before.projected_after);
   expect(counted.provisional.remaining_gain_budget_usd).toBe('1/2');
-  await expect(dialog).toContainText('use Plan Next Batch separately');
+  await expect(dialog).toContainText('we recommend Sync Portfolio');
   await expect(confirm).toBeHidden();
   expect(writes).toEqual([...writesBeforeAdvance, confirmation]);
 
   await page.keyboard.press('Escape');
   await expect(trigger).toBeFocused();
   await page.getByRole('button', { name: '20 orders', exact: true }).click();
+  await expect(page.getByText(/Sync is recommended, not required/)).toBeVisible();
   const nextStart = post(runs);
   await page.getByRole('button', { name: 'Plan Next Batch' }).click();
   const next = await planned(await nextStart);
   expect(next.basket).toMatchObject({
     mode: 'orders_20',
-    lots_sold_count: 0,
-    source_generation: after.later_full_sync_generation,
+    source_generation: basket.source_generation,
     frozen_display_context: {
       transition_revision: counted.transition_revision,
       provisional_transition: { remaining_gain_budget_usd: '1/2' },

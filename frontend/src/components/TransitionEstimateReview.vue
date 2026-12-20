@@ -64,15 +64,6 @@ const confirmable = computed(() => transition.canConfirm(props.identity));
 onMounted(() => void store.loadTransition());
 onScopeDispose(transition.clearPreview);
 
-async function sync() {
-  if (!reviewable.value || syncPending.value) return;
-  try {
-    await store.syncPortfolio();
-  } catch {
-    // Keep the last good publication and disclose the failed attempt.
-  }
-}
-
 function count() {
   if (!confirmable.value) return;
   void transition.count(props.identity);
@@ -85,10 +76,8 @@ function count() {
       Advance with the frozen basket estimate
     </h3>
     <p class="m-0 text-sm">
-      Run {{ identity.run_id }} · basket revision {{ identity.basket_revision }}. After any external
-      trades, manually Sync Portfolio, then review this same basket against the latest qualifying
-      full sync. A price refresh does not qualify. A sync does not match or verify execution of this
-      basket.
+      Run {{ identity.run_id }} · basket revision {{ identity.basket_revision }}. Review and count
+      the frozen estimate without syncing. Counting does not verify execution.
     </p>
     <Alert variant="warning">
       <AlertDescription>
@@ -102,7 +91,7 @@ function count() {
       <p class="m-0">
         {{ portfolio.position_count }} positions · Cash {{ transitionUsd(portfolio.cash_usd) }} ·
         Settled buying power {{ transitionUsd(portfolio.settled_buying_power_usd) }}. Full-sync as
-        of {{ portfolio.as_of }} (generation {{ portfolio.sync.generation }}) · Prices updated
+        of {{ portfolio.as_of }} · Prices updated
         {{ portfolio.prices_updated_at ?? 'Unavailable' }}.
         <span v-if="store.resourceFreshness.portfolio.status !== 'fresh'"
           >Last known data; current status is unverified.</span
@@ -123,7 +112,6 @@ function count() {
       {{ transitionUsd(actualTax?.ytd_realized_st_usd ?? null) }} /
       {{ transitionUsd(actualTax?.ytd_realized_lt_usd ?? null) }}.
     </p>
-    <ApiActionError :error="store.actionState.syncPortfolio.error" title="Portfolio sync failed" />
     <Alert
       v-if="
         portfolio &&
@@ -179,29 +167,22 @@ function count() {
       </template>
       <p v-else class="m-0 text-sm">{{ missingLiveBudget }}</p>
       <p v-if="canPlanAfterCount" class="m-0 text-sm">
-        Close this review and use Plan Next Batch separately when ready.
+        Close this review to use Plan Next Batch. After external trades, we recommend Sync Portfolio
+        in Overview first. You can continue without syncing, but holdings, lots, and cash may be out
+        of date.
       </p>
     </template>
     <template v-else>
-      <div class="flex flex-wrap gap-2">
-        <Button
-          type="button"
-          variant="outline"
-          :disabled="!reviewable"
-          :aria-busy="syncPending"
-          @click="sync"
-          >{{ syncPending ? 'Syncing portfolio…' : 'Sync Portfolio' }}</Button
-        >
-        <Button
-          type="button"
-          variant="outline"
-          name="review-transition-estimate"
-          :disabled="!reviewable || state.previewing"
-          :aria-busy="state.previewing"
-          @click="transition.preview(identity)"
-          >Review frozen estimate</Button
-        >
-      </div>
+      <Button
+        type="button"
+        variant="outline"
+        class="justify-self-start"
+        name="review-transition-estimate"
+        :disabled="!reviewable || state.previewing"
+        :aria-busy="state.previewing"
+        @click="transition.preview(identity)"
+        >Review frozen estimate</Button
+      >
       <p
         v-if="!reviewable && !syncPending && !state.loading && !state.writing"
         class="m-0 text-sm"
@@ -213,13 +194,7 @@ function count() {
       <template v-if="preview">
         <p class="m-0 text-sm" role="status">
           {{ preview.proposed_trade_date }} · {{ preview.order_count }} consolidated orders ·
-          {{ preview.sell_lots.length }} SELL lots · Frozen source generation
-          {{ preview.frozen_source_generation }}.
-          {{
-            preview.later_full_sync_generation === null
-              ? 'No qualifying later full sync.'
-              : `Qualifying full sync: generation ${preview.later_full_sync_generation}.`
-          }}
+          {{ preview.sell_lots.length }} SELL lots.
         </p>
         <p class="m-0 text-sm">
           Current per-basket ceilings:
@@ -238,6 +213,7 @@ function count() {
       <Button
         type="button"
         class="justify-self-start"
+        v-if="preview"
         :disabled="!confirmable"
         :aria-busy="state.writing"
         @click="count"

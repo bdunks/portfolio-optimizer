@@ -237,13 +237,6 @@ export function createWorkspaceStore(client: ApiClient = api) {
           ? (policy.value?.policyToken ?? null)
           : null;
       const current = portfolio.value;
-      const syncGeneration =
-        current?.status === 'ready' &&
-        current.sync.complete &&
-        portfolioResource.value.freshness.status === 'fresh' &&
-        reviewState.observedSourceGeneration === current.sync.generation
-          ? current.sync.generation
-          : null;
       let inputBlockReason = null;
       if (
         policyResource.value.freshness.status !== 'fresh' ||
@@ -254,11 +247,11 @@ export function createWorkspaceStore(client: ApiClient = api) {
         inputBlockReason = 'A current saved policy is required.';
       } else if (current?.status !== 'ready' || !current.sync.complete) {
         inputBlockReason = 'A complete published portfolio sync is required.';
-      } else if (syncGeneration === null) {
+      } else if (reviewState.observedSourceGeneration !== current.sync.generation) {
         inputBlockReason =
           'The local portfolio does not match the latest observed sync generation.';
       }
-      return { policyToken, syncGeneration, inputBlockReason };
+      return { policyToken, inputBlockReason };
     });
     const transition = createWorkspaceTransition(
       client,
@@ -275,7 +268,6 @@ export function createWorkspaceStore(client: ApiClient = api) {
           reviewState.operationObserving ||
           actionState.runOptimizer.pending ||
           actionState.recalculateSelection.pending,
-        run: currentRun.value,
       }),
       review.observeTransitionRevision,
       loadPortfolioAndPolicy,

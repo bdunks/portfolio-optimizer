@@ -18,8 +18,6 @@ export const openingPreview = {
   transition_revision: transitionIdentity.expected_transition_revision,
   policy_save_token: 'policy-1',
   proposed_trade_date: '2026-01-02',
-  frozen_source_generation: 1,
-  later_full_sync_generation: null,
   order_count: 3,
   sell_lots: [],
   proposed: { gross_gain_usd: '5/6', realized_st_usd: '-7/12', realized_lt_usd: '5/6' },

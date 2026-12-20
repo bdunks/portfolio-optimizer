@@ -248,7 +248,6 @@ class TransitionEstimatePreviewInput(StrictModel):
 
 class TransitionEstimateConfirmationInput(TransitionEstimatePreviewInput):
     reviewed_policy_save_token: UUID
-    reviewed_full_sync_generation: int = Field(ge=1, le=SQLITE_INT_MAX, strict=True)
 
 
 class TransitionEstimateConfirmationResponse(StrictModel):
@@ -278,10 +277,6 @@ class TransitionEstimatePreviewResponse(StrictModel):
     transition_revision: int
     policy_save_token: str
     proposed_trade_date: date
-    frozen_source_generation: int
-    later_full_sync_generation: int | None = Field(
-        description="Later published full sync, not execution or re-solve evidence."
-    )
     order_count: int
     sell_lots: list[TransitionEstimateLotResponse]
     proposed: ProvisionalTotals

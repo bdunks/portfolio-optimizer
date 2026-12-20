@@ -94,8 +94,8 @@ async function runOptimizer(): Promise<void> {
     </p>
     <p v-if="active && store.transitionPlanningAvailable" class="m-0 text-xs text-muted-foreground">
       Replanning uses current local inputs and the transition's latest counted estimates. Without
-      changes the same plan may return. After external trades, sync and confirm the whole estimate
-      from the reviewed basket before advancing.
+      changes the same plan may return. After external trades, sync before planning again to refresh
+      holdings, lots, and cash. Sync is recommended, not required.
     </p>
     <p v-if="transition.state.value?.planning_block_reason" role="status" class="m-0 text-sm">
       {{

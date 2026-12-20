@@ -1,8 +1,8 @@
 # Portfolio Optimizer — Technical Specification
 
-`docs/01_functional_specification.md` defines financial and user-facing behavior; this document defines architecture, persistence, external integrations, tax/solver math, and API/runtime contracts.
+The [functional specification](01_functional_specification.md) defines financial and user-facing behavior. This document covers architecture, persistence, integrations, tax calculations and API contracts.
 
-> **Approved design, not implementation status:** [Cash-first rebalancing and DI exit](optimizer_transition_proposal.md) (`m-020`). Apply `d-0084`–`d-0089` over earlier search and control clauses; retain `d-0081`, `d-0082`. For repeated planning `d-0093`–`d-0097` supersede manual fill accounting. Broker writes remain disabled.
+**Optimizer:** [Priorities](optimizer/README.md) · [Financial rules](optimizer/functional_specification.md) · [Search and validation](optimizer/technical_specification.md) · [Quality assessment](optimizer/quality_assessment.md)
 
 ## 1. Architecture & stack
 
@@ -16,7 +16,7 @@
 | Broker & market data | E\*TRADE OAuth 1.0a (`oob`) read adapter; Vanguard JSON and iShares CSV ETF look-through |
 | Testing & checks | Pytest, Hypothesis, Ruff, Pyrefly (`strict`); Vitest, Playwright, ESLint/Prettier, `vue-tsc` |
 
-Architecture is a **modular monolith** managing one configured E\*TRADE account—no microservices, message queues, Docker, PostgreSQL, or React. Solves run off the FastAPI event loop in a supervised, cancellable process with bounded concurrency. §6.4 defines completion and publication without an elapsed-time limit.
+Architecture is a **modular monolith** managing one configured E\*TRADE account—no microservices, message queues, Docker, PostgreSQL, or React. Solves run off the FastAPI event loop in a supervised, cancellable process with bounded concurrency. The [optimizer specification](optimizer/technical_specification.md#selection-and-publication) defines completion and publication without an elapsed-time limit.
 
 ## 2. Module boundaries
 
@@ -94,12 +94,12 @@ Only the backend holds E\*TRADE credentials and talks to E\*TRADE. Validate untr
 ### 4.4 Policy defaults & holding resolution
 
 - **Defaults:** tax rates `null`; carryforwards and YTD realized `0`; retained-loss target `3000.00`; gross-gain ceiling `0`; maximum incremental tax `null`; TLH thresholds 3.0 pp and $100.00. Keep the fixed $3,000 ordinary deduction and 0.50 carryforward discount. An omitted review mode means **20 orders**.
-- **Prototype retirement (`d-0084`):** remove the three old sizing fields, four objective weights and obsolete ETF percentage control from storage, DTOs and clients. Do not translate an ETF percentage into exit consent. Preserve saved financial facts, intent and account data. Assume an empty prototype run history at upgrade. Do not wipe any database, build a legacy reader, convert old baskets or retain tests solely for rejected formats. Use Alembic and populated upgrade coverage; unexpected incompatible data must not be silently discarded. Retain current-format history and immutable financial provenance.
-- **Full exit (`d-0080`):** `stock_exit` is `hold` until explicitly saved as `full`. The one starter policy freezes the IVV benchmark and advisory ticker/sector thresholds plus the extra retirement minimum with each run. Review the gain and tax caps alongside it. No separate tuning or gain switch.
+- **Policy compatibility:** Never infer exit consent from an ETF percentage. Do not accept obsolete sizing or scoring controls. Preserve financial facts and current-format run history. Upgrades assume empty prototype history; fail rather than discarding incompatible data or converting old baskets.
+- **Full exit:** `stock_exit` is `hold` until explicitly saved as `full`. The one starter policy freezes the IVV benchmark and advisory ticker/sector thresholds plus the extra retirement minimum with each run. Review the gain and tax caps alongside it. No separate tuning or gain switch.
 - **Validation & saves:** `PUT /api/v1/policy` atomically validates and replaces the singleton policy and children. Targets must sum to exact `100` (no epsilon). Valid saves may insert missing `security` rows for validated replacement ETF tickers in the same transaction without altering existing security classifications. Reject cross-sleeve duplicates, `VB`/`VXF` in replacement lists, and unresolved noncash holdings; failed saves perform zero writes.
 - **Pricing (d-0064):** Broker holdings use exact synced shares × accepted last-trade prices, not a fallback from persisted position value. New E*TRADE runs use effective shares (§4.5) and freeze the same accepted marks and provenance. Never reprice saved results. Other sources keep their existing mark derivation. Report broker UTC time/status and price publication separately from holdings and local adjustments. Incomplete valuations must be identified.
 
-### 4.5 Provisional transition state (`d-0093`–`d-0097`)
+### 4.5 Provisional transition state
 
 - One active transition per managed account, shared across modes and independent of Activity. Persist opening financial facts, ceilings, progress reference, lifecycle, counted estimates and revision through restarts. Lock YTD ST/LT, rates, carryforwards and deduction assumptions on every policy write while active, including pauses. Preserve atomic edits to allocations, ranks and other unlocked settings. No automatic year rollover: require explicit finish and reviewed new start. Only that sequence renews allowances; never overwrite YTD or wash history.
 - Replan from the current published portfolio and accepted prices. Only broker evidence establishes holdings, exact lots, spendable settled cash and executed wash facts. Temporary checkboxes do not change inputs. No fill entry, inference, transaction matching, estimate reconciliation or realized ledger.
@@ -143,7 +143,7 @@ Cache in `security_exposure` (current through 95 days inclusive) so optimization
 - **Local CSV fallback (`provider='manual_csv'`):** Supported for ETFs without public endpoints (e.g., `SCHD`, `SCHF`).
 - **Default registration:** The standard app configures canonical credential-free ITOT and IVV refresh with an app-owned `httpx.Client` (10s timeout, redirects disabled). Refresh remains manual; startup, cache reads, and portfolio sync make no iShares requests. Injected exposure sources (including an explicitly empty source list), client, and clock remain authoritative; mixed-provider configurations retain their existing behavior.
 
-**DI guidance (`d-0081`).** Read the frozen IVV publication: security weights by ticker, sector weights by provider label and listing sectors for unambiguous matches. Use weights from the same provider and effective date. Retain dates, coverage and revisions for currentness checks; never rescore saved results from a later publication. No dependence on the holdings of ITOT, completion funds or proposed BUYs. No additional classifications or size data required.
+**DI guidance.** Read the frozen IVV publication: security weights by ticker, sector weights by provider label and listing sectors for unambiguous matches. Use weights from the same provider and effective date. Retain dates, coverage and revisions for currentness checks; never rescore saved results from a later publication. No dependence on the holdings of ITOT, completion funds or proposed BUYs. No additional classifications or size data required.
 
 Keep existing source integrity checks. Warn on stale data using the existing cache window, but permit dated guidance. Missing or future IVV data means no comparison; a partial match means partial guidance. Neither case limits stock-sale eligibility. An input change during a solve still invalidates publication.
 
@@ -153,29 +153,19 @@ Keep existing source integrity checks. Warn on stale data using the existing cac
 
 ## 6. Tax-aware joint optimizer
 
-### 6.1 Candidate generation
+### 6.1 Optimizer contract
 
-Load the local effective state (§4.5), exact basis, cash, saved policy, cached exposures, wash evidence and accepted quotes. No broker calls or age check. Plan Next Batch is a new explicit run, not a continuation of a prior selection. Replanning requires no sync; advancing after trading requires §4.5 confirmation. Missing required marks still block with appropriate guidance: Refresh Prices for synced holdings, Sync Portfolio for unavailable unheld candidate quotes. Freeze and recheck the generation, price publication, policy, exposure and transition inputs. Refuse without a saved policy or with unclassified or unresolved current holdings.
+The optimizer consumes frozen local inputs and returns a self-contained, independently validated basket or an explicit explanation of why none was published. It does not fetch broker data or execute trades.
 
-Broker-sourced E*TRADE positions and lots must match their frozen full-sync generation and must not be dated after its completion. Preserve their original as-of. A later quote timestamp does not imply later quantities.
+The [optimizer technical specification](optimizer/technical_specification.md) defines candidate generation, tax-region sizing, rounding, hard limits, exposure calculations, ranking and publication. The shared tax calculation below applies to every alternative and to provisional budget checks.
 
-**Eligibility is a hard per-lot rule (`d-0067`, `d-0068`).** Determine fund vs direct-stock role from frozen classification and assignment, not a candidate name or the legacy direct bucket alone. Apply before ranking and again to actual lot effects after repair, including group re-solves and mandatory wash clearances.
+### 6.2 Exact IRS ST/LT tax netting
 
-- Completion funds are held. Reject every other fund sale with exact realized P/L ≥ 0, irrespective of sleeve drift, zero target, rank change, cleanup reward, net order P/L or available budget. Reject the whole harvest when required clearance would sell a protected lot.
-- An ETF loss must meet both enabled materiality tests: absolute selected loss ≥ `min_tlh_loss_usd` and 100 × loss / selected marked notional ≥ `min_tlh_loss_pct`. Zero disables that test. Full-lot potential may screen candidates but cannot qualify a smaller final sale. For each harvest compare §6.2 tax with and without its sale bundle holding all other sales fixed. Require strictly positive marginal tax value; missing rates or saturated credit alone cannot justify a swap. Do not add overlapping counterfactual savings as total tax benefit. Revalidate any alternative as a separate basket.
-- The sole DI exit objective is zero directly held individual equities (`d-0075`). Candidate prioritization affects which lots to evaluate in a given batch, not the exit universe. Neither benchmark membership nor overweight status is a prerequisite. An eventual full exit permits partial recommendations and does not override hard constraints.
-- DI stock sales require explicit full-exit intent, classified direct stocks and valid lot assignments. No minimum sale notional, TLH threshold or exposure gate. Apply both gain and tax ceilings to the whole basket.
-- Once the owner confirms full exit and reviews both caps, there is no independent gain permission switch (`d-0077`). Preserve the two distinct inclusive ceilings and the worthwhile-progress requirement.
-
-**BUY rank and replacement.** Use at most one BUY ticker per sleeve: first in saved rank after actual executed/proposed wash exclusions. Never fall through for marks, tradability, score, funding or rounding. No split, same-ticker round trip or orphan. In a nonzero-target sleeve aggregate harvested notional and require a positive replacement at that rank covering it to within one 0.01-share rounding step. Extra pooled purchases may share that BUY; never count its funding twice. A qualifying zero-target loss exit requires no replacement. If mandatory funding or rank fails, discard the swap. Apply §7 during screening and final validation; screened but unsold lots and review-only gaps do not trigger exclusions.
-
-### 6.2 Exact IRS ST/LT tax netting (`domain/tax.py` & `optimizer/core.py`)
-
-Decision variables: $s_l \in [0, \text{remaining}_l]$ (shares sold from lot $l$), $b_i \ge 0$ (shares bought of allowed security $i$), no short positions. Post-trade shares $q'_i = q_i - \sum_{l \in \text{lots}(i)} s_l + b_i$.
+Use exact arithmetic for short-term (ST) and long-term (LT) positions. For a sale of $s_l$ shares at price $p_i$, let $q_l$ be the remaining lot quantity and $B_l$ its remaining total basis.
 
 Realized lot P/L uses exact basis allocation: $g_l = s_l p_i - B_l (s_l / q_l)$ (exact $B_l$ on full sale; $s_l (p_i - \text{unit\_basis}_l)$ if legacy lot omits $B_l$).
 
-Pre-trade baseline net ST/LT positions use the effective YTD values including confirmed results not already in the saved totals (§4.5). Negative means net loss:
+Start with the effective YTD facts. During a transition include counted signed estimates once for planning only (§4.5); never overwrite actual YTD. Negative values mean net losses:
 $$S_0 = \text{ytd\_realized\_st\_usd} - \text{st\_loss\_carryforward\_usd}, \qquad L_0 = \text{ytd\_realized\_lt\_usd} - \text{lt\_loss\_carryforward\_usd}$$
 
 With basket realized P/L $\Delta S = \sum_{l \in \text{ST}} g_l$, $\Delta L = \sum_{l \in \text{LT}} g_l$, post-trade positions $S_1 = S_0 + \Delta S$ and $L_1 = L_0 + \Delta L$, marginal rates $\tau_{\text{st}} \ge \tau_{\text{lt}} \ge 0$, and carryforward valuation rate $\tau_{\text{cf}} = 0.50 \times \tau_{\text{lt}}$, the exact piecewise-linear tax function $T(S, L)$ is:
@@ -193,59 +183,7 @@ With basket realized P/L $\Delta S = \sum_{l \in \text{ST}} g_l$, $\Delta L = \s
 
 If either tax rate is `null`, report realized ST/LT P/L and set `estimated_tax_benefit_usd = null` (`status = "tax_profile_incomplete"`). Continue to enforce the gain budget. Reject positive-gain sales and reject nonempty baskets if a maximum incremental tax cost is configured but cannot be verified.
 
-**Region enumeration:** Because $T(S, L)$ is not globally convex, enumerate its affine regions (sign, cross-netting, deduction and retained-loss breakpoints). Solve feasible regions as convex CVXPY/OSQP subproblems with CLARABEL fallback. Rounding may cross regions; recompute exact tax and independently validate actual baskets under §6.3. No floating tolerance may relax a ceiling.
-
-### 6.3 Drift bounds, objective, and exposure
-
-For each sleeve $s$ with target $w_s^*$, drift band $\pm \delta_s$, and current weight $w_s^{\text{cur}}$ (over total economic portfolio including cash):
-
-- **Hard non-worsening bound:** $w_s^{\text{post}} \in [\min(w_s^{\text{cur}}, w_s^* - \delta_s),\; \max(w_s^{\text{cur}}, w_s^* + \delta_s)]$.
-- **Soft band slack:** $\xi_s \ge |w_s^{\text{post}} - w_s^*| - \delta_s$, $\xi_s \ge 0$.
-- Hard drift bounds allow movement inside the band, but neither band slack nor distance to center grants sale eligibility. Remove the weighted sum of band slack, squared sleeve/ETF-mix errors, tax cost and generic cleanup from final ranking. Continuous solver approximations are candidate-generation tools only.
-- Enforce effective remaining shares, exact cash and settled funding, wash exclusions, allowed ETFs, both financial ceilings and the selected review size on every proposed basket.
-- Per basket, `gain_budget_usd` caps $\sum_l \max(0, g_l)$ across individual sold lots. Do not offset negative $g_l$, YTD losses, or carryforwards. A zero cap excludes every appreciated-lot sale; a positive cap is inclusive; `null` leaves this bound unset. Independently, `max_incremental_tax_cost_usd` caps $T(S_1,L_1)-T(S_0,L_0)$. A zero tax-cost cap allows appreciated-lot sales if that difference is nonpositive and the gain budget and other hard bounds allow them.
-- **Provisional shared limits (d-0096/97):** let $G_e$ be counted positive gain estimates summed per lot without netting, and $G_b$ the proposed equivalent. Require $G_b \le \max(0,G-G_e)$ for effective gross cap $G$. Evaluate §6.2 on opening tax facts ($T_o$), opening plus counted signed ST/LT estimates ($T_c$), and that same state plus the proposed basket ($T_p$). Apply carryforwards and the deduction once per evaluation, not per batch. Require $T_p-T_o \le C$ for effective tax cap $C$ and independently constrain $T_p-T_c$ by the current per-basket tax ceiling. Prior savings never increase per-basket permission. For each shared ceiling use the tighter non-null opening/current value; both blank means uncapped and zero binds. Enforce current per-basket limits and all other protections on fresh, selected and comparison results. Surface overages and unavailable tax values, never substitute zero. These are planning estimates only.
-- Include actual ST/LT changes once against a consistent YTD baseline. For unchanged tax assumptions the successive tax deltas telescope to current minus opening tax. Do not sum estimates from independent runs, reset carryforwards or apply the deduction anew at each step. The strongest no-gain comparator and candidate must use the same effective holdings and remaining allowances.
-- SELL legs use exact positive lot-attributed quantities up to each frozen remaining balance (full exits are preferred, not required); BUY quantities must be exact multiples of 0.01 shares.
-
-#### Direct-stock progress and concentration (`d-0068`, `d-0081`)
-
-At frozen marks, let `D0` and `D1` be the pre/post value of individual DI equities. Report `D0 − D1`, the fraction `(D0 − D1) / D0` when positive opening value exists, dollars remaining and complete name exits. Distinguish a known empty book from missing evidence. Neither completion funds nor cash enter the direct numerator. Show net movement into/out of the US sleeve separately.
-
-With positive direct value `D` in the state being evaluated, compute signed gaps in percentage points:
-
-```text
-ticker gap[i] = 100 × (direct dollars[i] / D − published IVV weight[i])
-sector gap[s] = 100 × (classified direct dollars[s] / D − published IVV sector weight[s])
-```
-
-Use distinct ticker keys from the union of the direct book and published IVV weights. An unmatched direct name has no weight in the observed reference; keep its dollars in `D`, disclose unknown sector value and label the comparison partial. Do not require a direct match for unheld constituents. No known sector data means no sector comparison. If `D = 0`, report completion instead of a gap. Funds and cash never enter these calculations.
-
-Guide stock-lot ranking with marginal tax benefit per dollar and positive opening ticker and sector deviations where available. The owner rechecks actual rounded positions. For **each** ticker or sector warn only when `abs(post_gap) > max(abs(opening_gap), threshold)`, with frozen thresholds of 1 pp and 2 pp respectively. Report the largest signed gaps and summarize any warnings. Never add a concentration constraint to sizing or exact validation. No active-share test.
-
-#### Funding and basket comparison (`d-0069`)
-
-Respect account cash and each ordered prefix of settled buying power separately. Count a sale once and reserve mandatory replacement purchases before discretionary funding. Pool DI proceeds with other cash; no US earmark. Respect cash-sleeve bounds. Report remaining drift and the dollar shortfall to band at the stated denominator, not a promise that a deposit leaves the denominator unchanged.
-
-Compare independently validated outcomes on identical inputs, intent and effective limits. First repair breached sleeves with permitted funds, then favor meaningful direct-stock retirement within all protections. For comparable progress prefer lower incremental tax, lower gross gains, better alignment and fewer orders/lots. Direct discretionary cash toward underweights. Compare loss-first against joint gain/loss baskets; default to the best permitted result found. Show its incremental progress and economic cost relative to loss-first. Do not spend gains for cosmetic cleanup. Return no trade when nothing improves the permitted outcomes.
-
-For `d-0079` and `d-0080`, require `retired_usd(gain-enabled) − retired_usd(loss-first) ≥ 1000` or a strictly positive difference finishing the exit, computed at exact frozen marks on comparable baskets. No per-lot floor. Without a validated loss-first baseline do not recommend gains. Both caps still apply.
-
-### 6.4 Search, review and publication
-
-**Baseline, not a completeness guarantee.** The existing worker uses a greedy SELL shortlist bounded by the batch caps, up to four harvest-depth variants, a tax-region loop and bounded repair. Closing every scheduled tax region does not recover an excluded lot, an omitted variant or an untried quantity. Record the comparison baseline, not a requirement to retain its omissions.
-
-**Target search (`d-0070` as amended by `d-0084`–`d-0086`):**
-
-1. Screen all eligible opportunities. **20 orders** constrains the final basket to at most 20 distinct consolidated legs including required BUYs. **Full portfolio** has no arbitrary order, ticker or lot count limit; do not encode it as a study fixture count. Neither mode overrides financial permissions. Re-optimize the requested scope; never publish a prefix.
-2. On fresh runs keep no trade, cash-only, no-harvest, loss-first and joint choices with the existing tax-region solver. Add one independent funded alternative grouping eligible direct-stock loss/flat lots by ticker and prioritizing marked dollars. Allow for funding, rank, replacements and band repair. Consolidate per ticker, floor BUYs to the 0.01 grid, repair and independently evaluate actual quantities. Apply the gain hurdle against the strongest validated no-gain result for this input. No additional experimental variant sweep, solver replacement or automatic change of mode.
-3. Independently recompute from frozen inputs and canonical legs using `evaluate_portfolio` and `app.optimizer.validation`, never worker totals. Recheck §§6.1–6.3 and §7 after rounding: permissions, marks, remaining shares, exact tax, both ceilings, drift, coverage, alignment, cash, caps, actual wash exclusions, rank and replacement notional. Derive affected-group notices from included actions only. No invalid or stale basket may displace a valid one.
-4. Review uses the exact optimizer-owned lot set of selected groups. Distinguish fresh solve, fixed set and explicit empty SELL set. Recompute BUY quantities, dependency links, exposures, marginal tax and required clearances from the frozen inputs. No quote requests, independent BUY toggles, substituted sales or hidden fresh retries. Reject an incomplete or infeasible selection without changing the confirmed basket.
-5. Finish the finite comparison work; do not loop until an optimum, retry indefinitely or stop by elapsed time. Report coverage, skipped choices, quantity limitations, stop reason and validation. If optional work is unavailable, retain only a still-eligible independently validated result with its required comparisons and explicitly report omissions. Missing loss-first evidence disqualifies gains. Distinguish that partial result from no improvement, inconclusive work, cancellation, failure and proven infeasibility. A repaired result is not an optimality certificate.
-
-**Runtime and publication (d-0085).** No optimizer elapsed-time limit, validation reserve, application-imposed native time limit, client/request cutoff, time selector or elapsed-time tracking for either mode or re-solves. No substitute sentinel deadline. Keep the FastAPI owner responsive to stage progress and cancellation throughout search, native solve and validation. Enforce process isolation and bounded concurrency. Cancellation, failure, supersession and shutdown must stop and reap workers, release capacity and prevent later publication; cancelling only an await is insufficient. Keep the prior confirmed basket on failed selection. Recheck ownership, cancellation and input currentness atomically at publication. Workers never persist results. Unrelated broker, network and SQLite safety mechanisms remain in force.
-
-**Native dependency clarification:** the owner explicitly permits the untouched OSQP 1.1.3 vendor default `time_limit=1e10` (`d-0085`, t-0258). Pass no application time-limit override or sentinel and retain the existing solver. This removes application-imposed cutoffs; it does not claim the native library is literally clock-unbounded. Effective cancellation/reaping remains required.
+For solver treatment of this piecewise function, see [sizing and repair](optimizer/technical_specification.md#sizing-and-repair). See [tax and gain ceilings](optimizer/technical_specification.md#tax-and-gain-ceilings) for the opening, counted and proposed comparisons.
 
 ## 7. Wash-sale implementation (`domain/wash.py`, `services/wash_sales.py`)
 
@@ -287,9 +225,9 @@ All routes live under `/api/v1` (except `/health`) and return the error envelope
 | `POST /api/v1/orders/{leg_id}/preview` | Currently disabled (`503 order_workflow_unavailable`) |
 | `POST /api/v1/orders/{leg_id}/submit` | Currently disabled (`503 order_workflow_unavailable`) |
 
-**US transition reporting (`t-0232`).** The portfolio and frozen run `portfolio_effects` use the same `us_transition` shape. `stock_exit` reports `opening_usd`, `remaining_usd`, `retired_usd`, `retired_pct` of opening stocks, `already_exited` and `exited_tickers`. An empty opening book has no retirement percentage. Unresolved or unsaved exit evidence is unavailable, not an empty book. `net_out_of_us_usd` is opening minus proposed US value (negative for inflows). Each state reports `completion_etf_value_usd` separately; `etf_pct` measures approved funds within US, and legacy `direct_index_*` still includes completion funds. With no legs, `proposed_basket` is null. Show only current holdings before a run and label run changes as proposals. Never backfill older runs from the combined bucket or current holdings.
+**US transition reporting.** The portfolio and frozen run `portfolio_effects` use the same `us_transition` shape. `stock_exit` reports `opening_usd`, `remaining_usd`, `retired_usd`, `retired_pct` of opening stocks, `already_exited` and `exited_tickers`. An empty opening book has no retirement percentage. Unresolved or unsaved exit evidence is unavailable, not an empty book. `net_out_of_us_usd` is opening minus proposed US value (negative for inflows). Each state reports `completion_etf_value_usd` separately; `etf_pct` measures approved funds within US, and legacy `direct_index_*` still includes completion funds. With no legs, `proposed_basket` is null. Show only current holdings before a run and label run changes as proposals. Never backfill older runs from the combined bucket or current holdings.
 
-**Approved asynchronous optimizer contract (`d-0090`; implementation/activation status is separate).** The fresh and selection POST routes acknowledge accepted work with HTTP `202`, operation ID and status URL. Fresh requests require client UUID `request_id` and accept `mode: orders_20 | full_portfolio` (default `orders_20`) plus optional proposed date; reject numeric sizing/time controls. Selection requires `request_id`, expected `basket_revision` and an explicit unique `selected_group_ids` list. Omission is invalid; `[]` is no-SELL intent. Validate membership against the run, not an arbitrary 100-group ceiling. Use the frozen mode/date/inputs and require exact requested/emitted SELL-lot set equality; incomplete selections cannot publish. Preserve selected-scope loss-first/cash counterfactuals without substituting them for intent.
+**Asynchronous optimizer contract.** The fresh and selection POST routes acknowledge accepted work with HTTP `202`, operation ID and status URL. Fresh requests require client UUID `request_id` and accept `mode: orders_20 | full_portfolio` (default `orders_20`) plus optional proposed date; reject numeric sizing/time controls. Selection requires `request_id`, expected `basket_revision` and an explicit unique `selected_group_ids` list. Omission is invalid; `[]` is no-SELL intent. Validate membership against the run, not an arbitrary 100-group ceiling. Use the frozen mode/date/inputs and require exact requested/emitted SELL-lot set equality; incomplete selections cannot publish. Preserve selected-scope loss-first/cash counterfactuals without substituting them for intent.
 
 The client UUID is the operation ID. `GET /api/v1/optimizer/operations/{operation_id}` reads active or terminal state; `GET /api/v1/optimizer/operations/active` discovers the account's active operation; `POST /api/v1/optimizer/operations/{operation_id}/cancel` idempotently requests stopping. Reserve one operation slot through native work, independent validation and reaping, with no request queue. Deduplicate canonical kind/run/revision/body before busy/currentness checks; identical retries recover the original outcome, conflicting UUID reuse rejects. Pin source versions and effective date once at acceptance. The client remembers the UUID before sending and never automatically reposts unknown/deleted operations.
 
@@ -297,7 +235,7 @@ Backend-owned work survives browser disconnection; reconnect observes without re
 
 Commit successful operation status, basket, result run/revision and Activity event together after atomic ownership/cancellation/currentness checks. Cancel marks work non-publishable before termination/reap; a commit that already won reports completion. Preserve the prior confirmed basket on unsuccessful work. Explicit Activity reset fences active work and removes its operation/idempotency records with the planning history; cleanup cannot recreate deleted rows and capacity stays reserved through reap. Never hold a DB session/write transaction across the solve.
 
-Persist mode, effective limits, actual counts, funding, permitted/deferred actions, coverage, comparisons, frozen provenance, stock/alignment metrics and stop/validation evidence. Reads and exports return `basket_revision`; result-specific reads/exports check the expected revision and return that confirmed basket or a conflict, never a silently newer selection. Read metadata and legs consistently; no historical revision archive. The standard file-backed local app enables the supervised worker for fresh and selection requests (`t-0264`). Both UI entry points respect backend availability and readiness. Unavailable workers reject starts with HTTP `503`; order preview and submission remain disabled. Saved current-format reads/exports remain available. See [the agreed delivery contract](optimizer_phase_c_implementation_plan.md).
+Persist mode, effective limits, actual counts, funding, permitted/deferred actions, coverage, comparisons, frozen provenance, stock/alignment metrics and stop/validation evidence. Reads and exports return `basket_revision`; result-specific reads/exports check the expected revision and return that confirmed basket or a conflict, never a silently newer selection. Read metadata and legs consistently; no historical revision archive. The standard file-backed local app enables the supervised worker for fresh and selection requests. Both UI entry points respect backend availability and readiness. Unavailable workers reject starts with HTTP `503`; order preview and submission remain disabled. Saved current-format reads/exports remain available.
 
 Provide explicit transition lifecycle, progress and post-sync estimate confirmation separate from order APIs. Require idempotent changes against expected state; never charge a retry again. Regenerate OpenAPI and client types on contract changes.
 
@@ -328,7 +266,7 @@ For optimizer creation, reads, selection and exports, persist group-level wash n
   - *Unit & property tests:* exact 100% policy validation, holding resolution (`VB`/`VXF`, `UNCLASSIFIED`), exact rational/Decimal lot basis, IRS ST/LT tax netting and region boundaries, 30-day wash rules, funding/cash accounting.
   - *Optimizer:* test the public outcomes in functional §§2–4 and 7, including protected mixed lots, mandatory clearance and replacement bundles, marginal tax value, cash-only and pooled funding, stock retirement vs dilution, advisory IVV gaps after rounding, partial and unavailable data, budget boundaries, canonical orders and rejected re-solves.
   - *Repeated planning:* verify both modes, independent comparison, locked facts, local replanning, full-sync advance gate, whole-basket confirmation and retries, remaining budgets, stale results, restart and Activity reset. Test stage progress, cancellation, worker cleanup and no publication after cancellation using deterministic controls, not elapsed-time assertions.
-  - *Offline search research only:* follow [the quality protocol](optimizer_quality_protocol.md). Treat 60 s for 20 orders and 300 s for Full portfolio only as preferred development/stress references. Measure quality and performance separately from application tests. Keep synthetic scale and stress observations, coverage, failures, timing distributions and economic deltas; no product timeout, latency gate or optimality claim.
+  - *Offline search quality:* follow the [quality assessment protocol](optimizer/quality_assessment.md). Measure performance separately from application tests.
   - *API, persistence & UI:* Alembic migration upgrade, atomic policy saves, OpenAPI/TypeScript contract sync, Vitest unit/store tests, and Playwright E2E flows against a temporary local SQLite backend.
 - **Wash review examples (synthetic):** For D = December 13 and verified November 6–December 6 coverage, the required window is November 13–December 13 inclusive. With no other blocker, flag December 7–13 on an affected loss SELL and preferred BUY; do not switch ETF rank. A breakeven SELL alone gets no notice.
 - With the same gap, a known recent acquisition not fully disposed of blocks the affected loss sale. Proven full disposal in the same group removes that conflict, not the date-gap notice. An executed loss still within its restriction or a proposed same-ticker loss blocks the BUY despite the gap. Unknown executed loss attribution remains distinct from a missing date.

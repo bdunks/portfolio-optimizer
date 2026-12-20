@@ -3,7 +3,7 @@
 **Scope:** Local, single-user, single-account decision-support app for one managed E\*TRADE brokerage account.
 **UI reference:** `docs/portfolio_tax_optimizer_reference.html` (visual/layout reference only; illustrative numbers never override this spec).
 
-> **Approved target, not deployment status:** [Cash-first rebalancing and DI exit](optimizer_transition_proposal.md), Backlog `m-020`. Apply `d-0084`–`d-0089` over earlier design, then `d-0093`–`d-0097` for the provisional budget MVP. No fill accounting or broker writes.
+**Recommendations:** Start with [how the optimizer chooses trades](optimizer/README.md). The [optimizer financial rules](optimizer/functional_specification.md) are part of this specification. This app plans trades; it does not account for fills or submit orders.
 
 ## 1. Purpose and boundaries
 
@@ -23,12 +23,8 @@ Allocation Policy is a single complete configuration saved atomically with **Sav
 ### 2.1 Sleeves, US transition, and holding resolution
 
 - **Sleeves:** Flat, editable, reorderable, and removable. Each defines a key, name, order, target percentage (0–100 exact decimal), drift band, and an ordered list of distinct replacement ETF tickers (with wash-sale warnings when restricted). All sleeve targets, including explicit cash, must sum to **exact 100%**.
-- **ETF buy preference:** Within each sleeve, the saved candidate order chooses the BUY ticker after wash-sale exclusions; the optimizer chooses its quantity. Use at most one BUY ticker per sleeve per basket. Do not fall through to a lower-ranked candidate for tradability, score, cash, missing marks, or share-increment rounding.
-- **Exit goal (`d-0075`):** Eventually hold zero individual equities. Every directly held stock is in scope, including underweights and verified off-index holdings. ETFs are outside this goal. Each recommendation may cover full or partial tax lots, or defer. There is no configurable residual stock target.
-- **Stock exit:** Report direct-stock dollars retired at frozen prices, their fraction of opening direct-stock value, remaining dollars and names fully exited. No opening stocks means already exited. Cash inflows, fund swaps and ETF appreciation earn no exit credit. Show approved ETF share and completion holdings separately as composition, not progress.
-- **Full-exit policy (`d-0080`, `d-0081`):** Off until explicitly saved. Favor trimming overweights alongside tax cost. A transition BUY such as VTI or ITOT follows the normal sleeve and rank rules; there is no compulsory purchase.
-- **Direct-stock concentration (`d-0081`):** Compare the remaining individual stocks to IVV, not the US sleeve to a total-market fund. All direct stocks count, even unmatched names. Keep share classes separate. Exclude cash and every ETF, including VB, VXF and any new purchases. Show signed ticker and sector gaps before/after, the direct-stock denominator, unknown-sector dollars and the benchmark holdings date. A completed exit has no remaining weights.
-- **Warn, don't block:** Warn if an absolute gap widens beyond 1 percentage point per ticker or 2 per sector. An existing breach that improves or stays level needs no warning. For example, +1.5 to +1.3 is an improvement; +0.8 to +1.1 triggers a warning. No active-share constraint, size requirement or additional settings.
+- **ETF preference:** Save an ordered list for each sleeve. The [funding rules](optimizer/functional_specification.md#where-does-cash-go) determine which candidate can be purchased.
+- **Stock exit:** Hold individual stocks by default. An explicit **full exit** targets zero individual stocks over time. An ETF allocation target is never consent to sell. See [stock progress and IVV warnings](optimizer/functional_specification.md#how-is-progress-measured).
 - **Holding resolution:**
   1. Match classified holdings against configured sleeve ETF replacement lists first (each ticker belongs to at most one sleeve).
   2. Otherwise, map classified individual US equities and reserved completion ETFs (`VB`, `VXF`) to the US container. Keep stock and completion roles distinct. Reject `VB` and `VXF` as replacement-list entries.
@@ -37,38 +33,21 @@ Allocation Policy is a single complete configuration saved atomically with **Sav
 
 ### 2.2 Tax, transition and review settings
 
-**Save in Allocation Policy** (`d-0071`):
+**Save in Allocation Policy**:
 
 - ST/LT tax rates (exact fractions), loss carryforwards and YTD realized ST/LT P/L. Missing rates mean unavailable tax estimates, not zero tax.
 - **Gross gains allowed** and **Maximum added tax** side by side. Enforce each per basket and across the active transition (§4.2). Blank removes that ceiling; zero is binding. Sum positive estimated gains per lot without offsets. A $100 gain and $100 loss consume $100 of gain allowance even if the modeled tax change is $0. A zero tax ceiling does not block a permitted DI gain with nonpositive incremental cost.
-- After confirming full exit and reviewing both ceilings, there is no separate gain switch (`d-0077`). A basket with $500 gross gains and $75 incremental tax passes unused $600/$100 ceilings, but still needs worthwhile additional progress and all other checks.
 - **Retained-loss target** limits discounted carryforward credit, not harvesting or realized losses. Keep the fixed $3,000 ordinary deduction limit and 0.50 discount factor.
 - **What counts as a harvest?** Group the minimum loss percentage and dollars per lot. Both enabled tests must pass; zero disables that test. These do not set a minimum size for a DI transition sale.
-- Stock-exit intent, protected holdings, IVV comparison and warning thresholds. Replace the four user-tuned objective weights with the priorities in §2.3. Do not turn a saved ETF target into a liquidation instruction.
-- This is a new application: no legacy ETF-target workflow, compatibility mode or conversion is needed (`d-0078`). Without explicit full-exit intent, defer DI recommendations.
+- Show the full-exit setting, protected holdings, IVV benchmark and warning thresholds alongside the two ceilings. No separate gain switch or user-tuned scoring weights.
 
-**Review size (`d-0084`):** Overview and Recommendations share exactly two choices. **20 orders** (default) means at most 20 consolidated orders including both BUYs and SELLs. **Full portfolio** allows as many orders as the eligible book supports. Neither has a separate SELL-ticker or lot-count limit. No custom size or time setting. Full portfolio is not a full sync, permission to liquidate, or a requirement to spend the budget. Both choices use the same financial rules and explicit stock-exit intent. Show the chosen mode, actual order count and underlying lot count.
+**Review size:** Overview and Recommendations share exactly two choices. **20 orders** (default) means at most 20 consolidated orders including both BUYs and SELLs. **Full portfolio** allows as many orders as the eligible book supports. Neither has a separate SELL-ticker or lot-count limit. No custom size or time setting. Full portfolio is not a full sync, permission to liquidate, or a requirement to spend the budget. Both choices use the same financial rules and explicit stock-exit intent. Show the chosen mode, actual order count and underlying lot count.
 
 ### 2.3 Ordinary sale permissions and choice of basket
 
-A drift band directs allocation of money, **not permission to sell**. Apply these rules to each actual lot, including required wash clearances, on fresh solves and re-solves (`d-0067`–`d-0069`).
+A drift band directs money, **not permission to sell**. Use cash to repair breaches, harvest only economically useful fund losses and require explicit consent for individual-stock exits.
 
-| Holding | Ordinary action |
-| --- | --- |
-| Strategic ETF, gain or flat | Hold even outside its band, at zero target, or when another ETF is preferred. Never offset a prohibited lot against a loss in the same order. |
-| Strategic ETF, loss | Require material loss on the actual sale, verified marginal modeled tax value and §3 wash/replacement rules. A zero-target sleeve may exit at a qualifying loss without buying back. |
-| Completion fund (including VB/VXF) | Hold at any gain or loss. Include its real exposure. A future exceptional reallocation would need separate authority; no ordinary override. |
-| Individual DI stock | Require explicit full exit. Prefer losses and flat lots. Permit gains for worthwhile additional stock retirement within both ceilings. IVV guides selection, not eligibility. |
-
-If a required clearance violates a protection, skip the entire harvest. Compare modeled tax with and without a harvest, keeping other sales fixed. A loss that offsets a DI gain can be valuable even at zero final tax change. Skip an ETF sale that has no demonstrated tax benefit. A tax comparison alone is not a feasible alternative basket.
-
-For a fresh run:
-
-1. Compare no trade and deployment of spendable cash alone. Count dividends and deposits already in balances once; never forecast receipts.
-2. Compare a loss-first basket (no gains) and a joint gain-enabled basket. Fund required ETF replacements first. **Pool DI proceeds** with other available cash; do not earmark them for the US sleeve. Respect cash policy and ordered settled funding.
-3. Repair breached sleeves with available funds before fine-tuning underweights. Within all protections prefer meaningful additional direct-stock retirement. For comparable progress favor lower tax, lower gross gains, better alignment and fewer orders/lots. Unused budget is not a reason to sell.
-   Gains must retire at least $1,000 more individual equity than loss-first, or retire the final positive balance (`d-0079`, `d-0080`). $999 extra is insufficient unless it completes the exit. Neither exception overrides the tax or gain limits. If loss-first cannot be compared, do not recommend a gain.
-4. **Default to the best permitted basket found**, including gains when justified. Show the difference from loss-first. If required comparisons were cut short, say so. A group re-solve must honor the chosen groups, not restart an unrestricted search.
+The [optimizer financial specification](optimizer/functional_specification.md) defines lot protections, replacement funding, the additional stock retirement required for gains and how competing baskets are compared. These rules apply to fresh plans and group recalculations.
 
 ## 3. Wash-sale and cost-basis semantics
 
@@ -78,7 +57,7 @@ For a fresh run:
 - **30-calendar-day lookback:** Before proposing a loss sale of security $X$, inspect acquisitions (BUYs) of $X$ in the prior 30 calendar days (`trade_date - 30 days`) and in the proposed basket. Block loss sales of $X$ unless 100% of shares of $X$ acquired in the prior 30 days are also sold in full in the same trade group.
 - **30-calendar-day forward restriction:** After an executed or proposed loss sale of $X$, enforce and display a do-not-buy restriction for $X$ from `loss_sale_date` through `loss_sale_date + 30 calendar days` (eligible on day `+31`), showing the trigger trade and next eligible date.
 - **Replacement ETF assumption:** Distinct approved replacement tickers are treated as not substantially identical solely under the user's configured policy assumption—not as a tax safe harbor. No general similarity classifier is required.
-- **ETF harvest replacement:** For a nonzero target, require a positive, funded purchase of the highest-ranked wash-eligible saved alternative, excluding the harvested fund. Restore the sold notional within BUY rounding; a token BUY is insufficient. No orphaned swap. A qualifying loss-only exit from a zero-target sleeve needs no buyback. Use the next rank only for an actual proposed or executed loss restriction; resume the preferred ticker when eligible without selling the retained fund just because rank changed.
+- **ETF harvest replacement:** Apply the [replacement and rank rules](optimizer/functional_specification.md#where-does-cash-go) after actual wash exclusions.
 - **Incomplete wash history during planning:** When a successfully published snapshot covers only part or none of the required dates, check all available evidence. A date gap alone does not exclude an otherwise eligible loss SELL or BUY. Recommend normally and flag each affected recommended trade group for manual verification. A review flag is neither wash clearance nor a reason to skip a preferred ETF. Known conflicts and independent blockers still take precedence.
 
 ## 4. Application screens
@@ -100,13 +79,13 @@ Groups explain why the basket uses cash, harvests an ETF loss, exits a retired f
 
 **Review size is not search breadth.** Count a shared BUY once, not once per group. Solve and validate a self-contained funded basket. A broader opportunity is informational. Never take the first N legs of a larger result or treat a plan as a queue of future trades.
 
-On a fresh run compare the best permitted basket with cash-only and loss-first alternatives. Include a funded no-gain alternative grouping eligible loss/flat stock lots by ticker, prioritizing marked dollars and keeping room for necessary purchases. Compare gains against the strongest validated no-gain result, not just the solver's own baseline (`d-0086`). Report extra DI dollars retired, gross gains, modeled tax change, loss offsets, alignment and orders/lots. Unavailable is not zero.
+Show the recommended basket alongside cash-only and loss-first alternatives. Report extra DI dollars retired, gross gains, modeled tax change, loss offsets, alignment and order and lot counts. Unavailable is not zero.
 
-**Progress and cancellation (`d-0085`):** show the stage and allow cancellation for either mode and for group changes. Finish the search work without an elapsed-time limit or countdown. Explain completed and skipped comparisons, inconclusive results and failures. Cancellation must stop work without applying a result. Never change a selection or financial permission just to get a basket.
+**Progress and cancellation:** show the stage and allow cancellation for either mode and for group changes. Finish the search work without an elapsed-time limit or countdown. Explain completed and skipped comparisons, inconclusive results and failures. Cancellation must stop work without applying a result. Never change a selection or financial permission just to get a basket.
 
-**Operation ownership (`d-0090`).** Permit one active optimization through validation and cleanup; do not queue requests. A start returns a tracking ID immediately. Closing a page or losing the connection does not cancel it; reconnect observes the same active or completed request without restarting it. Explicit Cancel stops native work and validation, and the prior confirmed basket stays intact. If publication already won the cancellation race, report completion instead. Restarted backend work is reported interrupted, not resumed. Repeated starts with the same identity cannot launch duplicate work. Keep confirmed group choices until a completed, current, independently validated replacement is committed. Saved reads and exports identify the confirmed basket revision; never silently export a later selection. Explicit Activity cleanup also cancels/fences pending work and clears its planning-operation records, not financial facts.
+**Operation ownership.** Permit one active optimization through validation and cleanup; do not queue requests. A start returns a tracking ID immediately. Closing a page or losing the connection does not cancel it; reconnect observes the same active or completed request without restarting it. Explicit Cancel stops native work and validation, and the prior confirmed basket stays intact. If publication already won the cancellation race, report completion instead. Restarted backend work is reported interrupted, not resumed. Repeated starts with the same identity cannot launch duplicate work. Keep confirmed group choices until a completed, current, independently validated replacement is committed. Saved reads and exports identify the confirmed basket revision; never silently export a later selection. Explicit Activity cleanup also cancels/fences pending work and clears its planning-operation records, not financial facts.
 
-**Local planning (`t-0264`).** Overview and Recommendations enable new plans and recommendation-group recalculation when the backend is available and inputs are ready. Keep saved current-format reads/exports. This does not enable broker preview, submission or automatic trading.
+**Local planning.** Overview and Recommendations enable new plans and recommendation-group recalculation when the backend is available and inputs are ready. Keep saved current-format reads/exports. This does not enable broker preview, submission or automatic trading.
 
 Each confirmed basket includes:
 
@@ -123,7 +102,7 @@ Retain no-trade, infeasible, stale-data, and incomplete-tax-profile states hones
 
 ### 4.2 Repeated planning and provisional budgets
 
-**One transition (`d-0093`–`d-0097`).** Start explicitly from reviewed saved tax facts and ceilings. Lock YTD ST/LT, rates, carryforwards and deduction assumptions while active, including pauses. To change these or cross a tax year, explicitly finish and review/update actual YTD before starting again. Unlock on finish; never write estimates into saved YTD. Allocation targets and ETF preferences remain editable. Enforce the tighter opening/current ceilings and current per-basket protections. Only finish followed by a new start renews allowances. Pause/resume, mode changes, replanning, restart, sync and clearing Activity never do. Preserve broker and wash facts.
+**One transition.** Start explicitly from reviewed saved tax facts and ceilings. Lock YTD ST/LT, rates, carryforwards and deduction assumptions while active, including pauses. To change these or cross a tax year, explicitly finish and review/update actual YTD before starting again. Unlock on finish; never write estimates into saved YTD. Allocation targets and ETF preferences remain editable. Enforce the tighter opening/current ceilings and current per-basket protections. Only finish followed by a new start renews allowances. Pause/resume, mode changes, replanning, restart, sync and clearing Activity never do. Preserve broker and wash facts.
 
 **Review and execute externally.** Separate temporary, initially unchecked reminders per SELL lot and consolidated BUY from optimizer selection. They never record fills or change budgets, tax, cash, lots or wash facts. Replan in either mode from local data without requiring a refresh or sync. Show last sync and price freshness separately; age alone is a warning. Unchanged inputs may produce the same plan. Keep §7 safeguards.
 
@@ -148,7 +127,7 @@ Start from the latest usable local snapshot. Steps 1 and 2 are independent manua
    Keep omissions a sync-time warning only, without additional persisted scope flags or optimizer restrictions (`d-0046`, `d-0082`).
 2. **Refresh Prices** independently when only prices need updating: quote every distinct symbol in the published holdings without re-reading or updating shares, lots, cash, or transactions. Preserve eligible unheld quotes. If any required quote fails, keep the prior good data (also applies to Sync Portfolio). Overview distinguishes the quote timestamps from the full-sync as-of; refreshing prices does not verify the older non-price data.
 3. **Create a run** only on explicit optimizer request. Validate saved policy, holding resolution, remaining lot quantities, wash history, cash, restrictions and required marks. The optimizer can use refreshed held prices without another portfolio sync. Missing or unusable quotes block and name affected symbols: Refresh Prices for held-only gaps, or Sync Portfolio if unheld candidate quotes are needed. Other sources keep their existing price inputs.
-4. **Optimize** across eligible choices, comparing the alternatives in §2.3. Recommend a manageable self-contained batch under the effective limits, exact tax, drift, cash and wash constraints. Permit full or partial remaining-lot quantities (prefer full exits for otherwise comparable results) and BUYs in 0.01-share increments. Independently validate the actual basket.
+4. **Optimize** across eligible choices, comparing the [permitted alternatives](optimizer/functional_specification.md#which-basket-is-recommended). Recommend a manageable self-contained batch under the effective limits, exact tax, drift, cash and wash constraints. Permit full or partial remaining-lot quantities (prefer full exits for otherwise comparable results) and BUYs in 0.01-share increments. Independently validate the actual basket.
 5. **Review** ranked groups and export CSV/JSON without placing orders. Adjust recommendation group selection and re-solve replacement buys from frozen inputs without network access. Reopen saved results with their original review notices. On permitted re-solves, refresh notices for the resulting groups using frozen history and the proposed date. Include affected-group notices in CSV and JSON exports. Activity can permanently clear all events and saved runs/baskets after confirmation.
 6. **Replan or advance:** replan locally without a refresh. After external trading, manually sync and confirm the entire frozen estimate before advancing (§4.2). Never start the next plan automatically.
 7. **Broker submission (deferred):** §5 still requires fresh checks and individual approval. Neither a planning warning nor a local recording substitutes for broker verification.

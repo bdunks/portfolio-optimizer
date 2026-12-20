@@ -33,32 +33,10 @@ dev = [
 preset = "strict"
 min-severity = "warn"
 output-format = "min-text"
-project-excludes = [
-    "scripts/benchmark_optimizer.py",
-    "scripts/compare_optimizer_quality.py",
-    "tests/optimizer_baseline_corpus.py",
-    "tests/optimizer_order_sweep.py",
-    "tests/optimizer_quality_reference.py",
-    "tests/optimizer_representative_reference.py",
-    "tests/optimizer_search_cases.py",
-    "tests/optimizer_search_trial.py",
-    "tests/test_optimizer_benchmark_harness.py",
-    "tests/test_optimizer_candidate_starvation.py",
-    "tests/test_optimizer_quality_comparison.py",
-    "tests/test_optimizer_quality_reference.py",
-    "tests/test_optimizer_representative_reference.py",
-]
 
 [tool.pytest.ini_options]
 asyncio_default_fixture_loop_scope = "fixture-scope"
 pythonpath = ["."]
-addopts = [
-    "--ignore=tests/test_optimizer_benchmark_harness.py",
-    "--ignore=tests/test_optimizer_candidate_starvation.py",
-    "--ignore=tests/test_optimizer_quality_comparison.py",
-    "--ignore=tests/test_optimizer_quality_reference.py",
-    "--ignore=tests/test_optimizer_representative_reference.py",
-]
 
 [tool.ruff]
 line-length = 100

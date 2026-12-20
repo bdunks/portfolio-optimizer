@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import override
@@ -18,11 +17,9 @@ from app.broker.etrade_oauth import EtradeOAuthService
 from app.broker.etrade_read import EtradeReadAdapter
 from app.db.models import Account, Base, CurrentQuote
 from app.domain.financial_inputs import QuoteInput
-from app.optimizer.core import _quote_is_current
 from app.schemas import PositionInput
 from app.services.errors import AppError
 from tests.etrade_read_support import FakePacingClock
-from tests.optimizer_quality_cases import build_small_quality_case
 
 ACCOUNT_KEY = "encoded-account-key"
 ACCOUNT_ID = 123456789
@@ -375,7 +372,7 @@ def test_balance_required_documented_shape_and_values_are_validated(
     _raise_code(reader.fetch_balances, expected_code)
 
 
-def test_quote_union_is_batched_at_twenty_five_and_decodes_into_optimizer_guard_input() -> None:
+def test_quote_union_batches_at_twenty_five_and_preserves_quote_metadata() -> None:
     held_symbols = [f"H{index:02d}" for index in range(25)]
     first_batch = [_quote(symbol) for symbol in held_symbols]
     reader, _, transport = _adapter(
@@ -413,17 +410,12 @@ def test_quote_union_is_batched_at_twenty_five_and_decodes_into_optimizer_guard_
     assert record.as_of == NOW
     assert record.last_usd == Decimal("10.02")
 
-    quality_case = build_small_quality_case("fee-consolidation", 20261113).inputs
-    quote_input = result.as_quote_inputs(quality_case.source_generation)[-1]
+    quote_input = result.as_quote_inputs(4)[-1]
     assert isinstance(quote_input, QuoteInput)
     assert quote_input.source == "ETRADE"
     assert quote_input.quality == "good"
-    optimizer_inputs = replace(
-        quality_case,
-        account=replace(quality_case.account, as_of=quote_input.as_of),
-        quotes=(quote_input,),
-    )
-    assert _quote_is_current(optimizer_inputs, quote_input)
+    assert quote_input.sync_generation == 4
+    assert quote_input.last_usd == Decimal("10.02")
 
 
 def test_empty_missing_and_unusable_quote_coverage_is_explicit() -> None:
@@ -485,15 +477,9 @@ def test_nonpositive_and_missing_last_trade_prices_are_unusable() -> None:
     assert all(record.quality == "unusable" for record in result.records)
     assert result.records[0].last_usd == Decimal(0)
 
-    quality_case = build_small_quality_case("fee-consolidation", 20261113).inputs
-    rejected_quote = result.records[0].as_quote_input(quality_case.source_generation)
+    rejected_quote = result.records[0].as_quote_input(4)
     assert rejected_quote is not None
-    optimizer_inputs = replace(
-        quality_case,
-        account=replace(quality_case.account, as_of=rejected_quote.as_of),
-        quotes=(rejected_quote,),
-    )
-    assert not _quote_is_current(optimizer_inputs, rejected_quote)
+    assert rejected_quote.quality == "unusable"
 
 
 def test_duplicate_foreign_malformed_and_batch_cap_responses_fail_closed() -> None:

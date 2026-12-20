@@ -2,7 +2,7 @@
 
 Local, single-user, **single-account**, tax-aware decision-support app for one managed E\*TRADE brokerage account. It produces ranked, small-batch, lot-specific SELL proposals at exact full or partial remaining-lot quantities and BUY proposals in 0.01-share increments for configurable allocations and gradual US direct-indexing-to-ETF consolidation. **Nothing trades automatically; live order placement is currently disabled.**
 
-**Individual stocks are on hold by default.** To enable tax-aware exits, save the full-exit goal in Policy. Use Refresh ETF Look-Through to compare remaining stocks with IVV. Ticker and sector gaps guide trims and produce warnings, not sale restrictions. VB and VXF remain protected. See [concentration guidance](docs/optimizer_exposure_coverage.md).
+**Individual stocks are on hold by default.** To enable tax-aware exits, save the full-exit goal in Policy. Use Refresh ETF Look-Through to compare remaining stocks with IVV. Ticker and sector gaps guide trims and produce warnings, not sale restrictions. VB and VXF remain protected. See [concentration guidance](docs/optimizer/functional_specification.md#reading-ivv-gaps).
 
 ## Prerequisites
 
@@ -79,7 +79,7 @@ run_id='<run ID from the list>'
 curl -fsS "$api/optimizer/runs/$run_id/recommendations"
 ```
 
-Activity returns newest first; use `limit=1` for just the latest run. Both requests are read-only: they neither rerun the optimizer nor contact the broker. For screening, pruning, and solver diagnostics, see the [synthetic SQLite inspection workflow](docs/optimizer_quality_protocol.md#inspecting-saved-decision-diagnostics-t-0213). Those private diagnostics are not in the API response or export.
+Activity returns newest first; use `limit=1` for just the latest run. Both requests are read-only: they neither rerun the optimizer nor contact the broker. For screening, pruning, and solver diagnostics, see the [synthetic SQLite inspection workflow](docs/optimizer/quality_assessment.md#inspecting-saved-decision-diagnostics). Those private diagnostics are not in the API response or export.
 
 ## Documentation
 
@@ -87,4 +87,5 @@ Activity returns newest first; use `limit=1` for just the latest run. Both reque
 - [Frontend runbook](frontend/README.md)
 - [Functional specification](docs/01_functional_specification.md)
 - [Technical specification](docs/02_technical_specification.md)
-- [Read-only US exposure and data coverage check](docs/optimizer_exposure_coverage.md#local-calibration-check-owner-only)
+- [How the optimizer chooses trades](docs/optimizer/README.md)
+- [Read-only US exposure and data coverage check](docs/optimizer/quality_assessment.md#checking-ivv-coverage)

@@ -13,8 +13,6 @@ def activate_test_policy(
     *,
     candidate_ticker: str = "VTI",
     replacement_ticker: str | None = None,
-    allocation_weight: str = "0",
-    tax_weight: str = "1",
     allocation_targets: tuple[str, str] = ("90", "10"),
 ) -> str:
     response = client.get("/api/v1/policy")
@@ -29,14 +27,6 @@ def activate_test_policy(
             "min_tlh_loss_usd": "0",
             "gain_budget_usd": "100",
             "max_incremental_tax_cost_usd": "100",
-            "max_sell_tickers_per_batch": 1,
-            "max_sell_lots_per_batch": 2,
-            "max_total_orders_per_batch": 2,
-            "us_etf_target_pct": "100",
-            "objective_band_weight": "0",
-            "objective_allocation_weight": allocation_weight,
-            "objective_tax_weight": tax_weight,
-            "objective_cleanup_weight": "0",
         }
     )
     saved = client.put(

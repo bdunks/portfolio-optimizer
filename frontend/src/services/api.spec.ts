@@ -32,21 +32,40 @@ describe('typed local API transport', () => {
     expect(fetcher.mock.calls[1]?.[0]).toBe('/api/v1/lots?fractional=false&offset=0&limit=50');
   });
 
-  it('sends recommendation runs with exact input and preserves decimal strings', async () => {
+  it('sends the UUID, mode and explicit empty selection with no deadline', async () => {
+    const request_id = 'b29693c1-8aba-4f6a-b899-322eaf8c0f49';
+    const status_url = `/api/v1/optimizer/operations/${request_id}`;
     const fetcher = vi.fn<typeof fetch>(() =>
-      Promise.resolve(jsonResponse({ run_id: 'run-fixture' })),
+      Promise.resolve(jsonResponse({ operation_id: request_id, status_url }, 202)),
     );
     const client = createApiClient(fetcher);
 
-    await client.createRun();
-    await client.createRun({ max_sell_lots_per_batch: 7 });
+    await expect(client.createRun({ request_id, mode: 'full_portfolio' })).resolves.toEqual({
+      operation_id: request_id,
+      status_url,
+    });
+    await client.recalculateSelection('run/1', {
+      request_id,
+      selected_group_ids: [],
+      basket_revision: 2,
+    });
+    await client.getOptimizerOperation(request_id);
+    await client.cancelOptimizerOperation(request_id);
+    await client.getRecommendations('run/1', 3);
 
-    expect(fetcher.mock.calls[0]?.[0]).toBe('/api/v1/optimizer/runs');
-    expect(fetcher.mock.calls[0]?.[1]?.method).toBe('POST');
-    expect(fetcher.mock.calls[1]?.[0]).toBe('/api/v1/optimizer/runs');
-    expect(fetcher.mock.calls[1]?.[1]?.method).toBe('POST');
-    expect(bodyJson(fetcher.mock.calls[0]?.[1])).toEqual({});
-    expect(bodyJson(fetcher.mock.calls[1]?.[1])).toEqual({ max_sell_lots_per_batch: 7 });
+    expect(bodyJson(fetcher.mock.calls[0]?.[1])).toEqual({ request_id, mode: 'full_portfolio' });
+    expect(bodyJson(fetcher.mock.calls[1]?.[1])).toEqual({
+      request_id,
+      selected_group_ids: [],
+      basket_revision: 2,
+    });
+    expect(fetcher.mock.calls.map(([url, init]) => [url, init?.method])).toEqual([
+      ['/api/v1/optimizer/runs', 'POST'],
+      ['/api/v1/optimizer/runs/run%2F1/selection', 'POST'],
+      [status_url, 'GET'],
+      [`${status_url}/cancel`, 'POST'],
+      ['/api/v1/optimizer/runs/run%2F1/recommendations?basket_revision=3', 'GET'],
+    ]);
   });
 
   it('surfaces backend error details and correlation IDs', async () => {
@@ -110,9 +129,11 @@ describe('typed local API transport', () => {
     });
     const client = createApiClient(fetcher);
 
-    const exported = await client.exportRun('run/1', 'csv');
+    const exported = await client.exportRun('run/1', 2, 'csv');
 
-    expect(fetcher.mock.calls[0]?.[0]).toBe('/api/v1/optimizer/runs/run%2F1/export?format=csv');
+    expect(fetcher.mock.calls[0]?.[0]).toBe(
+      '/api/v1/optimizer/runs/run%2F1/export?format=csv&basket_revision=2',
+    );
     expect(exported.filename).toBe('optimizer-run-run_1.csv');
     expect(exported.contentType).toContain('text/csv');
     expect(await exported.blob.text()).toContain('run_id,record_type');
@@ -132,7 +153,6 @@ describe('typed local API transport', () => {
       defaults: {
         settings: {
           short_term_tax_rate: null,
-          us_etf_target_pct: '100',
           long_term_tax_rate: null,
           st_loss_carryforward_usd: '0',
           lt_loss_carryforward_usd: '0',
@@ -143,13 +163,6 @@ describe('typed local API transport', () => {
           min_tlh_loss_usd: '100.00',
           gain_budget_usd: null,
           max_incremental_tax_cost_usd: null,
-          max_sell_tickers_per_batch: 10,
-          max_sell_lots_per_batch: 20,
-          max_total_orders_per_batch: 12,
-          objective_band_weight: '1.0',
-          objective_allocation_weight: '1.0',
-          objective_tax_weight: '1.0',
-          objective_cleanup_weight: '1.0',
         },
         sleeves: [],
         allowed_securities: [],

@@ -3,7 +3,6 @@ from __future__ import annotations
 import hashlib
 import json
 from datetime import date, datetime
-from decimal import Decimal
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -16,6 +15,7 @@ from app.db.models import (
     CurrentTaxLot,
     ExposureCacheState,
     ExposureDimensionCoverage,
+    ExposureListing,
     Policy,
     PolicyAllowedSecurity,
     PolicySleeve,
@@ -48,6 +48,7 @@ from app.domain.financial_inputs import (
     TransactionInput,
 )
 from app.services.errors import AppError
+from app.services.ishares_market_data import us_equity_ticker
 
 
 def _fingerprint(value: object) -> str:
@@ -121,7 +122,6 @@ def load_allocation_policy(session: Session, revision_id: int) -> AllocationPoli
             PolicyAllowedSecurity.ticker, PolicyAllowedSecurity.priority, PolicyAllowedSecurity.id
         )
     ).all()
-    policy = session.get(Policy, revision_id)
     return AllocationPolicy(
         sleeves=tuple(
             AllocationSleeve(
@@ -143,7 +143,6 @@ def load_allocation_policy(session: Session, revision_id: int) -> AllocationPoli
             )
             for row in allowed
         ),
-        us_etf_target_pct=policy.us_etf_target_pct if policy is not None else Decimal(100),
     )
 
 
@@ -161,13 +160,7 @@ def load_policy_input(session: Session, revision: Policy) -> PolicyInput:
         min_tlh_loss_usd=revision.min_tlh_loss_usd,
         gain_budget_usd=revision.gain_budget_usd,
         max_incremental_tax_cost_usd=revision.max_incremental_tax_cost_usd,
-        max_sell_tickers_per_batch=revision.max_sell_tickers_per_batch,
-        max_sell_lots_per_batch=revision.max_sell_lots_per_batch,
-        max_total_orders_per_batch=revision.max_total_orders_per_batch,
-        objective_band_weight=revision.objective_band_weight,
-        objective_allocation_weight=revision.objective_allocation_weight,
-        objective_tax_weight=revision.objective_tax_weight,
-        objective_cleanup_weight=revision.objective_cleanup_weight,
+        stock_exit=revision.stock_exit,
     )
     return PolicyInput(
         revision_id=revision.save_token,
@@ -247,7 +240,7 @@ def load_financial_inputs(
         )
         .order_by(ExposureCacheState.ticker, ExposureDimensionCoverage.dimension)
     ).all()
-    successful_cache_states: dict[str, tuple[str, date]] = {}
+    successful_cache_states: dict[str, tuple[str, date, int]] = {}
     cache_dimensions: dict[str, list[ExposureDimensionCoverageInput]] = {}
     for cache_state, dimension_coverage in cache_state_rows:
         if (
@@ -259,23 +252,19 @@ def load_financial_inputs(
         successful_cache_states[cache_state.ticker] = (
             cache_state.provider,
             cache_state.as_of_date,
+            cache_state.publication_revision,
         )
         if dimension_coverage is not None:
             cache_dimensions.setdefault(cache_state.ticker, []).append(
                 ExposureDimensionCoverageInput(
                     dimension=dimension_coverage.dimension,
                     complete=dimension_coverage.complete,
+                    covered_weight=dimension_coverage.covered_weight,
+                    observed_item_count=dimension_coverage.observed_item_count,
+                    scope_item_count=dimension_coverage.scope_item_count,
+                    provider_universe_verified=dimension_coverage.provider_universe_verified,
                 )
             )
-    exposure_cache_inputs = tuple(
-        ExposureCacheInput(
-            ticker=ticker,
-            provider=provider,
-            as_of_date=as_of_date,
-            dimensions=tuple(cache_dimensions.get(ticker, ())),
-        )
-        for ticker, (provider, as_of_date) in sorted(successful_cache_states.items())
-    )
     unclassified_security_ids = {
         security.id for security in securities if security.asset_type == "UNCLASSIFIED"
     }
@@ -292,6 +281,35 @@ def load_financial_inputs(
         load_policy_input(session, revision)
         if revision is not None
         else PolicyInput("", AllocationPolicy((), ()), PolicySettings())
+    )
+    benchmark = policy.stock_exit_limits.benchmark
+    # Published security keys already exclude ambiguous US listings.
+    benchmark_tickers = {
+        row.exposure_key
+        for row in exposure_inputs
+        if row.ticker == benchmark and row.dimension == "security"
+    }
+    sectors: list[tuple[str, str]] = []
+    for symbol, country, sector in session.execute(
+        select(ExposureListing.ticker, ExposureListing.country, ExposureListing.sector).where(
+            ExposureListing.fund_ticker == benchmark
+        )
+    ):
+        key = us_equity_ticker(symbol, country)
+        if key and key in benchmark_tickers and sector:
+            sectors.append((key, sector))
+    exposure_cache_inputs = tuple(
+        ExposureCacheInput(
+            ticker=ticker,
+            provider=provider,
+            as_of_date=as_of_date,
+            dimensions=tuple(cache_dimensions.get(ticker, ())),
+            publication_revision=publication_revision,
+            sector_by_ticker=tuple(sorted(sectors)) if ticker == benchmark else (),
+        )
+        for ticker, (provider, as_of_date, publication_revision) in sorted(
+            successful_cache_states.items()
+        )
     )
     security_by_id = {row.id: row for row in securities}
 

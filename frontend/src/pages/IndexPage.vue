@@ -51,33 +51,24 @@
           />
           {{ pricesPending ? 'Refreshing prices…' : 'Refresh Prices' }}
         </Button>
-        <Button
-          type="button"
-          variant="outline"
-          class="overview-page-action min-w-0 whitespace-normal"
-          :disabled="!canRunOptimizer"
-          :aria-busy="store.actionState.runOptimizer.pending"
-          @click="runOptimizer"
-        >
-          <LoaderCircle
-            v-if="store.actionState.runOptimizer.pending"
-            aria-hidden="true"
-            data-icon="inline-start"
-            class="animate-spin"
-          />
-          <Play v-else aria-hidden="true" data-icon="inline-start" />
-          {{ store.actionState.runOptimizer.pending ? 'Running optimizer…' : 'Run Optimizer' }}
-        </Button>
         <ReviewTradesModal
-          :run="overviewRun"
-          :presentation-state="overviewRun ? 'current' : overviewPending ? 'pending' : 'none'"
+          :run="overviewReviewRun"
+          :presentation-state="
+            overviewPending && overviewReviewRun
+              ? 'pending'
+              : overviewReviewRun
+                ? 'current'
+                : 'none'
+          "
         >
-          <Button variant="default" size="sm" :disabled="!overviewRun">
+          <Button variant="default" size="sm" :disabled="!overviewReviewRun">
             Review Trades <span aria-hidden="true">→</span>
           </Button>
         </ReviewTradesModal>
       </template>
     </WorkspacePageHeader>
+    <OptimizerStartControls class="mt-3" :ready="workspaceReadiness.canRunOptimizer" />
+    <OptimizerOperationNotice />
     <EtradeOAuthPanel />
 
     <OverviewStatusAlert :data-ready="workspaceReadiness.dataReady" />
@@ -177,7 +168,7 @@
           <p class="m-0! text-2xl font-semibold tracking-tight tabular-nums">
             {{ usTransition?.direct_equity_count ?? 'Unavailable' }}
           </p>
-          <CardDescription>Direct equity positions in US transition</CardDescription>
+          <CardDescription>Current US stock positions, excluding funds</CardDescription>
           <p class="m-0! text-xs text-muted-foreground tabular-nums">
             Account positions: {{ accountCounts.positionCount ?? 'Unavailable' }} · Tax lots:
             {{ accountCounts.lotCount ?? 'Unavailable' }}
@@ -191,7 +182,7 @@
             aria-level="2"
             class="text-sm font-medium text-muted-foreground"
           >
-            US ETF transition
+            Approved ETF share
           </CardTitle>
         </CardHeader>
         <CardContent class="grid gap-1">
@@ -202,14 +193,7 @@
                 : formatPercent(usTransition.current.etf_pct)
             }}
           </p>
-          <progress
-            v-if="usTransition?.current.etf_pct != null"
-            class="h-2 w-full accent-primary"
-            :value="Math.min(100, Math.max(0, Number(usTransition.current.etf_pct)))"
-            max="100"
-            aria-label="US ETF transition percentage"
-          />
-          <CardDescription>Current ETF allocation</CardDescription>
+          <CardDescription>Current composition of the US sleeve</CardDescription>
         </CardContent>
       </Card>
     </section>
@@ -218,6 +202,7 @@
     >
       <USAllocationTransition
         :transition="usTransition"
+        :review="Boolean(overviewRun)"
         :allowed-etf-tickers="transitionEtfTickers"
       />
     </section>
@@ -279,22 +264,34 @@
                 ✓ Gain budget: {{ activeSettings ? gainBudgetLabel : 'unavailable' }}
               </li>
               <li class="list-none">
-                ✓ Sell ticker batch limit:
-                {{ activeSettings?.max_sell_tickers_per_batch ?? 'unavailable' }}
+                ✓ Maximum added tax:
+                {{
+                  !activeSettings
+                    ? 'unavailable'
+                    : activeSettings.max_incremental_tax_cost_usd == null
+                      ? 'Uncapped'
+                      : formatUsd(activeSettings.max_incremental_tax_cost_usd)
+                }}
               </li>
               <li class="list-none">
-                ✓ Sell lot batch limit:
-                {{ activeSettings?.max_sell_lots_per_batch ?? 'unavailable' }}
-              </li>
-              <li class="list-none">
-                ✓ Total order batch limit:
-                {{ activeSettings?.max_total_orders_per_batch ?? 'unavailable' }}
+                ✓ Individual stock exit:
+                {{
+                  !activeSettings
+                    ? 'unavailable'
+                    : activeSettings.stock_exit === 'full'
+                      ? 'Full exit'
+                      : 'Hold'
+                }}
               </li>
             </ul>
           </CardContent>
         </Card>
       </div>
-      <OverviewRecommendations :run="overviewRun" :pending="overviewPending" class="min-w-0" />
+      <OverviewRecommendations
+        :run="overviewReviewRun"
+        :pending="overviewPending"
+        class="min-w-0"
+      />
     </section>
   </section>
 </template>
@@ -304,8 +301,10 @@ import { computed, onMounted, ref, watch } from 'vue';
 
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import OptimizerOperationNotice from '@/components/OptimizerOperationNotice.vue';
+import OptimizerStartControls from '@/components/OptimizerStartControls.vue';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
-import { LoaderCircle, Play, RefreshCw } from '@lucide/vue';
+import { LoaderCircle, RefreshCw } from '@lucide/vue';
 import { RouterLink } from 'vue-router';
 import AllocationTargets from '@/components/AllocationTargets.vue';
 
@@ -359,7 +358,7 @@ async function refreshExposure(): Promise<void> {
   try {
     // Invalidate any mount-time status read so it cannot overwrite this newer refresh result.
     exposureReadRevision += 1;
-    exposureCache.value = await api.refreshExposureCache();
+    exposureCache.value = await store.refreshExposureCache();
     exposureLoadError.value = null;
   } catch (error) {
     exposureError.value =
@@ -380,12 +379,17 @@ const overviewPending = computed(
     store.workspaceResourceLoadPending ||
     store.actionState.syncPortfolio.pending ||
     store.actionState.runOptimizer.pending ||
-    store.reviewMutationPending,
+    store.optimizerOperationPending,
 );
 const overviewRun = computed(() => {
   const run = store.currentRun;
-  if (!run || !currentRunMatches.value || overviewPending.value) return null;
+  if (!run || !currentRunMatches.value) return null;
   return hasValidRunLinkage(run) ? run : null;
+});
+const overviewReviewRun = computed(() => {
+  const run = store.currentRun;
+  if (store.optimizerOperationPending && run && hasValidRunLinkage(run)) return run;
+  return overviewRun.value;
 });
 const overviewSelection = computed(() => {
   const run = overviewRun.value;
@@ -449,8 +453,7 @@ const effectLabels = computed(() => {
   return completeFrozenRunSleeveLabels(runDisplayContext.value, sleeveKeys);
 });
 const usTransition = computed(() => {
-  const runTransition = overviewRun.value?.portfolio_effects?.us_transition;
-  if (runTransition) return runTransition;
+  if (overviewRun.value) return overviewRun.value.portfolio_effects?.us_transition ?? null;
   return workspaceReadiness.value.dataReady &&
     !store.workspaceResourceLoadPending &&
     !store.actionState.syncPortfolio.pending
@@ -458,13 +461,15 @@ const usTransition = computed(() => {
     : null;
 });
 const transitionEtfTickers = computed(() => {
-  if (store.resourceFreshness.policy.status !== 'fresh') return [];
-  const transition = usTransition.value;
-  if (!transition) return [];
-  return (
-    activePolicy.value?.sleeves.find((sleeve) => sleeve.sleeve_key === transition.sleeve_key)
-      ?.etfs ?? []
-  );
+  const key = usTransition.value?.sleeve_key;
+  if (overviewRun.value) {
+    return runDisplayContext.value?.allowed_securities
+      ?.filter((item) => item.sleeve_key === key)
+      .sort((a, b) => a.priority - b.priority)
+      .map((item) => item.ticker);
+  }
+  if (store.resourceFreshness.policy.status !== 'fresh') return;
+  return activePolicy.value?.sleeves.find((sleeve) => sleeve.sleeve_key === key)?.etfs;
 });
 
 const activeSettings = computed(() => activePolicy.value?.settings ?? null);
@@ -488,7 +493,6 @@ const workspaceReadiness = computed(() =>
     runPending: store.actionState.runOptimizer.pending,
   }),
 );
-const canRunOptimizer = computed(() => workspaceReadiness.value.canRunOptimizer);
 const accountCounts = computed(() => {
   const confirmedPortfolio = store.overviewLotCountGeneration !== null ? portfolio.value : null;
   return {
@@ -514,18 +518,10 @@ async function refreshPrices(): Promise<void> {
   }
 }
 
-async function runOptimizer(): Promise<void> {
-  if (!canRunOptimizer.value) return;
-  try {
-    await store.runOptimizer({});
-  } catch {
-    // The store retains a structured ApiError for visible presentation in this page.
-  }
-}
-
 onMounted(() => {
   void loadExposureCache();
   void store.ensureInitialWorkspace();
+  void store.observeOptimizer();
   watch(
     () => store.overviewLotCountGeneration,
     (generation, _previous, onCleanup) => {

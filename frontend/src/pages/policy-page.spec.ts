@@ -21,7 +21,6 @@ vi.mock('@/components/PolicyTaxBatchSettings.vue', () => ({ default: { render: (
 it('marks current wash restrictions without treating proposed restrictions as current', async () => {
   const settings: PolicySettingsResponse = {
     short_term_tax_rate: '0.30',
-    us_etf_target_pct: '60.00',
     long_term_tax_rate: '0.15',
     st_loss_carryforward_usd: '0',
     lt_loss_carryforward_usd: '0',
@@ -32,13 +31,6 @@ it('marks current wash restrictions without treating proposed restrictions as cu
     min_tlh_loss_usd: '0',
     gain_budget_usd: null,
     max_incremental_tax_cost_usd: null,
-    max_sell_tickers_per_batch: 2,
-    max_sell_lots_per_batch: 5,
-    max_total_orders_per_batch: 5,
-    objective_band_weight: '1',
-    objective_allocation_weight: '1',
-    objective_tax_weight: '1',
-    objective_cleanup_weight: '1',
   };
   const policy: PolicyDocument = {
     settings,
@@ -77,6 +69,13 @@ it('marks current wash restrictions without treating proposed restrictions as cu
     savePolicy: vi.fn(),
   };
   storeRef.current = {
+    transition: {
+      state: { value: null, ready: true },
+      isBusy: () => false,
+      startBlockReason: () => null,
+      evidenceBlockReason: () => null,
+      currentBudget: () => null,
+    },
     policy: { policy, defaults: policy },
     activePolicy: { id: 'policy-revision', ...policy },
     policyEditor: editor,

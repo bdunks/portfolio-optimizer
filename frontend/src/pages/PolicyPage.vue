@@ -9,7 +9,7 @@
       eyebrow="Allocation and tax profile"
       title="Allocation Policy"
       title-id="policy-title"
-      subtitle="Configure sleeve targets, approved replacement ETFs, sleeve drift bands, and persisted tax and batch settings. Target values remain exact decimal strings."
+      subtitle="Configure sleeve targets, approved replacement ETFs, sleeve drift bands, and tax facts and transition protections. Target values remain exact decimal strings."
     >
       <template #actions
         ><Button
@@ -17,11 +17,23 @@
           size="sm"
           class="primary-button"
           :disabled="!canSave"
+          name="save-policy"
           @click="savePolicy"
           >{{ saving ? 'Saving…' : 'Save Policy' }}</Button
         ></template
       >
     </WorkspacePageHeader>
+    <Alert v-if="lockedTaxDraftConflict" variant="warning" role="status">
+      <AlertDescription>
+        Save Policy is paused because your tax draft differs from the saved facts. Your edits are
+        preserved.
+        {{
+          taxFactsLocked
+            ? 'Finish the transition before saving tax changes.'
+            : 'Refresh local evidence to verify whether tax changes can be saved.'
+        }}
+      </AlertDescription>
+    </Alert>
     <div class="grid gap-2" aria-label="Policy request errors">
       <ApiActionError
         :error="store.actionState.loadPortfolio.error"
@@ -78,33 +90,45 @@
           <CardHeader
             ><CardTitle id="us-transition-policy-title">US Equities Transition Policy</CardTitle
             ><CardDescription
-              >Target mix within the US sleeve; these strategic targets guide gradual,
-              tax-constrained recommendations and are not immediate liquidation
-              instructions.</CardDescription
+              >Full exit means eventually replacing all individual equities, not selling them all in
+              one batch.</CardDescription
             ></CardHeader
           >
           <CardContent class="grid gap-4">
-            <div class="grid gap-3 md:grid-cols-2">
-              <div class="rounded-md border bg-muted/20 p-3">
-                <h3 class="m-0! text-sm font-semibold">Current mix</h3>
-                <p class="m-0! mt-2 text-sm">
-                  ETF: {{ currentUsMix.etf }} · Direct index: {{ currentUsMix.directIndex }}
-                </p>
-              </div>
-              <div class="rounded-md border bg-info-surface/30 p-3">
-                <h3 class="m-0! text-sm font-semibold">Proposed target mix</h3>
-                <p class="m-0! mt-2 text-sm">
-                  ETF:
-                  {{
-                    directIndexTarget === null
-                      ? 'unavailable'
-                      : `${settings.us_etf_target_pct.trim()}%`
-                  }}
-                  · Direct index:
-                  {{ directIndexTargetDisplay }}
-                </p>
-              </div>
+            <Field orientation="horizontal">
+              <Checkbox
+                id="full-stock-exit"
+                :model-value="settings.stock_exit === 'full'"
+                aria-describedby="stock-exit-terms"
+                @update:model-value="
+                  updateSettings('stock_exit', $event === true ? 'full' : 'hold')
+                "
+              />
+              <FieldLabel for="full-stock-exit"
+                >Recommend a full exit from individual stocks</FieldLabel
+              >
+            </Field>
+            <div v-if="limits" id="stock-exit-terms" class="grid gap-1 text-sm">
+              <p>
+                IVV guides which stocks to trim alongside tax cost. We warn when a gap widens beyond
+                {{ limits.ticker_warning_pp }} percentage point per ticker or
+                {{ limits.sector_warning_pp }} per sector. These warnings never block a sale.
+              </p>
+              <p>
+                Gains must retire at least ${{ limits.extra_retirement_usd }} more than loss-first
+                or finish the exit. Loss-first considers only sales at a loss or breakeven.
+              </p>
+              <p>
+                Gross gain cap:
+                {{ ceilingLabel(settings.gain_budget_usd) }} · Added tax cap:
+                {{ ceilingLabel(settings.max_incremental_tax_cost_usd) }}. Review both in Tax &amp;
+                transition settings before saving.
+              </p>
             </div>
+            <p class="m-0! text-sm">
+              Current approved ETF share: {{ currentUsEtfShare }} of the US sleeve. Individual
+              stocks and completion funds are shown separately in Overview.
+            </p>
             <p class="m-0! text-sm">
               US strategic target:
               {{
@@ -112,27 +136,6 @@
                   ? `${usSleeve.target_pct.trim()}% of the whole portfolio`
                   : 'unavailable'
               }}. Read-only mirror of the US sleeve target above.
-            </p>
-            <FieldGroup class="max-w-xl"
-              ><Field :data-invalid="etfTargetErrors.length ? 'true' : undefined"
-                ><FieldLabel for="us-etf-target">ETF target within US sleeve (%)</FieldLabel
-                ><Input
-                  id="us-etf-target"
-                  inputmode="decimal"
-                  aria-label="ETF target within US sleeve"
-                  :aria-invalid="etfTargetErrors.length ? 'true' : undefined"
-                  :aria-describedby="etfTargetErrors.length ? 'us-etf-target-error' : undefined"
-                  :model-value="settings.us_etf_target_pct"
-                  @update:model-value="updateEtfTarget(String($event ?? ''))" /><FieldDescription
-                  >Enter an exact decimal from 0 to 100. Direct index is its exact 100%
-                  complement.</FieldDescription
-                ><FieldError
-                  v-if="etfTargetErrors.length"
-                  id="us-etf-target-error"
-                  :errors="etfTargetErrors" /></Field
-            ></FieldGroup>
-            <p class="m-0! text-sm">
-              Direct index target: <strong>{{ directIndexTargetDisplay }}</strong>
             </p>
             <div>
               <h3 class="m-0! text-sm font-semibold">Preferred replacement ETFs</h3>
@@ -150,10 +153,10 @@
             </div>
             <Alert
               ><AlertDescription
-                >ETF membership is resolved before routing. Existing individual US equities and
-                VB/VXF positions route to direct indexing if no configured ETF membership matches.
-                VB/VXF are reserved direct-index holdings, not replacement purchase
-                candidates.</AlertDescription
+                >Completion funds (including VB and VXF) are held. Strategic ETFs at a gain or
+                breakeven are held, even outside their bands. A qualifying loss sale needs modeled
+                tax value and, for a nonzero sleeve target, a funded ranked
+                replacement.</AlertDescription
               ></Alert
             >
           </CardContent>
@@ -244,8 +247,8 @@
           <CardContent class="grid gap-3">
             <p class="m-0! text-sm text-muted-foreground">
               Targets are gradual destinations, not immediate liquidation instructions.
-              Recommendations remain constrained by tax, wash-sale, gain-budget, batch, and risk
-              considerations; a 0% target does not mean sell immediately.
+              Recommendations remain constrained by tax, wash-sale, gross-gain, added-tax, and
+              funding considerations; a 0% target does not mean sell immediately.
             </p>
             <p class="m-0! text-sm">Require individual manual order approval: Always on</p>
           </CardContent>
@@ -253,9 +256,12 @@
       </div>
     </div>
 
+    <TransitionLifecycle />
     <PolicyTaxBatchSettings
       v-if="initialized"
       :settings="settings"
+      :tax-facts-locked="taxFactsLocked"
+      :tax-facts-unverified="taxFactsUnverified"
       :loaded-tax-rates="editorState.form.loadedTaxRates"
       :validation-errors="validationErrors"
       @change-setting="updateSettings"
@@ -271,12 +277,15 @@ import ResourceFreshnessNotice from '@/components/ResourceFreshnessNotice.vue';
 import PolicyReplacementSetsEditor from '@/components/PolicyReplacementSetsEditor.vue';
 import PolicySleevesEditor from '@/components/PolicySleevesEditor.vue';
 import PolicyTaxBatchSettings from '@/components/PolicyTaxBatchSettings.vue';
+import TransitionLifecycle from '@/components/TransitionLifecycle.vue';
+import { equalPolicyDecimals } from '@/utils/exact-usd';
+import { lockedTaxSettings } from '@/utils/transition-display';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
-import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field';
-import { Input } from '@/components/ui/input';
+import { Field, FieldLabel } from '@/components/ui/field';
+import { Checkbox } from '@/components/ui/checkbox';
 import {
   Table,
   TableBody,
@@ -290,8 +299,8 @@ import {
   compareSleeves,
   decimalWithinBand,
   isValidDecimalSyntax,
-  parseSafeWholeInteger,
   exactHundredComplement,
+  editableSettingsFromDocument,
   policyFormToPayload,
   sumExactDecimals,
   type EditablePolicySettings,
@@ -300,9 +309,22 @@ import {
 } from './policy-form';
 
 const store = useWorkspaceStore();
+const limits = computed(() => store.policy?.stock_exit_limits);
 const editor = store.policyEditor;
 const editorState = editor.state;
+const taxFactsLocked = computed(() => store.transition.state.value?.tax_facts_locked === true);
+const taxFactsUnverified = computed(
+  () => !store.transition.state.ready || store.transition.state.loading,
+);
+const taxEditingBlocked = computed(() => taxFactsLocked.value || taxFactsUnverified.value);
 const settings = computed(() => editorState.form.settings);
+const lockedTaxDraftConflict = computed(() => {
+  if (!taxEditingBlocked.value) return false;
+  const saved = store.policy?.policy ?? store.policy?.defaults;
+  if (!saved) return editorState.dirty;
+  const baseline = editableSettingsFromDocument(saved.settings);
+  return lockedTaxSettings.some((key) => !equalPolicyDecimals(settings.value[key], baseline[key]));
+});
 const sleeves = computed(() => editorState.form.sleeves);
 const orderedSleeves = computed(() => [...sleeves.value].sort(compareSleeves));
 const driftBandKpi = computed(() => {
@@ -315,26 +337,22 @@ const driftBandKpi = computed(() => {
   if (comparisons.some((comparison) => comparison === false)) return 'Mixed';
   return `±${first.trim().replace(/^[+-]/, '')} pp`;
 });
-const policyKpis = computed(() => {
-  const rawGainBudget = settings.value.gain_budget_usd
-    ?.trim()
-    .replace(/^-(?=0+(?:\.0*)?$|\.0+$)/, '');
-  const gainBudget = !rawGainBudget
+function ceilingLabel(value: string | null): string {
+  const raw = value?.trim().replace(/^-(?=0+(?:\.0*)?$|\.0+$)/, '');
+  return !raw
     ? 'Uncapped'
-    : isValidDecimalSyntax(rawGainBudget) && !rawGainBudget.startsWith('-')
-      ? `$${rawGainBudget}`
+    : isValidDecimalSyntax(raw) && !raw.startsWith('-')
+      ? `${raw}`
       : 'Unavailable';
-  const batchCap = parseSafeWholeInteger(settings.value.max_sell_tickers_per_batch);
+}
+const policyKpis = computed(() => {
   return [
     { label: 'Total Sleeves', value: String(sleeves.value.length) },
     { label: 'Default Drift Band', value: driftBandKpi.value },
-    { label: 'Gain Budget', value: gainBudget },
+    { label: 'Gross Gains Allowed', value: ceilingLabel(settings.value.gain_budget_usd) },
     {
-      label: 'Batch Cap',
-      value:
-        batchCap !== null && batchCap > 0
-          ? `${batchCap} ticker${batchCap === 1 ? '' : 's'}`
-          : 'Unavailable',
+      label: 'Maximum Added Tax',
+      value: ceilingLabel(settings.value.max_incremental_tax_cost_usd),
     },
   ];
 });
@@ -352,7 +370,13 @@ const targetSumMatches = computed(
     /^0(?:\.0*)?$/.test(exactHundredComplement(targetSum.value) ?? 'invalid'),
 );
 const canSave = computed(
-  () => initialized.value && !formIssues.value.length && targetSumMatches.value && !saving.value,
+  () =>
+    initialized.value &&
+    !formIssues.value.length &&
+    targetSumMatches.value &&
+    !saving.value &&
+    !lockedTaxDraftConflict.value &&
+    !store.transition.state.writing,
 );
 const portfolio = computed(() => (store.portfolio?.status === 'ready' ? store.portfolio : null));
 const activePolicy = computed(() => store.activePolicy);
@@ -383,26 +407,10 @@ const currentUsTransition = computed(() => {
     ? transition
     : null;
 });
-const currentUsMix = computed(() => ({
-  etf:
-    currentUsTransition.value?.current.etf_pct == null
-      ? 'Unavailable'
-      : `${currentUsTransition.value.current.etf_pct}%`,
-  directIndex:
-    currentUsTransition.value?.current.direct_index_pct == null
-      ? 'Unavailable'
-      : `${currentUsTransition.value.current.direct_index_pct}%`,
-}));
-const directIndexTarget = computed(() => exactHundredComplement(settings.value.us_etf_target_pct));
-const directIndexTargetDisplay = computed(() =>
-  directIndexTarget.value === null ? 'unavailable' : `${directIndexTarget.value}%`,
-);
-const etfTargetErrors = computed(() => [
-  ...(directIndexTarget.value === null ? ['Enter an exact decimal percentage from 0 to 100.'] : []),
-  ...validationErrors.value
-    .filter((issue) => issue.section === 'settings' && issue.field === 'us_etf_target_pct')
-    .map((issue) => issue.message),
-]);
+const currentUsEtfShare = computed(() => {
+  const share = currentUsTransition.value?.current.etf_pct;
+  return share == null ? 'Unavailable' : `${share}%`;
+});
 const usCandidates = computed(() => usSleeve.value?.etfs ?? []);
 const restrictedTickers = computed(() => {
   const freshness = store.resourceFreshness.washSales;
@@ -420,13 +428,11 @@ const restrictedTickers = computed(() => {
 const sectionLabels: Record<string, string> = {
   sleeves: 'Sleeves',
   allowed_securities: 'Replacement ETFs',
-  settings: 'Tax & batch settings',
+  settings: 'Tax & transition settings',
 };
 function formatValidationContext(issue: PolicyValidationErrorResponse): string {
   return [
-    issue.section === 'settings' && issue.field === 'us_etf_target_pct'
-      ? 'US Equities Transition Policy'
-      : (sectionLabels[issue.section] ?? issue.section),
+    sectionLabels[issue.section] ?? issue.section,
     issue.sleeve_key,
     issue.ticker,
     issue.field,
@@ -450,11 +456,8 @@ function strategy(count: number): string {
   return count === 2 ? 'Pair' : count === 3 ? 'Triplet' : `${count} ETF${count === 1 ? '' : 's'}`;
 }
 function updateSettings(key: keyof EditablePolicySettings, value: string): void {
+  if (taxEditingBlocked.value && lockedTaxSettings.some((name) => name === key)) return;
   editorState.form.settings[key] = value;
-  markDirty();
-}
-function updateEtfTarget(value: string): void {
-  editorState.form.settings.us_etf_target_pct = value;
   markDirty();
 }
 async function savePolicy(): Promise<void> {

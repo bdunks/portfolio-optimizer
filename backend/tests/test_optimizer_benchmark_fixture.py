@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import time
 from datetime import timedelta
 from decimal import Decimal
 
@@ -39,9 +38,6 @@ def test_optimizer_benchmark_fixture_is_deterministic_complete_and_full_sized() 
                 ),
                 start=Decimal(0),
             ) == Decimal(1)
-    assert first.policy.settings.max_sell_tickers_per_batch == 10
-    assert first.policy.settings.max_sell_lots_per_batch == 20
-    assert first.policy.settings.max_total_orders_per_batch == 12
     assert any(lot.shares == Decimal("0.01") for lot in first.lots)
     above_quote: list[bool] = []
     below_quote: list[bool] = []
@@ -105,43 +101,11 @@ def test_recent_loss_scenario_links_recent_acquisition_to_lot_and_old_loss() -> 
 
 
 @pytest.mark.parametrize("scenario", ["replacement_buy", "recent_loss"])
-def test_optimizer_benchmark_scenario_emits_independently_validated_flat_bucket_trades(
-    scenario: str,
-) -> None:
+def test_full_sized_stock_scenarios_hold_stocks_by_default(scenario: str) -> None:
     inputs = build_optimizer_benchmark_inputs(seed=17, scenario=scenario)
-    result = optimize_worker(OptimizerRequest(inputs), time.monotonic() + 10.0)
+    result = optimize_worker(OptimizerRequest(inputs))
 
-    assert result.status == "ready", (result.metadata.warnings, result.legs)
-    sells = [leg for leg in result.legs if leg.side == "SELL"]
-    buys = [leg for leg in result.legs if leg.side == "BUY"]
-    assert buys
-    assert buys[0].ticker == "VTI"
-    assert all(
-        leg.shares > 0 and (leg.side == "SELL" or leg.shares % Decimal("0.01") == 0)
-        for leg in result.legs
-    )
-    assert all(
-        sum((allocation.shares for allocation in leg.selected_lots), Decimal(0)) == leg.shares
-        for leg in sells
-    )
-
-    if scenario == "replacement_buy":
-        assert len(sells) == len(buys) == 1
-        assert sells[0].ticker == "EQ000"
-        assert buys[0].depends_on_leg_ids == (sells[0].leg_id,)
-        sold_lots = {
-            allocation.broker_lot_id: allocation.shares for allocation in sells[0].selected_lots
-        }
-        assert sold_lots["EQ000-LOT-002"] > 0
-        assert any(shares != shares.to_integral_value() for shares in sold_lots.values())
-    else:
-        assert len(sells) == len(buys) == 1
-        assert sells[0].ticker == "EQ000"
-        assert buys[0].depends_on_leg_ids == (sells[0].leg_id,)
-        sold_lots = {
-            allocation.broker_lot_id: allocation.shares for allocation in sells[0].selected_lots
-        }
-        assert "EQ000-LOT-001" in sold_lots
-    validation = validate_candidate(inputs, result.legs)
-    assert validation.accepted, validation.reasons
-    assert validation.evaluation is not None
+    assert result.status in {"ready", "no_trade"}, result.metadata.warnings
+    assert any("Individual stocks are on hold" in reason for reason in result.metadata.warnings)
+    assert not any(leg.side == "SELL" and leg.ticker.startswith("EQ") for leg in result.legs)
+    assert validate_candidate(inputs, result.legs).accepted

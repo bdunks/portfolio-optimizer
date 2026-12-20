@@ -113,6 +113,16 @@ function parseExactUsd(value: string | null | undefined): ParsedDecimal | null {
   return parseDecimal(normalizeServerDecimalNotation(value), strictDecimalPattern);
 }
 
+export function exactUsdRatio(value: string): { numerator: bigint; denominator: bigint } | null {
+  if (value.length > maxExactUsdTextLength) return null;
+  const ratio = /^(-?\d+)\/([1-9]\d*)$/.exec(value);
+  if (ratio) return { numerator: BigInt(ratio[1]!), denominator: BigInt(ratio[2]!) };
+  const decimal = parseExactUsd(value);
+  return decimal
+    ? { numerator: decimal.coefficient, denominator: 10n ** BigInt(decimal.scale) }
+    : null;
+}
+
 /** Return true/false for a valid exact API USD decimal, or null when unavailable/malformed. */
 export function isNegativeExactUsd(value: string | null | undefined): boolean | null {
   const parsed = parseExactUsd(value);
@@ -136,6 +146,17 @@ export function sumExactUsd(values: readonly (string | null | undefined)[]): str
 
 function policyDecimal(value: string): ParsedDecimal | null {
   return parseDecimal(value, permissiveDecimalPattern, true);
+}
+
+export function equalPolicyDecimals(left: string | null, right: string | null): boolean {
+  const a = normalizeServerDecimalNotation(left?.trim() ?? '');
+  const b = normalizeServerDecimalNotation(right?.trim() ?? '');
+  if (a === b) return true;
+  const x = policyDecimal(a);
+  const y = policyDecimal(b);
+  if (!x || !y) return false;
+  const scale = Math.max(x.scale, y.scale);
+  return scaleCoefficient(x, scale) === scaleCoefficient(y, scale);
 }
 
 export function decimalWithinBand(current: string, target: string, band: string): boolean | null {

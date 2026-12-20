@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import UTC, date, datetime
 from decimal import Decimal
-from typing import Any, override
+from typing import Any, Literal, override
 from uuid import uuid4
 
 from sqlalchemy import (
@@ -99,6 +99,26 @@ class Account(Base):
     settled_buying_power_usd: Mapped[Decimal] = mapped_column(DecimalText(), nullable=False)
     source: Mapped[str] = mapped_column(String(24), nullable=False, default="FAKE")
     as_of: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
+
+
+class ManagedTransition(Base):
+    __tablename__ = "managed_transition"
+    __table_args__ = (
+        CheckConstraint("revision > 0", name="ck_transition_revision"),
+        CheckConstraint("status IN ('active', 'paused', 'finished')", name="ck_transition_status"),
+    )
+
+    account_id: Mapped[int] = mapped_column(ForeignKey("account.id"), primary_key=True)
+    transition_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    revision: Mapped[int] = mapped_column(Integer, nullable=False)
+    status: Mapped[Literal["active", "paused", "finished"]] = mapped_column(
+        String(12), nullable=False
+    )
+    tax_year: Mapped[int] = mapped_column(Integer, nullable=False)
+    started_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
+    opening: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
+    counted: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
 
 
 class Security(Base):
@@ -341,14 +361,30 @@ class ExposureDimensionCoverage(Base):
     provider_universe_verified: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
 
 
+class ExposureListing(Base):
+    __tablename__ = "exposure_listing"
+
+    fund_ticker: Mapped[str] = mapped_column(
+        ForeignKey("exposure_cache_state.ticker", ondelete="CASCADE"), primary_key=True
+    )
+    ordinal: Mapped[int] = mapped_column(Integer, primary_key=True)
+    ticker: Mapped[str | None] = mapped_column(Text)
+    name: Mapped[str | None] = mapped_column(Text)
+    asset_class: Mapped[str] = mapped_column(Text)
+    weight: Mapped[Decimal | None] = mapped_column(DecimalText())
+    country: Mapped[str | None] = mapped_column(Text)
+    exchange: Mapped[str | None] = mapped_column(Text)
+    cusip: Mapped[str | None] = mapped_column(Text)
+    sedol: Mapped[str | None] = mapped_column(Text)
+    sector: Mapped[str | None] = mapped_column(Text)
+    industry: Mapped[str | None] = mapped_column(Text)
+
+
 class Policy(Base):
     __tablename__ = "policy"
     __table_args__ = (CheckConstraint("id = 1", name="ck_policy_singleton"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
-    us_etf_target_pct: Mapped[Decimal] = mapped_column(
-        DecimalText(), nullable=False, default=Decimal(100), server_default=text("'100'")
-    )
     save_token: Mapped[str] = mapped_column(
         String(36), nullable=False, default=lambda: str(uuid4())
     )
@@ -380,20 +416,8 @@ class Policy(Base):
     )
     gain_budget_usd: Mapped[Decimal | None] = mapped_column(DecimalText())
     max_incremental_tax_cost_usd: Mapped[Decimal | None] = mapped_column(DecimalText())
-    max_sell_tickers_per_batch: Mapped[int] = mapped_column(Integer, nullable=False, default=10)
-    max_sell_lots_per_batch: Mapped[int] = mapped_column(Integer, nullable=False, default=20)
-    max_total_orders_per_batch: Mapped[int] = mapped_column(Integer, nullable=False, default=12)
-    objective_band_weight: Mapped[Decimal] = mapped_column(
-        DecimalText(), nullable=False, default=Decimal("1.0")
-    )
-    objective_allocation_weight: Mapped[Decimal] = mapped_column(
-        DecimalText(), nullable=False, default=Decimal("1.0")
-    )
-    objective_tax_weight: Mapped[Decimal] = mapped_column(
-        DecimalText(), nullable=False, default=Decimal("1.0")
-    )
-    objective_cleanup_weight: Mapped[Decimal] = mapped_column(
-        DecimalText(), nullable=False, default=Decimal("1.0")
+    stock_exit: Mapped[Literal["hold", "full"]] = mapped_column(
+        String(4), nullable=False, default="hold", server_default=text("'hold'")
     )
 
 
@@ -483,6 +507,25 @@ class OptimizerRun(Base):
     warnings: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
     input_fingerprint: Mapped[str | None] = mapped_column(String(128))
     frozen_input_bundle: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+
+
+class OptimizerOperation(Base):
+    __tablename__ = "optimizer_operation"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    request: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False)
+    stage: Mapped[str | None] = mapped_column(String(16))
+    mode: Mapped[str] = mapped_column(String(16), nullable=False)
+    proposed_trade_date: Mapped[date] = mapped_column(Date, nullable=False)
+    source_fingerprint: Mapped[str] = mapped_column(String(128), nullable=False)
+    correlation_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    result_run_id: Mapped[str | None] = mapped_column(String(36))
+    basket_revision: Mapped[int | None] = mapped_column(Integer)
+    outcome: Mapped[str | None] = mapped_column(String(32))
+    reason: Mapped[str | None] = mapped_column(String(64))
+    message: Mapped[str | None] = mapped_column(Text)
+    details: Mapped[Any] = mapped_column(JSON, nullable=True)
 
 
 class RecommendationGroup(Base):

@@ -29,7 +29,13 @@ def test_policy_get_is_read_only_and_returns_unsaved_defaults(
     assert "ETag" not in first.headers
     body = first.json()
     assert body["policy"] is None
-    assert set(body) == {"policy", "defaults"}
+    assert body["defaults"]["settings"]["stock_exit"] == "hold"
+    assert body["stock_exit_limits"] == {
+        "benchmark": "IVV",
+        "ticker_warning_pp": "1",
+        "sector_warning_pp": "2",
+        "extra_retirement_usd": "1000",
+    }
     assert body["defaults"]["sleeves"] == []
     assert "allowed_securities" not in body["defaults"]
     with app.state.runtime.session_factory() as session:
@@ -74,33 +80,22 @@ def test_policy_put_round_trips_and_replaces_singleton(
         assert len(session.scalars(select(Policy)).all()) == 1
 
 
-def test_policy_put_requires_us_etf_target_pct_without_mutation(
+@pytest.mark.parametrize(
+    ("gain", "tax"),
+    [(None, "0"), ("0", "17.125"), ("527.250000000000000001", None)],
+)
+def test_policy_saves_independent_exact_ceilings(
     seeded_client: tuple[FastAPI, TestClient],
+    gain: str | None,
+    tax: str | None,
 ) -> None:
-    app, client = seeded_client
-    original = _saved_policy(client)
-    nondefault_payload = deepcopy(original)
-    nondefault_payload["settings"]["us_etf_target_pct"] = "35"
-    saved = client.put("/api/v1/policy", json=nondefault_payload)
+    _, client = seeded_client
+    payload = deepcopy(_saved_policy(client))
+    payload["settings"].update(gain_budget_usd=gain, max_incremental_tax_cost_usd=tax)
+    saved = client.put("/api/v1/policy", json=payload)
     assert saved.status_code == 200, saved.text
-    saved_policy = _saved_policy(client)
-    saved_etag = client.get("/api/v1/policy").headers["ETag"]
-    with app.state.runtime.session_factory() as session:
-        saved_token = session.get(Policy, 1).save_token
-
-    incomplete_payload = deepcopy(saved_policy)
-    del incomplete_payload["settings"]["us_etf_target_pct"]
-    rejected = client.put("/api/v1/policy", json=incomplete_payload)
-
-    assert rejected.status_code == 422
-    assert rejected.json()["code"] == "policy_validation_failed"
-    assert _saved_policy(client) == saved_policy
-    assert client.get("/api/v1/policy").headers["ETag"] == saved_etag
-    with app.state.runtime.session_factory() as session:
-        policy = session.get(Policy, 1)
-        assert policy is not None
-        assert policy.us_etf_target_pct == 35
-        assert policy.save_token == saved_token
+    assert _saved_policy(client)["settings"]["gain_budget_usd"] == gain
+    assert _saved_policy(client)["settings"]["max_incremental_tax_cost_usd"] == tax
 
 
 @pytest.mark.parametrize(
@@ -108,12 +103,6 @@ def test_policy_put_requires_us_etf_target_pct_without_mutation(
     [
         ("sleeves", 0, "sort_order", 2**63),
         ("sleeves", 0, "sort_order", -(2**63) - 1),
-        ("settings", None, "max_sell_tickers_per_batch", 2**63),
-        ("settings", None, "max_sell_tickers_per_batch", -(2**63) - 1),
-        ("settings", None, "max_sell_lots_per_batch", 2**63),
-        ("settings", None, "max_sell_lots_per_batch", -(2**63) - 1),
-        ("settings", None, "max_total_orders_per_batch", 2**63),
-        ("settings", None, "max_total_orders_per_batch", -(2**63) - 1),
     ],
 )
 def test_policy_put_rejects_sqlite_integer_overflow_without_mutation(
@@ -311,10 +300,7 @@ def test_policy_put_accepts_explicit_null_and_empty_security_list(
     [
         ("setting", "min_tlh_loss_pct", "-0.01", "invalid_min_tlh_loss_pct"),
         ("setting", "min_tlh_loss_pct", "100.01", "invalid_min_tlh_loss_pct"),
-        ("setting", "us_etf_target_pct", "-0.01", "invalid_us_etf_target_pct"),
-        ("setting", "us_etf_target_pct", "100.01", "invalid_us_etf_target_pct"),
         ("setting", "min_tlh_loss_usd", "-0.01", "invalid_min_tlh_loss_usd"),
-        ("weight_sum", "objective_weights", "0", "invalid_objective_weight_sum"),
         ("top_sum", "target_pct", "99", "top_level_target_sum"),
     ],
 )
@@ -330,14 +316,6 @@ def test_policy_put_rejects_invalid_rules_without_mutation(
     payload = deepcopy(original)
     if kind == "setting":
         payload["settings"][field] = value
-    elif kind == "weight_sum":
-        for name in (
-            "objective_band_weight",
-            "objective_allocation_weight",
-            "objective_tax_weight",
-            "objective_cleanup_weight",
-        ):
-            payload["settings"][name] = value
     elif kind == "top_sum":
         payload["sleeves"][0][field] = value
 

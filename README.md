@@ -2,6 +2,8 @@
 
 Local, single-user, **single-account**, tax-aware decision-support app for one managed E\*TRADE brokerage account. It produces ranked, small-batch, lot-specific SELL proposals at exact full or partial remaining-lot quantities and BUY proposals in 0.01-share increments for configurable allocations and gradual US direct-indexing-to-ETF consolidation. **Nothing trades automatically; live order placement is currently disabled.**
 
+**Individual stocks are on hold by default.** To enable tax-aware exits, save the full-exit goal in Policy. Use Refresh ETF Look-Through to compare remaining stocks with IVV. Ticker and sector gaps guide trims and produce warnings, not sale restrictions. VB and VXF remain protected. See [concentration guidance](docs/optimizer/functional_specification.md#reading-ivv-gaps).
+
 ## Prerequisites
 
 - Linux with [mise](https://mise.jdx.dev/) installed (`mise.toml` manages Python 3.14, Node 24, and `uv`).
@@ -14,7 +16,7 @@ Local, single-user, **single-account**, tax-aware decision-support app for one m
 cd backend
 uv sync
 uv run alembic upgrade head
-uv run uvicorn app.main:app --reload --host 127.0.0.1 --port 8000 --env-file .env  # ITOT refresh is available manually by default
+uv run uvicorn app.main:app --reload --host 127.0.0.1 --port 8000 --env-file .env  # ITOT and IVV refresh is available manually by default
 # Terminal 2 — Frontend UI (http://127.0.0.1:9000)
 cd frontend
 npm install
@@ -64,9 +66,26 @@ PORTFOLIO_DATABASE_URL=sqlite:///data/preview.sqlite3 \
 
 Then start Vite with `PORTFOLIO_API_TARGET=http://127.0.0.1:8001`. For simultaneous previews, assign each worktree unused web/API ports (e.g., `9002`/`8002`).
 
+## Review recent optimizer runs
+
+In the UI, open **Activity**, filter to **Optimizer run**, and reopen a saved run to see its frozen assumptions. From the shell, use API port `8000` on `main` or typically `8001` for an active worktree running its own backend. If the worktree points to `main`'s API, use `8000` and expect `main`'s run history.
+
+```bash
+api=http://127.0.0.1:8000/api/v1  # Use 8001 for the typical worktree backend.
+curl -fsS "$api/activity?event_type=production_optimizer_run&limit=5" |
+  jq '.items[] | {created_at, run_id: .details.run_id, status: .details.status}'
+
+run_id='<run ID from the list>'
+curl -fsS "$api/optimizer/runs/$run_id/recommendations"
+```
+
+Activity returns newest first; use `limit=1` for just the latest run. Both requests are read-only: they neither rerun the optimizer nor contact the broker. For screening, pruning, and solver diagnostics, see the [synthetic SQLite inspection workflow](docs/optimizer/quality_assessment.md#inspecting-saved-decision-diagnostics). Those private diagnostics are not in the API response or export.
+
 ## Documentation
 
 - [Backend runbook](backend/README.md)
 - [Frontend runbook](frontend/README.md)
 - [Functional specification](docs/01_functional_specification.md)
 - [Technical specification](docs/02_technical_specification.md)
+- [How the optimizer chooses trades](docs/optimizer/README.md)
+- [Read-only US exposure and data coverage check](docs/optimizer/quality_assessment.md#checking-ivv-coverage)

@@ -18,9 +18,8 @@ from starlette.responses import Response
 
 from app.broker.etrade_factory import build_etrade_services_from_env
 from app.db.migrate import upgrade_database
-from app.db.session import create_database_engine, make_session_factory
+from app.db.session import create_database_engine, database_owner, make_session_factory
 from app.dependencies import AppOverrides, AppRuntime
-from app.optimizer.runtime import BoundedValidationExecutor, ProcessSupervisor
 from app.routers import (
     activity,
     auth,
@@ -31,11 +30,14 @@ from app.routers import (
     orders,
     policy,
     portfolio,
+    transition,
 )
 from app.schemas import SQLITE_INT_MAX, SQLITE_INT_MIN
 from app.services.errors import AppError
-from app.services.ishares_market_data import ITOT_URL, IsharesFundConfig
+from app.services.ishares_market_data import DEFAULT_ISHARES_FUNDS, IsharesFundConfig
 from app.services.market_data import VanguardFundConfig
+from app.services.optimizer_operations import OptimizerOperations, prepare_operation
+from app.services.optimizer_review import validate_review
 
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
 DEFAULT_ORIGINS = [
@@ -115,18 +117,11 @@ class _PortfolioOptimizerFastAPI(FastAPI):
     @override
     def openapi(self) -> dict[str, Any]:
         specification = super().openapi()
-        for schema_name, property_names in {
-            "SleeveInput": ("sort_order",),
-            "PolicySettingsInput": (
-                "max_sell_tickers_per_batch",
-                "max_sell_lots_per_batch",
-                "max_total_orders_per_batch",
-            ),
-        }.items():
-            properties = specification["components"]["schemas"][schema_name]["properties"]
-            for property_name in property_names:
-                properties[property_name]["minimum"] = SQLITE_INT_MIN
-                properties[property_name]["maximum"] = SQLITE_INT_MAX
+        sort_order = specification["components"]["schemas"]["SleeveInput"]["properties"][
+            "sort_order"
+        ]
+        sort_order["minimum"] = SQLITE_INT_MIN
+        sort_order["maximum"] = SQLITE_INT_MAX
         return specification
 
 
@@ -145,9 +140,7 @@ def create_app(overrides: AppOverrides | None = None) -> FastAPI:
     publication_hook = configuration.publication_hook
     etrade_oauth = configuration.etrade_oauth
     exposure_sources = (
-        (IsharesFundConfig("ITOT", ITOT_URL),)
-        if overrides is None
-        else configuration.exposure_sources
+        DEFAULT_ISHARES_FUNDS if overrides is None else configuration.exposure_sources
     )
     exposure_client = configuration.exposure_client
     exposure_clock = configuration.exposure_clock
@@ -155,8 +148,18 @@ def create_app(overrides: AppOverrides | None = None) -> FastAPI:
     owned_engine = engine is None
     db_engine = engine or create_database_engine(db_url)
     sessions = make_session_factory(db_engine)
-    optimizer_supervisor = ProcessSupervisor(max_workers=2)
-    validation_executor = BoundedValidationExecutor(max_workers=2)
+
+    def optimizer_owner() -> OptimizerOperations:
+        return OptimizerOperations(
+            sessions,
+            configuration.phase_c_worker,
+            db_engine.url.database or "",
+            validator=configuration.phase_c_validator or validate_review,
+            prepare=configuration.phase_c_prepare or prepare_operation,
+        )
+
+    # No optimizer mutations are available until the lifespan holds the database lock.
+    operations = OptimizerOperations(sessions, None, db_engine.url.database or "", owned=False)
 
     owned_exposure_client = False
     if (
@@ -177,37 +180,38 @@ def create_app(overrides: AppOverrides | None = None) -> FastAPI:
         exposure_client=exposure_client,
         exposure_clock=exposure_clock,
         publication_hook=publication_hook,
-        optimizer_supervisor=optimizer_supervisor,
-        optimizer_validation_executor=validation_executor,
+        optimizer_operations=operations,
     )
 
     @asynccontextmanager
     async def lifespan(application: FastAPI) -> AsyncGenerator[None]:
         nonlocal broker, etrade_oauth
-        try:
-            upgrade_database(db_engine)
-            if use_environment_etrade and broker is None and etrade_oauth is None:
-                etrade_services = build_etrade_services_from_env(
-                    session_factory=sessions,
-                    transport=configuration.etrade_transport,
-                    clock=configuration.etrade_clock,
-                    oauth_clock=configuration.etrade_oauth_clock,
-                )
-                if etrade_services is not None:
-                    etrade_oauth, broker = etrade_services
-                    runtime.broker = broker
-                    runtime.broker_mode = getattr(broker, "mode", "unavailable")
-                    runtime.etrade_oauth = etrade_oauth
-            yield
-        finally:
-            await validation_executor.aclose()
-            await optimizer_supervisor.aclose()
-            if etrade_oauth is not None:
-                etrade_oauth.close()
-            if owned_exposure_client and exposure_client is not None:
-                exposure_client.close()
-            if owned_engine:
-                db_engine.dispose()
+        with database_owner(db_engine):
+            runtime.optimizer_operations = optimizer_owner()
+            try:
+                upgrade_database(db_engine)
+                runtime.optimizer_operations.recover_interrupted()
+                if use_environment_etrade and broker is None and etrade_oauth is None:
+                    etrade_services = build_etrade_services_from_env(
+                        session_factory=sessions,
+                        transport=configuration.etrade_transport,
+                        clock=configuration.etrade_clock,
+                        oauth_clock=configuration.etrade_oauth_clock,
+                    )
+                    if etrade_services is not None:
+                        etrade_oauth, broker = etrade_services
+                        runtime.broker = broker
+                        runtime.broker_mode = getattr(broker, "mode", "unavailable")
+                        runtime.etrade_oauth = etrade_oauth
+                yield
+            finally:
+                await runtime.optimizer_operations.aclose()
+                if etrade_oauth is not None:
+                    etrade_oauth.close()
+                if owned_exposure_client and exposure_client is not None:
+                    exposure_client.close()
+                if owned_engine:
+                    db_engine.dispose()
 
     application = _PortfolioOptimizerFastAPI(
         title="Portfolio Optimizer API", version="1.0.0", lifespan=lifespan
@@ -358,6 +362,7 @@ def create_app(overrides: AppOverrides | None = None) -> FastAPI:
     application.include_router(policy.router)
     application.include_router(activity.router)
     application.include_router(optimizer.router)
+    application.include_router(transition.router)
     application.include_router(auth.router)
     application.include_router(orders.router)
 
@@ -368,7 +373,7 @@ def _standard_app(*, exposure_clock: Callable[[], datetime] | None = None) -> Fa
     return create_app(
         AppOverrides(
             exposure_clock=exposure_clock,
-            exposure_sources=(IsharesFundConfig("ITOT", ITOT_URL),),
+            exposure_sources=DEFAULT_ISHARES_FUNDS,
             use_environment_etrade=True,
         )
     )

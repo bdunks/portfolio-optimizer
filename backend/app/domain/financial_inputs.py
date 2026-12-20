@@ -25,6 +25,7 @@ from app.domain.allocation import (
     resolve_holding,
 )
 from app.domain.decimal_math import fraction_is_decimal_terminating, fraction_to_decimal
+from app.domain.transition import TransitionBudget, tighter_cap
 
 ETRADE_SYNC_CANDIDATE_QUOTES_MODE = "etrade_sync_candidate_quotes_v1"
 ETRADE_MARKET_QUOTES_MODE = "etrade_market_quotes_v1"
@@ -52,13 +53,17 @@ class PolicySettings:
     min_tlh_loss_usd: Decimal = Decimal(0)
     gain_budget_usd: Decimal | None = None
     max_incremental_tax_cost_usd: Decimal | None = None
-    max_sell_tickers_per_batch: StrictInt | None = None
-    max_sell_lots_per_batch: StrictInt | None = None
-    max_total_orders_per_batch: StrictInt | None = None
-    objective_band_weight: Decimal | None = None
-    objective_allocation_weight: Decimal | None = None
-    objective_tax_weight: Decimal | None = None
-    objective_cleanup_weight: Decimal | None = None
+    stock_exit: Literal["hold", "full"] = "hold"
+
+
+@dataclass(frozen=True, slots=True)
+class StockExitLimits:
+    """One owner-approved policy; freeze its exact terms rather than exposing more knobs."""
+
+    benchmark: Literal["IVV"] = "IVV"
+    ticker_warning_pp: Decimal = Decimal(1)
+    sector_warning_pp: Decimal = Decimal(2)
+    extra_retirement_usd: Decimal = Decimal(1000)
 
 
 @dataclass(frozen=True, slots=True)
@@ -70,6 +75,7 @@ class PolicyInput:
     status: str = ""
     created_at: ProvenanceDateTime | None = None
     activated_at: ProvenanceDateTime | None = None
+    stock_exit_limits: StockExitLimits = StockExitLimits()
 
 
 @dataclass(frozen=True, slots=True)
@@ -212,6 +218,10 @@ class LookThroughExposureInput:
 class ExposureDimensionCoverageInput:
     dimension: str
     complete: StrictBool
+    covered_weight: Decimal | None = None
+    observed_item_count: StrictInt | None = None
+    scope_item_count: StrictInt | None = None
+    provider_universe_verified: StrictBool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -220,6 +230,8 @@ class ExposureCacheInput:
     provider: str
     as_of_date: date
     dimensions: tuple[ExposureDimensionCoverageInput, ...]
+    publication_revision: StrictInt = 0
+    sector_by_ticker: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -253,6 +265,24 @@ class FinancialInputs:
     pricing_mode: Literal["etrade_sync_candidate_quotes_v1", "etrade_market_quotes_v1"] | None = (
         None
     )
+    transition_revision: Annotated[StrictInt, Field(ge=0)] | None = None
+    transition_budget: TransitionBudget | None = None
+
+    @property
+    def remaining_gain_budget_usd(self) -> Fraction | None:
+        current = self.policy.settings.gain_budget_usd
+        if self.transition_budget is None:
+            return Fraction(current) if current is not None else None
+        return self.transition_budget.remaining_gain_budget(current)
+
+    @property
+    def cumulative_tax_cap_usd(self) -> Decimal | None:
+        if self.transition_budget is None:
+            return None
+        return tighter_cap(
+            self.transition_budget.opening.max_incremental_tax_cost_usd,
+            self.policy.settings.max_incremental_tax_cost_usd,
+        )
 
     @property
     def uses_etrade_market_quotes(self) -> bool:
@@ -329,6 +359,10 @@ class FinancialInputs:
             for quote in quote_rows:
                 if isinstance(quote, dict) and quote.get("quote_status") is None:
                     quote.pop("quote_status", None)
+        if self.transition_revision is None:
+            provenance.pop("transition_revision", None)
+        if self.transition_budget is None:
+            provenance.pop("transition_budget", None)
         return provenance
 
 

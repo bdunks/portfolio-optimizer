@@ -2,7 +2,9 @@ from __future__ import annotations
 
 from datetime import date, datetime
 from decimal import Decimal
+from fractions import Fraction
 from typing import Annotated, Literal
+from uuid import UUID
 
 from pydantic import (
     BaseModel,
@@ -13,6 +15,9 @@ from pydantic import (
     StrictInt,
     field_validator,
 )
+
+from app.domain.financial_inputs import StockExitLimits
+from app.domain.transition import ProvisionalTotals, TransitionBudget
 
 SQLITE_INT_MIN = -(2**63)
 SQLITE_INT_MAX = 2**63 - 1
@@ -187,8 +192,8 @@ class SleeveInput(StrictModel):
 
 
 class PolicySettingsInput(StrictModel):
+    stock_exit: Literal["hold", "full"] = "hold"
     short_term_tax_rate: ExactDecimal | None
-    us_etf_target_pct: ExactDecimal
     long_term_tax_rate: ExactDecimal | None
     st_loss_carryforward_usd: ExactDecimal
     lt_loss_carryforward_usd: ExactDecimal
@@ -199,13 +204,6 @@ class PolicySettingsInput(StrictModel):
     min_tlh_loss_usd: ExactDecimal
     gain_budget_usd: ExactDecimal | None
     max_incremental_tax_cost_usd: ExactDecimal | None
-    max_sell_tickers_per_batch: SQLiteInt
-    max_sell_lots_per_batch: SQLiteInt
-    max_total_orders_per_batch: SQLiteInt
-    objective_band_weight: ExactDecimal
-    objective_allocation_weight: ExactDecimal
-    objective_tax_weight: ExactDecimal
-    objective_cleanup_weight: ExactDecimal
 
 
 class PolicyUpdateInput(StrictModel):
@@ -213,15 +211,103 @@ class PolicyUpdateInput(StrictModel):
     sleeves: list[SleeveInput]
 
 
+OptimizerMode = Literal["orders_20", "full_portfolio"]
+OptimizerStage = Literal["preparing", "comparing", "sizing", "validating", "publishing", "stopping"]
+OptimizerOperationStatus = Literal[
+    "active", "stopping", "completed", "cancelled", "failed", "superseded", "stale"
+]
+OptimizerOutcome = Literal[
+    "validated", "validated_with_omissions", "no_beneficial_trades", "inconclusive", "infeasible"
+]
+
+
+class TransitionRevisionInput(StrictModel):
+    expected_revision: int = Field(ge=0, le=SQLITE_INT_MAX, strict=True)
+
+
+class TransitionStartInput(TransitionRevisionInput):
+    reviewed_policy_save_token: UUID
+    reviewed_tax_year: int = Field(ge=1, le=9999, strict=True)
+
+
+class TransitionBudgetResponse(StrictModel):
+    budget: TransitionBudget
+    effective_gain_cap_usd: Decimal | None
+    remaining_gain_budget_usd: Fraction | None
+    effective_cumulative_tax_cap_usd: Decimal | None
+    counted_cumulative_tax_usd: Fraction | None
+    remaining_cumulative_tax_usd: Fraction | None
+
+
+class TransitionEstimatePreviewInput(StrictModel):
+    run_id: UUID
+    basket_revision: int = Field(ge=1, le=SQLITE_INT_MAX, strict=True)
+    transition_id: UUID
+    expected_transition_revision: int = Field(ge=1, le=SQLITE_INT_MAX, strict=True)
+
+
+class TransitionEstimateConfirmationInput(TransitionEstimatePreviewInput):
+    reviewed_policy_save_token: UUID
+
+
+class TransitionEstimateConfirmationResponse(StrictModel):
+    transition_revision: int
+    provisional: TransitionBudgetResponse
+    counted_basket_fits_current_limits: bool = Field(
+        description="Review disclosure only; counting after external trading is not trade permission."
+    )
+
+
+class TransitionEstimateLotResponse(StrictModel):
+    leg_id: str
+    broker_lot_id: str
+    ticker: str
+    shares: Decimal
+    term: Literal["ST", "LT"]
+    unit_price_usd: Fraction
+    allocated_basis_usd: Fraction
+    realized_pl_usd: Fraction
+    positive_gain_usd: Fraction
+
+
+class TransitionEstimatePreviewResponse(StrictModel):
+    run_id: str
+    basket_revision: int
+    transition_id: str
+    transition_revision: int
+    policy_save_token: str
+    proposed_trade_date: date
+    order_count: int
+    sell_lots: list[TransitionEstimateLotResponse]
+    proposed: ProvisionalTotals
+    incremental_tax_cost_usd: Fraction | None
+    before: TransitionBudgetResponse
+    projected_after: TransitionBudgetResponse
+    current_per_basket_gain_cap_usd: Decimal | None
+    current_per_basket_tax_cap_usd: Decimal | None
+    fits_current_limits: bool
+
+
+class ManagedTransitionResponse(StrictModel):
+    revision: int
+    status: Literal["not_started", "active", "paused", "finished"]
+    started_at: datetime | None
+    updated_at: datetime | None
+    tax_facts_locked: bool
+    planning_block_reason: Literal["paused", "tax_year_changed", "tax_facts_changed"] | None
+    provisional: TransitionBudgetResponse | None
+
+
 class OptimizerRunInput(StrictModel):
+    request_id: UUID
+    mode: OptimizerMode = "orders_20"
     proposed_trade_date: date | None = None
-    max_sell_tickers_per_batch: int | None = Field(default=None, gt=0)
-    max_sell_lots_per_batch: int | None = Field(default=None, gt=0)
-    max_total_orders_per_batch: int | None = Field(default=None, gt=0)
 
 
 class OptimizerSelectionInput(StrictModel):
-    selected_group_ids: list[str] = Field(default_factory=list, max_length=100)
+    request_id: UUID
+    basket_revision: Annotated[StrictInt, Field(ge=0)]
+    selected_group_ids: list[str]
 
     @field_validator("selected_group_ids")
     @classmethod
@@ -234,6 +320,31 @@ class OptimizerSelectionInput(StrictModel):
 # Response DTOs are the authoritative HTTP contracts. Monetary and share values
 # are serialized as exact decimal strings; only provenance/details are open JSON.
 type JSONValue = str | int | float | bool | list[JSONValue] | dict[str, JSONValue] | None
+
+
+class OptimizerOperationAccepted(StrictModel):
+    operation_id: UUID
+    status_url: str
+
+
+class OptimizerOperationResponse(OptimizerOperationAccepted):
+    kind: Literal["fresh", "selection"]
+    status: OptimizerOperationStatus
+    stage: OptimizerStage | None
+    mode: OptimizerMode
+    proposed_trade_date: date
+    source_run_id: str | None
+    result_run_id: str | None
+    basket_revision: int | None
+    outcome: OptimizerOutcome | None
+    reason: str | None
+    message: str | None
+    details: JSONValue
+
+
+class OptimizerActiveOperationResponse(StrictModel):
+    starts_available: bool
+    operation: OptimizerOperationResponse | None
 
 
 class ErrorEnvelope(StrictModel):
@@ -318,12 +429,20 @@ class TransitionStateResponse(StrictModel):
     etf_pct: str | None
     direct_index_value_usd: str
     direct_index_pct: str | None
+    completion_etf_value_usd: str | None = None
 
 
 class TransitionTargetResponse(StrictModel):
     us_sleeve_whole_portfolio_pct: str
-    etf_pct: str
-    direct_index_pct: str
+
+
+class StockExitResponse(StrictModel):
+    opening_usd: str
+    remaining_usd: str
+    retired_usd: str
+    retired_pct: str | None
+    already_exited: bool
+    exited_tickers: list[str]
 
 
 class USTransitionResponse(StrictModel):
@@ -334,6 +453,8 @@ class USTransitionResponse(StrictModel):
     target: TransitionTargetResponse
     direct_equity_count: int
     completion_etf_tickers: list[str]
+    stock_exit: StockExitResponse | None = None
+    net_out_of_us_usd: str | None = None
 
 
 class PortfolioAccountResponse(StrictModel):
@@ -459,8 +580,8 @@ class LotPageResponse(StrictModel):
 
 
 class PolicySettingsResponse(StrictModel):
+    stock_exit: Literal["hold", "full"] = "hold"
     short_term_tax_rate: str | None
-    us_etf_target_pct: str
     long_term_tax_rate: str | None
     st_loss_carryforward_usd: str
     lt_loss_carryforward_usd: str
@@ -471,13 +592,6 @@ class PolicySettingsResponse(StrictModel):
     min_tlh_loss_usd: str
     gain_budget_usd: str | None
     max_incremental_tax_cost_usd: str | None
-    max_sell_tickers_per_batch: int
-    max_sell_lots_per_batch: int
-    max_total_orders_per_batch: int
-    objective_band_weight: str
-    objective_allocation_weight: str
-    objective_tax_weight: str
-    objective_cleanup_weight: str
 
 
 class PolicySleeveResponse(StrictModel):
@@ -515,6 +629,7 @@ class PolicyDocument(StrictModel):
 class PolicyResponse(StrictModel):
     policy: PolicyDocument | None
     defaults: PolicyDocument
+    stock_exit_limits: StockExitLimits = StockExitLimits()
 
 
 class PolicySaveResponse(StrictModel):
@@ -629,7 +744,7 @@ class RunPolicyAllowedSecurityResponse(StrictModel):
 
 class FrozenRunDisplayContextResponse(StrictModel):
     available: bool
-    source: Literal["frozen_input_bundle", "policy_revision"] | None
+    source: Literal["frozen_input_bundle"] | None
     policy_revision_id: str
     revision_number: int | None
     created_at: datetime | None
@@ -637,12 +752,16 @@ class FrozenRunDisplayContextResponse(StrictModel):
     sleeves: list[RunPolicySleeveResponse] | None
     settings: dict[str, JSONValue] | None
     allowed_securities: list[RunPolicyAllowedSecurityResponse] | None
+    transition_revision: int | None = None
+    provisional_transition: TransitionBudgetResponse | None = None
 
     unavailable_reason: str | None
 
 
 class OptimizerRunResponse(StrictModel):
     run_id: str
+    basket_revision: int
+    mode: OptimizerMode
     status: str
 
     policy_revision_id: str
@@ -739,6 +858,8 @@ class EtradeAuthStatusResponse(StrictModel):
 
 class OptimizerExportMetadataResponse(StrictModel):
     run_id: str
+    basket_revision: int
+    mode: OptimizerMode | None = None
     policy_revision_id: str
     source_generation: int
     as_of: datetime

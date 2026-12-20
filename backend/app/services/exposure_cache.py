@@ -27,6 +27,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.db.models import (
     ExposureCacheState,
     ExposureDimensionCoverage,
+    ExposureListing,
     Security,
     SecurityExposure,
 )
@@ -124,6 +125,7 @@ class _StagedTicker:
     received_at: datetime
     exposures: tuple[ExposureInput, ...]
     coverage: tuple[DimensionCoverage, ...]
+    listings: tuple[ExposureListing, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -475,10 +477,26 @@ def _fetch_source(
     clock: Callable[[], datetime],
 ) -> _StagedTicker:
     try:
+        listings: tuple[ExposureListing, ...] = ()
         if isinstance(source, VanguardFundConfig):
             if client is None:
                 raise _StageFailure("exposure_source_unavailable")
             result = fetch_vanguard_exposures(source, client)
+            listings = tuple(
+                ExposureListing(
+                    fund_ticker=ticker,
+                    ordinal=index,
+                    ticker=row.ticker,
+                    name=row.holding_name,
+                    asset_class=row.section,
+                    weight=row.weight,
+                    country=row.country,
+                    cusip=row.cusip,
+                    sedol=row.sedol,
+                    industry=row.industry,
+                )
+                for index, row in enumerate(result.identifiers)
+            )
             as_of_date = result.as_of_date
             exposures = result.exposures
             coverage = result.coverage
@@ -487,6 +505,25 @@ def _fetch_source(
             if client is None:
                 raise _StageFailure("exposure_source_unavailable")
             result = fetch_ishares_exposures(source, client, clock=clock)
+            equities = (
+                row
+                for row in result.holdings
+                if row.asset_class == "Equity" and row.market_value > 0
+            )
+            listings = tuple(
+                ExposureListing(
+                    fund_ticker=ticker,
+                    ordinal=index,
+                    ticker=row.ticker,
+                    name=row.name,
+                    asset_class=row.asset_class,
+                    weight=row.weight,
+                    country=row.location,
+                    exchange=row.exchange,
+                    sector=row.sector,
+                )
+                for index, row in enumerate(equities)
+            )
             as_of_date = result.as_of_date
             exposures = result.exposures
             coverage = result.coverage
@@ -497,7 +534,9 @@ def _fetch_source(
             exposures = result.exposures
             coverage = result.coverage
             received_at = _utc_datetime(clock())
-        return _StagedTicker(ticker, provider, as_of_date, received_at, exposures, coverage)
+        return _StagedTicker(
+            ticker, provider, as_of_date, received_at, exposures, coverage, listings
+        )
     except _StageFailure:
         raise
     except VanguardMarketDataError, IsharesMarketDataError, LocalExposureCsvError:
@@ -603,6 +642,7 @@ def _publish_batch(
             session.execute(
                 delete(ExposureDimensionCoverage).where(ExposureDimensionCoverage.ticker == ticker)
             )
+            session.execute(delete(ExposureListing).where(ExposureListing.fund_ticker == ticker))
             session.add_all(
                 SecurityExposure(
                     security_id=security.id,
@@ -644,6 +684,8 @@ def _publish_batch(
             state.last_error_code = None
             state.last_error_summary = None
         session.flush()
+        for value in staged.values():
+            session.add_all(value.listings)
 
 
 def _record_failures_or_raise(

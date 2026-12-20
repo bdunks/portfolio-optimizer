@@ -1,5 +1,6 @@
 import {
   computed,
+  onScopeDispose,
   reactive,
   readonly,
   ref,
@@ -14,6 +15,7 @@ import type {
   HealthResponse,
   LotPageResponse,
   OptimizerRecommendationsResponse,
+  OptimizerRunInput,
   EtradeAuthStatusResponse,
   PolicyUpdateInput,
   SyncResponseDTO,
@@ -34,6 +36,7 @@ import {
   type WorkspaceReviewState,
 } from '../composables/mutations/workspace-review-controller';
 import { createWorkspacePolicyEditor } from './workspace-policy-editor';
+import { createWorkspaceTransition } from './workspace-transition';
 import { selectWorkspaceReadiness } from './workspace-selectors';
 
 const actionNames = [
@@ -111,14 +114,44 @@ export function createWorkspaceStore(client: ApiClient = api) {
     const lotFilters = ref<LotQuery>({});
     const activityFilters = ref<ActivityQuery>({});
     const currentRun = shallowRef<OptimizerRecommendationsResponse | null>(null);
+    const optimizerMode = ref<NonNullable<OptimizerRunInput['mode']>>('orders_20');
     const lastSync = shallowRef<SyncResponseDTO | null>(null);
     const etradeAuthStatus = shallowRef<EtradeAuthStatusResponse | null>(null);
-    const reviewState = reactive<WorkspaceReviewState>({
+    const reviewState = shallowReactive<WorkspaceReviewState>({
       currentRunView: null,
-      reviewMutationCount: 0,
+      operation: null,
+      operationId: null,
+      operationUnknown: false,
+      canStopTrackingOptimizer: false,
+      optimizerStartsAvailable: null,
+      operationNotice: null,
+      operationObserving: false,
       observedSourceGeneration: null,
     });
-    const reviewMutationPending = computed(() => reviewState.reviewMutationCount > 0);
+    const optimizerOperationTracked = computed(() => reviewState.operationId !== null);
+    const optimizerOperationPending = computed(
+      () => optimizerOperationTracked.value && !reviewState.operationUnknown,
+    );
+    const reviewMutationPending = computed(
+      () => optimizerOperationPending.value && reviewState.operation?.kind === 'selection',
+    );
+    const optimizerControlsAvailable = computed(
+      () =>
+        reviewState.optimizerStartsAvailable === true &&
+        !optimizerOperationTracked.value &&
+        !reviewState.operationObserving &&
+        !actionState.runOptimizer.pending &&
+        !actionState.recalculateSelection.pending,
+    );
+    const canChangeOptimizerSelection = computed(
+      () =>
+        optimizerControlsAvailable.value &&
+        Boolean(currentRun.value?.mode) &&
+        transitionPlanningAvailable.value &&
+        reviewState.currentRunView === 'current' &&
+        !actionState.syncPortfolio.pending &&
+        !actionState.refreshPrices.pending,
+    );
     const proposedRunIsStale = computed(() => reviewState.currentRunView === 'stale');
 
     const healthResource = resource<HealthResponse>();
@@ -186,7 +219,64 @@ export function createWorkspaceStore(client: ApiClient = api) {
       currentRun,
       state: reviewState,
       perform,
+      dismissActionError(action) {
+        actionSequence.set(action, (actionSequence.get(action) ?? 0) + 1);
+        actionState[action].error = null;
+      },
     });
+    onScopeDispose(review.dispose);
+
+    const policyEditor = createWorkspacePolicyEditor(
+      savePolicy,
+      () => actionState.savePolicy.pending,
+    );
+
+    const transitionInputs = computed(() => {
+      const policyToken =
+        policyResource.value.freshness.status === 'fresh'
+          ? (policy.value?.policyToken ?? null)
+          : null;
+      const current = portfolio.value;
+      let inputBlockReason = null;
+      if (
+        policyResource.value.freshness.status !== 'fresh' ||
+        portfolioResource.value.freshness.status !== 'fresh'
+      ) {
+        inputBlockReason = 'Saved policy or portfolio evidence is unverified.';
+      } else if (!policyToken) {
+        inputBlockReason = 'A current saved policy is required.';
+      } else if (current?.status !== 'ready' || !current.sync.complete) {
+        inputBlockReason = 'A complete published portfolio sync is required.';
+      } else if (reviewState.observedSourceGeneration !== current.sync.generation) {
+        inputBlockReason =
+          'The local portfolio does not match the latest observed sync generation.';
+      }
+      return { policyToken, inputBlockReason };
+    });
+    const transition = createWorkspaceTransition(
+      client,
+      () => ({
+        ...transitionInputs.value,
+        policyDraftDirty: policyEditor.state.dirty,
+        busy:
+          actionState.syncPortfolio.pending ||
+          actionState.refreshPrices.pending ||
+          actionState.loadPortfolio.pending ||
+          actionState.savePolicy.pending ||
+          actionState.deleteActivity.pending ||
+          optimizerOperationTracked.value ||
+          reviewState.operationObserving ||
+          actionState.runOptimizer.pending ||
+          actionState.recalculateSelection.pending,
+      }),
+      review.observeTransitionRevision,
+      loadPortfolioAndPolicy,
+    );
+
+    async function reloadKnownTransition() {
+      if (transition.state.value || transition.state.loading || transition.state.readError)
+        await transition.load();
+    }
 
     function load<T>(
       action: WorkspaceAction,
@@ -373,6 +463,8 @@ export function createWorkspaceStore(client: ApiClient = api) {
         }
         void loadWashSales().catch(() => undefined);
         review.clearCurrentRun();
+        transition.resetHistory();
+        await reloadKnownTransition();
       });
       pendingActivityDeletion = request.finally(() => {
         pendingActivityDeletion = null;
@@ -394,6 +486,24 @@ export function createWorkspaceStore(client: ApiClient = api) {
       return initialLoad;
     }
 
+    async function loadTransition() {
+      await ensureInitialWorkspace();
+      if (!transition.state.loading) await transition.load();
+    }
+
+    async function refreshTransitionEvidence() {
+      if (
+        transition.state.writing ||
+        transition.state.loading ||
+        actionState.loadPortfolio.pending ||
+        actionState.syncPortfolio.pending ||
+        actionState.savePolicy.pending
+      )
+        return;
+      await loadPortfolioAndPolicy().catch(() => undefined);
+      await transition.load();
+    }
+
     async function refreshWorkspace(): Promise<void> {
       await perform('refreshWorkspace', async () => {
         await Promise.allSettled([
@@ -403,6 +513,7 @@ export function createWorkspaceStore(client: ApiClient = api) {
           loadWashSales(),
           loadActivity(),
         ]);
+        await reloadKnownTransition();
       });
     }
 
@@ -416,6 +527,12 @@ export function createWorkspaceStore(client: ApiClient = api) {
         }
         return result;
       });
+    }
+
+    async function refreshExposureCache() {
+      const cache = await client.refreshExposureCache();
+      review.invalidateExposure();
+      return cache;
     }
 
     function refreshPrices() {
@@ -445,11 +562,6 @@ export function createWorkspaceStore(client: ApiClient = api) {
         return result;
       });
     }
-
-    const policyEditor = createWorkspacePolicyEditor(
-      savePolicy,
-      () => actionState.savePolicy.pending,
-    );
 
     const overviewLotCountGeneration = computed(() => {
       const readiness = selectWorkspaceReadiness({
@@ -491,12 +603,48 @@ export function createWorkspaceStore(client: ApiClient = api) {
       });
     }
 
-    function exportRun(runId: string, format: ExportFormat = 'json') {
-      return perform('exportRun', () => client.exportRun(runId, format));
+    function exportRun(runId: string, revision: number, format: ExportFormat = 'json') {
+      return perform('exportRun', () => client.exportRun(runId, revision, format));
     }
 
     const reviewRefs = toRefs(reviewState);
+    const transitionPlanningAvailable = computed(
+      () =>
+        transition.state.ready &&
+        !transition.state.loading &&
+        !transition.state.writing &&
+        transition.state.value?.planning_block_reason === null &&
+        !transition.evidenceBlockReason(),
+    );
+    const canStartOptimizer = computed(
+      () =>
+        transitionPlanningAvailable.value &&
+        optimizerControlsAvailable.value &&
+        selectWorkspaceReadiness({
+          health: health.value,
+          portfolio: portfolio.value,
+          activePolicy: activePolicy.value,
+          resourceFreshness: resourceFreshness.value,
+          syncPending: actionState.syncPortfolio.pending,
+          openSavedRunPending: actionState.openSavedRun.pending,
+          resourceReadsPending:
+            workspaceResourceLoadPending.value ||
+            actionState.refreshPrices.pending ||
+            actionState.savePolicy.pending ||
+            actionState.deleteActivity.pending,
+        }).canRunOptimizer,
+    );
+    function planNextBatch() {
+      if (!canStartOptimizer.value || transition.state.value?.status !== 'active') return;
+      return review.runOptimizer({ mode: optimizerMode.value });
+    }
     return {
+      transition,
+      canStartOptimizer,
+      loadTransition,
+      refreshTransitionEvidence,
+      transitionPlanningAvailable,
+      planNextBatch,
       currentRunView: reviewRefs.currentRunView,
       observedSourceGeneration: reviewRefs.observedSourceGeneration,
       lotFilters,
@@ -504,6 +652,19 @@ export function createWorkspaceStore(client: ApiClient = api) {
       currentRun,
       proposedRunIsStale,
       reviewMutationPending,
+      optimizerOperationPending,
+      optimizerOperationTracked,
+      optimizerControlsAvailable,
+      optimizerMode,
+      canChangeOptimizerSelection,
+      optimizerOperation: reviewRefs.operation,
+      optimizerStartsAvailable: reviewRefs.optimizerStartsAvailable,
+      optimizerOperationNotice: reviewRefs.operationNotice,
+      optimizerOperationObserving: reviewRefs.operationObserving,
+      observeOptimizer: review.observeOptimizer,
+      cancelOptimizer: review.cancelOptimizer,
+      canStopTrackingOptimizer: computed(() => reviewState.canStopTrackingOptimizer),
+      stopTrackingOptimizer: review.stopTrackingOptimizer,
       policyEditor,
       actionState: readonly(actionState),
       workspaceResourceLoadPending,
@@ -533,6 +694,7 @@ export function createWorkspaceStore(client: ApiClient = api) {
       refreshWorkspace,
       syncPortfolio,
       refreshPrices,
+      refreshExposureCache,
       savePolicy,
       exportRun,
       runOptimizer: review.runOptimizer,

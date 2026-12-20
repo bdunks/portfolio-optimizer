@@ -27,6 +27,7 @@ from app.domain.allocation import (
 from app.domain.decimal_math import exact_sum
 from app.schemas import PolicySettingsInput, PolicyUpdateInput, SleeveInput
 from app.services.errors import AppError
+from app.services.managed_transition import assert_transition_tax_lock
 
 ONE_HUNDRED = Decimal(100)
 
@@ -66,7 +67,6 @@ class _AllowedState:
 
 _CANONICAL_POLICY_DEFAULTS = PolicySettingsInput(
     short_term_tax_rate=None,
-    us_etf_target_pct=Decimal(100),
     long_term_tax_rate=None,
     st_loss_carryforward_usd=Decimal(0),
     lt_loss_carryforward_usd=Decimal(0),
@@ -77,13 +77,6 @@ _CANONICAL_POLICY_DEFAULTS = PolicySettingsInput(
     min_tlh_loss_usd=Decimal("100.00"),
     gain_budget_usd=Decimal(0),
     max_incremental_tax_cost_usd=None,
-    max_sell_tickers_per_batch=10,
-    max_sell_lots_per_batch=20,
-    max_total_orders_per_batch=12,
-    objective_band_weight=Decimal("1.0"),
-    objective_allocation_weight=Decimal("1.0"),
-    objective_tax_weight=Decimal("1.0"),
-    objective_cleanup_weight=Decimal("1.0"),
 )
 
 _NONNEGATIVE_SETTING_FIELDS = (
@@ -92,19 +85,6 @@ _NONNEGATIVE_SETTING_FIELDS = (
     "target_retained_net_loss_usd",
     "gain_budget_usd",
     "max_incremental_tax_cost_usd",
-)
-
-_BATCH_LIMIT_FIELDS = (
-    "max_sell_tickers_per_batch",
-    "max_sell_lots_per_batch",
-    "max_total_orders_per_batch",
-)
-
-_OBJECTIVE_WEIGHT_FIELDS = (
-    "objective_band_weight",
-    "objective_allocation_weight",
-    "objective_tax_weight",
-    "objective_cleanup_weight",
 )
 
 
@@ -360,16 +340,6 @@ def _validate_settings(
     errors: list[PolicyValidationError] = []
     try:
         st_rate = settings.short_term_tax_rate
-        etf_target = settings.us_etf_target_pct
-        if not etf_target.is_finite() or etf_target < 0 or etf_target > ONE_HUNDRED:
-            errors.append(
-                _policy_error(
-                    code="invalid_us_etf_target_pct",
-                    message="US ETF target must be finite and between 0 and 100",
-                    section="settings",
-                    field="us_etf_target_pct",
-                )
-            )
         lt_rate = settings.long_term_tax_rate
         if st_rate is not None and (not st_rate.is_finite() or st_rate < 0 or st_rate > 1):
             errors.append(
@@ -451,16 +421,6 @@ def _validate_settings(
                 )
             )
 
-        for key in _BATCH_LIMIT_FIELDS:
-            if getattr(settings, key) <= 0:
-                errors.append(
-                    _policy_error(
-                        code="invalid_batch_limit",
-                        message=f"{key} must be positive",
-                        section="settings",
-                        field=key,
-                    )
-                )
     except ArithmeticError, ValueError, TypeError:
         errors.append(
             _policy_error(
@@ -472,47 +432,6 @@ def _validate_settings(
         )
 
     return errors
-
-
-def _validate_objective_weights(
-    settings: Policy | PolicySettingsInput,
-) -> tuple[list[PolicyValidationError], list[PolicyValidationError]]:
-    weight_errors: list[PolicyValidationError] = []
-    sum_errors: list[PolicyValidationError] = []
-    try:
-        valid_weights: list[Decimal] = []
-        for weight_field in _OBJECTIVE_WEIGHT_FIELDS:
-            weight = getattr(settings, weight_field)
-            if not weight.is_finite() or weight < 0:
-                weight_errors.append(
-                    _policy_error(
-                        code="invalid_objective_weight",
-                        message="Core objective weights must be finite and nonnegative",
-                        section="settings",
-                        field=weight_field,
-                    )
-                )
-            else:
-                valid_weights.append(weight)
-        if not weight_errors and exact_sum(valid_weights) <= 0:
-            sum_errors.append(
-                _policy_error(
-                    code="invalid_objective_weight_sum",
-                    message="At least one core objective weight must be positive",
-                    section="settings",
-                    field="objective_weights",
-                )
-            )
-    except ArithmeticError, ValueError, TypeError:
-        sum_errors.append(
-            _policy_error(
-                code="invalid_policy_settings",
-                message="Policy settings are malformed",
-                section="settings",
-                field="settings",
-            )
-        )
-    return weight_errors, sum_errors
 
 
 def _validate_holding_resolution(
@@ -568,17 +487,14 @@ def _validate_policy_state(
     errors.extend(sleeve_errors)
     errors.extend(_validate_duplicate_allowed(allowed_securities))
 
-    objective_weight_errors, objective_sum_errors = _validate_objective_weights(settings)
     errors.extend(
         _validate_structural_allowed(
             allowed_securities=allowed_securities,
             securities_by_ticker=securities_by_ticker,
         )
     )
-    errors.extend(objective_weight_errors)
     errors.extend(_validate_sleeves(unique_sleeves, sleeves_by_key))
     errors.extend(_validate_settings(settings))
-    errors.extend(objective_sum_errors)
     errors.extend(
         _validate_holding_resolution(
             unique_sleeves=unique_sleeves,
@@ -633,6 +549,7 @@ def _order_sleeves_for_persistence(sleeves: Sequence[SleeveInput]) -> list[Sleev
 
 
 def validate_and_save_policy(session: Session, payload: PolicyUpdateInput) -> Policy:
+    assert_transition_tax_lock(session, payload.settings)
     errors = validate_policy_payload(session, payload)
     if errors:
         raise AppError(

@@ -497,11 +497,13 @@ def sync_portfolio(
     publication_hook: Callable[[], None] | None = None,
 ) -> dict[str, object]:
     """Capture and validate a broker snapshot before atomically publishing its full generation."""
-    started_at = datetime.now(UTC)
     candidate_policy_save_token: str | None = None
     pricing_base: tuple[int, datetime | None] = (0, None)
-    if isinstance(broker, EtradeReadAdapter):
-        with factory() as session:
+    with factory.begin() as session:
+        # Order capture start against optimizer publication's write transaction, not just its clock.
+        session.connection(execution_options={"sqlite_begin_mode": "IMMEDIATE"})
+        started_at = datetime.now(UTC)
+        if isinstance(broker, EtradeReadAdapter):
             pricing_base = _pricing_base(session)
     omitted_tickers: tuple[str, ...] = ()
     try:

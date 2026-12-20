@@ -3,6 +3,7 @@ import type {
   OptimizerSelectionInput,
   RecommendationGroupResponse,
   RecommendationLegResponse,
+  JSONValue,
 } from '@/types/api';
 import { isNegativeExactUsd, isZeroExactUsd, sumExactUsd } from '@/utils/exact-usd';
 
@@ -13,6 +14,43 @@ export function extractNoTradeReason(
   const message =
     reason && typeof reason === 'object' && !Array.isArray(reason) ? reason.message : reason;
   return typeof message === 'string' && message.trim() ? message : null;
+}
+
+/** Report search checks and counts without exposing rejected-candidate details. */
+export function optimizerComparisonSummary(
+  value: JSONValue | undefined,
+  selection: boolean,
+): string | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const choices = {
+    no_trade: 'No trade',
+    cash_only: selection ? 'Cash-only check' : 'Cash only',
+    loss_first: selection ? 'Loss-first check' : 'Loss-first search',
+    screening: 'Eligibility screening',
+    sale_search: 'Sale search',
+    funded_no_gain: 'Funded no-gain',
+    additional_harvest_variants: 'Additional harvest choices',
+    tax_region_work: 'Tax comparisons',
+  };
+  const statuses: Record<string, string> = {
+    validated: 'validated',
+    omitted: 'skipped or incomplete',
+    rejected: 'not eligible',
+  };
+  const descriptions = Object.entries(choices).flatMap(([key, label]) => {
+    const status = value[key];
+    const description = typeof status === 'string' ? statuses[status] : undefined;
+    return description ? [`${label}: ${description}`] : [];
+  });
+  const variants = Object.entries(value)
+    .filter(([key]) => key.startsWith('variant:'))
+    .map(([, status]) => status);
+  const skipped = variants.filter((status) => status === 'omitted').length;
+  const ineligible = variants.filter((status) => status === 'rejected').length;
+  if (skipped) descriptions.push(`Basket choices skipped or incomplete: ${skipped}`);
+  if (ineligible) descriptions.push(`Basket choices not eligible: ${ineligible}`);
+  if (!descriptions.length) return null;
+  return (selection ? 'Selected-intent checks — ' : '') + descriptions.join(' · ');
 }
 
 /** Explain optimizer terminal outcomes using its detailed metric code when available. */
@@ -40,9 +78,6 @@ export function optimizerOutcomeMessage(
       }
       return 'The optimizer search was incomplete; feasibility is not established.';
     }
-    case 'deadline_exceeded':
-    case 'timeout':
-      return 'The optimizer exceeded its time limit.';
     case 'failed':
     case 'error':
       return `The confirmed optimizer run failed (${code}).`;
@@ -51,6 +86,22 @@ export function optimizerOutcomeMessage(
     default:
       return null;
   }
+}
+
+export function dependencySummary(
+  leg: RecommendationLegResponse,
+  legs: readonly RecommendationLegResponse[],
+): string {
+  const ids = Array.isArray(leg.dependencies) ? leg.dependencies : [''];
+  if (!ids.length) return 'No dependency IDs returned';
+  return ids
+    .map((id) => {
+      const dependency = legs.find((row) => row.leg_id === id);
+      return dependency
+        ? `#${dependency.sequence} · ${dependency.side} ${dependency.ticker ?? 'Ticker unavailable'}`
+        : `Unresolved dependency ID: ${id || 'unavailable ID'}`;
+    })
+    .join(', ');
 }
 
 /** Return each canonical API leg once, ordered by the API execution sequence. */
@@ -144,28 +195,42 @@ export function groupLegs(
   });
 }
 
-export function selectionFromRun(run: OptimizerRecommendationsResponse): OptimizerSelectionInput {
+export function selectionFromRun(
+  run: OptimizerRecommendationsResponse,
+): Pick<OptimizerSelectionInput, 'selected_group_ids'> {
   return {
     selected_group_ids: run.groups.filter((group) => group.selected).map((group) => group.group_id),
   };
 }
 
+/** A cleared SELL group is restorable; an automatic BUY is never a selection input. */
+export function selectableSellGroups(
+  run: OptimizerRecommendationsResponse,
+): RecommendationGroupResponse[] {
+  const sellIds = new Set(
+    run.consolidated_legs.filter((leg) => leg.side === 'SELL').map((leg) => leg.leg_id),
+  );
+  return run.groups.filter(
+    (group) =>
+      (!group.selected && !group.leg_ids.length) || group.leg_ids.some((id) => sellIds.has(id)),
+  );
+}
 export function requestGroupSelection(
   run: OptimizerRecommendationsResponse,
   groupId: string,
   selected: boolean,
-): OptimizerSelectionInput {
-  const selectedGroups = new Set(selectionFromRun(run).selected_group_ids ?? []);
-  if (!run.groups.some((group) => group.group_id === groupId)) return selectionFromRun(run);
-  if (selected) selectedGroups.add(groupId);
-  else selectedGroups.delete(groupId);
-  return { selected_group_ids: [...selectedGroups] };
+): Pick<OptimizerSelectionInput, 'selected_group_ids'> {
+  return {
+    selected_group_ids: selectableSellGroups(run)
+      .filter((group) => (group.group_id === groupId ? selected : group.selected))
+      .map((group) => group.group_id),
+  };
 }
 
 export function requestAllGroupSelection(
   run: OptimizerRecommendationsResponse,
-): OptimizerSelectionInput {
-  return { selected_group_ids: run.groups.map((group) => group.group_id) };
+): Pick<OptimizerSelectionInput, 'selected_group_ids'> {
+  return { selected_group_ids: selectableSellGroups(run).map((group) => group.group_id) };
 }
 
 export function unlinkedLegs(run: OptimizerRecommendationsResponse): RecommendationLegResponse[] {

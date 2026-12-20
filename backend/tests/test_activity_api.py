@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
@@ -21,7 +22,7 @@ from app.db.models import (
     SyncState,
 )
 from app.optimizer.core import OPTIMIZER_IMPLEMENTATION_VERSION
-from app.services.optimizer_service import LOT_QUANTITY_AUTHORITY
+from tests.optimizer_test_support import frozen_run_payload
 from tests.optimizer_test_support import inputs as _optimizer_inputs
 
 
@@ -33,16 +34,14 @@ def test_delete_activity_removes_history_and_saved_runs_only(
     now = datetime.now(UTC)
 
     run_inputs = _optimizer_inputs()
-    input_fingerprint = "current-fingerprint"
-    frozen_input_bundle = {
-        **run_inputs.to_provenance(),
-        "lot_quantity_authority": LOT_QUANTITY_AUTHORITY,
-        "batch_settings": dict[str, int | str](),
-        "input_fingerprint": input_fingerprint,
-    }
+    batch: dict[str, int | str | None] = {"mode": "orders_20", "order_limit": 20}
     with session_factory.begin() as session:
         policy = session.get(Policy, 1)
         assert policy is not None
+        run_inputs = replace(
+            run_inputs, policy=replace(run_inputs.policy, revision_id=policy.save_token)
+        )
+        frozen_input_bundle, input_fingerprint = frozen_run_payload(run_inputs, batch)
         security = Security(ticker="ACTIVITYTEST", asset_type="EQUITY")
         session.add_all(
             [
@@ -134,8 +133,8 @@ def test_delete_activity_removes_history_and_saved_runs_only(
                     proposed_trade_date=run_inputs.proposed_trade_date,
                     solver_version=OPTIMIZER_IMPLEMENTATION_VERSION,
                     status="COMPLETE",
-                    batch_settings={},
-                    metrics={},
+                    batch_settings=batch,
+                    metrics={"basket_revision": 0},
                     warnings=[],
                     input_fingerprint=input_fingerprint,
                     frozen_input_bundle=frozen_input_bundle,

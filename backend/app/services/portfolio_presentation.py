@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from app.domain.allocation import AllocationPolicy
-from app.domain.portfolio_accounting import PortfolioEvaluation, TransitionSnapshot
+from app.domain.decimal_math import fraction_to_decimal_preserving_sign
+from app.domain.portfolio_accounting import PortfolioEvaluation, StockExit, TransitionSnapshot
 
 
 def _snapshot_view(evaluation: PortfolioEvaluation, *, proposed: bool = False) -> dict[str, object]:
@@ -24,6 +25,23 @@ def _transition_snapshot_view(state: TransitionSnapshot) -> dict[str, object]:
         "direct_index_pct": str(state.direct_index_pct)
         if state.direct_index_pct is not None
         else None,
+        "completion_etf_value_usd": str(
+            fraction_to_decimal_preserving_sign(state.completion_etf_value_usd)
+        ),
+    }
+
+
+def _stock_exit_view(progress: StockExit) -> dict[str, object]:
+    fraction = progress.retired_fraction
+    return {
+        "opening_usd": str(fraction_to_decimal_preserving_sign(progress.opening_usd)),
+        "remaining_usd": str(fraction_to_decimal_preserving_sign(progress.remaining_usd)),
+        "retired_usd": str(fraction_to_decimal_preserving_sign(progress.retired_usd)),
+        "retired_pct": str(fraction_to_decimal_preserving_sign(100 * fraction))
+        if fraction is not None
+        else None,
+        "already_exited": progress.already_exited,
+        "exited_tickers": list(progress.exited_tickers),
     }
 
 
@@ -62,10 +80,14 @@ def present_portfolio_evaluation(
                 "us_sleeve_whole_portfolio_pct": str(
                     transition.target.us_sleeve_whole_portfolio_pct
                 ),
-                "etf_pct": str(transition.target.etf_pct),
-                "direct_index_pct": str(transition.target.direct_index_pct),
             },
             "direct_equity_count": transition.direct_equity_count,
             "completion_etf_tickers": list(transition.completion_etf_tickers),
+            "stock_exit": _stock_exit_view(transition.stock_exit)
+            if transition.stock_exit
+            else None,
+            "net_out_of_us_usd": str(
+                fraction_to_decimal_preserving_sign(transition.net_out_of_us_usd)
+            ),
         }
     return {"allocation": allocation, "us_transition": transition_view}

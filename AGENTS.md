@@ -22,15 +22,15 @@ Local, single-user, **single-account** tax-aware decision-support app for a sing
 
 ## Source precedence & decisions
 
-1. `docs/01_functional_specification.md` — financial semantics, UX, and acceptance rules.
-2. `docs/02_technical_specification.md` — architecture, data model, tax netting equations, APIs, and solver design.
+1. `docs/01_functional_specification.md` and `docs/optimizer/functional_specification.md` — financial semantics, UX, and acceptance rules.
+2. `docs/02_technical_specification.md` and `docs/optimizer/technical_specification.md` — architecture, data model, tax netting equations, APIs, and solver design.
 3. `docs/portfolio_tax_optimizer_reference.html` — visual/layout reference **only**; its illustrative numbers never override specs.
 
 - All sleeves, target percentages, ETF candidates, wash-sale rules, tax rates, carryforwards, TLH targets, gain budgets, and batch limits are configurable product data, not constants.
 - Backlog is the canonical decision record. Use the [`backlog-decisions` skill](.agents/skills/backlog-decisions/SKILL.md) when starting or resuming Backlog work and before cross-cutting financial, lifecycle, API, or persistence changes. Record durable choices and cite their IDs in briefs; keep requirements in the specs and delivery-only approvals in the affected task or milestone.
 - Resolve routine technical choices autonomously. Ask the owner about business semantics, workflow restrictions, or decisions that materially change scope, behavior, or risk. Use the agent's interactive question tool when available for clear choices, and give a recommendation and its trade-off. For open-ended questions or when the tool is unavailable, ask in chat. Pause affected work until the owner replies; never infer approval.
 - Decisions cannot override specs—update affected specs for approved behavior changes and verify agreed behavior end to end.
-- For optimizer quality/benchmark work, follow `docs/optimizer_quality_protocol.md`.
+- For optimizer quality/benchmark work, follow `docs/optimizer/quality_assessment.md`.
 
 ## Core invariants
 

@@ -28,21 +28,11 @@ def test_openapi_http_preserves_exact_sqlite_integer_bounds() -> None:
     response = TestClient(default_app).get("/openapi.json")
     assert response.status_code == 200
     schemas = response.json()["components"]["schemas"]
-    expected = {
-        "SleeveInput": ("sort_order",),
-        "PolicySettingsInput": (
-            "max_sell_tickers_per_batch",
-            "max_sell_lots_per_batch",
-            "max_total_orders_per_batch",
-        ),
-    }
-    for schema_name, property_names in expected.items():
-        for property_name in property_names:
-            property_schema = schemas[schema_name]["properties"][property_name]
-            assert type(property_schema["minimum"]) is int
-            assert property_schema["minimum"] == -(2**63)
-            assert type(property_schema["maximum"]) is int
-            assert property_schema["maximum"] == 2**63 - 1
+    property_schema = schemas["SleeveInput"]["properties"]["sort_order"]
+    assert type(property_schema["minimum"]) is int
+    assert property_schema["minimum"] == -(2**63)
+    assert type(property_schema["maximum"]) is int
+    assert property_schema["maximum"] == 2**63 - 1
 
 
 def _response_schema(response: dict[str, object]) -> dict[str, object]:
@@ -181,7 +171,12 @@ def test_exact_decimal_openapi_input_and_runtime_float_rejection() -> None:
     settings["target_retained_net_loss_usd"] = 12.5
     with pytest.raises(ValidationError, match="exact strings or integers"):
         PolicySettingsInput.model_validate(settings)
-    assert OptimizerRunInput.model_validate(dict[str, object]()).proposed_trade_date is None
+    assert (
+        OptimizerRunInput.model_validate(
+            {"request_id": "9137cae9-f3d1-42bb-8f54-b2ce0d8e3562"}
+        ).proposed_trade_date
+        is None
+    )
 
 
 def test_errors_are_consistently_serialized_and_future_routes_fail_closed(

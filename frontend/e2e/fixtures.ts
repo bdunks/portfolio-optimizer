@@ -21,10 +21,12 @@ type ManagedProcess = {
 export type SeededBrowserApp = {
   baseUrl: string;
   apiBaseUrl: string;
+  restartBackend: () => Promise<void>;
 };
 
 type AppFixtures = {
   seededApp: SeededBrowserApp;
+  transitionApp: SeededBrowserApp;
 };
 
 const frontendDirectory = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -125,7 +127,10 @@ async function waitForFrontend(baseUrl: string, processHandle: ManagedProcess): 
   );
 }
 
-async function withSeededApp(use: (app: SeededBrowserApp) => Promise<void>): Promise<void> {
+async function withSeededApp(
+  use: (app: SeededBrowserApp) => Promise<void>,
+  factory?: Parameters<typeof startIsolatedBackend>[2],
+): Promise<void> {
   const tempDirectory = mkdtempSync(join(tmpdir(), 'portfolio-optimizer-e2e-'));
   const databasePath = join(tempDirectory, 'isolated.sqlite3');
   assertTempDatabasePath(databasePath);
@@ -138,11 +143,18 @@ async function withSeededApp(use: (app: SeededBrowserApp) => Promise<void>): Pro
     let frontendPort = await availableLoopbackPort();
     while (frontendPort === backendPort) frontendPort = await availableLoopbackPort();
 
-    backend = await startIsolatedBackend(databasePath, backendPort);
+    backend = await startIsolatedBackend(databasePath, backendPort, factory);
     frontend = startFrontend(frontendPort, backend.baseUrl);
     const baseUrl = `http://127.0.0.1:${frontendPort}`;
     await waitForFrontend(baseUrl, frontend);
-    await use({ baseUrl, apiBaseUrl: backend.baseUrl });
+    await use({
+      baseUrl,
+      apiBaseUrl: backend.baseUrl,
+      restartBackend: async () => {
+        await backend?.stop();
+        backend = await startIsolatedBackend(databasePath, backendPort, factory);
+      },
+    });
   } finally {
     if (frontend) {
       try {
@@ -170,6 +182,7 @@ async function withSeededApp(use: (app: SeededBrowserApp) => Promise<void>): Pro
 
 export const test = base.extend<AppFixtures>({
   seededApp: async ({}, use) => withSeededApp(use),
+  transitionApp: async ({}, use) => withSeededApp(use, 'create_transition_browser_app'),
 });
 
 export { expect };

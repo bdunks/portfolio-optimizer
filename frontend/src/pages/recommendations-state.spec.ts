@@ -1,4 +1,10 @@
 import { describe, expect, it } from 'vitest';
+import { renderToString } from '@vue/server-renderer';
+import { createPinia } from 'pinia';
+import { createSSRApp } from 'vue';
+import { api } from '@/services/api';
+import { createWorkspaceStore } from '@/stores/workspace-store';
+import RecommendationsPage from './RecommendationsPage.vue';
 import type {
   FrozenRunDisplayContextResponse,
   OptimizerRecommendationsResponse,
@@ -19,7 +25,7 @@ import {
 
 const frozenDisplayContext = {
   available: true,
-  source: 'policy_revision',
+  source: 'frozen_input_bundle',
   policy_revision_id: 'policy-fixture',
   revision_number: 1,
   created_at: '2025-01-01T00:00:00Z',
@@ -31,6 +37,7 @@ const frozenDisplayContext = {
 } satisfies FrozenRunDisplayContextResponse;
 const run = {
   run_id: 'run-fixture',
+  basket_revision: 1,
   status: 'complete',
   policy_revision_id: 'policy-fixture',
   source_generation: 1,
@@ -39,7 +46,8 @@ const run = {
   actionable: false,
   input_fingerprint: null,
   source_checksum: null,
-  batch_settings: {},
+  mode: 'orders_20',
+  batch_settings: { mode: 'orders_20', order_limit: 20 },
   estimated_realized_st_usd: '-4.00',
   estimated_realized_lt_usd: '0.00',
   estimated_tax_benefit_usd: null,
@@ -353,8 +361,8 @@ describe('recommendations selection state', () => {
         no_trade_reason: null,
       }),
     ).toBeNull();
-    expect(optimizerOutcomeMessage({ status: 'timeout', no_trade_reason: null })).toContain(
-      'time limit',
+    expect(optimizerOutcomeMessage({ status: 'failed', no_trade_reason: null })).toContain(
+      'failed',
     );
     expect(optimizerOutcomeMessage({ status: 'failed', no_trade_reason: null })).toContain(
       'failed',
@@ -409,6 +417,24 @@ describe('recommendations selection state', () => {
     }
   });
 
+  it('restores SELL groups without requesting a cash-funded BUY group', () => {
+    const cleared: OptimizerRecommendationsResponse = {
+      ...run,
+      groups: [
+        { ...run.groups[0]!, selected: false, leg_ids: [] },
+        { ...run.groups[1]!, selected: true, leg_ids: ['buy-shared'] },
+      ],
+      consolidated_legs: [
+        { ...run.consolidated_legs[2]!, selected: true, group_ids: ['group-b'], dependencies: [] },
+      ],
+    };
+
+    expect(requestGroupSelection(cleared, 'group-a', true)).toEqual({
+      selected_group_ids: ['group-a'],
+    });
+    expect(requestAllGroupSelection(cleared)).toEqual({ selected_group_ids: ['group-a'] });
+  });
+
   it('recalculates selection for optimizer-produced groups only', () => {
     const selectedRun: OptimizerRecommendationsResponse = {
       ...run,
@@ -431,4 +457,111 @@ describe('recommendations selection state', () => {
       selected_group_ids: cleared.groups.map((group) => group.group_id),
     });
   });
+});
+
+it('reopens frozen Full scope with consolidated counts and the actual loss-first trade-off', async () => {
+  const proposed = {
+    cash_after_usd: '9',
+    retired_usd: '2000',
+    direct_usd: '1000',
+    orders: 3,
+    lots: 2,
+  };
+  const lossFirst = {
+    cash_after_usd: '9',
+    retired_usd: '500',
+    direct_usd: '2500',
+    orders: 2,
+    lots: 1,
+  };
+  const saved: OptimizerRecommendationsResponse = {
+    ...run,
+    mode: 'full_portfolio',
+    batch_settings: { mode: 'full_portfolio', order_limit: null },
+    lots_sold_count: 2,
+    orders_count: 3,
+    constraints_satisfied: true,
+    estimated_realized_st_usd: '0',
+    estimated_realized_lt_usd: '0',
+    estimated_tax_benefit_usd: '0',
+    estimated_tax_benefit_status: 'available',
+    tax_profile_configured: true,
+    groups: run.groups.map((group) => ({ ...group, selected: true, impact: null })),
+    consolidated_legs: run.consolidated_legs.map((leg, index) => {
+      if (leg.side === 'BUY') {
+        return {
+          ...leg,
+          selected: true,
+          shares: '1',
+          estimated_unit_price_usd: '2026',
+          estimated_notional_usd: '2026',
+        };
+      }
+      const price = index === 0 ? '500' : '1500';
+      const pl = index === 0 ? '-100' : '100';
+      return {
+        ...leg,
+        selected: true,
+        net_st_realized_usd: '0',
+        net_lt_realized_usd: pl,
+        estimated_unit_price_usd: price,
+        estimated_notional_usd: price,
+        selected_lots: leg.selected_lots.map((lot) => ({
+          ...lot,
+          selected: true,
+          st_lt: 'LT',
+          adjusted_basis_usd: index === 0 ? '600' : '1400',
+          realized_pl_usd: pl,
+        })),
+      };
+    }),
+    frozen_display_context: {
+      ...frozenDisplayContext,
+      settings: {
+        gain_budget_usd: null,
+        max_incremental_tax_cost_usd: '0',
+        short_term_tax_rate: '0.35',
+        long_term_tax_rate: '0.15',
+        target_retained_net_loss_usd: '0',
+      },
+    },
+    optimizer_metrics: {
+      comparisons: { cash_only: 'omitted', loss_first: 'validated', funded_no_gain: 'validated' },
+      allocation_review: {
+        decision: 'Including gains retires more individual stocks.',
+        stock_exit: 'full',
+        settled_buying_power_usd: '35',
+        sale_proceeds_usd: '2000',
+        buy_cost_usd: '2026',
+        proposed,
+        loss_first: lossFirst,
+        funded_no_gain: lossFirst,
+        loss_first_source: 'funded_no_gain',
+        versus_loss_first: { extra_retired_usd: '1500', extra_tax_usd: '0' },
+        gains_matched_by_basket_losses_usd: '100',
+      },
+    },
+  };
+  const pinia = createPinia();
+  const store = createWorkspaceStore({ ...api, getRecommendations: () => Promise.resolve(saved) })(
+    pinia,
+  );
+  const app = createSSRApp(RecommendationsPage).use(pinia);
+  try {
+    await store.openSavedRun(saved.run_id);
+    const html = await renderToString(app);
+    expect(store.optimizerMode).toBe('orders_20');
+    expect(html).toContain('Full portfolio · 3 orders ·');
+    expect(html).toContain('2 SELL lots');
+    expect(html).toMatch(/Order limit<\/dt><dd[^>]*>Uncapped/);
+    expect(html).toMatch(/Gross gains allowed<\/dt><dd[^>]*>Uncapped/);
+    expect(html).toMatch(/Maximum added tax<\/dt><dd[^>]*>0/);
+    expect(html).toContain('Cash only: skipped or incomplete');
+    expect(html).toContain('Opening settled buying power');
+    expect(html).toContain('Compared with the strongest validated loss-first alternative:');
+    expect(html).toContain('1500 USD more stock retired · 0 USD incremental modeled tax cost.');
+    expect(html).toContain('Source: funded no-gain basket');
+  } finally {
+    store.$dispose();
+  }
 });

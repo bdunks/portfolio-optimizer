@@ -53,7 +53,7 @@
                       formatUsd(lot.realized_pl_usd)
                     }}</span>
                     · {{ lot.st_lt }}</TableCell
-                  ><TableCell>{{ group.rationale }}</TableCell>
+                  ><TableCell>{{ purpose(leg) }}</TableCell>
                 </TableRow>
               </template>
               <TableRow v-else>
@@ -91,7 +91,12 @@
                     LT
                   </template>
                 </TableCell>
-                ><TableCell>Replacement BUY</TableCell>
+                <TableCell>
+                  {{ purpose(leg) }}
+                  <p v-if="leg.dependencies?.length" class="m-0 text-xs text-muted-foreground">
+                    Depends on: {{ dependencySummary(leg, allLegs) }}
+                  </p>
+                </TableCell>
               </TableRow>
             </template>
             <TableRow v-if="!legs.length">
@@ -106,6 +111,13 @@
           </TableBody>
         </Table>
       </div>
+      <p v-if="group.impact && group.selected" class="m-0 text-sm tabular-nums">
+        Group sale proceeds: {{ formatUsd(group.impact.sell_proceeds_usd) }}.
+        <template v-if="group.impact.replacement_buy_cost_usd !== null">
+          Attributed BUY cost: {{ formatUsd(group.impact.replacement_buy_cost_usd) }}.
+        </template>
+        Wash status: {{ group.impact.wash_status }}.
+      </p>
       <p class="m-0 text-xs text-muted-foreground">
         Selection changes request an API re-solve; they do not approve or place trades. BUY
         quantities are auto-sized on re-solve.
@@ -133,17 +145,28 @@ import {
 } from '@/components/ui/table';
 import type { GroupSelectionIntent } from '@/components/trade-review-types';
 import type { RecommendationGroupResponse, RecommendationLegResponse } from '@/types/api';
+import { dependencySummary } from '@/pages/recommendations-state';
 import { formatUsd } from '@/utils/display-values';
 import { isNegativeExactUsd, isZeroExactUsd, sumExactUsd } from '@/utils/exact-usd';
 const props = defineProps<{
   group: RecommendationGroupResponse;
   legs: RecommendationLegResponse[];
+  allLegs: RecommendationLegResponse[];
   sleeveLabel: string;
   canChangeSelection: boolean;
 }>();
 const emit = defineEmits<{
   groupSelection: [intent: GroupSelectionIntent];
 }>();
+function purpose(leg: RecommendationLegResponse): string {
+  const details = leg.details;
+  if (typeof details?.purpose !== 'string') {
+    return leg.side === 'SELL' ? props.group.rationale : 'BUY purpose unavailable';
+  }
+  return typeof details.sleeve_label === 'string' && details.sleeve_label
+    ? `${details.purpose} · ${details.sleeve_label}`
+    : details.purpose;
+}
 const sellLots = computed(() =>
   props.legs.flatMap((leg) => (leg.side === 'SELL' ? leg.selected_lots : [])),
 );

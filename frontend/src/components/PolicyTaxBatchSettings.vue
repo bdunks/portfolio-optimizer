@@ -13,13 +13,10 @@
           role="heading"
           aria-level="2"
         >
-          Tax &amp; Batch Settings
+          Tax &amp; Transition Settings
         </CardTitle>
         <CardDescription class="m-0 text-sm text-muted-foreground">
-          Blank nullable values are sent as null; blank required values are never guessed as zero.
-          Amounts remain exact API decimal strings. Replacement ETF buys are the default
-          reinvestment behavior, and gain sales are governed by the incremental realized-gain
-          budget. Any future order still requires individual user approval.
+          Set the tax facts and protections used to estimate and review proposed trades.
         </CardDescription>
       </CardHeader>
       <CardContent>
@@ -41,10 +38,18 @@
           </AlertDescription>
         </Alert>
 
+        <p v-if="taxFactsLocked || taxFactsUnverified" class="mb-4 text-sm" role="status">
+          {{
+            taxFactsLocked
+              ? 'Actual YTD, rates, carryforwards and retained-loss assumptions are locked until you finish the transition.'
+              : 'Tax facts are not editable until transition status is confirmed.'
+          }}
+          Other policy settings remain editable.
+        </p>
         <TooltipProvider>
           <form
             :id="`${sectionId}-form`"
-            aria-label="Tax and batch settings"
+            aria-label="Tax and transition settings"
             class="flex flex-col gap-6"
             @submit.prevent
           >
@@ -59,7 +64,7 @@
               <FieldDescription v-if="group.helpTop" class="text-sm text-muted-foreground m-0">
                 {{ group.helpTop }}
               </FieldDescription>
-              <FieldGroup class="tax-fields grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4">
+              <FieldGroup class="tax-fields grid grid-cols-1 gap-4 md:grid-cols-2">
                 <PolicyTaxSettingField
                   v-for="parameter in group.fields"
                   :key="parameter.name"
@@ -70,83 +75,16 @@
                   :inputmode="parameter.inputmode"
                   v-bind="fieldAddonProps(parameter)"
                   :help="parameter.help"
+                  :disabled="
+                    (taxFactsLocked || taxFactsUnverified) &&
+                    lockedTaxSettings.some((key) => key === parameter.name)
+                  "
                   :errors="fieldErrorMessages(parameter.name)"
                   @update:model-value="emit('change-setting', parameter.name, $event)"
                   @blur="touchedFields.add(parameter.name)"
                 />
               </FieldGroup>
-              <FieldDescription v-if="group.helpBottom" class="text-sm text-muted-foreground m-0">
-                {{ group.helpBottom }}
-              </FieldDescription>
             </div>
-
-            <Collapsible
-              v-for="drawer in advancedDrawers"
-              :key="drawer.key"
-              v-model:open="drawerOpenState[drawer.key]"
-              :data-advanced-drawer="drawer.key"
-              class="rounded-lg border bg-card p-3"
-            >
-              <CollapsibleTrigger as-child>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  class="flex h-auto w-full flex-wrap items-center justify-between gap-2 px-2 py-1.5 text-left"
-                  :data-advanced-drawer-trigger="drawer.key"
-                >
-                  <span class="flex items-center gap-2 font-semibold">
-                    <ChevronDown
-                      aria-hidden="true"
-                      data-icon="inline-start"
-                      :class="
-                        cn('transition-transform', drawerOpenState[drawer.key] ? 'rotate-180' : '')
-                      "
-                    />
-                    <span>{{ drawer.title }}</span>
-                  </span>
-                  <Badge
-                    v-if="drawer.errorCount > 0"
-                    variant="destructive"
-                    role="status"
-                    :data-advanced-drawer-errors="drawer.key"
-                  >
-                    {{ drawer.errorCount }}
-                    {{ drawer.errorCount === 1 ? 'error' : 'errors' }}
-                  </Badge>
-                </Button>
-              </CollapsibleTrigger>
-              <CollapsibleContent>
-                <div class="flex flex-col gap-3 pt-3">
-                  <FieldDescription class="text-sm text-muted-foreground m-0">
-                    {{ drawer.description }}
-                  </FieldDescription>
-                  <Alert v-if="drawer.sumErrors.length" variant="destructive" role="alert">
-                    <AlertDescription>
-                      <ul class="m-0 list-disc space-y-1 pl-5">
-                        <li v-for="message in drawer.sumErrors" :key="message">{{ message }}</li>
-                      </ul>
-                    </AlertDescription>
-                  </Alert>
-                  <FieldGroup :class="drawer.gridClass">
-                    <PolicyTaxSettingField
-                      v-for="parameter in drawer.fields"
-                      :key="parameter.name"
-                      :input-id="`${sectionId}-${parameter.idSuffix}`"
-                      :error-id="`${sectionId}-${parameter.idSuffix}-error`"
-                      :label="parameter.label"
-                      :model-value="settings[parameter.name] ?? ''"
-                      :inputmode="parameter.inputmode"
-                      v-bind="fieldAddonProps(parameter)"
-                      :help="parameter.help"
-                      :errors="fieldErrorMessages(parameter.name)"
-                      @update:model-value="emit('change-setting', parameter.name, $event)"
-                      @blur="touchedFields.add(parameter.name)"
-                    />
-                  </FieldGroup>
-                </div>
-              </CollapsibleContent>
-            </Collapsible>
           </form>
         </TooltipProvider>
       </CardContent>
@@ -155,26 +93,23 @@
 </template>
 
 <script setup lang="ts">
-import { ChevronDown } from '@lucide/vue';
-
-import { cn } from 'cn';
 import { computed, reactive, useId } from 'vue';
 import PolicyTaxSettingField from '@/components/PolicyTaxSettingField.vue';
 import { Alert, AlertDescription } from '@/components/ui/alert';
-import { Badge } from '@/components/ui/badge';
-import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { FieldDescription, FieldGroup } from '@/components/ui/field';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { policySettingErrors } from '@/pages/policy-form';
 import type { EditablePolicySettings, LoadedTaxRates } from '@/pages/policy-form';
 import type { PolicyValidationErrorResponse } from '@/pages/policy-form';
+import { lockedTaxSettings } from '@/utils/transition-display';
 
 const props = withDefaults(
   defineProps<{
     settings: EditablePolicySettings;
     loadedTaxRates: LoadedTaxRates | undefined;
+    taxFactsLocked?: boolean;
+    taxFactsUnverified?: boolean;
 
     validationErrors?: readonly PolicyValidationErrorResponse[];
   }>(),
@@ -256,170 +191,93 @@ const tlhAndBudgetFields: readonly SettingFieldConfig[] = [
   {
     name: 'target_retained_net_loss_usd',
     idSuffix: 'target-retained-net-loss',
-    label: 'Target retained net loss (USD)',
+    label: 'Retained-loss credit cap (USD)',
     inputmode: 'decimal',
     prefix: '$',
-    help: 'Desired year-end net capital loss target (for example $3,000 for IRC §1211(b) ordinary-income deduction); harvesting stops once reached.',
+    help: 'Caps the net loss eligible for discounted carryforward credit, not the losses you can realize. The modeled ordinary deduction is still capped at $3,000; carryforward credit is discounted by 50%.',
   },
   {
     name: 'gain_budget_usd',
     idSuffix: 'gain-budget',
-    label: 'Incremental realized-gain budget (USD, nullable)',
+    label: 'Gross gains allowed (USD)',
     inputmode: 'decimal',
     placeholder: 'No limit',
     prefix: '$',
-    help: 'Sole cap on incremental realized gains from appreciated-lot sales (0 blocks positive-gain sales; positive caps them; blank allows uncapped gain sales).',
+    help: 'Sum of all positive realized lot gains, without loss offsets. Zero bars appreciated-lot sales.',
   },
   {
     name: 'max_incremental_tax_cost_usd',
     idSuffix: 'max-incremental-tax-cost',
-    label: 'Maximum incremental estimated tax cost (USD, nullable)',
+    label: 'Maximum added tax (USD)',
     inputmode: 'decimal',
     placeholder: 'No limit',
     prefix: '$',
-    help: 'Optional cap on net incremental estimated tax liability generated by the recommended trade batch. Blank removes this cap.',
+    help: 'Limits the modeled tax increase after netting. A zero tax cap can still allow gains offset by losses.',
   },
 ];
 
-const batchLimitFields: readonly SettingFieldConfig[] = [
-  {
-    name: 'max_sell_tickers_per_batch',
-    idSuffix: 'max-sell-tickers',
-    label: 'Maximum sell tickers per batch',
-    inputmode: 'numeric',
-    help: 'Maximum number of distinct tickers with SELL legs in a single batch, keeping manual order review manageable.',
-  },
-  {
-    name: 'max_sell_lots_per_batch',
-    idSuffix: 'max-sell-lots',
-    label: 'Maximum sell lots per batch',
-    inputmode: 'numeric',
-    help: 'Maximum number of individual tax lots sold in one batch. Multiple sold lots of the same ticker consolidate into one SELL order.',
-  },
-  {
-    name: 'max_total_orders_per_batch',
-    idSuffix: 'max-total-orders',
-    label: 'Maximum total orders per batch',
-    inputmode: 'numeric',
-    help: 'Maximum combined count of consolidated SELL orders and replacement BUY orders in a single batch.',
-  },
-];
-
-const objectiveParameters: readonly SettingFieldConfig[] = [
-  {
-    name: 'objective_band_weight',
-    idSuffix: 'objective_band_weight',
-    label: 'Band objective weight',
-    inputmode: 'decimal',
-    help: 'Relative solver penalty for sleeve drift outside configured ± pp tolerance bands (must be >= 0).',
-  },
-  {
-    name: 'objective_allocation_weight',
-    idSuffix: 'objective_allocation_weight',
-    label: 'Allocation objective weight',
-    inputmode: 'decimal',
-    help: 'Relative solver weight on moving sleeve weights toward configured targets, including US transition progress (must be >= 0).',
-  },
-  {
-    name: 'objective_tax_weight',
-    idSuffix: 'objective_tax_weight',
-    label: 'Tax objective weight',
-    inputmode: 'decimal',
-    help: 'Relative solver weight on net tax-benefit / tax-cost impact computed from IRS ST/LT netting (must be >= 0).',
-  },
-  {
-    name: 'objective_cleanup_weight',
-    idSuffix: 'objective_cleanup_weight',
-    label: 'Cleanup objective weight',
-    inputmode: 'decimal',
-    help: 'Relative solver bonus for reducing total open tax-lot and individual-stock position count (must be >= 0).',
-  },
-];
-
-const advancedTlhFields: readonly SettingFieldConfig[] = [
+const harvestFields: readonly SettingFieldConfig[] = [
   {
     name: 'min_tlh_loss_pct',
     idSuffix: 'min-tlh-loss-pct',
-    label: 'Minimum TLH loss (%)',
+    label: 'Minimum loss per lot (%)',
     inputmode: 'decimal',
     suffix: '%',
-    help: 'Minimum unrealized loss as a percentage of lot market value for tax-loss harvesting screening (0–100; 0 disables). Does not block DI small-lot cleanup or band rebalancing.',
+    help: 'Minimum ETF loss as a percentage of the amount recommended for sale (0–100; 0 disables). Does not apply to individual stock exits.',
   },
   {
     name: 'min_tlh_loss_usd',
     idSuffix: 'min-tlh-loss-usd',
-    label: 'Minimum TLH loss (USD)',
+    label: 'Minimum loss per lot (USD)',
     inputmode: 'decimal',
     prefix: '$',
-    help: 'Minimum unrealized dollar loss per lot for tax-loss harvesting screening (0 disables). Does not block DI small-lot cleanup or band rebalancing.',
+    help: 'Minimum dollar loss on the proposed ETF lot quantity (0 disables). Does not apply to individual stock exits.',
   },
 ];
-
-const advancedSettingsFields = [...advancedTlhFields, ...objectiveParameters];
 
 type VisibleFieldGroup = {
   key: string;
   title: string;
   helpTop?: string;
-  helpBottom?: string;
   fields: readonly SettingFieldConfig[];
 };
 
 const visibleFieldGroups: readonly VisibleFieldGroup[] = [
   {
     key: 'tax-carryforwards',
-    title: 'Marginal tax rates and carryforwards',
+    title: 'Tax facts',
     helpTop:
       'Enter ST/LT marginal tax rates as percentages (0–100; e.g., 37 means 37% and is saved on the API as 0.37). Blank rates stay null and make tax estimates unavailable.',
-    fields: taxAndCarryforwardFields.slice(0, 4),
+    fields: taxAndCarryforwardFields,
   },
   {
-    key: 'realized-budgets',
-    title: 'Realized activity, retained TLH target, and trading budgets',
-    fields: [
-      ...taxAndCarryforwardFields.slice(4),
-      ...tlhAndBudgetFields.filter(
-        (field) =>
-          field.name === 'target_retained_net_loss_usd' || field.name === 'gain_budget_usd',
-      ),
-    ],
+    key: 'ceilings',
+    title: 'Independent ceilings',
+    helpTop:
+      'Blank means uncapped for a proposed basket; zero is binding. An open transition also uses the tighter opening and current ceiling, without resetting prior estimates.',
+    fields: tlhAndBudgetFields.slice(1),
   },
   {
-    key: 'batch-limits',
-    title: 'Small-batch execution limits and tax cap',
-    fields: [
-      ...tlhAndBudgetFields.filter((field) => field.name === 'max_incremental_tax_cost_usd'),
-      ...batchLimitFields,
-    ],
+    key: 'retained-loss',
+    title: 'Retained-loss credit',
+    fields: tlhAndBudgetFields.slice(0, 1),
+  },
+  {
+    key: 'harvest',
+    title: 'What counts as a harvest?',
+    helpTop: 'Each ETF lot sale must pass both enabled tests. Zero disables only that test.',
+    fields: harvestFields,
   },
 ];
 
-const renderedFieldNames = new Set<string>([
-  ...taxAndCarryforwardFields.map((field) => field.name),
-  ...tlhAndBudgetFields.map((field) => field.name),
-  ...batchLimitFields.map((field) => field.name),
-  ...advancedTlhFields.map((field) => field.name),
-  ...objectiveParameters.map((field) => field.name),
-]);
-
-const drawerOpenState = reactive({
-  optimizer: false,
-});
-
-const settingsSectionErrors = computed(() =>
-  props.validationErrors.filter(
-    (error) => error.section === 'settings' && error.field !== 'us_etf_target_pct',
-  ),
+const renderedFieldNames = new Set<string>(
+  visibleFieldGroups.flatMap((group) => group.fields.map((field) => field.name)),
 );
-const objectiveWeightsSumErrors = computed(() =>
-  settingsSectionErrors.value
-    .filter((error) => error.section === 'settings' && error.field === 'objective_weights')
-    .map((error) => error.message),
+const settingsSectionErrors = computed(() =>
+  props.validationErrors.filter((error) => error.section === 'settings'),
 );
 const unmatchedSettingsErrors = computed(() =>
-  settingsSectionErrors.value.filter(
-    (error) => error.field !== 'objective_weights' && !renderedFieldNames.has(error.field),
-  ),
+  settingsSectionErrors.value.filter((error) => !renderedFieldNames.has(error.field)),
 );
 
 const localSettingErrors = computed(() =>
@@ -445,25 +303,4 @@ function fieldAddonProps(parameter: SettingFieldConfig): {
     ...(parameter.suffix === undefined ? {} : { suffix: parameter.suffix }),
   };
 }
-
-const advancedOptimizerErrorCount = computed(
-  () =>
-    advancedSettingsFields.reduce(
-      (total, parameter) => total + fieldErrorMessages(parameter.name).length,
-      0,
-    ) + objectiveWeightsSumErrors.value.length,
-);
-
-const advancedDrawers = computed(() => [
-  {
-    key: 'optimizer' as const,
-    title: 'Advanced Optimizer Settings',
-    description:
-      'Set tax-loss-harvesting thresholds and required nonnegative relative objective weights with a positive sum.',
-    fields: advancedSettingsFields,
-    gridClass: 'tax-fields grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4',
-    sumErrors: objectiveWeightsSumErrors.value,
-    errorCount: advancedOptimizerErrorCount.value,
-  },
-]);
 </script>

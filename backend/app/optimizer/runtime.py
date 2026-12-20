@@ -1,281 +1,204 @@
-"""Bounded, killable process execution for optimizer computations.
-
-Inputs passed to :meth:`ProcessSupervisor.run` must be immutable snapshots and
-pickleable. Worker callables must be importable top-level functions. Workers
-return candidate data only; the request owner remains responsible for all
-independent validation and publication.
-"""
+"""Killable optimizer processes with an async, data-only transport."""
 
 from __future__ import annotations
 
 import asyncio
-import math
-import multiprocessing
-import time
+import json
+import os
+import socket
+import sys
 from collections.abc import Callable
 from contextlib import suppress
-from dataclasses import dataclass, field
-from multiprocessing.connection import Connection
-from multiprocessing.process import BaseProcess
-from typing import TypeVar
+from functools import partial
+from inspect import isfunction
+from typing import Literal, cast
 
-DEFAULT_TIMEOUT_SECONDS = 10.0
-DEFAULT_VALIDATION_RESERVE_SECONDS = 2.0
+from app.optimizer.wire import FRAME_LIMIT, Decoder, frames
+from app.schemas import OptimizerStage
 
-InputT = TypeVar("InputT")
-ResultT = TypeVar("ResultT")
+type SearchStage = Literal["comparing", "sizing"]
+type StageReporter = Callable[[SearchStage], None]
 
 
 class WorkerCapacityError(RuntimeError):
     """Raised immediately when all worker slots are occupied."""
 
 
-class WorkerTimeoutError(TimeoutError):
-    """Raised when the worker misses its computation deadline."""
-
-
 class WorkerExecutionError(RuntimeError):
     """Raised when the child callable fails or cannot return a result."""
 
 
-@dataclass(frozen=True, slots=True)
-class WorkerResult[T]:
-    """Untrusted child output and the deadlines needed by parent validation."""
-
-    value: T
-    computation_deadline: float
-    overall_deadline: float
-
-
-def remaining_seconds(deadline: float) -> float:
-    """Return nonnegative time remaining against an absolute ``time.monotonic`` deadline."""
-
-    return max(0.0, deadline - time.monotonic())
-
-
-def _child_entry[InputT, ResultT](
-    connection: Connection,
-    worker: Callable[[InputT, float], ResultT],
-    worker_input: InputT,
-    deadline: float,
-) -> None:
-    try:
-        try:
-            value = worker(worker_input, deadline)
-            message: tuple[str, object] = ("ok", value)
-        except Exception as error:  # noqa: BLE001 - serialize child failures to parent
-            message = ("error", f"{type(error).__name__}: {error}")
-        try:
-            connection.send(message)
-        except Exception as error:  # noqa: BLE001 - report serialization failures
-            # A non-pickleable return value still exits cleanly and is reported.
-            with suppress(Exception):
-                connection.send(("error", f"Worker result could not be serialized: {error}"))
-    finally:
-        connection.close()
-
-
-@dataclass(slots=True)
-class _WorkerHandle:
-    process: BaseProcess
-    parent_connection: Connection
-    child_connection: Connection
-    setup_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
-    startup_task: asyncio.Task[None] | None = None
-    receiver_task: asyncio.Task[object] | None = None
-    cleanup_task: asyncio.Task[None] | None = None
+def _worker_specification(worker: Callable[..., object], spread: bool) -> str:
+    bound: tuple[object, ...] = ()
+    if isinstance(worker, partial):
+        if worker.keywords:
+            raise ValueError("Optimizer worker bootstrap takes positional scalar arguments only")
+        bound, worker = worker.args, worker.func
+    if (
+        not isfunction(worker)
+        or worker.__name__ != worker.__qualname__
+        or worker.__module__ == "__main__"
+    ):
+        raise ValueError("Optimizer workers must be importable module-level functions")
+    if any(type(value) not in (str, int, bool, type(None)) for value in bound):
+        raise ValueError("Optimizer worker bootstrap takes positional scalar arguments only")
+    specification = json.dumps((worker.__module__, worker.__name__, bound, spread))
+    if len(specification) > 4096:
+        raise ValueError("Optimizer worker bootstrap is too large")
+    return specification
 
 
 class ProcessSupervisor:
-    """Run a bounded number of computations in independently killable processes."""
-
     def __init__(self, max_workers: int = 2) -> None:
         if max_workers < 1:
             raise ValueError("max_workers must be at least 1")
         self._max_workers = max_workers
-        self._active: dict[BaseProcess, _WorkerHandle] = {}
+        self._active: set[asyncio.Task[object]] = set()
         self._closed = False
 
     @property
     def active_workers(self) -> int:
-        """Number of jobs still holding a worker capacity slot."""
-
         return len(self._active)
 
-    async def run(
+    async def run[InputT, ResultT](
         self,
         worker_input: InputT,
-        worker: Callable[[InputT, float], ResultT],
+        worker: Callable[[InputT, StageReporter], ResultT],
         *,
-        timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
-        validation_reserve_seconds: float = DEFAULT_VALIDATION_RESERVE_SECONDS,
-    ) -> WorkerResult[ResultT]:
-        """Run one worker and reserve time before the overall deadline for validation."""
+        on_stage: Callable[[OptimizerStage], None] | None = None,
+    ) -> ResultT:
+        return cast(ResultT, await self.execute(worker_input, worker, on_stage=on_stage))
 
+    async def execute(
+        self,
+        worker_input: object,
+        worker: Callable[..., object],
+        *,
+        spread: bool = False,
+        on_stage: Callable[[OptimizerStage], None] | None = None,
+    ) -> object:
         if self._closed:
             raise RuntimeError("ProcessSupervisor is closed")
-        try:
-            valid_timeout = (
-                math.isfinite(timeout_seconds) and 0 < timeout_seconds <= DEFAULT_TIMEOUT_SECONDS
-            )
-            valid_reserve = (
-                math.isfinite(validation_reserve_seconds) and validation_reserve_seconds >= 0
-            )
-        except TypeError as error:
-            raise ValueError("timeout and validation reserve must be finite numbers") from error
-        if not valid_timeout:
-            raise ValueError(
-                f"timeout must be finite and between 0 and {DEFAULT_TIMEOUT_SECONDS} seconds"
-            )
-        if not valid_reserve or validation_reserve_seconds >= timeout_seconds:
-            raise ValueError(
-                "validation reserve must be finite, nonnegative, and less than timeout"
-            )
         if len(self._active) >= self._max_workers:
             raise WorkerCapacityError("optimizer worker capacity is full")
-
-        # Start the budget before process setup/argument serialization. Startup and
-        # connection decoding run off-loop but remain owned by this bounded job.
-        overall_deadline = time.monotonic() + timeout_seconds
-        computation_deadline = overall_deadline - validation_reserve_seconds
-        context = multiprocessing.get_context("spawn")
-        parent_connection, child_connection = context.Pipe(duplex=False)
-        process = context.Process(
-            target=_child_entry,
-            args=(child_connection, worker, worker_input, computation_deadline),
-            daemon=True,
-        )
-        handle = _WorkerHandle(process, parent_connection, child_connection)
-        self._active[process] = handle
+        specification = _worker_specification(worker, spread)
+        task = asyncio.create_task(self._exchange(worker_input, specification, on_stage))
+        self._active.add(task)
         try:
-            async with handle.setup_lock:
-                handle.startup_task = asyncio.create_task(asyncio.to_thread(process.start))
-                await self._wait_task_until(handle.startup_task, computation_deadline)
-                child_connection.close()
-
-                # recv() may block on a partial frame or spend time reconstructing a
-                # result. Its single reader is bounded by active job slots and owned
-                # through cleanup; it never blocks the event loop.
-                handle.receiver_task = asyncio.create_task(
-                    asyncio.to_thread(parent_connection.recv)
-                )
-            try:
-                message = await self._wait_task_until(handle.receiver_task, computation_deadline)
-            except EOFError as error:
-                raise WorkerExecutionError("worker exited without a result") from error
-            if time.monotonic() >= computation_deadline:
-                raise WorkerTimeoutError("optimizer computation deadline exceeded")
-            if (
-                not isinstance(message, tuple)
-                or len(message) != 2
-                or not isinstance(message[0], str)
-            ):
-                raise WorkerExecutionError("worker returned a malformed result")
-            status, payload = message
-            if status != "ok":
-                raise WorkerExecutionError(str(payload))
-            return WorkerResult(payload, computation_deadline, overall_deadline)
+            return await asyncio.shield(task)
+        except asyncio.CancelledError:
+            if not task.cancelling():
+                task.cancel()
+            await self._join(task)
+            raise
         finally:
-            await self._await_cleanup(handle)
+            self._active.discard(task)
+
+    @staticmethod
+    async def _join(task: asyncio.Task[object]) -> None:
+        while not task.done():
+            try:
+                await asyncio.shield(task)
+            except asyncio.CancelledError:
+                continue
+            except Exception:  # noqa: BLE001 - cancellation owns the worker outcome
+                break
+        if not task.cancelled():
+            task.exception()
 
     async def aclose(self) -> None:
-        """Stop new work and await the same per-job cleanup used by run()."""
-
         self._closed = True
-        handles = tuple(self._active.values())
-        await asyncio.gather(*(self._await_cleanup(handle) for handle in handles))
+        caller = asyncio.current_task()
+        assert caller is not None
+        cancelling = caller.cancelling()
+        jobs = tuple(self._active)
+        for task in jobs:
+            if not task.cancelling():
+                task.cancel()
+        for task in jobs:
+            await self._join(task)
+            self._active.discard(task)
+        if caller.cancelling() > cancelling:
+            raise asyncio.CancelledError
 
-    async def _wait_task_until(self, task: asyncio.Task[ResultT], deadline: float) -> ResultT:
-        remaining = remaining_seconds(deadline)
-        if remaining <= 0:
-            raise WorkerTimeoutError("optimizer computation deadline exceeded")
-        done, _ = await asyncio.wait((task,), timeout=remaining)
-        if not done:
-            raise WorkerTimeoutError("optimizer computation deadline exceeded")
-        return task.result()
+    @staticmethod
+    async def _exchange(
+        inputs: object,
+        specification: str,
+        on_stage: Callable[[OptimizerStage], None] | None,
+    ) -> object:
+        parent, child = socket.socketpair()
+        process = None
+        writer = None
+        try:
+            process = await asyncio.create_subprocess_exec(
+                sys.executable,
+                "-m",
+                "app.optimizer.worker_process",
+                str(os.getpid()),
+                str(child.fileno()),
+                specification,
+                pass_fds=(child.fileno(),),
+            )
+            child.close()
+            reader, writer = await asyncio.open_connection(sock=parent, limit=FRAME_LIMIT)
+            for frame in frames(inputs):
+                writer.write(frame)
+                await writer.drain()
+                await asyncio.sleep(0)  # cooperative even with an empty socket buffer
+            while True:
+                decoder = Decoder()
+                i = 0
+                while not decoder.done:
+                    line = await reader.readline()
+                    if not line:
+                        raise WorkerExecutionError("worker exited without a result")
+                    decoder.feed(line)
+                    i += 1
+                    if i % 128 == 0:
+                        await asyncio.sleep(0)
+                status, value = decoder.value
+                if status == "ok":
+                    return value
+                if status == "stage" and value in ("comparing", "sizing"):
+                    if on_stage is not None:
+                        on_stage(value)
+                else:
+                    raise WorkerExecutionError(str(value))
+        except (OSError, ValueError, TypeError) as error:
+            raise WorkerExecutionError("optimizer transport failed") from error
+        finally:
 
-    async def _await_cleanup(self, handle: _WorkerHandle) -> None:
-        if handle.cleanup_task is None:
-            handle.cleanup_task = asyncio.create_task(self._cleanup(handle))
-        cleanup_task = handle.cleanup_task
-        cancelled = False
-        while not cleanup_task.done():
+            async def cleanup() -> None:
+                child.close()
+                if writer is not None:
+                    writer.transport.abort()
+                else:
+                    parent.close()
+                if process is not None:
+                    with suppress(ProcessLookupError):
+                        process.kill()
+                    await process.wait()
+                if writer is not None:
+                    with suppress(OSError):
+                        await writer.wait_closed()
+
+            cleanup_task = asyncio.create_task(cleanup())
             try:
                 await asyncio.shield(cleanup_task)
             except asyncio.CancelledError:
-                cancelled = True
-        cleanup_task.result()
-        if cancelled:
-            raise asyncio.CancelledError
-
-    async def _cleanup(self, handle: _WorkerHandle) -> None:
-        process = handle.process
-        try:
-            async with handle.setup_lock:
-                if handle.startup_task is not None:
-                    await asyncio.gather(handle.startup_task, return_exceptions=True)
-                if process.pid is not None:
-                    await asyncio.to_thread(self._stop_and_reap, process)
-                if handle.receiver_task is not None:
-                    await asyncio.gather(handle.receiver_task, return_exceptions=True)
-        finally:
-            try:
-                handle.parent_connection.close()
-                handle.child_connection.close()
-            finally:
-                try:
-                    if process.pid is not None:
-                        process.close()
-                finally:
-                    self._active.pop(process, None)
-
-    @staticmethod
-    def _stop_and_reap(process: BaseProcess) -> None:
-        if process.pid is None:
-            return
-        if process.is_alive():
-            process.terminate()
-        process.join(timeout=0.25)
-        if process.is_alive():
-            process.kill()
-            process.join()
-        else:
-            process.join()
-
-
-@dataclass(frozen=True, slots=True)
-class _OwnerValidationInput:
-    validator: Callable[..., object]
-    args: tuple[object, ...]
-    original_deadline: float
-
-
-def _owner_validation_worker(worker_input: _OwnerValidationInput, deadline: float) -> object:
-    """Run pure owner validation in a child that the supervisor can terminate."""
-    validation_deadline = min(worker_input.original_deadline, deadline)
-    return worker_input.validator(*worker_input.args, deadline=validation_deadline)
+                await ProcessSupervisor._join(cleanup_task)
+                raise
 
 
 class BoundedValidationExecutor:
-    """Keep pure validation killable between cooperative checkpoints and bound non-queued capacity."""
+    """Run independent validation as a separately killable job."""
 
     def __init__(self, max_workers: int = 2) -> None:
         self._supervisor = ProcessSupervisor(max_workers=max_workers)
 
-    async def run(self, validator: Callable[..., object], *args: object, deadline: float) -> object:
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            raise WorkerTimeoutError("optimizer owner validation missed the shared deadline")
-        worker_input = _OwnerValidationInput(validator, args, deadline)
-        result: WorkerResult[object] = await self._supervisor.run(
-            worker_input,
-            _owner_validation_worker,
-            timeout_seconds=min(remaining, DEFAULT_TIMEOUT_SECONDS),
-            validation_reserve_seconds=0,
-        )
-        if time.monotonic() >= deadline:
-            raise WorkerTimeoutError("optimizer owner validation missed the shared deadline")
-        return result.value
+    async def run(self, validator: Callable[..., object], *args: object) -> object:
+        return await self._supervisor.execute(args, validator, spread=True)
 
     async def aclose(self) -> None:
         await self._supervisor.aclose()

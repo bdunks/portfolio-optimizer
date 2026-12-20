@@ -33,6 +33,8 @@ from app.db.models import (
     SyncState,
 )
 from app.db.session import create_database_engine, make_session_factory
+from app.domain.trade_dates import current_eastern_trade_date
+from app.optimizer.core import optimize_worker
 from app.schemas import (
     BrokerSnapshot,
     CoverageInput,
@@ -43,6 +45,7 @@ from app.schemas import (
     TransactionInput,
 )
 from app.services.errors import AppError
+from app.services.optimizer_operations import SearchWorker
 from app.services.sync import refresh_prices, sync_portfolio
 from tests.etrade_snapshot_support import (
     ACCOUNT_ID,
@@ -63,6 +66,12 @@ from tests.etrade_snapshot_support import quote_response as _quote_response
 from tests.etrade_snapshot_support import response as _response
 from tests.etrade_snapshot_support import seed_policy as _seed_policy
 from tests.etrade_snapshot_support import transaction as _transaction
+from tests.optimizer_operation_support import (
+    confirmed_basket,
+    start_fresh,
+    start_selection,
+    terminal_operation,
+)
 from tests.policy_fixture import activate_test_policy
 from tests.test_support import AppFactory
 
@@ -165,6 +174,7 @@ def _publication_app(
     *,
     before_send: Callable[[requests.PreparedRequest], None] | None = None,
     oauth_out: list[EtradeOAuthService] | None = None,
+    phase_c_worker: SearchWorker | None = None,
 ) -> tuple[FastAPI, Engine, sessionmaker[Session], StubTransport, EtradeReadAdapter]:
     engine = create_database_engine(f"sqlite:///{tmp_path / 'etrade-sync.sqlite3'}")
 
@@ -191,6 +201,7 @@ def _publication_app(
         engine=engine,
         broker=adapter,
         etrade_oauth=oauth if oauth_out is not None else None,
+        phase_c_worker=phase_c_worker,
     )
     return app, engine, factory, transport, adapter
 
@@ -527,17 +538,14 @@ def test_unclassified_position_is_published_but_blocks_recommendations_and_recov
             *_successful_cycle(position_rows=(unclassified_position,)),
             *_successful_cycle(position_rows=(known_etf_position,)),
         ],
+        phase_c_worker=optimize_worker,
     )
     try:
         with TestClient(app, base_url="http://localhost:8000") as client:
             activate_test_policy(client)
             initial_sync = client.post("/api/v1/portfolio/sync")
             assert initial_sync.status_code == 200, initial_sync.text
-            created = client.post(
-                "/api/v1/optimizer/runs", json={"proposed_trade_date": "2026-11-13"}
-            )
-            assert created.status_code == 201, created.text
-            run_id = created.json()["run_id"]
+            original = confirmed_basket(client, start_fresh(client, date(2026, 11, 13))).json()
 
             unclassified_sync = client.post("/api/v1/portfolio/sync")
             assert unclassified_sync.status_code == 200, unclassified_sync.text
@@ -551,15 +559,11 @@ def test_unclassified_position_is_published_but_blocks_recommendations_and_recov
                 "UNCLASSIFIED"
             )
 
-            blocked_run = client.post(
-                "/api/v1/optimizer/runs", json={"proposed_trade_date": "2026-11-13"}
-            )
-            assert blocked_run.status_code == 422
-            assert blocked_run.json()["code"] == "unclassified_holdings_present"
-            blocked_selection = client.post(
-                f"/api/v1/optimizer/runs/{run_id}/selection",
-                json={"selected_group_ids": []},
-            )
+            blocked_run = start_fresh(client, date(2026, 11, 13))
+            blocked = terminal_operation(client, blocked_run)
+            assert blocked["status"] == "failed"
+            assert blocked["reason"] == "unclassified_holdings_present"
+            blocked_selection = start_selection(client, original, [])
             assert blocked_selection.status_code == 409
             assert blocked_selection.json()["code"] == "stale_run_source"
             assert blocked_selection.json()["details"]["basket_unchanged"] is True
@@ -1331,6 +1335,130 @@ def test_quote_backed_lot_percentage_handles_large_and_tiny_exact_estimates(
         engine.dispose()
 
 
+def _start_transition_opening_stock_value(client: TestClient) -> str | None:
+    reviewed = client.get("/api/v1/policy")
+    started = client.post(
+        "/api/v1/transition/start",
+        json={
+            "expected_revision": 0,
+            "reviewed_policy_save_token": reviewed.headers["ETag"].strip('"'),
+            "reviewed_tax_year": current_eastern_trade_date().year,
+        },
+    )
+    assert started.status_code == 200, started.text
+    value: str | None = started.json()["provisional"]["budget"]["opening"]["direct_stock_value_usd"]
+    return value
+
+
+def test_transition_freezes_accepted_stock_marks_at_start(
+    app_factory: AppFactory,
+    tmp_path: Path,
+) -> None:
+    held = _position()  # Broker-reported value is 100.25 for the one share.
+    responses = [
+        *_successful_cycle(
+            position_rows=(held,),
+            held_price=Decimal("125.50"),
+            candidate_quotes=(_quote("ITOT", timestamp=_epoch_seconds(NOW)),),
+        ),
+        *(
+            _response(
+                _quote_response(_quote("AAA", timestamp=_epoch_seconds(NOW), last=Decimal(price)))
+            )
+            for price in ("150.75", "175.25")
+        ),
+    ]
+    app, engine, _, transport, _ = _publication_app(app_factory, tmp_path, responses)
+    try:
+        with TestClient(app, base_url="http://localhost:8000") as client:
+            activate_test_policy(client, candidate_ticker="ITOT")
+            sync = client.post("/api/v1/portfolio/sync")
+            assert sync.status_code == 200, sync.text
+            portfolio = client.get("/api/v1/portfolio").json()
+            assert Decimal(portfolio["us_transition"]["stock_exit"]["opening_usd"]) == Decimal(
+                "125.50"
+            )
+            assert client.post("/api/v1/portfolio/refresh-prices").status_code == 200
+            portfolio = client.get("/api/v1/portfolio").json()
+            assert Decimal(portfolio["us_transition"]["stock_exit"]["opening_usd"]) == Decimal(
+                "150.75"
+            )
+            calls_before_start = len(transport.calls)
+            assert _start_transition_opening_stock_value(client) == "150.75"
+            assert len(transport.calls) == calls_before_start
+            assert client.post("/api/v1/portfolio/refresh-prices").status_code == 200
+            portfolio = client.get("/api/v1/portfolio").json()
+            assert Decimal(portfolio["us_transition"]["stock_exit"]["opening_usd"]) == Decimal(
+                "175.25"
+            )
+            readback = client.get("/api/v1/transition").json()
+            assert (
+                readback["provisional"]["budget"]["opening"]["direct_stock_value_usd"] == "150.75"
+            )
+    finally:
+        engine.dispose()
+
+
+@pytest.mark.parametrize(
+    ("source", "asset_type", "expected"),
+    [
+        ("ETRADE", "EQUITY", None),
+        ("ETRADE", None, "0"),
+        ("TEST", "EQUITY", "100.25"),
+        ("TEST", "UNCLASSIFIED", None),
+    ],
+    ids=["missing-quote", "known-empty", "nonbroker", "unresolved"],
+)
+def test_transition_stock_reference_preserves_known_and_unavailable_values(
+    app_factory: AppFactory,
+    tmp_path: Path,
+    source: str,
+    asset_type: str | None,
+    expected: str | None,
+) -> None:
+    app = app_factory(
+        database_url=f"sqlite:///{tmp_path / 'opening-reference.sqlite3'}", seed_policy=True
+    )
+    engine = app.state.runtime.engine
+    try:
+        with app.state.runtime.session_factory.begin() as session:
+            # Seed an already published synthetic generation with no cached quotes.
+            session.add_all(
+                [
+                    Account(
+                        id=1,
+                        display_name="Synthetic",
+                        broker_account_id_key="synthetic-reference",
+                        source=source,
+                        as_of=NOW,
+                        cash_usd=Decimal(0),
+                        settled_buying_power_usd=Decimal(0),
+                    ),
+                    SyncState(
+                        id=1, current_generation=1, complete=True, coverage={"positions": True}
+                    ),
+                ]
+            )
+            if asset_type is not None:
+                security = Security(ticker="AAA", asset_type=asset_type)
+                session.add(security)
+                session.flush()
+                session.add(
+                    CurrentPosition(
+                        account_id=1,
+                        security_id=security.id,
+                        sync_generation=1,
+                        as_of=NOW,
+                        shares=Decimal(1),
+                        market_value_usd=Decimal("100.25"),
+                    )
+                )
+        with TestClient(app, base_url="http://localhost:8000") as client:
+            assert _start_transition_opening_stock_value(client) == expected
+    finally:
+        engine.dispose()
+
+
 def test_refresh_prices_updates_overview_and_new_runs_without_syncing(
     app_factory: AppFactory, tmp_path: Path
 ) -> None:
@@ -1338,9 +1466,13 @@ def test_refresh_prices_updates_overview_and_new_runs_without_syncing(
     first_held = _quote("AAA", timestamp=_epoch_seconds(older_quote), last=Decimal(30))
     later_held = _quote("AAA", timestamp=_epoch_seconds(NOW), status="DELAYED", last=Decimal(40))
     candidate = _quote("ITOT", timestamp=_epoch_seconds(older_quote), status="DELAYED")
+    held = _position(shares=Decimal(3))
+    product = held["Product"]
+    assert isinstance(product, dict)
+    product["securitySubType"] = "ETF"
     responses = [
         *_http_responses(
-            position_rows=(_position(shares=Decimal(3)),),
+            position_rows=(held,),
             lot_rows=({**_lot(shares=Decimal(3)), "availableQty": Decimal(0)},),
             # The broker balance may predate the holdings read in the same sync.
             balance_source=int((NOW - timedelta(seconds=1)).timestamp() * 1000),
@@ -1354,24 +1486,22 @@ def test_refresh_prices_updates_overview_and_new_runs_without_syncing(
     ]
     oauth_services: list[EtradeOAuthService] = []
     app, engine, factory, transport, _ = _publication_app(
-        app_factory, tmp_path, responses, oauth_out=oauth_services
+        app_factory, tmp_path, responses, oauth_out=oauth_services, phase_c_worker=optimize_worker
     )
     try:
         with TestClient(app, base_url="http://localhost:8000") as client:
             activate_test_policy(
                 client,
                 candidate_ticker="ITOT",
-                allocation_weight="1",
-                tax_weight="1",
+                replacement_ticker="AAA",
                 allocation_targets=("100", "0"),
             )
             assert client.post("/api/v1/portfolio/sync").status_code == 200
             prior = client.get("/api/v1/portfolio").json()
             assert prior["portfolio_total_usd"] == "90"
             lots_before = client.get("/api/v1/lots").json()["items"]
-            request = {"proposed_trade_date": str(HISTORY_END)}
-            first = client.post("/api/v1/optimizer/runs", json=request)
-            assert first.status_code == 201, first.text
+            first = confirmed_basket(client, start_fresh(client, HISTORY_END))
+            assert first.status_code == 200, first.text
             original = first.json()
             calls_before = len(transport.calls)
 
@@ -1408,19 +1538,18 @@ def test_refresh_prices_updates_overview_and_new_runs_without_syncing(
 
             oauth_services[0].close()
             calls_after = len(transport.calls)
-            second = client.post("/api/v1/optimizer/runs", json=request)
-            assert second.status_code == 201, second.text
+            second = confirmed_basket(client, start_fresh(client, HISTORY_END))
+            assert second.status_code == 200, second.text
             result = second.json()
             assert result["source_generation"] == original["source_generation"]
             assert result["prices_updated_at"] == current["prices_updated_at"]
             sell = next(leg for leg in result["consolidated_legs"] if leg["side"] == "SELL")
             buy = next(leg for leg in result["consolidated_legs"] if leg["side"] == "BUY")
-            assert (sell["estimated_unit_price_usd"], sell["estimated_notional_usd"]) == (
-                "40",
-                "120",
-            )
+            assert sell["estimated_unit_price_usd"] == "40"
+            assert Decimal(sell["estimated_notional_usd"]) == Decimal(40) * Decimal(sell["shares"])
             assert [lot["broker_lot_id"] for lot in sell["selected_lots"]] == ["lot-aaa-1"]
-            assert sell["shares"] == sell["selected_lots"][0]["shares"] == "3"
+            assert sell["shares"] == sell["selected_lots"][0]["shares"]
+            assert 0 < Decimal(sell["shares"]) <= 3
             assert sell["leg_id"] in buy["dependencies"]
             assert (buy["ticker"], buy["estimated_unit_price_usd"]) == ("ITOT", "10.02")
             reopened = client.get(f"/api/v1/optimizer/runs/{original['run_id']}/recommendations")
@@ -1526,20 +1655,22 @@ def test_newly_configured_candidate_requires_another_sync(
     position = _position()
     position["marketValue"] = Decimal(0)
     app, engine, _, transport, _ = _publication_app(
-        app_factory, tmp_path, _successful_cycle(position_rows=(position,))
+        app_factory,
+        tmp_path,
+        _successful_cycle(position_rows=(position,)),
+        phase_c_worker=optimize_worker,
     )
     try:
         with TestClient(app, base_url="http://localhost:8000") as client:
             synced = client.post("/api/v1/portfolio/sync")
             assert synced.status_code == 200, synced.text
             activate_test_policy(client, candidate_ticker="ITOT")
-            created = client.post(
-                "/api/v1/optimizer/runs", json={"proposed_trade_date": str(HISTORY_END)}
-            )
-            assert created.status_code == 422, created.text
-            assert created.json()["code"] == "etrade_planning_mark_unavailable"
-            assert created.json()["details"]["tickers"] == ["ITOT"]
-            assert "Sync Portfolio" in created.json()["message"]
+            created = start_fresh(client, HISTORY_END)
+            blocked = terminal_operation(client, created)
+            assert blocked["status"] == "failed"
+            assert blocked["reason"] == "etrade_planning_mark_unavailable"
+            assert blocked["details"]["tickers"] == ["ITOT"]
+            assert "Sync Portfolio" in blocked["message"]
             assert urlsplit(transport.calls[-1].url or "").path == "/v1/market/quote/AAA"
     finally:
         engine.dispose()

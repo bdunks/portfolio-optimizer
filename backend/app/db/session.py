@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import fcntl
+import os
 import sqlite3
 from collections.abc import Generator
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from pathlib import Path
 
 from sqlalchemy import Engine, create_engine, event
@@ -76,3 +78,22 @@ def make_session_factory(engine: Engine) -> sessionmaker[Session]:
 def get_session(factory: sessionmaker[Session]) -> Generator[Session]:
     with factory() as session:
         yield session
+
+
+@contextmanager
+def database_owner(engine: Engine) -> Generator[None]:
+    """Prevent overlapping local application lifespans before migration or recovery."""
+    database = engine.url.database
+    if database in (None, "", ":memory:"):
+        yield
+        return
+    path = Path(database).resolve()
+    fd = os.open(str(path) + ".owner.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise RuntimeError("Another backend already owns this portfolio database") from error
+        yield
+    finally:
+        os.close(fd)

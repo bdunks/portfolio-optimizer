@@ -1,0 +1,10 @@
+{
+  "ruff": {
+    "command": ["uv", "run", "--project", "backend", "--no-sync", "ruff", "server"],
+    "extensions": [".py", ".pyi"]
+  },
+  "ty": {
+    "command": ["ty", "server"],
+    "extensions": [".py", ".pyi"]
+  }
+}

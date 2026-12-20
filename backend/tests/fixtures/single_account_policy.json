@@ -1,7 +1,6 @@
 {
   "settings": {
     "short_term_tax_rate": null,
-    "us_etf_target_pct": "100",
     "long_term_tax_rate": null,
     "st_loss_carryforward_usd": "0",
     "lt_loss_carryforward_usd": "0",
@@ -11,14 +10,7 @@
     "min_tlh_loss_pct": "3.0",
     "min_tlh_loss_usd": "100.00",
     "gain_budget_usd": "0",
-    "max_incremental_tax_cost_usd": null,
-    "max_sell_tickers_per_batch": 10,
-    "max_sell_lots_per_batch": 20,
-    "max_total_orders_per_batch": 12,
-    "objective_band_weight": "1.0",
-    "objective_allocation_weight": "1.0",
-    "objective_tax_weight": "1.0",
-    "objective_cleanup_weight": "1.0"
+    "max_incremental_tax_cost_usd": null
   },
   "sleeves": [
     {

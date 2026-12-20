@@ -11,7 +11,7 @@ from sqlalchemy import select
 from app.db.models import Security, SecurityExposure
 from app.schemas import ExposureCacheTickerResponse
 from app.services.exposure_cache import LocalCsvExposureConfig
-from app.services.ishares_market_data import ITOT_URL, IsharesFundConfig
+from app.services.ishares_market_data import ITOT_URL, IVV_URL, IsharesFundConfig
 from app.services.market_data import VANGUARD_BASE_URL, VanguardFundConfig
 from tests.test_exposure_cache import FETCHED_AT
 from tests.test_support import AppFactory
@@ -165,7 +165,7 @@ def test_exposure_cache_api_persists_reads_and_preserves_success(
     transport_client.close()
 
 
-def test_standard_startup_registers_itot_for_manual_refresh_only(
+def test_standard_startup_registers_itot_and_ivv_for_manual_refresh_only(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from app import main
@@ -203,7 +203,7 @@ def test_standard_startup_registers_itot_for_manual_refresh_only(
         assert requests == []  # Startup is not a fetch.
         status = client.get("/api/v1/market-data/exposures/cache")
         assert status.status_code == 200
-        assert status.json()[0]["ticker"] == "ITOT"
+        assert [row["ticker"] for row in status.json()] == ["ITOT", "IVV"]
         assert requests == []  # GET remains a persisted-cache read.
         portfolio = client.get("/api/v1/portfolio").json()
         assert portfolio["status"] == "not_synced"
@@ -215,7 +215,7 @@ def test_standard_startup_registers_itot_for_manual_refresh_only(
         refreshed = client.post("/api/v1/market-data/exposures/refresh")
         assert refreshed.status_code == 200, refreshed.text
         assert refreshed.json()[0]["as_of_date"] == "2026-11-17"
-        assert requests == [ITOT_URL]
+        assert requests == [ITOT_URL, IVV_URL]
     application.state.runtime.engine.dispose()
 
 

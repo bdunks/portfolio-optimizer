@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from decimal import Decimal
+from fractions import Fraction
 
 import pytest
 from hypothesis import given
@@ -11,6 +12,7 @@ from app.domain.tax import (
     TaxProfile,
     enumerate_tax_regions,
     evaluate_tax,
+    marginal_harvest_value,
     matching_tax_regions,
     tax_value,
 )
@@ -33,6 +35,14 @@ def profile(
         target_retained_net_loss_usd=dec(retained),
         **kwargs,
     )
+
+
+def test_harvest_offsets_stock_gain_even_when_total_added_tax_is_zero() -> None:
+    assumptions = profile()
+    stock_gain, fund_loss = Fraction(100), Fraction(-100)
+    basket = evaluate_tax(assumptions, stock_gain, fund_loss)
+    assert basket.incremental_tax_cost_exact_usd == 0
+    assert marginal_harvest_value(assumptions, basket, Fraction(0), fund_loss) == 40
 
 
 def test_exact_irs_sign_and_cross_netting_cases() -> None:

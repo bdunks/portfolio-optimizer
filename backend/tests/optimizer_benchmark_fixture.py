@@ -107,9 +107,6 @@ def _apply_benchmark_scenario(inputs: FinancialInputs, scenario: str) -> Financi
             allocation=allocation,
             settings=replace(
                 inputs.policy.settings,
-                max_sell_tickers_per_batch=1,
-                max_sell_lots_per_batch=2,
-                max_total_orders_per_batch=2,
             ),
         ),
         positions=tuple(
@@ -169,13 +166,6 @@ def build_optimizer_benchmark_inputs(
         min_tlh_loss_usd=Decimal(0),
         gain_budget_usd=Decimal(1800),
         max_incremental_tax_cost_usd=Decimal(600),
-        max_sell_tickers_per_batch=10,
-        max_sell_lots_per_batch=20,
-        max_total_orders_per_batch=12,
-        objective_band_weight=Decimal("1.0"),
-        objective_allocation_weight=Decimal("0.7"),
-        objective_tax_weight=Decimal("0.8"),
-        objective_cleanup_weight=Decimal("0.3"),
     )
     policy_input = PolicyInput(
         "benchmark-policy-r1",

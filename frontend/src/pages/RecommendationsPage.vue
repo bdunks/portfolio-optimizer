@@ -5,29 +5,16 @@
     aria-labelledby="recommendations-title"
   >
     <WorkspacePageHeader
-      eyebrow="Small-batch review"
+      eyebrow="Planning review"
       title="Recommendations"
       title-id="recommendations-title"
-      subtitle="Review ranked groups and API-proposed legs. Selection requests a backend re-solve; it never approves or places trades."
-    >
-      <template #actions>
-        <Button
-          type="button"
-          variant="default"
-          size="sm"
-          class="primary-button"
-          :disabled="!canRunOptimizer"
-          @click="runOptimizer"
-        >
-          {{
-            store.actionState.runOptimizer.pending ? 'Running recommendations…' : 'Run Optimizer'
-          }}
-        </Button>
-      </template>
-    </WorkspacePageHeader>
+      subtitle="Review ranked groups and proposed orders. Changing SELL groups re-solves the same frozen inputs; it never approves or places trades."
+    />
+    <OptimizerStartControls class="mt-3" :ready="workspaceReadiness.canRunOptimizer" />
+    <OptimizerOperationNotice />
 
     <section
-      v-if="!canRunOptimizer"
+      v-if="store.optimizerStartsAvailable === true && !workspaceReadiness.canRunOptimizer"
       class="mt-4 grid min-w-0 gap-3"
       aria-label="Recommendation controls"
     >
@@ -76,7 +63,11 @@
       :title="loadingRun ? 'Loading recommendations' : 'No recommendation run loaded'"
     >
       <template v-if="loadingRun">The local API is preparing or reopening a run.</template>
-      <template v-else>Run the optimizer above, or reopen a saved run from Activity.</template>
+      <template v-else
+        >Reopen a saved run from Activity<span v-if="store.optimizerStartsAvailable">
+          or run the optimizer above</span
+        >.</template
+      >
     </WorkspaceEmptyState>
 
     <template v-else>
@@ -97,13 +88,14 @@
             >Historical saved run · frozen API context · read-only. This is not the current
             portfolio basket.</template
           >
+          <template
+            v-else-if="runPresentation.state === 'stale' || store.currentRunView === 'stale'"
+            >This run is stale and read-only. Returned values are not current portfolio
+            recommendations.</template
+          >
           <template v-else-if="runPresentation.state === 'pending'"
             >Selection update is awaiting API confirmation. Showing the last confirmed run and
             selection; selection is disabled.</template
-          >
-          <template v-else-if="runPresentation.state === 'stale'"
-            >This run is stale and read-only. Returned values are not current portfolio
-            recommendations.</template
           >
           <template v-else-if="runPresentation.state === 'unverified'"
             >Run provenance or recommendation linkage could not be verified. Values are not
@@ -118,15 +110,9 @@
         aria-label="Run summary"
       >
         <p class="m-0 text-sm"><strong>Run outcome:</strong> {{ currentRun.status }}</p>
-        <h2 class="m-0 text-base font-semibold">
-          {{ currentRun.solver_version }}
-        </h2>
+        <BasketScope v-if="showConfirmedMetrics" :run="currentRun" />
         <p v-if="!showConfirmedMetrics" class="m-0 text-sm text-muted-foreground">
-          {{
-            runPresentation.state === 'pending'
-              ? 'Prior metrics and basket totals are withheld while the re-solve is pending.'
-              : 'Metrics and basket totals are withheld because this run is stale or unverified.'
-          }}
+          Metrics and basket totals are unavailable because this run could not be verified.
         </p>
         <dl v-else class="m-0 grid grid-cols-1 gap-x-4 gap-y-2 text-sm sm:grid-cols-3">
           <div>
@@ -160,32 +146,36 @@
             </dd>
           </div>
         </dl>
-        <p v-if="noTradeReason !== null || currentRun.status === 'no_trade'" class="m-0 text-sm">
-          <strong>No-trade reason:</strong>
-          {{ noTradeReason ?? 'No trade-specific reason returned.' }}
-        </p>
+        <p v-if="outcomeMessage" class="m-0 text-sm" role="status">{{ outcomeMessage }}</p>
+        <AllocationReview v-if="showConfirmedMetrics" :run="currentRun" />
+        <USAllocationTransition
+          v-if="showConfirmedMetrics"
+          :transition="currentRun.portfolio_effects?.us_transition ?? null"
+          review
+        />
         <ul
           v-if="currentRun.warnings.length"
           class="m-0 list-disc pl-5 text-sm text-warning wrap-anywhere"
         >
-          <li v-for="warning in currentRun.warnings" :key="warning">{{ warning }}</li>
+          <li v-for="warning in currentRun.warnings" :key="warning">
+            {{ warningLabels[warning] ?? warning }}
+          </li>
         </ul>
         <p v-if="!linkageValid" class="m-0 text-sm text-negative" role="alert">
           Recommendation leg references are missing or inconsistent. Group mutations and trade
           review are disabled.
         </p>
-        <details
-          v-if="runPresentation.state === 'saved'"
-          class="rounded-md border border-border px-3 py-2"
-        >
+        <details v-if="showConfirmedMetrics" class="rounded-md border border-border px-3 py-2">
           <summary class="cursor-pointer font-medium">Frozen run assumptions</summary>
           <p class="mb-0 mt-2 text-sm">
-            Proposed trade date: {{ currentRun.proposed_trade_date ?? 'Unavailable' }}
+            Proposed trade date: {{ currentRun.proposed_trade_date ?? 'Unavailable' }} · Basket
+            revision: {{ currentRun.basket_revision }} · Quotes updated:
+            {{ currentRun.prices_updated_at ?? 'Unavailable' }}
           </p>
           <dl class="m-0 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
             <template v-for="(value, key) in currentRun.batch_settings" :key="key">
               <dt class="text-muted-foreground">{{ humanizeLabel(key) }}</dt>
-              <dd class="m-0 break-words">{{ displayJsonValue(value) }}</dd>
+              <dd class="m-0 break-words">{{ displayJsonValue(key, value) }}</dd>
             </template>
           </dl>
           <p v-if="!runDisplayContext?.available" class="mb-0 mt-2 text-sm">
@@ -199,7 +189,7 @@
             <dl v-else class="m-0 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
               <template v-for="(value, key) in runDisplayContext.settings" :key="`setting-${key}`">
                 <dt class="text-muted-foreground">{{ humanizeLabel(key) }}</dt>
-                <dd class="m-0 break-words">{{ displayJsonValue(value) }}</dd>
+                <dd class="m-0 break-words">{{ displayJsonValue(key, value) }}</dd>
               </template>
             </dl>
             <p class="m-0" v-if="runDisplayContext.allowed_securities === null">
@@ -245,7 +235,7 @@
             >
           </fieldset>
         </header>
-        <div class="mt-2 flex flex-wrap gap-2">
+        <div v-if="selectableSellGroups(currentRun).length" class="mt-2 flex flex-wrap gap-2">
           <Button
             type="button"
             variant="outline"
@@ -253,9 +243,9 @@
             :aria-disabled="!canChangeSelection"
             class="disabled:opacity-50 aria-disabled:opacity-50"
             @click="selectAll"
-            title="Select groups across all sleeves"
+            title="Select SELL groups across all sleeves"
           >
-            Select all
+            Select all SELL groups
           </Button>
           <Button
             type="button"
@@ -263,13 +253,13 @@
             size="sm"
             :aria-disabled="!canChangeSelection"
             class="disabled:opacity-50 aria-disabled:opacity-50"
-            title="Clear selection across all sleeves"
+            title="Clear SELL groups across all sleeves. Available cash can still fund BUYs."
             @click="clearSelection"
           >
-            Clear
+            Clear SELL groups
           </Button>
           <p v-if="!canChangeSelection" class="m-0 self-center text-sm text-muted-foreground">
-            Saved, stale, pending, or unverified runs are read-only.
+            Selection is unavailable. The last confirmed basket is read-only.
           </p>
         </div>
         <div class="mt-2 grid min-w-0 gap-2">
@@ -278,6 +268,7 @@
             :key="group.group_id"
             :group="group"
             :legs="groupDetailLegs(group)"
+            :all-legs="currentRun.consolidated_legs"
             :sleeve-label="group.sleeve_key ? sleeveLabel(group.sleeve_key) : 'Unavailable'"
             :can-change-selection="canChangeSelection"
             @group-selection="changeGroupSelection"
@@ -311,9 +302,6 @@
           v-if="showConfirmedMetrics"
           class="flex flex-wrap items-center gap-x-5 gap-y-1 text-sm"
         >
-          <span class="font-medium tabular-nums"
-            >{{ selectedCanonicalLegCount }} orders selected</span
-          >
           <span>
             <span class="text-muted-foreground">Signed net realized P/L:</span>
             {{ ' ' }}
@@ -338,7 +326,11 @@
             }}</span>
           </span>
         </div>
-        <ReviewTradesModal :run="currentRun" :presentation-state="modalPresentationState">
+        <ReviewTradesModal
+          enable-transition-advance
+          :run="currentRun"
+          :presentation-state="modalPresentationState"
+        >
           <Button variant="outline" size="sm" :disabled="!linkageValid || !showConfirmedMetrics">
             Review Selected Trades<span aria-hidden="true"> →</span>
           </Button>
@@ -350,6 +342,8 @@
 
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue';
+import AllocationReview from '@/components/AllocationReview.vue';
+import USAllocationTransition from '@/components/USAllocationTransition.vue';
 import ApiActionError from '@/components/ApiActionError.vue';
 import ResourceFreshnessNotice from '@/components/ResourceFreshnessNotice.vue';
 import ReviewTradesModal from '@/components/ReviewTradesModal.vue';
@@ -358,6 +352,10 @@ import WorkspaceEmptyState from '@/components/WorkspaceEmptyState.vue';
 import WorkspacePageHeader from '@/components/WorkspacePageHeader.vue';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
+import OptimizerOperationNotice from '@/components/OptimizerOperationNotice.vue';
+import OptimizerStartControls from '@/components/OptimizerStartControls.vue';
+import BasketScope from '@/components/BasketScope.vue';
+import { optimizerModeLabel } from '@/utils/optimizer-mode';
 
 import { useWorkspaceStore } from '@/stores/workspace-store';
 import type {
@@ -369,12 +367,13 @@ import { formatUsd } from '@/utils/display-values';
 import { isNegativeExactUsd, isZeroExactUsd, sumExactUsd } from '@/utils/exact-usd';
 import {
   groupLegs,
+  selectableSellGroups,
   requestGroupSelection,
   requestAllGroupSelection,
   extractNoTradeReason,
+  optimizerOutcomeMessage,
   hasValidRunLinkage,
   unlinkedLegs,
-  canonicalLegs,
 } from './recommendations-state';
 import { frozenRunSleeveLabel } from './run-context';
 import {
@@ -383,6 +382,18 @@ import {
 } from '@/stores/workspace-selectors';
 
 const store = useWorkspaceStore();
+
+const warningLabels: Record<string, string> = {
+  etf_harvest_variants_truncated: 'Some basket alternatives were skipped at the search limit.',
+  tax_region_search_incomplete_solver: 'The solver did not complete part of the tax search.',
+  share_quantity_grid_search_incomplete_continuous_relaxation_repaired:
+    'Not every share quantity was searched. The result is not proof of optimality.',
+  search_incomplete_no_feasibility_claim: 'No basket was confirmed before the search stopped.',
+  tax_profile_incomplete_estimated_benefit_null:
+    'Tax rates are incomplete; modeled tax benefit is unavailable.',
+  tax_regions_not_enumerated_incomplete_rates:
+    'Tax alternatives were not searched with incomplete rates.',
+};
 
 const activeSleeve = ref<string | null>(null);
 const currentRun = computed(() => store.currentRun);
@@ -400,16 +411,33 @@ const workspaceReadiness = computed(() =>
     openSavedRunPending: store.actionState.openSavedRun.pending,
   }),
 );
-const canRunOptimizer = computed(() => workspaceReadiness.value.canRunOptimizer);
 const loadingRun = computed(
   () => store.actionState.runOptimizer.pending || store.actionState.openSavedRun.pending,
 );
 const runDisplayContext = computed(() => runPresentation.value.displayContext);
 function humanizeLabel(key: string): string {
-  return key.replaceAll('_', ' ').replace(/\b\w/g, (letter) => letter.toUpperCase());
+  const labels: Record<string, string> = {
+    mode: 'Planning mode',
+    order_limit: 'Order limit',
+    gain_budget_usd: 'Gross gains allowed',
+    max_incremental_tax_cost_usd: 'Maximum added tax',
+    short_term_tax_rate: 'Short-term tax rate',
+    long_term_tax_rate: 'Long-term tax rate',
+    stock_exit: 'Stock-sale permission',
+  };
+  return labels[key] ?? key.replaceAll('_', ' ').replace(/\b\w/g, (letter) => letter.toUpperCase());
 }
-function displayJsonValue(value: JSONValue): string {
-  if (value === null) return 'Unavailable';
+function displayJsonValue(key: string, value: JSONValue): string {
+  if (value === null) {
+    return key === 'gain_budget_usd' ||
+      key === 'max_incremental_tax_cost_usd' ||
+      (key === 'order_limit' && currentRun.value?.mode === 'full_portfolio')
+      ? 'Uncapped'
+      : 'Unavailable';
+  }
+  if (key === 'mode' && (value === 'orders_20' || value === 'full_portfolio')) {
+    return optimizerModeLabel[value];
+  }
   if (typeof value === 'object') return JSON.stringify(value);
   return String(value);
 }
@@ -425,7 +453,7 @@ const linkageValid = computed(() =>
 const invalidLegIds = computed(() => new Set(visibleUnlinkedLegs.value.map((leg) => leg.leg_id)));
 const canChangeSelection = computed(
   () =>
-    Boolean(currentRun.value) &&
+    store.canChangeOptimizerSelection &&
     runPresentation.value.currentRunMatches &&
     store.currentRunView === 'current' &&
     !workspaceReadiness.value.unclassifiedHoldings &&
@@ -436,12 +464,19 @@ const canChangeSelection = computed(
 const showConfirmedMetrics = computed(
   () =>
     linkageValid.value &&
-    (runPresentation.value.state === 'current' || runPresentation.value.state === 'saved'),
+    ['current', 'saved', 'pending', 'stale'].includes(runPresentation.value.state),
 );
 const modalPresentationState = computed(() =>
-  !currentRun.value || linkageValid.value ? runPresentation.value.state : 'unverified',
+  !currentRun.value || linkageValid.value
+    ? store.currentRunView === 'stale'
+      ? 'stale'
+      : runPresentation.value.state
+    : 'unverified',
 );
-const noTradeReason = computed(() => extractNoTradeReason(currentRun.value?.no_trade_reason));
+const outcomeMessage = computed(() => {
+  const run = currentRun.value;
+  return run ? (optimizerOutcomeMessage(run) ?? extractNoTradeReason(run.no_trade_reason)) : null;
+});
 const returnedSleeves = computed(() =>
   [
     ...new Set(
@@ -478,22 +513,11 @@ const signedRunTotal = computed(() =>
       ])
     : null,
 );
-const selectedCanonicalLegCount = computed(() =>
-  currentRun.value ? canonicalLegs(currentRun.value).filter((leg) => leg.selected).length : 0,
-);
 function groupDetailLegs(group: RecommendationGroupResponse): RecommendationLegResponse[] {
   if (!currentRun.value) return [];
   return groupLegs(currentRun.value, group)
     .filter((leg) => leg.leg_id && !invalidLegIds.value.has(leg.leg_id))
     .sort((left, right) => left.sequence - right.sequence);
-}
-async function runOptimizer(): Promise<void> {
-  if (!canRunOptimizer.value) return;
-  try {
-    await store.runOptimizer({});
-  } catch {
-    /* Store retains the structured API error. */
-  }
 }
 async function recalculate(
   selection: Parameters<typeof store.recalculateSelection>[0],
@@ -521,6 +545,7 @@ function clearSelection(): void {
 }
 onMounted(() => {
   void store.ensureInitialWorkspace();
+  void store.observeOptimizer();
 });
 function usdTone(value: string | null | undefined): string {
   if (isZeroExactUsd(value) !== false) return '';

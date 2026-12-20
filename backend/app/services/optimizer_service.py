@@ -2,7 +2,7 @@
 
 The child process never writes database state. Candidate legs are published only
 when the independent request-owner validator and the source-currentness checks
-both pass within the ProcessSupervisor's shared deadline.
+both pass before the operation's atomic publication.
 """
 
 from __future__ import annotations
@@ -10,9 +10,8 @@ from __future__ import annotations
 import hashlib
 import json
 import subprocess
-import time
-from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass, fields, replace
 from datetime import date, datetime
 from decimal import Decimal
 from fractions import Fraction
@@ -21,7 +20,7 @@ from pathlib import Path
 from typing import Any, Literal, TypeGuard, cast
 from uuid import UUID, uuid4, uuid5
 
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.orm import Session
 
@@ -29,6 +28,7 @@ from app.db.models import (
     Account,
     ActivityEvent,
     CurrentPosition,
+    OptimizerOperation,
     OptimizerRun,
     Policy,
     RecommendationGroup,
@@ -47,6 +47,7 @@ from app.domain.decimal_math import (
 from app.domain.financial_inputs import (
     FinancialInputs,
     LotInput,
+    PolicySettings,
     configured_buy_candidates,
     financial_inputs_from_provenance,
     lot_basis_ratio_is_approximate,
@@ -59,6 +60,7 @@ from app.domain.portfolio_accounting import (
     PortfolioEvaluation,
     planning_mark_fraction_from_inputs,
 )
+from app.domain.tax import counted_tax_cost
 from app.domain.trade_dates import resolve_proposed_trade_date
 from app.domain.wash import BuyWashSaleAssessment, WashHistoryReview
 from app.optimizer.core import (
@@ -66,24 +68,34 @@ from app.optimizer.core import (
     OptimizerRequest,
     OptimizerResult,
     TradeGroupPriority,
-    optimize_worker,
 )
 from app.optimizer.diagnostics import DIAGNOSTICS_KEY, exact_text, objective
 from app.optimizer.runtime import (
     BoundedValidationExecutor,
     ProcessSupervisor,
-    WorkerCapacityError,
-    WorkerResult,
-    WorkerTimeoutError,
+    StageReporter,
 )
-from app.optimizer.validation import CandidateValidation, validate_candidate
+from app.optimizer.validation import (
+    CandidateValidation,
+    ReviewValidation,
+    consolidated_order_limit,
+    gain_progress_error,
+    validate_basket,
+)
 from app.schemas import (
-    OptimizerRunInput,
+    OptimizerMode,
     OptimizerSelectionInput,
+    OptimizerStage,
     WashHistoryReviewResponse,
 )
 from app.services.errors import AppError
 from app.services.financial_input_loader import load_financial_inputs
+from app.services.managed_transition import (
+    assert_transition_current,
+    describe_budget,
+    freeze_transition,
+)
+from app.services.optimizer_review import allocation_review, exact_notional, validate_review
 from app.services.policy import validate_saved_policy
 from app.services.portfolio_presentation import present_portfolio_evaluation
 from app.services.sync import get_lot_cache_status
@@ -192,90 +204,89 @@ def _frozen_input(
             status_code=422,
         )
     inputs = load_financial_inputs(session, account, sync_state, policy, proposed_trade_date)
+    revision, budget = freeze_transition(session, policy, proposed_trade_date)
+    inputs = replace(inputs, transition_revision=revision, transition_budget=budget)
     provenance = inputs.to_provenance()
     provenance.pop("source_checksum", None)
     return replace(inputs, source_checksum=_fingerprint_bundle(provenance))
 
 
-def _run_display_context(run: OptimizerRun) -> dict[str, object]:
-    policy = run.frozen_input_bundle.get("policy")
-    if isinstance(policy, dict) and policy.get("revision_id") == run.policy_revision_id:
-        allocation = policy.get("allocation")
-        settings = policy.get("settings")
-        if isinstance(allocation, dict) and isinstance(settings, dict):
-            sleeves = allocation.get("sleeves")
-            allowed = allocation.get("allowed_securities")
-            if (
-                isinstance(sleeves, list)
-                and all(isinstance(sleeve, Mapping) for sleeve in sleeves)
-                and isinstance(allowed, list)
-            ):
-                display_sleeves = [
-                    {
-                        "sleeve_key": sleeve.get("key"),
-                        "display_name": sleeve.get("display_name"),
-                        "sort_order": sleeve.get("sort_order"),
-                        "target_pct": sleeve.get("target_pct"),
-                        "drift_band_pp": sleeve.get("drift_band_pp"),
-                        "is_direct_index_container": sleeve.get("direct_index_container"),
-                        "is_cash_sleeve": sleeve.get("cash_sleeve"),
-                    }
-                    for sleeve in sleeves
-                ]
-                display_settings = dict(settings)
-                display_settings["us_etf_target_pct"] = allocation.get("us_etf_target_pct")
-                return {
-                    "available": True,
-                    "source": "frozen_input_bundle",
-                    "policy_revision_id": run.policy_revision_id,
-                    "revision_number": policy.get("revision_number"),
-                    "created_at": policy.get("created_at"),
-                    "activated_at": policy.get("activated_at"),
-                    "sleeves": display_sleeves,
-                    "settings": display_settings,
-                    "allowed_securities": allowed,
-                    "unavailable_reason": None,
-                }
+def _run_display_context(inputs: FinancialInputs) -> dict[str, object]:
+    policy = inputs.policy
+    frozen_policy = cast(dict[str, Any], inputs.to_provenance()["policy"])
+    settings = frozen_policy["settings"]
+    if policy.settings.stock_exit == "full":
+        settings.update(frozen_policy["stock_exit_limits"])
     return {
-        "available": False,
-        "source": None,
-        "policy_revision_id": run.policy_revision_id,
-        "revision_number": None,
-        "created_at": None,
-        "activated_at": None,
-        "sleeves": None,
-        "settings": None,
-        "allowed_securities": None,
-        "unavailable_reason": "Frozen policy display provenance is unavailable",
+        "available": True,
+        "source": "frozen_input_bundle",
+        "policy_revision_id": policy.revision_id,
+        "revision_number": policy.revision_number,
+        "created_at": policy.created_at,
+        "activated_at": policy.activated_at,
+        "sleeves": [
+            {
+                "sleeve_key": sleeve.key,
+                "display_name": sleeve.display_name,
+                "sort_order": sleeve.sort_order,
+                "target_pct": str(sleeve.target_pct) if sleeve.target_pct is not None else None,
+                "drift_band_pp": str(sleeve.drift_band_pp)
+                if sleeve.drift_band_pp is not None
+                else None,
+                "is_direct_index_container": sleeve.direct_index_container,
+                "is_cash_sleeve": sleeve.cash_sleeve,
+            }
+            for sleeve in policy.allocation.sleeves
+        ],
+        "settings": settings,
+        "allowed_securities": frozen_policy["allocation"]["allowed_securities"],
+        "transition_revision": inputs.transition_revision,
+        "provisional_transition": describe_budget(
+            inputs.transition_budget,
+            policy.settings.gain_budget_usd,
+            policy.settings.max_incremental_tax_cost_usd,
+        ).model_dump(mode="json")
+        if inputs.transition_budget is not None
+        else None,
+        "unavailable_reason": None,
     }
 
 
-def get_run(session: Session, run_id: str) -> OptimizerRun:
+def basket_revision(run: OptimizerRun) -> int:
+    revision = run.metrics.get("basket_revision") if isinstance(run.metrics, dict) else None
+    if type(revision) is not int or revision < 0:
+        raise _saved_input_error()
+    return revision
+
+
+def get_run(session: Session, run_id: str, *, expected_revision: int | None = None) -> OptimizerRun:
     run = session.get(OptimizerRun, run_id, populate_existing=True)
     if run is None:
         raise AppError("run_not_found", "Optimizer run was not found", status_code=404)
+    if expected_revision is not None and basket_revision(run) != expected_revision:
+        raise AppError(
+            "stale_optimizer_basket",
+            "The saved recommendation basket revision has changed",
+            status_code=409,
+            details={"basket_revision": basket_revision(run), "basket_unchanged": True},
+        )
     return run
-
-
-_BATCH_LIMIT_KEYS = (
-    "max_sell_tickers_per_batch",
-    "max_sell_lots_per_batch",
-    "max_total_orders_per_batch",
-)
 
 
 @dataclass(frozen=True, slots=True)
 class ValidatedOptimizerCandidate:
     candidate: OptimizerResult
     validation: CandidateValidation | None
-    overall_deadline: float
     status: str
+    cash_only: CandidateValidation | None = None
+    funded_no_gain: CandidateValidation | None = None
 
 
 @dataclass(frozen=True, slots=True)
 class PreparedOptimizerRun:
     inputs: FinancialInputs
-    batch_settings: dict[str, int | str]
+    batch_settings: dict[str, int | str | None]
+    mode: OptimizerMode
     frozen_input_bundle: dict[str, object]
     input_fingerprint: str
     policy_revision_id: str
@@ -312,75 +323,12 @@ def _run_inputs_match(run: OptimizerRun, prepared: PreparedOptimizerRun) -> bool
     )
 
 
-def apply_run_batch_limits(
-    inputs: FinancialInputs, request: object
-) -> tuple[FinancialInputs, dict[str, int | str]]:
-    """Apply request limits as an immutable policy tightening for this saved run."""
-    settings = inputs.policy.settings
-    configured: dict[str, int] = {}
-    for key, value in zip(
-        _BATCH_LIMIT_KEYS,
-        (
-            settings.max_sell_tickers_per_batch,
-            settings.max_sell_lots_per_batch,
-            settings.max_total_orders_per_batch,
-        ),
-        strict=True,
-    ):
-        if value is None or value <= 0:
-            raise AppError(
-                "optimizer_configuration_required",
-                f"A positive {key} policy limit is required before optimization",
-                status_code=409,
-                details={"setting": key},
-            )
-        configured[key] = value
-
-    effective = dict(configured)
-    for key in _BATCH_LIMIT_KEYS:
-        requested = (
-            request.get(key) if isinstance(request, Mapping) else getattr(request, key, None)
-        )
-        if requested is None:
-            continue
-        if not isinstance(requested, int) or isinstance(requested, bool) or requested <= 0:
-            raise AppError(
-                "invalid_batch_override",
-                "Per-run batch overrides must be positive integers",
-                status_code=422,
-                details={"setting": key},
-            )
-        if requested > configured[key]:
-            raise AppError(
-                "batch_override_exceeds_policy",
-                "Per-run batch overrides may tighten but cannot widen the active policy",
-                status_code=422,
-                details={"setting": key, "policy_limit": configured[key]},
-            )
-        effective[key] = requested
-
-    limited_settings = replace(
-        settings,
-        max_sell_tickers_per_batch=effective["max_sell_tickers_per_batch"],
-        max_sell_lots_per_batch=effective["max_sell_lots_per_batch"],
-        max_total_orders_per_batch=effective["max_total_orders_per_batch"],
-    )
-    limited_policy = replace(inputs.policy, settings=limited_settings)
-    limited_inputs = replace(inputs, policy=limited_policy)
-    batch_settings: dict[str, int | str] = {
-        **effective,
-    }
-    return limited_inputs, batch_settings
-
-
 def prepare_optimizer_run(
     session: Session,
-    request: OptimizerRunInput,
-    *,
-    proposed_trade_date: date | None = None,
-    batch_limits: Mapping[str, object] | None = None,
+    mode: OptimizerMode,
+    proposed_trade_date: date | None,
 ) -> PreparedOptimizerRun:
-    """Freeze current account/policy inputs and non-widening limits for one real run."""
+    """Freeze current inputs without translating prototype policy controls into modes."""
     account = session.get(Account, 1)
     if account is None:
         raise AppError(
@@ -394,97 +342,34 @@ def prepare_optimizer_run(
             status_code=409,
         )
     policy = _active_policy(session)
-    trade_date = proposed_trade_date or resolve_proposed_trade_date(request.proposed_trade_date)
+    trade_date = resolve_proposed_trade_date(proposed_trade_date)
     source_inputs = _frozen_input(session, account, sync_state, policy, trade_date)
     if account.source.upper() == "ETRADE":
         unpriced_tickers = _unpriced_etrade_marks(source_inputs)
         if unpriced_tickers:
             raise _etrade_marks_unavailable(source_inputs, unpriced_tickers)
-    optimizer_inputs, effective_batch = apply_run_batch_limits(
-        source_inputs, batch_limits if batch_limits is not None else request
-    )
-    bundle = optimizer_inputs.to_provenance()
+    _assert_no_unclassified_current_holding(session)
+    effective_batch: dict[str, int | str | None] = {
+        "mode": mode,
+        "order_limit": consolidated_order_limit(mode),
+    }
+    bundle = source_inputs.to_provenance()
     bundle["lot_quantity_authority"] = LOT_QUANTITY_AUTHORITY
     bundle["batch_settings"] = effective_batch
 
     fingerprint = _fingerprint_bundle(bundle)
     bundle["input_fingerprint"] = fingerprint
     return PreparedOptimizerRun(
-        inputs=optimizer_inputs,
+        inputs=source_inputs,
         batch_settings=effective_batch,
+        mode=mode,
         frozen_input_bundle=bundle,
         input_fingerprint=fingerprint,
         policy_revision_id=policy.save_token,
         source_generation=sync_state.current_generation,
-        as_of=optimizer_inputs.account.as_of,
+        as_of=source_inputs.account.as_of,
         proposed_trade_date=trade_date,
     )
-
-
-def _assert_etrade_optimizer_input_current(
-    session: Session, prepared: PreparedOptimizerRun
-) -> None:
-    if prepared.inputs.account.source.upper() != "ETRADE":
-        return
-    state = session.get(SyncState, 1, populate_existing=True)
-    policy_revision_id = session.scalar(select(Policy.save_token).where(Policy.id == 1))
-    if (
-        state is None
-        or state.current_generation != prepared.source_generation
-        or state.prices_updated_at != prepared.inputs.source_metadata.prices_updated_at
-        or policy_revision_id != prepared.policy_revision_id
-    ):
-        raise AppError(
-            "stale_optimizer_input",
-            "Portfolio inputs or active policy changed while recommendations were being computed",
-            status_code=409,
-            details={"basket_unchanged": True},
-        )
-
-
-def assert_optimizer_run_current(
-    session: Session,
-    prepared: PreparedOptimizerRun,
-    *,
-    deadline: float | None = None,
-) -> None:
-    """Re-read policy and portfolio state immediately before atomic publication."""
-    # apply_run_batch_limits validated these fixed keys as positive integers before freezing.
-    limits = cast(dict[str, int], {key: prepared.batch_settings[key] for key in _BATCH_LIMIT_KEYS})
-    request = OptimizerRunInput(
-        proposed_trade_date=prepared.proposed_trade_date,
-        **limits,
-    )
-    _assert_etrade_optimizer_input_current(session, prepared)
-    try:
-        current = prepare_optimizer_run(
-            session,
-            request,
-            proposed_trade_date=prepared.proposed_trade_date,
-            batch_limits=prepared.batch_settings,
-        )
-    except AppError as error:
-        if error.code != "etrade_planning_mark_unavailable":
-            raise
-        raise AppError(
-            "stale_optimizer_input",
-            "Portfolio inputs or active policy changed while recommendations were being computed",
-            status_code=409,
-            details={"basket_unchanged": True},
-        ) from error
-    if (
-        current.input_fingerprint != prepared.input_fingerprint
-        or current.policy_revision_id != prepared.policy_revision_id
-        or current.source_generation != prepared.source_generation
-    ):
-        raise AppError(
-            "stale_optimizer_input",
-            "Portfolio inputs or active policy changed while recommendations were being computed",
-            status_code=409,
-            details={"basket_unchanged": True},
-        )
-    if deadline is not None and time.monotonic() >= deadline:
-        raise WorkerTimeoutError("optimizer publication missed the shared deadline")
 
 
 class CandidateRejectedError(AppError):
@@ -495,13 +380,16 @@ async def run_validated_candidate(
     inputs: FinancialInputs,
     supervisor: ProcessSupervisor,
     *,
+    mode: OptimizerMode,
+    worker: Callable[[OptimizerRequest, StageReporter], OptimizerResult],
+    on_stage: Callable[[OptimizerStage], None],
     sell_lot_ids: tuple[str, ...] | None = None,
     validation_executor: BoundedValidationExecutor,
+    validator: Callable[..., object] = validate_review,
 ) -> ValidatedOptimizerCandidate:
     """Run one bounded pass and independently validate ready/no-trade candidates."""
-    request = OptimizerRequest(inputs=inputs, sell_lot_ids=sell_lot_ids)
-    worker_result: WorkerResult[OptimizerResult] = await supervisor.run(request, optimize_worker)
-    candidate = worker_result.value
+    request = OptimizerRequest(inputs=inputs, sell_lot_ids=sell_lot_ids, mode=mode)
+    candidate = await supervisor.run(request, worker, on_stage=on_stage)
     if (
         not isinstance(candidate, OptimizerResult)
         or not isinstance(candidate.metadata, OptimizerMetadata)
@@ -516,23 +404,66 @@ async def run_validated_candidate(
         )
     metadata = candidate.metadata
     status = candidate.status
-    if status not in {
+    if status not in (
         "ready",
         "no_trade",
         "infeasible",
         "configuration_required",
-        "deadline_exceeded",
         "search_incomplete",
-    }:
+    ):
         raise AppError(
             "optimizer_core_contract_error",
             "The optimizer worker returned a malformed candidate; no recommendation run was created",
             status_code=502,
             details={"basket_unchanged": True},
         )
-    has_incumbent = sell_lot_ids is None and status == "search_incomplete" and bool(candidate.legs)
+    comparisons = metadata.comparisons
+    well_formed = isinstance(comparisons, tuple) and all(
+        isinstance(item, tuple)
+        and len(item) == 2
+        and isinstance(item[0], str)
+        and item[1] in ("validated", "rejected", "omitted")
+        for item in comparisons
+    )
+    evidence = dict(comparisons) if well_formed else {}
+    omitted = "omitted" in evidence.values()
+    cap, budget = inputs.cumulative_tax_cap_usd, inputs.transition_budget
+    counted_cost = counted_tax_cost(budget) if budget is not None else None
+    holding_over_cap = cap is not None and counted_cost is not None and counted_cost > Fraction(cap)
+    if (
+        not well_formed
+        or len(evidence) != len(comparisons)
+        or metadata.status != status
+        or (status != "infeasible" and metadata.fixed_scope_proof is not None)
+        or type(metadata.tax_region_search_complete) is not bool
+        or type(metadata.tax_regions_solved) is not int
+        or type(metadata.tax_regions_considered) is not int
+        or not 0 <= metadata.tax_regions_solved <= metadata.tax_regions_considered
+        or (
+            metadata.tax_region_search_complete
+            and metadata.tax_regions_solved != metadata.tax_regions_considered
+        )
+        or (
+            status in {"ready", "no_trade"}
+            and (
+                (
+                    evidence.get("no_trade") == "rejected"
+                    and (status == "no_trade" or not holding_over_cap)
+                )
+                or omitted
+                or not metadata.tax_region_search_complete
+            )
+        )
+        or (status == "search_incomplete" and not omitted)
+    ):
+        raise AppError(
+            "optimizer_core_contract_error",
+            "The optimizer returned contradictory status and comparison evidence",
+            status_code=502,
+            details={"basket_unchanged": True},
+        )
     if (status == "ready" and not candidate.legs) or (
-        status != "ready" and candidate.legs and not has_incumbent
+        status not in {"ready", "search_incomplete"} and candidate.legs
     ):
         raise AppError(
             "optimizer_core_contract_error",
@@ -550,17 +481,80 @@ async def run_validated_candidate(
             status_code=502,
             details={"basket_unchanged": True},
         )
+    has_incumbent = sell_lot_ids is None and status == "search_incomplete" and bool(candidate.legs)
+    if mode == "orders_20" and len(candidate.legs) > 20:
+        raise CandidateRejectedError(
+            "optimizer_candidate_rejected",
+            "The optimizer candidate exceeded the 20-order limit",
+            status_code=422,
+            details={"basket_unchanged": True},
+        )
+    if status == "infeasible":
+        selected = set(sell_lot_ids or ())
+        lots = [lot for lot in inputs.lots if lot.broker_lot_id in selected]
+        limit = consolidated_order_limit(mode)
+        exact_proof = (
+            metadata.fixed_scope_proof == "selected_subset_exceeds_order_limit"
+            and limit is not None
+            and len(lots) == len(selected)
+            and len({lot.ticker.upper() for lot in lots}) > limit
+        )
+        if not exact_proof:
+            if metadata.fixed_scope_proof is not None:
+                raise AppError(
+                    "optimizer_core_contract_error",
+                    "The fixed-scope proof did not match frozen inputs",
+                    status_code=502,
+                )
+            status = "search_incomplete"
+
+    alternatives = {
+        "cash_only": metadata.cash_only_legs,
+        "loss_first": metadata.loss_first_legs,
+        "funded_no_gain": metadata.funded_no_gain_legs,
+    }
+    if (sell_lot_ids is not None and metadata.funded_no_gain_legs is not None) or any(
+        legs is not None
+        and (
+            not isinstance(legs, tuple) or any(not isinstance(leg, ConsolidatedLeg) for leg in legs)
+        )
+        for legs in alternatives.values()
+    ):
+        raise AppError(
+            "optimizer_core_contract_error",
+            "The optimizer returned malformed or out-of-scope comparison baskets",
+            status_code=502,
+        )
 
     validation: CandidateValidation | None = None
+    cash_only: CandidateValidation | None = None
+    funded_no_gain: CandidateValidation | None = None
     if status in {"ready", "no_trade"} or has_incumbent:
-        raw_validation = await validation_executor.run(
-            validate_candidate, inputs, candidate.legs, deadline=worker_result.overall_deadline
+        on_stage("validating")
+        checked = await validation_executor.run(
+            validator,
+            inputs,
+            candidate.legs,
+            alternatives["cash_only"]
+            if sell_lot_ids is None and evidence.get("cash_only") == "validated"
+            else None,
+            alternatives["loss_first"] if evidence.get("loss_first") == "validated" else None,
+            alternatives["funded_no_gain"]
+            if evidence.get("funded_no_gain") == "validated"
+            else None,
+            mode,
+            sell_lot_ids,
         )
         if (
-            not isinstance(raw_validation, CandidateValidation)
-            or not isinstance(raw_validation.accepted, bool)
-            or not isinstance(raw_validation.reasons, tuple)
-            or any(not isinstance(reason, str) for reason in raw_validation.reasons)
+            not isinstance(checked, ReviewValidation)
+            or not isinstance(checked.chosen, CandidateValidation)
+            or (
+                checked.cash_only is not None
+                and not isinstance(checked.cash_only, CandidateValidation)
+            )
+            or not isinstance(checked.chosen.accepted, bool)
+            or not isinstance(checked.chosen.reasons, tuple)
+            or any(not isinstance(reason, str) for reason in checked.chosen.reasons)
         ):
             raise AppError(
                 "optimizer_core_contract_error",
@@ -568,45 +562,90 @@ async def run_validated_candidate(
                 status_code=502,
                 details={"basket_unchanged": True},
             )
-        if raw_validation.accepted is not True:
+        validation = checked.chosen
+        if not validation.accepted:
             raise CandidateRejectedError(
                 "optimizer_candidate_rejected",
                 "The optimizer candidate failed independent owner validation; no recommendation run was created",
                 status_code=422,
-                details={
-                    "reasons": list(raw_validation.reasons),
-                    "basket_unchanged": True,
-                },
+                details={"reasons": list(validation.reasons), "basket_unchanged": True},
             )
-        validation = raw_validation
-    if time.monotonic() >= worker_result.overall_deadline:
-        raise WorkerTimeoutError("optimizer validation missed the shared deadline")
+        cash_only = checked.cash_only
+        funded_no_gain = checked.funded_no_gain
+        owner_evidence = dict(checked.comparisons)
+        if sell_lot_ids is None:
+            expected = ("no_trade", "cash_only", "loss_first", "funded_no_gain")
+        elif sell_lot_ids:
+            # Cash deployment is folded into fixed-scope loss-first, not a separate eligible result.
+            expected = ("no_trade", "loss_first")
+        else:
+            expected = ("no_trade", "cash_only")
+            owner_evidence["cash_only"] = True  # The exact empty-intent basket was checked above.
+        for name in expected:
+            reported = evidence.get(name)
+            if reported != "rejected" and (reported != "validated" or not owner_evidence.get(name)):
+                evidence[name] = "omitted"
+        incomplete = status == "search_incomplete" or "omitted" in evidence.values()
+        changed = checked.legs != candidate.legs
+        diagnostics = metadata.decision_diagnostics
+        warnings = metadata.warnings
+        if changed:
+            warnings = tuple(
+                warning for warning in warnings if warning not in checked.primary_warnings
+            )
+            if diagnostics is not None:
+                diagnostics = {
+                    **diagnostics,
+                    "winning_region": {
+                        "decision": "incumbent",
+                        "source": checked.loss_first_source,
+                    },
+                }
+                diagnostics.pop("winning_shortlist_final_counts", None)
+        if incomplete:
+            warnings = tuple(dict.fromkeys((*warnings, "scheduled_comparisons_incomplete")))
+        if checked.gain_rejection:
+            warnings = (*warnings, f"gain_candidate_not_selected:{checked.gain_rejection}")
+        warnings = tuple(dict.fromkeys((*warnings, *validation.warnings)))
+        status = "search_incomplete" if incomplete else "ready" if checked.legs else "no_trade"
+        candidate = replace(
+            candidate,
+            status=status,
+            legs=checked.legs,
+            wash_history_reviews=validation.wash_history_reviews,
+            metadata=replace(
+                metadata,
+                status=status,
+                cash_only_legs=metadata.cash_only_legs if cash_only is not None else None,
+                loss_first_legs=checked.loss_first_legs,
+                loss_first_source=checked.loss_first_source,
+                comparisons=tuple(evidence.items()),
+                selected_lot_ids=tuple(
+                    sorted(
+                        lot.broker_lot_id
+                        for leg in checked.legs
+                        if leg.side == "SELL"
+                        for lot in leg.selected_lots
+                    )
+                ),
+                objective_value=validation.objective_value,
+                estimated_tax_benefit_usd=validation.estimated_tax_benefit_usd,
+                estimated_trading_cost_usd=validation.estimated_trading_cost_usd,
+                trade_group_priorities=() if changed else metadata.trade_group_priorities,
+                warnings=warnings,
+                decision_diagnostics=diagnostics,
+            ),
+        )
+    # Partial *fresh* incumbents are publishable; selections never use that exception.
     return ValidatedOptimizerCandidate(
-        candidate, validation, worker_result.overall_deadline, "ready" if has_incumbent else status
+        candidate,
+        validation,
+        "ready"
+        if sell_lot_ids is None and status == "search_incomplete" and candidate.legs
+        else status,
+        cash_only,
+        funded_no_gain,
     )
-
-
-def _app_error_for_worker_error(
-    exc: Exception, *, basket_unchanged: bool, run_id: str | None = None
-) -> AppError:
-    details: dict[str, object] = {"basket_unchanged": basket_unchanged}
-    if run_id is not None:
-        details["run_id"] = run_id
-    if isinstance(exc, WorkerCapacityError):
-        return AppError(
-            "optimizer_capacity_exceeded",
-            "All production optimizer worker or validation slots are occupied; retry shortly",
-            status_code=503,
-            details={"basket_unchanged": basket_unchanged},
-        )
-    if isinstance(exc, WorkerTimeoutError):
-        return AppError(
-            "optimizer_timeout",
-            "The production optimizer did not finish and validate within its shared deadline",
-            status_code=504,
-            details=details,
-        )
-    raise exc
 
 
 def _decimal_string(value: Decimal | None) -> str | None:
@@ -713,8 +752,10 @@ def _wash_assessment_payload(
 def _search_evidence(metadata: OptimizerMetadata) -> dict[str, object]:
     """Expose incomplete-search diagnostics without presenting infeasibility as proven."""
     return {
-        "search_state": "incomplete",
+        "search_state": "incomplete" if metadata.status == "search_incomplete" else "completed",
         "feasibility_proven": False,
+        "comparisons": dict(metadata.comparisons),
+        "fixed_scope_proof": metadata.fixed_scope_proof,
         "tax_regions_considered": metadata.tax_regions_considered,
         "tax_regions_solved": metadata.tax_regions_solved,
         "tax_region_search_complete": metadata.tax_region_search_complete,
@@ -787,9 +828,16 @@ def _optimizer_metrics(
         "implementation_version": metadata.implementation_version,
         "solver_versions": dict(metadata.solver_versions),
         "solver_statuses": list(metadata.solver_statuses),
-        "elapsed_seconds": metadata.elapsed_seconds,
-        "screening_seconds": metadata.screening_seconds,
-        "solve_seconds": metadata.solve_seconds,
+        "comparisons": dict(metadata.comparisons),
+        "exposure_publications": [
+            {
+                "ticker": publication.ticker,
+                "provider": publication.provider,
+                "as_of_date": publication.as_of_date.isoformat(),
+                "publication_revision": publication.publication_revision,
+            }
+            for publication in prepared.inputs.exposure_cache
+        ],
         "tax_regions_considered": metadata.tax_regions_considered,
         "tax_regions_solved": metadata.tax_regions_solved,
         "tax_region_search_complete": metadata.tax_region_search_complete,
@@ -1040,8 +1088,8 @@ def _validated_lot_effects(
 @dataclass(frozen=True, slots=True)
 class _CandidatePublicationPlan:
     legs: tuple[ConsolidatedLeg, ...]
+    stock_tickers: frozenset[str]
     group_ids: list[str]
-    group_priorities: Mapping[str, TradeGroupPriority]
     rank_for_group: Mapping[str, int]
     active_group_ids: list[str]
     universe: Mapping[str, list[str]]
@@ -1089,7 +1137,6 @@ def _update_persisted_run(
                 }
         capacity = None
         if validation is not None and validation.accepted and validation.evaluation is not None:
-            settings = prepared.inputs.policy.settings
             legs = outcome.candidate.legs
             used = {
                 "sell_tickers": sum(leg.side == "SELL" for leg in legs),
@@ -1097,9 +1144,9 @@ def _update_persisted_run(
                 "total_orders": len(legs),
             }
             caps = {
-                "sell_tickers": settings.max_sell_tickers_per_batch,
-                "sell_lots": settings.max_sell_lots_per_batch,
-                "total_orders": settings.max_total_orders_per_batch,
+                "sell_tickers": None,
+                "sell_lots": None,
+                "total_orders": consolidated_order_limit(prepared.mode),
             }
             capacity = {
                 "used": used,
@@ -1125,7 +1172,6 @@ def _update_persisted_run(
         "ready": "COMPLETE",
         "no_trade": "COMPLETE",
         "infeasible": "INFEASIBLE",
-        "deadline_exceeded": "TIMEOUT",
         "configuration_required": "FAILED",
         "search_incomplete": "FAILED",
     }
@@ -1322,7 +1368,8 @@ def _prepare_candidate_publication(
         if priority is not None:
             group_priorities[owner_key] = priority
     universe = {key: list(value) for key, value in old_universe.items()}
-    alias_keys = set(universe) | set(old_selected)
+    # Only SELL-backed groups carry review intent. BUY-only groups are derived each time.
+    alias_keys = {key for key, lots in universe.items() if lots}
     sources_by_core: dict[str, set[str]] = {core_id: {core_id} for core_id in active_group_ids}
     assigned_aliases: set[str] = set()
     if outcome.status != "search_incomplete":
@@ -1392,9 +1439,16 @@ def _prepare_candidate_publication(
             status_code=502,
         )
 
-    prior_metrics = run.metrics if isinstance(run.metrics, dict) else {}
-    basket_revision = int(prior_metrics.get("basket_revision", 0))
     metrics = _optimizer_metrics(prepared, outcome)
+    if outcome.validation is not None and outcome.validation.evaluation is not None:
+        metrics["allocation_review"] = allocation_review(
+            prepared.inputs,
+            candidate,
+            outcome.validation,
+            outcome.cash_only,
+            funded_no_gain=outcome.funded_no_gain,
+            selection=selected_groups is not None,
+        )
 
     priority_metrics = metrics.get("trade_group_priorities")
     if isinstance(priority_metrics, list):
@@ -1404,7 +1458,7 @@ def _prepare_candidate_publication(
             core_group_id = priority.get("core_group_id")
             if isinstance(core_group_id, str):
                 priority["core_group_id"] = ownership_remap.get(core_group_id, core_group_id)
-    metrics["basket_revision"] = basket_revision + 1
+    metrics["basket_revision"] = basket_revision(run) + 1 if selected_groups is not None else 1
     metrics["selection_universe"] = universe
     selected_by_core: dict[str, bool] = {}
     selected_source_lots: set[str] = set()
@@ -1424,7 +1478,9 @@ def _prepare_candidate_publication(
         prior_selected = [old_selected[key] for key in source_keys if key in old_selected]
         if selected_groups is not None:
             selected_values = [
-                selected_groups[key] for key in source_keys if key in selected_groups
+                selected_groups[key]
+                for key in source_keys
+                if key in alias_keys and key in selected_groups
             ]
             active_lots = set(sell_lots_by_core.get(core_group_id, ()))
             selected_by_core[core_group_id] = (
@@ -1456,8 +1512,10 @@ def _prepare_candidate_publication(
     )
     return _CandidatePublicationPlan(
         legs=legs,
+        stock_tickers=frozenset(
+            row.ticker.upper() for row in prepared.inputs.positions if row.asset_type == "EQUITY"
+        ),
         group_ids=group_ids,
-        group_priorities=group_priorities,
         rank_for_group=rank_for_group,
         active_group_ids=active_group_ids,
         universe=universe,
@@ -1476,8 +1534,9 @@ def _persist_candidate(
     outcome: ValidatedOptimizerCandidate,
     *,
     selected_groups: Mapping[str, bool] | None = None,
+    publication_plan: _CandidatePublicationPlan | None = None,
 ) -> None:
-    plan = _prepare_candidate_publication(
+    plan = publication_plan or _prepare_candidate_publication(
         session,
         run,
         prepared,
@@ -1502,6 +1561,17 @@ def _persist_legs(
     lots_by_id = plan.lots_by_id
     validated_lot_effects = plan.validated_lot_effects
     leg_ids = {leg.leg_id: _stable_id(run.id, "leg", leg.leg_id) for leg in legs}
+    allocation = prepared.inputs.policy.allocation
+    sleeves = {s.key: s for s in allocation.sleeves}
+    sales = {
+        leg.ticker: position.assignment.sleeve_key
+        for leg in legs
+        if leg.side == "SELL"
+        and (position := prepared.inputs.position_for(leg.ticker)) is not None
+        and position.assignment is not None
+    }
+    replacement_sleeves = {key for ticker, key in sales.items() if ticker not in plan.stock_tickers}
+    buy_sleeves = {row.ticker.upper(): row.sleeve_key for row in allocation.allowed_securities}
     seen_leg_keys: set[tuple[str, str]] = set()
     for leg in legs:
         key = (leg.side, leg.ticker.upper())
@@ -1576,6 +1646,24 @@ def _persist_legs(
         if Fraction(lt_realized) != lt_realized_exact:
             lt_realized = fraction_to_decimal(lt_realized_exact)
         primary_group = min(core_groups, key=lambda group_id: rank_for_group[group_id])
+        if leg.side == "BUY":
+            leg_sleeve = buy_sleeves[leg.ticker.upper()]
+            purpose = (
+                "Required replacement, including any additional allocation"
+                if leg_sleeve in replacement_sleeves
+                else "Reinvest pooled proceeds in US equities"
+                if leg_sleeve in sales.values()
+                else "Fund an underweight sleeve"
+            )
+        else:
+            leg_sleeve = sales[leg.ticker]
+            purpose = (
+                "Reduce individual stock exposure; proceeds join available cash"
+                if leg.ticker in plan.stock_tickers
+                else "Harvest a zero-target loss; no replacement required"
+                if sleeves[leg_sleeve].target_pct == 0
+                else "Harvest a loss and restore sleeve exposure"
+            )
         persisted_leg = RecommendationLeg(
             id=persistent_id,
             group_id=groups_by_core[primary_group].id,
@@ -1589,6 +1677,8 @@ def _persist_legs(
             sequence=leg.sequence,
             details={
                 "core_leg_id": leg.leg_id,
+                "purpose": purpose,
+                "sleeve_label": sleeves[leg_sleeve].display_name,
                 "group_ids": [groups_by_core[group_id].id for group_id in core_groups],
                 "depends_on_leg_ids": persistent_dependencies,
                 "core_group_ids": core_groups,
@@ -1706,7 +1796,6 @@ def _persist_groups(
 ) -> dict[str, RecommendationGroup]:
     legs = plan.legs
     group_ids = plan.group_ids
-    group_priorities = plan.group_priorities
     rank_for_group = plan.rank_for_group
     active_group_ids = plan.active_group_ids
     universe = plan.universe
@@ -1717,19 +1806,8 @@ def _persist_groups(
     persisted_group_ids = plan.persisted_group_ids
     wash_reviews_by_group = _group_wash_history_reviews(run, legs, outcome.validation)
 
-    def exact_notional(leg: ConsolidatedLeg) -> Fraction:
-        mark = planning_mark_fraction_from_inputs(prepared.inputs, leg.ticker)
-        if mark is None:
-            raise AppError(
-                "optimizer_core_contract_error",
-                "Optimizer owner-validated planning mark is missing for a recommendation leg",
-                status_code=502,
-            )
-        return Fraction(leg.shares) * mark
-
     groups_by_core: dict[str, RecommendationGroup] = {}
     for core_group_id in group_ids:
-        priority = group_priorities.get(core_group_id)
         group_legs = [leg for leg in legs if core_group_id in leg.group_ids]
         group_sells = [leg for leg in group_legs if leg.side == "SELL"]
         group_buys = [leg for leg in group_legs if leg.side == "BUY"]
@@ -1743,7 +1821,7 @@ def _persist_groups(
             for allocation in leg.selected_lots
         ]
         proceeds = fraction_to_decimal(
-            sum((exact_notional(leg) for leg in group_sells), Fraction(0))
+            sum((exact_notional(prepared.inputs, leg) for leg in group_sells), Fraction(0))
         )
         realized_st_values: list[Fraction] = []
         realized_lt_values: list[Fraction] = []
@@ -1763,7 +1841,6 @@ def _persist_groups(
         realized_lt = fraction_to_decimal(sum(realized_lt_values, Fraction(0)))
         exclusive_buys = [leg for leg in group_buys if len(leg.group_ids) == 1]
         buy_is_fully_attributed = len(exclusive_buys) == len(group_buys)
-        rationale = priority.rationale if priority is not None else ()
         wash_reviews = wash_reviews_by_group.get(core_group_id, [])
         wash_status = (
             "manual_review"
@@ -1784,7 +1861,10 @@ def _persist_groups(
             "replacement_buy_cost_usd": (
                 str(
                     fraction_to_decimal(
-                        sum((exact_notional(leg) for leg in exclusive_buys), Fraction(0))
+                        sum(
+                            (exact_notional(prepared.inputs, leg) for leg in exclusive_buys),
+                            Fraction(0),
+                        )
                     )
                 )
                 if buy_is_fully_attributed
@@ -1810,7 +1890,7 @@ def _persist_groups(
                 review.model_dump(mode="json") for review in wash_reviews
             ]
         sleeve_key: str | None = None
-        for leg in group_sells:
+        for leg in group_sells or group_buys:
             security = prepared.inputs.security_for(leg.ticker)
             if security is not None:
                 resolution = resolve_holding(prepared.inputs.policy.allocation, security.identity)
@@ -1818,10 +1898,17 @@ def _persist_groups(
                     sleeve_key = resolution.assignment.sleeve_key
                     break
         group_id = persisted_group_ids[core_group_id]
-        rationale_text = (
-            " ".join(rationale).strip()
-            or "Production optimizer recommendation; see the saved solver diagnostics."
-        )
+        stock_sales = sum(leg.ticker in plan.stock_tickers for leg in group_sells)
+        if stock_sales and stock_sales < len(group_sells):
+            rationale_text = "Reduce individual stock exposure and harvest material fund losses."
+        elif stock_sales:
+            rationale_text = "Reduce individual stock exposure; proceeds join available cash."
+        elif group_sells:
+            rationale_text = "Harvest material fund losses with positive marginal tax value."
+        elif group_buys:
+            rationale_text = "Allocate available cash to an underweight sleeve."
+        else:
+            rationale_text = "Excluded from this selection."
         group = RecommendationGroup(
             id=group_id,
             run_id=run.id,
@@ -1858,121 +1945,422 @@ def _new_run(prepared: PreparedOptimizerRun) -> OptimizerRun:
     )
 
 
-def _persist_initial_timeout(
-    session: Session, prepared: PreparedOptimizerRun, *, correlation_id: str
-) -> str:
-    """Save a truthful timeout run without publishing partial recommendations."""
-    with session.begin():
-        session.connection(execution_options={"sqlite_begin_mode": "IMMEDIATE"})
-        _assert_etrade_optimizer_input_current(session, prepared)
-        run = _new_run(prepared)
-        run.status = "TIMEOUT"
-        run.metrics = {
-            "engine": "production_optimizer",
-            "optimizer_status": "deadline_exceeded",
-            "timeout_message": "The production optimizer did not finish and validate within its shared deadline",
-            DIAGNOSTICS_KEY: {
-                "version": 1,
-                "worker_status": "unavailable",
-                "reason": "shared_deadline_timeout",
-                "application_git_revision": _application_git_revision(),
-                "solver_versions": None,
-                "screening": None,
-                "variants": None,
-                "no_trade_objective": None,
-                "final_objective": None,
-                "final_minus_no_trade_exact": None,
-                "final_capacity": None,
-            },
-            "basket_revision": 0,
-            "selection_universe": {},
-            "estimated_realized_st_usd": "0",
-            "estimated_realized_lt_usd": "0",
-            "lots_sold_count": 0,
-            "positions_exited_count": 0,
-            "orders_count": 0,
-            "warnings": ["optimizer_timeout"],
-        }
-        run.warnings = ["optimizer_timeout"]
-        session.add(run)
-        _add_activity(
-            session,
-            "production_optimizer_run",
-            correlation_id,
-            {
-                "run_id": run.id,
-                "status": "deadline_exceeded",
-                "input_fingerprint": prepared.input_fingerprint,
-            },
-        )
-    return run.id
+def _saved_mode(run: OptimizerRun) -> OptimizerMode:
+    mode = run.batch_settings.get("mode") if isinstance(run.batch_settings, dict) else None
+    if mode not in ("orders_20", "full_portfolio"):
+        raise ValueError("unsupported saved planning mode")
+    mode = cast(OptimizerMode, mode)
+    if run.batch_settings != {"mode": mode, "order_limit": consolidated_order_limit(mode)}:
+        raise ValueError("invalid saved planning limits")
+    return mode
 
 
-async def create_production_run(
-    session: Session,
-    request: OptimizerRunInput,
-    supervisor: ProcessSupervisor,
-    validation_executor: BoundedValidationExecutor,
-    *,
-    correlation_id: str,
-) -> OptimizerRun:
-    with session.begin():
-        prepared = prepare_optimizer_run(session, request)
-    with session.begin():
-        _assert_etrade_optimizer_input_current(session, prepared)
-        _assert_no_unclassified_current_holding(session)
+def _saved_input_error() -> AppError:
+    return AppError(
+        "stale_run_source",
+        "The saved optimizer inputs are unavailable or invalid",
+        status_code=409,
+        details={"basket_unchanged": True, "requires_fresh_run": True},
+    )
+
+
+def _financial_inputs_for_saved_run(
+    run: OptimizerRun, *, for_review: bool = False
+) -> FinancialInputs:
     try:
-        outcome = await run_validated_candidate(
-            prepared.inputs,
-            supervisor,
-            validation_executor=validation_executor,
-        )
-        with session.begin():
-            # Take the write lock before re-reading so a purge cannot invalidate the snapshot.
-            session.connection(execution_options={"sqlite_begin_mode": "IMMEDIATE"})
-            assert_optimizer_run_current(session, prepared, deadline=outcome.overall_deadline)
-            run = _new_run(prepared)
-            session.add(run)
-            session.flush()
-            _persist_candidate(session, run, prepared, outcome)
-            _add_activity(
-                session,
-                "production_optimizer_run",
-                correlation_id,
-                {
-                    "run_id": run.id,
-                    "status": outcome.status,
-                    "input_fingerprint": prepared.input_fingerprint,
-                },
-            )
-    except WorkerCapacityError as exc:
-        raise _app_error_for_worker_error(exc, basket_unchanged=True) from exc
-    except WorkerTimeoutError as exc:
-        timeout_run_id = _persist_initial_timeout(session, prepared, correlation_id=correlation_id)
-        raise _app_error_for_worker_error(
-            exc, basket_unchanged=True, run_id=timeout_run_id
-        ) from exc
-    return run
-
-
-def _financial_inputs_for_saved_run(run: OptimizerRun) -> FinancialInputs:
-    try:
+        _saved_mode(run)
+        basket_revision(run)
+        if run.proposed_trade_date is None:
+            raise ValueError("missing saved trade date")
         bundle = dict(run.frozen_input_bundle)
-        bundle.pop("lot_quantity_authority", None)
-        bundle.pop("batch_settings", None)
-        bundle.pop("input_fingerprint", None)
-        return financial_inputs_from_provenance(bundle, proposed_trade_date=run.proposed_trade_date)
-    except (TypeError, ValueError) as exc:
-        raise AppError(
-            "stale_run_source",
-            "The saved optimizer inputs are unavailable; create a fresh optimizer run",
-            status_code=409,
-            details={"basket_unchanged": True, "requires_fresh_run": True},
-        ) from exc
+        fingerprint = bundle.pop("input_fingerprint", None)
+        if fingerprint != run.input_fingerprint or fingerprint != _fingerprint_bundle(bundle):
+            raise ValueError("invalid frozen basket fingerprint")
+        if bundle.pop("lot_quantity_authority", None) != LOT_QUANTITY_AUTHORITY:
+            raise ValueError("unsupported lot authority")
+        if bundle.pop("batch_settings", None) != run.batch_settings:
+            raise ValueError("inconsistent frozen planning mode")
+        source = dict(bundle)
+        checksum = source.pop("source_checksum", None)
+        if checksum != _fingerprint_bundle(source):
+            raise ValueError("invalid frozen source checksum")
+        if for_review:
+            bundle = _review_input_projection(bundle)
+        inputs = financial_inputs_from_provenance(
+            bundle, proposed_trade_date=run.proposed_trade_date
+        )
+        if (
+            inputs.policy.revision_id != run.policy_revision_id
+            or inputs.source_generation != run.source_generation
+        ):
+            raise ValueError("inconsistent frozen source identity")
+        return inputs
+    except (KeyError, TypeError, ValueError) as exc:
+        raise _saved_input_error() from exc
 
 
-def _run_state(session: Session, run_id: str) -> tuple[OptimizerRun, _RunState]:
-    run = get_run(session, run_id)
+FROZEN_BASKET_PROOF = "_frozen_basket_v1"
+
+
+@dataclass(frozen=True, slots=True)
+class _PublishedBasket:
+    groups: Sequence[RecommendationGroup]
+    legs: Sequence[RecommendationLeg]
+    links: tuple[tuple[str, str], ...]
+    lots: Sequence[RecommendationSelectedLot]
+
+    def evidence(self) -> object:
+        return {
+            "groups": [
+                (
+                    row.id,
+                    row.selected,
+                    row.rank,
+                    row.group_type,
+                    row.sleeve_key,
+                    row.rationale,
+                    row.estimated_benefit_usd,
+                    row.impact,
+                    row.dependencies,
+                )
+                for row in self.groups
+            ],
+            "legs": [
+                (
+                    row.id,
+                    row.group_id,
+                    row.account_id,
+                    row.security_id,
+                    row.side,
+                    row.sequence,
+                    row.shares,
+                    row.estimated_unit_price_usd,
+                    row.net_st_realized_usd,
+                    row.net_lt_realized_usd,
+                    row.details,
+                )
+                for row in self.legs
+            ],
+            "links": self.links,
+            "lots": [
+                (
+                    row.leg_id,
+                    row.broker_lot_id,
+                    row.shares,
+                    row.acquired_date,
+                    row.adjusted_basis_usd,
+                    row.st_lt_term,
+                    row.realized_pl_usd,
+                    row.selected,
+                )
+                for row in self.lots
+            ],
+        }
+
+
+def _published_basket(session: Session, run: OptimizerRun) -> _PublishedBasket:
+    groups = session.scalars(
+        select(RecommendationGroup)
+        .where(RecommendationGroup.run_id == run.id)
+        .order_by(RecommendationGroup.id)
+        .execution_options(populate_existing=True)
+    ).all()
+    group_ids = [group.id for group in groups]
+    legs = session.scalars(
+        select(RecommendationLeg)
+        .where(RecommendationLeg.group_id.in_(group_ids))
+        .order_by(RecommendationLeg.sequence, RecommendationLeg.id)
+        .execution_options(populate_existing=True)
+    ).all()
+    leg_ids = [leg.id for leg in legs]
+    links = tuple(
+        (group_id, leg_id)
+        for group_id, leg_id in session.execute(
+            select(RecommendationGroupLeg.group_id, RecommendationGroupLeg.leg_id)
+            .where(
+                or_(
+                    RecommendationGroupLeg.group_id.in_(group_ids),
+                    RecommendationGroupLeg.leg_id.in_(leg_ids),
+                )
+            )
+            .order_by(RecommendationGroupLeg.group_id, RecommendationGroupLeg.leg_id)
+        )
+    )
+    lots = session.scalars(
+        select(RecommendationSelectedLot)
+        .where(RecommendationSelectedLot.leg_id.in_(leg_ids))
+        .order_by(RecommendationSelectedLot.leg_id, RecommendationSelectedLot.broker_lot_id)
+        .execution_options(populate_existing=True)
+    ).all()
+    return _PublishedBasket(groups, legs, links, lots)
+
+
+def _basket_proof_digest(
+    run: OptimizerRun,
+    operation: OptimizerOperation,
+    basket: _PublishedBasket,
+    evidence: dict[str, object],
+    details: dict[str, object],
+) -> str:
+    return _fingerprint_bundle(
+        {
+            "publication": (
+                operation.id,
+                operation.correlation_id,
+                operation.outcome,
+                operation.request,
+            ),
+            "run": (run.id, run.input_fingerprint, basket_revision(run), run.metrics),
+            "rows": basket.evidence(),
+            "evidence": evidence,
+            "operation_details": details,
+        }
+    )
+
+
+def seal_frozen_basket(
+    session: Session,
+    run: OptimizerRun,
+    operation: OptimizerOperation,
+    inputs: FinancialInputs,
+    result: ValidatedOptimizerCandidate,
+) -> None:
+    """Bind the exact persisted output and owner verdict in the same publication transaction."""
+    validation = result.validation
+    if (
+        inputs.transition_budget is None
+        or not result.candidate.legs
+        or validation is None
+        or not validation.accepted
+        or validation.evaluation is None
+    ):
+        return
+    metadata = result.candidate.metadata
+    chosen = validation.evaluation
+    baseline = validation.loss_first
+    strongest = None
+    if chosen.gross_gain_usd:
+        if (
+            dict(metadata.comparisons).get("loss_first") != "validated"
+            or metadata.loss_first_source is None
+            or baseline is None
+            or baseline.evaluation is None
+            or gain_progress_error(inputs, chosen, baseline) is not None
+        ):
+            return
+        strongest = (metadata.loss_first_source, str(baseline.evaluation.retired_usd))
+    session.flush()
+    basket = _published_basket(session, run)
+    details = cast(dict[str, object], operation.details)
+    evidence: dict[str, object] = {
+        "strongest_loss_first": list(strongest) if strongest is not None else None,
+    }
+    operation.details = {
+        **details,
+        FROZEN_BASKET_PROOF: {
+            **evidence,
+            "digest": _basket_proof_digest(run, operation, basket, evidence, details),
+        },
+    }
+
+
+def read_frozen_basket(
+    session: Session, run: OptimizerRun, account: Account
+) -> tuple[FinancialInputs, tuple[ConsolidatedLeg, ...], CandidateValidation]:
+    """Read the latest confirmed publication without requiring current planning inputs."""
+    inputs = _financial_inputs_for_saved_run(run)
+    if (
+        inputs.account.local_account_id != account.id
+        or inputs.account.account_key_fingerprint
+        != _fingerprint_bundle(account.broker_account_id_key)
+        or inputs.account.source != account.source
+        or inputs.account.as_of != run.as_of
+    ):
+        raise _saved_input_error()
+    metrics = run.metrics
+    revision = basket_revision(run)
+    publications = session.scalars(
+        select(OptimizerOperation)
+        .where(
+            OptimizerOperation.result_run_id == run.id,
+            OptimizerOperation.status == "completed",
+        )
+        .order_by(OptimizerOperation.basket_revision.desc())
+        .limit(2)
+    ).all()
+    if not publications:
+        raise _saved_input_error()
+    publication = publications[0]
+    if (
+        run.status != "COMPLETE"
+        or metrics.get("constraints_satisfied") is not True
+        or publication.basket_revision != revision
+        or publication.source_fingerprint != run.input_fingerprint
+        or (len(publications) > 1 and publications[1].basket_revision == revision)
+        or publication.outcome not in ("validated", "validated_with_omissions")
+        or not isinstance(publication.details, dict)
+    ):
+        raise _saved_input_error()
+    operation_details = dict(publication.details)
+    proof = operation_details.pop(FROZEN_BASKET_PROOF, None)
+    if not isinstance(proof, dict):
+        raise _saved_input_error()
+    evidence = dict(proof)
+    digest = evidence.pop("digest", None)
+    basket = _published_basket(session, run)
+    if digest != _basket_proof_digest(run, publication, basket, evidence, operation_details):
+        raise _saved_input_error()
+
+    rows = basket.legs
+    if not rows or len(rows) != metrics.get("orders_count"):
+        raise _saved_input_error()
+    groups = {group.id: group.selected for group in basket.groups}
+    memberships: dict[str, set[str]] = {}
+    for group_id, leg_id in basket.links:
+        if group_id not in groups:
+            raise _saved_input_error()
+        memberships.setdefault(leg_id, set()).add(group_id)
+    if memberships.keys() != {row.id for row in rows}:
+        raise _saved_input_error()
+    lot_rows: dict[str, list[RecommendationSelectedLot]] = {}
+    for lot in basket.lots:
+        lot_rows.setdefault(lot.leg_id, []).append(lot)
+    securities = {security.security_id: security.identity.ticker for security in inputs.securities}
+    legs: list[ConsolidatedLeg] = []
+    for row in rows:
+        ticker = securities.get(row.security_id)
+        side = row.side
+        details = row.details
+        if not isinstance(details, dict):
+            raise _saved_input_error()
+        linked = details.get("group_ids")
+        dependencies = details.get("depends_on_leg_ids")
+        lots = lot_rows.get(row.id, [])
+        if (
+            row.account_id != account.id
+            or not ticker
+            or side not in ("BUY", "SELL")
+            or not isinstance(linked, list)
+            or not all(isinstance(value, str) for value in linked)
+            or set(linked) != memberships[row.id]
+            or len(linked) != len(memberships[row.id])
+            or row.group_id not in linked
+            or not all(groups[group_id] for group_id in linked)
+            or not isinstance(dependencies, list)
+            or not all(isinstance(value, str) for value in dependencies)
+            or any(lot.selected is not True for lot in lots)
+        ):
+            raise _saved_input_error()
+        legs.append(
+            ConsolidatedLeg(
+                leg_id=row.id,
+                ticker=ticker,
+                side=side,
+                shares=row.shares,
+                estimated_unit_price_usd=row.estimated_unit_price_usd,
+                sequence=row.sequence,
+                group_ids=tuple(linked),
+                depends_on_leg_ids=tuple(dependencies),
+                selected_lots=tuple(LotAllocation(lot.broker_lot_id, lot.shares) for lot in lots),
+            )
+        )
+    # The publication already passed the gain comparison. Recheck all frozen basket constraints
+    # without repeating search or substituting the current portfolio or policy.
+    sale_ids: set[str] = set()
+    for leg in legs:
+        if leg.side == "SELL":
+            sale_ids.add(leg.leg_id)
+        elif set(leg.depends_on_leg_ids) != sale_ids:
+            raise _saved_input_error()
+    validation = validate_basket(inputs, legs, mode=_saved_mode(run))
+    evaluation = validation.evaluation
+    if not validation.accepted or evaluation is None or validation.tax is None:
+        raise _saved_input_error()
+    if metrics.get("cash_after_usd") != str(evaluation.proposed.cash_usd):
+        raise _saved_input_error()
+    effects = {effect.broker_lot_id: effect for effect in evaluation.lot_effects}
+    frozen_lots = {lot.broker_lot_id: lot for lot in inputs.lots}
+    if (
+        sorted(effects) != metrics.get("selected_lot_ids")
+        or len(effects) != metrics.get("lots_sold_count")
+        or any(
+            row.st_lt_term != effects[row.broker_lot_id].term
+            or row.realized_pl_usd != effects[row.broker_lot_id].realized_pl_usd
+            or row.acquired_date != frozen_lots[row.broker_lot_id].acquired_date
+            for lots in lot_rows.values()
+            for row in lots
+        )
+    ):
+        raise _saved_input_error()
+    comparisons = operation_details.get("comparisons")
+    strongest = evidence.get("strongest_loss_first")
+    if evaluation.gross_gain_usd and (
+        not isinstance(comparisons, dict)
+        or comparisons.get("loss_first") != "validated"
+        or not isinstance(strongest, list)
+        or len(strongest) != 2
+    ):
+        raise _saved_input_error()
+    return inputs, tuple(legs), validation
+
+
+def _review_input_projection(bundle: dict[str, object]) -> dict[str, object]:
+    # Phase C mode-bearing records retain their original bytes and checksums.
+    # Retired settings are not review facts and are never projected into a solve.
+    policy = bundle["policy"]
+    if not isinstance(policy, dict):
+        raise TypeError("invalid frozen policy")
+    settings, allocation = policy["settings"], policy["allocation"]
+    if not isinstance(settings, dict) or not isinstance(allocation, dict):
+        raise TypeError("invalid frozen policy")
+    setting_keys = {field.name for field in fields(PolicySettings)}
+    if not setting_keys.issubset(settings):
+        raise ValueError("missing frozen financial facts")
+    retired = {
+        "max_sell_tickers_per_batch",
+        "max_sell_lots_per_batch",
+        "max_total_orders_per_batch",
+        "objective_band_weight",
+        "objective_allocation_weight",
+        "objective_tax_weight",
+        "objective_cleanup_weight",
+    }
+    return {
+        **bundle,
+        "policy": {
+            **policy,
+            "settings": {key: value for key, value in settings.items() if key not in retired},
+            "allocation": {
+                key: value for key, value in allocation.items() if key != "us_etf_target_pct"
+            },
+        },
+    }
+
+
+def _review_portfolio_effects(raw: object) -> object:
+    if not isinstance(raw, dict):
+        return raw
+    transition = raw.get("us_transition")
+    if not isinstance(transition, dict):
+        return raw
+    target = transition.get("target")
+    if not isinstance(target, dict):
+        return raw
+    return {
+        **raw,
+        "us_transition": {
+            **transition,
+            "target": {
+                key: value
+                for key, value in target.items()
+                if key not in {"etf_pct", "direct_index_pct"}
+            },
+        },
+    }
+
+
+def _run_state(session: Session, run_id: str, revision: int) -> _RunState:
+    run = get_run(session, run_id, expected_revision=revision)
 
     if run.status not in {"COMPLETE", "INFEASIBLE"}:
         raise AppError(
@@ -1980,11 +2368,13 @@ def _run_state(session: Session, run_id: str) -> tuple[OptimizerRun, _RunState]:
             "Only completed optimizer runs can be reviewed",
             status_code=409,
         )
-    raw_settings = run.batch_settings if isinstance(run.batch_settings, dict) else {}
-    limits = {key: raw_settings.get(key) for key in _BATCH_LIMIT_KEYS}
-    request = OptimizerRunInput(
-        proposed_trade_date=run.proposed_trade_date,
-        **limits,
+    try:
+        mode = _saved_mode(run)
+    except ValueError as exc:
+        raise _saved_input_error() from exc
+    frozen_inputs = _financial_inputs_for_saved_run(run)
+    assert_transition_current(
+        session, frozen_inputs.transition_revision, frozen_inputs.proposed_trade_date
     )
     current_account = session.get(Account, 1)
     if current_account is not None and current_account.source.upper() == "ETRADE":
@@ -2005,12 +2395,7 @@ def _run_state(session: Session, run_id: str) -> tuple[OptimizerRun, _RunState]:
                 details={"basket_unchanged": True},
             )
     try:
-        prepared = prepare_optimizer_run(
-            session,
-            request,
-            proposed_trade_date=run.proposed_trade_date,
-            batch_limits=raw_settings,
-        )
+        prepared = prepare_optimizer_run(session, mode, run.proposed_trade_date)
     except AppError as error:
         if error.code in {
             "current_state_unavailable",
@@ -2032,14 +2417,13 @@ def _run_state(session: Session, run_id: str) -> tuple[OptimizerRun, _RunState]:
             details={"basket_unchanged": True},
         )
     # Current inputs authorize the edit; the saved inputs supply the re-solve evidence.
-    prepared = replace(prepared, inputs=_financial_inputs_for_saved_run(run))
+    prepared = replace(prepared, inputs=frozen_inputs)
     universe, _selected_by_core, current_selected_lots = _existing_group_state(session, run)
-    metrics = run.metrics if isinstance(run.metrics, dict) else {}
-    state = _RunState(
+    return _RunState(
         run_id=run.id,
         input_fingerprint=run.input_fingerprint or "",
         source_generation=run.source_generation,
-        basket_revision=int(metrics.get("basket_revision", 0)),
+        basket_revision=revision,
         prepared=prepared,
         group_rows=tuple(
             {
@@ -2066,11 +2450,10 @@ def _run_state(session: Session, run_id: str) -> tuple[OptimizerRun, _RunState]:
         ),
         selection_universe=universe,
     )
-    return run, state
 
 
 def _assert_same_run_state(session: Session, state: _RunState) -> None:
-    revision = func.coalesce(func.json_extract(OptimizerRun.metrics, "$.basket_revision"), 0)
+    revision = func.json_extract(OptimizerRun.metrics, "$.basket_revision")
     result = cast(
         CursorResult[Any],
         session.execute(
@@ -2246,115 +2629,124 @@ def _sell_lot_selection_errors(
     }
 
 
-async def _recompute_real_basket(
-    session: Session,
-    run_id: str,
-    state: _RunState,
-    selected_lot_ids: tuple[str, ...],
-    selected_groups: Mapping[str, bool],
-    supervisor: ProcessSupervisor,
-    validation_executor: BoundedValidationExecutor,
-    *,
-    correlation_id: str,
-    event_type: str,
-    event_details: dict[str, object],
-) -> OptimizerRun:
-    with session.begin():
-        assert_optimizer_run_current(session, state.prepared)
-    try:
-        outcome = await run_validated_candidate(
-            state.prepared.inputs,
-            supervisor,
-            sell_lot_ids=selected_lot_ids,
-            validation_executor=validation_executor,
-        )
-    except (WorkerCapacityError, WorkerTimeoutError) as exc:
-        raise _app_error_for_worker_error(exc, basket_unchanged=True) from exc
-    if outcome.status not in {"ready", "no_trade"}:
-        candidate_metadata = outcome.candidate.metadata
-        warnings = list(candidate_metadata.warnings)
-        if outcome.status == "search_incomplete":
-            warnings.append("search_incomplete_no_feasibility_claim")
-        details: dict[str, object] = {
-            "optimizer_status": outcome.status,
-            "warnings": warnings,
-            "basket_unchanged": True,
-        }
-        if outcome.status == "search_incomplete":
-            details["search_evidence"] = _search_evidence(candidate_metadata)
+@dataclass(frozen=True, slots=True)
+class PreparedSelection:
+    state: _RunState
+    lot_ids: tuple[str, ...]
+    groups: dict[str, bool]
+    group_ids: tuple[str, ...]
+
+
+def prepare_selection(
+    session: Session, run_id: str, request: OptimizerSelectionInput
+) -> PreparedSelection:
+    state = _run_state(session, run_id, request.basket_revision)
+    lots, groups = _selection_payload_lots(state, request)
+    return PreparedSelection(state, lots, groups, tuple(request.selected_group_ids))
+
+
+def assert_selection_result(
+    selection: PreparedSelection, outcome: ValidatedOptimizerCandidate
+) -> None:
+    selection_errors = _sell_lot_selection_errors(
+        selection.state.prepared, outcome, selection.lot_ids
+    )
+    if outcome.status not in {"ready", "no_trade"} or selection_errors:
+        metadata = outcome.candidate.metadata
         raise AppError(
             "optimizer_subset_rejected",
-            "The requested subset could not produce an independently validated recommendation; the saved basket is unchanged",
-            status_code=422 if outcome.status != "deadline_exceeded" else 504,
-            details=details,
-        )
-    selection_errors = _sell_lot_selection_errors(state.prepared, outcome, selected_lot_ids)
-    if selection_errors is not None:
-        raise AppError(
-            "optimizer_subset_rejected",
-            "The optimizer result did not exactly satisfy the selected SELL-lot set; the saved basket is unchanged",
+            "The requested subset did not produce a complete independently validated basket; the saved basket is unchanged",
             status_code=422,
             details={
-                "optimizer_status": outcome.status,
-                **selection_errors,
+                "optimizer_status": outcome.candidate.status,
+                "warnings": list(metadata.warnings),
+                "search_evidence": _search_evidence(metadata),
+                **(selection_errors or {}),
                 "basket_unchanged": True,
             },
         )
-    with session.begin():
-        session.connection(execution_options={"sqlite_begin_mode": "IMMEDIATE"})
-        run = get_run(session, run_id)
-        _assert_same_run_state(session, state)
-        try:
-            assert_optimizer_run_current(session, state.prepared, deadline=outcome.overall_deadline)
-        except WorkerTimeoutError as exc:
-            raise _app_error_for_worker_error(exc, basket_unchanged=True) from exc
-        _persist_candidate(
-            session,
-            run,
-            state.prepared,
-            outcome,
-            selected_groups=selected_groups,
-        )
-        details = {
-            "run_id": run.id,
-            "selected_sell_lot_ids": list(selected_lot_ids),
-            **event_details,
-        }
-        _add_activity(session, event_type, correlation_id, details)
-    return run
 
 
-async def apply_real_selection(
+@dataclass(frozen=True, slots=True)
+class ResultPublication:
+    run_id: str
+    plan: _CandidatePublicationPlan
+
+
+def prepare_result_publication(
     session: Session,
-    run_id: str,
-    request: OptimizerSelectionInput,
-    supervisor: ProcessSupervisor,
-    validation_executor: BoundedValidationExecutor,
+    prepared: PreparedOptimizerRun,
+    outcome: ValidatedOptimizerCandidate,
     *,
-    correlation_id: str,
-) -> OptimizerRun:
-    with session.begin():
-        _run, state = _run_state(session, run_id)
-        selected_lots, selected_groups = _selection_payload_lots(state, request)
-    return await _recompute_real_basket(
-        session,
-        run_id,
-        state,
-        selected_lots,
-        selected_groups,
-        supervisor,
-        validation_executor,
-        correlation_id=correlation_id,
-        event_type="production_recommendation_selection",
-        event_details={"selected_group_ids": list(request.selected_group_ids)},
+    selection: PreparedSelection | None,
+) -> ResultPublication:
+    run = (
+        _new_run(prepared)
+        if selection is None
+        else get_run(
+            session, selection.state.run_id, expected_revision=selection.state.basket_revision
+        )
     )
+    plan = _prepare_candidate_publication(
+        session,
+        run,
+        prepared,
+        outcome,
+        selected_groups=selection.groups if selection else None,
+    )
+    return ResultPublication(run.id, plan)
+
+
+def publish_optimizer_result(
+    session: Session,
+    prepared: PreparedOptimizerRun,
+    outcome: ValidatedOptimizerCandidate,
+    *,
+    selection: PreparedSelection | None,
+    correlation_id: str,
+    publication: ResultPublication | None = None,
+) -> OptimizerRun:
+    """Write a confirmed basket in the operation owner's publication transaction."""
+    assert_transition_current(
+        session, prepared.inputs.transition_revision, prepared.proposed_trade_date
+    )
+    if selection is None:
+        run = _new_run(prepared)
+        if publication is not None:
+            run.id = publication.run_id
+        session.add(run)
+        session.flush()
+        event_type = "production_optimizer_run"
+        event_details: dict[str, object] = {
+            "status": outcome.status,
+            "input_fingerprint": prepared.input_fingerprint,
+        }
+    else:
+        state = selection.state
+        run = get_run(session, state.run_id, expected_revision=state.basket_revision)
+        _assert_same_run_state(session, state)
+        event_type = "production_recommendation_selection"
+        event_details = {
+            "selected_group_ids": list(selection.group_ids),
+            "selected_sell_lot_ids": list(selection.lot_ids),
+        }
+    _persist_candidate(
+        session,
+        run,
+        prepared,
+        outcome,
+        selected_groups=selection.groups if selection is not None else None,
+        publication_plan=publication.plan if publication is not None else None,
+    )
+    _add_activity(session, event_type, correlation_id, {"run_id": run.id, **event_details})
+    return run
 
 
 def _group_warnings(group: RecommendationGroup) -> list[str]:
     return _unique_strings(group.impact.get("warnings") if isinstance(group.impact, dict) else None)
 
 
-def real_run_summary(run: OptimizerRun, session: Session) -> dict[str, object]:
+def _run_summary(run: OptimizerRun, inputs: FinancialInputs) -> dict[str, object]:
     source_metadata = run.frozen_input_bundle.get("source_metadata")
     metrics = run.metrics if isinstance(run.metrics, dict) else {}
     estimated_tax = metrics.get("estimated_tax_benefit_usd")
@@ -2368,11 +2760,13 @@ def real_run_summary(run: OptimizerRun, session: Session) -> dict[str, object]:
         "ready": "complete",
         "no_trade": "complete",
         "infeasible": "infeasible",
-        "deadline_exceeded": "timeout",
         "configuration_required": "failed",
     }.get(optimizer_status, run.status.lower())
+    effects = _review_portfolio_effects(metrics.get("portfolio_effects"))
     return {
         "run_id": run.id,
+        "basket_revision": basket_revision(run),
+        "mode": _saved_mode(run),
         "status": status,
         "policy_revision_id": run.policy_revision_id,
         "source_generation": run.source_generation,
@@ -2385,7 +2779,7 @@ def real_run_summary(run: OptimizerRun, session: Session) -> dict[str, object]:
         "actionable": False,
         "input_fingerprint": run.input_fingerprint,
         "source_checksum": run.frozen_input_bundle.get("source_checksum"),
-        "batch_settings": run.batch_settings or {},
+        "batch_settings": run.batch_settings,
         "estimated_realized_st_usd": str(metrics.get("estimated_realized_st_usd", "0")),
         "estimated_realized_lt_usd": str(metrics.get("estimated_realized_lt_usd", "0")),
         "estimated_tax_benefit_usd": str(estimated_tax) if estimated_tax is not None else None,
@@ -2395,21 +2789,23 @@ def real_run_summary(run: OptimizerRun, session: Session) -> dict[str, object]:
         "orders_count": int(metrics.get("orders_count", 0)),
         "cash_before_usd": metrics.get("cash_before_usd"),
         "cash_after_usd": metrics.get("cash_after_usd"),
-        "portfolio_effects": metrics.get("portfolio_effects"),
+        "portfolio_effects": effects,
         "constraints_satisfied": metrics.get("constraints_satisfied"),
         "no_trade_reason": metrics.get("no_trade_reason"),
         "warnings": run.warnings,
         "tax_profile_configured": bool(metrics.get("tax_profile_configured", False)),
         "optimizer_metrics": {
-            key: value for key, value in metrics.items() if key != DIAGNOSTICS_KEY
+            key: effects if key == "portfolio_effects" else value
+            for key, value in metrics.items()
+            if key != DIAGNOSTICS_KEY
         },
-        "frozen_display_context": _run_display_context(run),
+        "frozen_display_context": _run_display_context(inputs),
     }
 
 
 def real_run_recommendations(session: Session, run: OptimizerRun) -> dict[str, object]:
-    response = real_run_summary(run, session)
-    frozen_inputs = _financial_inputs_for_saved_run(run)
+    frozen_inputs = _financial_inputs_for_saved_run(run, for_review=True)
+    response = _run_summary(run, frozen_inputs)
     groups = session.scalars(
         select(RecommendationGroup)
         .where(RecommendationGroup.run_id == run.id)
@@ -2439,7 +2835,9 @@ def real_run_recommendations(session: Session, run: OptimizerRun) -> dict[str, o
                 "rationale": group.rationale,
                 "estimated_benefit_usd": None,
                 "impact": {
-                    key: group.impact.get(key)
+                    key: _review_portfolio_effects(group.impact.get(key))
+                    if key == "portfolio_effects"
+                    else group.impact.get(key)
                     for key in (
                         "wash_status",
                         "selected_sell_lots_count",

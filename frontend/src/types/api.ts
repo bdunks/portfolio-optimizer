@@ -99,7 +99,7 @@ export type ExposureDimensionCoverageResponse = {
 
 export type FrozenRunDisplayContextResponse = {
   "available": boolean;
-  "source": "frozen_input_bundle" | "policy_revision" | null;
+  "source": "frozen_input_bundle" | null;
   "policy_revision_id": string;
   "revision_number": number | null;
   "created_at": string | null;
@@ -107,6 +107,8 @@ export type FrozenRunDisplayContextResponse = {
   "sleeves": Array<RunPolicySleeveResponse> | null;
   "settings": Record<string, JSONValue> | null;
   "allowed_securities": Array<RunPolicyAllowedSecurityResponse> | null;
+  "transition_revision"?: number | null;
+  "provisional_transition"?: TransitionBudgetResponse | null;
   "unavailable_reason": string | null;
 };
 
@@ -177,6 +179,33 @@ export type LotResponse = {
   "has_fractional_shares": boolean;
 };
 
+export type ManagedTransitionResponse = {
+  "revision": number;
+  "status": "not_started" | "active" | "paused" | "finished";
+  "started_at": string | null;
+  "updated_at": string | null;
+  "tax_facts_locked": boolean;
+  "planning_block_reason": "paused" | "tax_year_changed" | "tax_facts_changed" | null;
+  "provisional": TransitionBudgetResponse | null;
+};
+
+export type OpeningTaxFacts = {
+  "short_term_tax_rate": string | null;
+  "long_term_tax_rate": string | null;
+  "st_loss_carryforward_usd": string;
+  "lt_loss_carryforward_usd": string;
+  "ytd_realized_st_usd": string;
+  "ytd_realized_lt_usd": string;
+  "target_retained_net_loss_usd": string;
+  "ordinary_deduction_usd": string;
+  "retained_loss_discount": string;
+};
+
+export type OptimizerActiveOperationResponse = {
+  "starts_available": boolean;
+  "operation": OptimizerOperationResponse | null;
+};
+
 export type OptimizerExportJSONResponse = {
   "metadata": OptimizerExportMetadataResponse;
   "run": OptimizerRecommendationsResponse;
@@ -184,6 +213,8 @@ export type OptimizerExportJSONResponse = {
 
 export type OptimizerExportMetadataResponse = {
   "run_id": string;
+  "basket_revision": number;
+  "mode"?: "orders_20" | "full_portfolio" | null;
   "policy_revision_id": string;
   "source_generation": number;
   "as_of": string;
@@ -197,8 +228,32 @@ export type OptimizerExportMetadataResponse = {
   "optimizer_metrics"?: Record<string, JSONValue>;
 };
 
+export type OptimizerOperationAccepted = {
+  "operation_id": string;
+  "status_url": string;
+};
+
+export type OptimizerOperationResponse = {
+  "operation_id": string;
+  "status_url": string;
+  "kind": "fresh" | "selection";
+  "status": "active" | "stopping" | "completed" | "cancelled" | "failed" | "superseded" | "stale";
+  "stage": "preparing" | "comparing" | "sizing" | "validating" | "publishing" | "stopping" | null;
+  "mode": "orders_20" | "full_portfolio";
+  "proposed_trade_date": string;
+  "source_run_id": string | null;
+  "result_run_id": string | null;
+  "basket_revision": number | null;
+  "outcome": "validated" | "validated_with_omissions" | "no_beneficial_trades" | "inconclusive" | "infeasible" | null;
+  "reason": string | null;
+  "message": string | null;
+  "details": JSONValue;
+};
+
 export type OptimizerRecommendationsResponse = {
   "run_id": string;
+  "basket_revision": number;
+  "mode": "orders_20" | "full_portfolio";
   "status": string;
   "policy_revision_id": string;
   "source_generation": number;
@@ -231,14 +286,15 @@ export type OptimizerRecommendationsResponse = {
 };
 
 export type OptimizerRunInput = {
+  "request_id": string;
+  "mode"?: "orders_20" | "full_portfolio";
   "proposed_trade_date"?: string | null;
-  "max_sell_tickers_per_batch"?: number | null;
-  "max_sell_lots_per_batch"?: number | null;
-  "max_total_orders_per_batch"?: number | null;
 };
 
 export type OptimizerSelectionInput = {
-  "selected_group_ids"?: Array<string>;
+  "request_id": string;
+  "basket_revision": number;
+  "selected_group_ids": Array<string>;
 };
 
 export type PolicyDocument = {
@@ -249,6 +305,7 @@ export type PolicyDocument = {
 export type PolicyResponse = {
   "policy": PolicyDocument | null;
   "defaults": PolicyDocument;
+  "stock_exit_limits"?: StockExitLimits;
 };
 
 export type PolicySaveResponse = {
@@ -256,8 +313,8 @@ export type PolicySaveResponse = {
 };
 
 export type PolicySettingsInput = {
+  "stock_exit"?: "hold" | "full";
   "short_term_tax_rate": string | null;
-  "us_etf_target_pct": string;
   "long_term_tax_rate": string | null;
   "st_loss_carryforward_usd": string;
   "lt_loss_carryforward_usd": string;
@@ -268,18 +325,11 @@ export type PolicySettingsInput = {
   "min_tlh_loss_usd": string;
   "gain_budget_usd": string | null;
   "max_incremental_tax_cost_usd": string | null;
-  "max_sell_tickers_per_batch": number;
-  "max_sell_lots_per_batch": number;
-  "max_total_orders_per_batch": number;
-  "objective_band_weight": string;
-  "objective_allocation_weight": string;
-  "objective_tax_weight": string;
-  "objective_cleanup_weight": string;
 };
 
 export type PolicySettingsResponse = {
+  "stock_exit"?: "hold" | "full";
   "short_term_tax_rate": string | null;
-  "us_etf_target_pct": string;
   "long_term_tax_rate": string | null;
   "st_loss_carryforward_usd": string;
   "lt_loss_carryforward_usd": string;
@@ -290,13 +340,6 @@ export type PolicySettingsResponse = {
   "min_tlh_loss_usd": string;
   "gain_budget_usd": string | null;
   "max_incremental_tax_cost_usd": string | null;
-  "max_sell_tickers_per_batch": number;
-  "max_sell_lots_per_batch": number;
-  "max_total_orders_per_batch": number;
-  "objective_band_weight": string;
-  "objective_allocation_weight": string;
-  "objective_tax_weight": string;
-  "objective_cleanup_weight": string;
 };
 
 export type PolicySleeveResponse = {
@@ -375,6 +418,12 @@ export type PriceRefreshResponse = {
   "prices_updated_at": string;
 };
 
+export type ProvisionalTotals = {
+  "gross_gain_usd": string;
+  "realized_st_usd": string;
+  "realized_lt_usd": string;
+};
+
 export type RecommendationGroupResponse = {
   "group_id": string;
   "rank": number;
@@ -444,6 +493,22 @@ export type SleeveInput = {
   "etfs": Array<string>;
 };
 
+export type StockExitLimits = {
+  "benchmark"?: "IVV";
+  "ticker_warning_pp"?: string;
+  "sector_warning_pp"?: string;
+  "extra_retirement_usd"?: string;
+};
+
+export type StockExitResponse = {
+  "opening_usd": string;
+  "remaining_usd": string;
+  "retired_usd": string;
+  "retired_pct": string | null;
+  "already_exited": boolean;
+  "exited_tickers": Array<string>;
+};
+
 export type SyncResponseDTO = {
   "generation": number;
   "status": "complete";
@@ -462,6 +527,91 @@ export type SyncStatusResponse = {
   "last_error_summary": string | null;
 };
 
+export type TransitionBudget = {
+  "transition_id": string;
+  "tax_year": number;
+  "opening": TransitionOpening;
+  "counted": ProvisionalTotals;
+};
+
+export type TransitionBudgetResponse = {
+  "budget": TransitionBudget;
+  "effective_gain_cap_usd": string | null;
+  "remaining_gain_budget_usd": string | null;
+  "effective_cumulative_tax_cap_usd": string | null;
+  "counted_cumulative_tax_usd": string | null;
+  "remaining_cumulative_tax_usd": string | null;
+};
+
+export type TransitionEstimateConfirmationInput = {
+  "run_id": string;
+  "basket_revision": number;
+  "transition_id": string;
+  "expected_transition_revision": number;
+  "reviewed_policy_save_token": string;
+};
+
+export type TransitionEstimateConfirmationResponse = {
+  "transition_revision": number;
+  "provisional": TransitionBudgetResponse;
+  "counted_basket_fits_current_limits": boolean;
+};
+
+export type TransitionEstimateLotResponse = {
+  "leg_id": string;
+  "broker_lot_id": string;
+  "ticker": string;
+  "shares": string;
+  "term": "ST" | "LT";
+  "unit_price_usd": string;
+  "allocated_basis_usd": string;
+  "realized_pl_usd": string;
+  "positive_gain_usd": string;
+};
+
+export type TransitionEstimatePreviewInput = {
+  "run_id": string;
+  "basket_revision": number;
+  "transition_id": string;
+  "expected_transition_revision": number;
+};
+
+export type TransitionEstimatePreviewResponse = {
+  "run_id": string;
+  "basket_revision": number;
+  "transition_id": string;
+  "transition_revision": number;
+  "policy_save_token": string;
+  "proposed_trade_date": string;
+  "order_count": number;
+  "sell_lots": Array<TransitionEstimateLotResponse>;
+  "proposed": ProvisionalTotals;
+  "incremental_tax_cost_usd": string | null;
+  "before": TransitionBudgetResponse;
+  "projected_after": TransitionBudgetResponse;
+  "current_per_basket_gain_cap_usd": string | null;
+  "current_per_basket_tax_cap_usd": string | null;
+  "fits_current_limits": boolean;
+};
+
+export type TransitionOpening = {
+  "tax": OpeningTaxFacts;
+  "gain_budget_usd": string | null;
+  "max_incremental_tax_cost_usd": string | null;
+  "source_generation": number;
+  "direct_stock_value_usd": string | null;
+};
+
+export type TransitionRevisionInput = {
+  "expected_revision": number;
+};
+
+export type TransitionStartInput = {
+  "expected_revision": number;
+  "reviewed_policy_save_token": string;
+  "reviewed_tax_year": number;
+};
+
 export type TransitionStateResponse = {
   "us_sleeve_value_usd": string;
   "us_sleeve_whole_portfolio_pct": string;
@@ -469,12 +619,11 @@ export type TransitionStateResponse = {
   "etf_pct": string | null;
   "direct_index_value_usd": string;
   "direct_index_pct": string | null;
+  "completion_etf_value_usd"?: string | null;
 };
 
 export type TransitionTargetResponse = {
   "us_sleeve_whole_portfolio_pct": string;
-  "etf_pct": string;
-  "direct_index_pct": string;
 };
 
 export type USTransitionResponse = {
@@ -485,6 +634,8 @@ export type USTransitionResponse = {
   "target": TransitionTargetResponse;
   "direct_equity_count": number;
   "completion_etf_tickers": Array<string>;
+  "stock_exit"?: StockExitResponse | null;
+  "net_out_of_us_usd"?: string | null;
 };
 
 export type WashAcquisitionResponse = {
@@ -729,24 +880,7 @@ export interface ApiOperations {
     query: Record<never, never>;
     request: OptimizerRunInput;
     responses: {
-      "201": OptimizerRecommendationsResponse;
-      "403": ErrorEnvelope;
-      "404": ErrorEnvelope;
-      "409": ErrorEnvelope;
-      "422": ErrorEnvelope;
-      "500": ErrorEnvelope;
-      "502": ErrorEnvelope;
-      "503": ErrorEnvelope;
-    };
-  };
-  "GET /api/v1/optimizer/runs/{run_id}/recommendations": {
-    path: {
-  "run_id": string;
-};
-    query: Record<never, never>;
-    request: never;
-    responses: {
-      "200": OptimizerRecommendationsResponse;
+      "202": OptimizerOperationAccepted;
       "403": ErrorEnvelope;
       "404": ErrorEnvelope;
       "409": ErrorEnvelope;
@@ -763,6 +897,74 @@ export interface ApiOperations {
     query: Record<never, never>;
     request: OptimizerSelectionInput;
     responses: {
+      "202": OptimizerOperationAccepted;
+      "403": ErrorEnvelope;
+      "404": ErrorEnvelope;
+      "409": ErrorEnvelope;
+      "422": ErrorEnvelope;
+      "500": ErrorEnvelope;
+      "502": ErrorEnvelope;
+      "503": ErrorEnvelope;
+    };
+  };
+  "GET /api/v1/optimizer/operations/active": {
+    path: Record<never, never>;
+    query: Record<never, never>;
+    request: never;
+    responses: {
+      "200": OptimizerActiveOperationResponse;
+      "403": ErrorEnvelope;
+      "404": ErrorEnvelope;
+      "409": ErrorEnvelope;
+      "422": ErrorEnvelope;
+      "500": ErrorEnvelope;
+      "502": ErrorEnvelope;
+      "503": ErrorEnvelope;
+    };
+  };
+  "GET /api/v1/optimizer/operations/{operation_id}": {
+    path: {
+  "operation_id": string;
+};
+    query: Record<never, never>;
+    request: never;
+    responses: {
+      "200": OptimizerOperationResponse;
+      "403": ErrorEnvelope;
+      "404": ErrorEnvelope;
+      "409": ErrorEnvelope;
+      "422": ErrorEnvelope;
+      "500": ErrorEnvelope;
+      "502": ErrorEnvelope;
+      "503": ErrorEnvelope;
+    };
+  };
+  "POST /api/v1/optimizer/operations/{operation_id}/cancel": {
+    path: {
+  "operation_id": string;
+};
+    query: Record<never, never>;
+    request: never;
+    responses: {
+      "200": OptimizerOperationResponse;
+      "403": ErrorEnvelope;
+      "404": ErrorEnvelope;
+      "409": ErrorEnvelope;
+      "422": ErrorEnvelope;
+      "500": ErrorEnvelope;
+      "502": ErrorEnvelope;
+      "503": ErrorEnvelope;
+    };
+  };
+  "GET /api/v1/optimizer/runs/{run_id}/recommendations": {
+    path: {
+  "run_id": string;
+};
+    query: {
+  "basket_revision"?: number | null;
+};
+    request: never;
+    responses: {
       "200": OptimizerRecommendationsResponse;
       "403": ErrorEnvelope;
       "404": ErrorEnvelope;
@@ -778,6 +980,7 @@ export interface ApiOperations {
   "run_id": string;
 };
     query: {
+  "basket_revision": number;
   "format"?: string;
 };
     request: never;
@@ -798,6 +1001,83 @@ export interface ApiOperations {
     request: never;
     responses: {
       "200": WashSalesResponse;
+      "403": ErrorEnvelope;
+      "404": ErrorEnvelope;
+      "409": ErrorEnvelope;
+      "422": ErrorEnvelope;
+      "500": ErrorEnvelope;
+      "502": ErrorEnvelope;
+      "503": ErrorEnvelope;
+    };
+  };
+  "GET /api/v1/transition": {
+    path: Record<never, never>;
+    query: Record<never, never>;
+    request: never;
+    responses: {
+      "200": ManagedTransitionResponse;
+      "403": ErrorEnvelope;
+      "404": ErrorEnvelope;
+      "409": ErrorEnvelope;
+      "422": ErrorEnvelope;
+      "500": ErrorEnvelope;
+      "502": ErrorEnvelope;
+      "503": ErrorEnvelope;
+    };
+  };
+  "POST /api/v1/transition/estimate-preview": {
+    path: Record<never, never>;
+    query: Record<never, never>;
+    request: TransitionEstimatePreviewInput;
+    responses: {
+      "200": TransitionEstimatePreviewResponse;
+      "403": ErrorEnvelope;
+      "404": ErrorEnvelope;
+      "409": ErrorEnvelope;
+      "422": ErrorEnvelope;
+      "500": ErrorEnvelope;
+      "502": ErrorEnvelope;
+      "503": ErrorEnvelope;
+    };
+  };
+  "POST /api/v1/transition/estimate-confirmation": {
+    path: Record<never, never>;
+    query: Record<never, never>;
+    request: TransitionEstimateConfirmationInput;
+    responses: {
+      "200": TransitionEstimateConfirmationResponse;
+      "403": ErrorEnvelope;
+      "404": ErrorEnvelope;
+      "409": ErrorEnvelope;
+      "422": ErrorEnvelope;
+      "500": ErrorEnvelope;
+      "502": ErrorEnvelope;
+      "503": ErrorEnvelope;
+    };
+  };
+  "POST /api/v1/transition/start": {
+    path: Record<never, never>;
+    query: Record<never, never>;
+    request: TransitionStartInput;
+    responses: {
+      "200": ManagedTransitionResponse;
+      "403": ErrorEnvelope;
+      "404": ErrorEnvelope;
+      "409": ErrorEnvelope;
+      "422": ErrorEnvelope;
+      "500": ErrorEnvelope;
+      "502": ErrorEnvelope;
+      "503": ErrorEnvelope;
+    };
+  };
+  "POST /api/v1/transition/lifecycle/{action}": {
+    path: {
+  "action": "pause" | "resume" | "finish";
+};
+    query: Record<never, never>;
+    request: TransitionRevisionInput;
+    responses: {
+      "200": ManagedTransitionResponse;
       "403": ErrorEnvelope;
       "404": ErrorEnvelope;
       "409": ErrorEnvelope;

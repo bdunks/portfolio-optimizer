@@ -4,17 +4,18 @@ from datetime import datetime
 from typing import Any
 
 from fastapi import APIRouter, Depends, Query
-from sqlalchemy import delete, func, select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 from starlette.responses import Response
 
-from app.db.models import ActivityEvent, OptimizerRun
-from app.dependencies import get_session
+from app.db.models import ActivityEvent
+from app.dependencies import AppRuntime, get_runtime, get_session
 from app.routers.responses import API_ERROR_RESPONSES
 from app.schemas import ActivityPageResponse
 
 router = APIRouter()
 session_dependency = Depends(get_session)
+runtime_dependency = Depends(get_runtime)
 
 
 @router.get("/api/v1/activity", response_model=ActivityPageResponse, responses=API_ERROR_RESPONSES)
@@ -67,8 +68,6 @@ def activity(
     response_class=Response,
     responses=API_ERROR_RESPONSES,
 )
-def delete_activity(session: Session = session_dependency) -> Response:
-    with session.begin():
-        session.execute(delete(ActivityEvent))
-        session.execute(delete(OptimizerRun))
+async def delete_activity(runtime: AppRuntime = runtime_dependency) -> Response:
+    await runtime.optimizer_operations.reset_activity()
     return Response(status_code=204)

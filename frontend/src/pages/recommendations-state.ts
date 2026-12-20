@@ -3,6 +3,7 @@ import type {
   OptimizerSelectionInput,
   RecommendationGroupResponse,
   RecommendationLegResponse,
+  JSONValue,
 } from '@/types/api';
 import { isNegativeExactUsd, isZeroExactUsd, sumExactUsd } from '@/utils/exact-usd';
 
@@ -13,6 +14,43 @@ export function extractNoTradeReason(
   const message =
     reason && typeof reason === 'object' && !Array.isArray(reason) ? reason.message : reason;
   return typeof message === 'string' && message.trim() ? message : null;
+}
+
+/** Report search checks and counts without exposing rejected-candidate details. */
+export function optimizerComparisonSummary(
+  value: JSONValue | undefined,
+  selection: boolean,
+): string | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const choices = {
+    no_trade: 'No trade',
+    cash_only: selection ? 'Cash-only check' : 'Cash only',
+    loss_first: selection ? 'Loss-first check' : 'Loss-first search',
+    screening: 'Eligibility screening',
+    sale_search: 'Sale search',
+    funded_no_gain: 'Funded no-gain',
+    additional_harvest_variants: 'Additional harvest choices',
+    tax_region_work: 'Tax comparisons',
+  };
+  const statuses: Record<string, string> = {
+    validated: 'validated',
+    omitted: 'skipped or incomplete',
+    rejected: 'not eligible',
+  };
+  const descriptions = Object.entries(choices).flatMap(([key, label]) => {
+    const status = value[key];
+    const description = typeof status === 'string' ? statuses[status] : undefined;
+    return description ? [`${label}: ${description}`] : [];
+  });
+  const variants = Object.entries(value)
+    .filter(([key]) => key.startsWith('variant:'))
+    .map(([, status]) => status);
+  const skipped = variants.filter((status) => status === 'omitted').length;
+  const ineligible = variants.filter((status) => status === 'rejected').length;
+  if (skipped) descriptions.push(`Basket choices skipped or incomplete: ${skipped}`);
+  if (ineligible) descriptions.push(`Basket choices not eligible: ${ineligible}`);
+  if (!descriptions.length) return null;
+  return (selection ? 'Selected-intent checks — ' : '') + descriptions.join(' · ');
 }
 
 /** Explain optimizer terminal outcomes using its detailed metric code when available. */
@@ -40,8 +78,6 @@ export function optimizerOutcomeMessage(
       }
       return 'The optimizer search was incomplete; feasibility is not established.';
     }
-    case 'deadline_exceeded':
-    case 'timeout':
     case 'failed':
     case 'error':
       return `The confirmed optimizer run failed (${code}).`;

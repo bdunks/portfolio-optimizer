@@ -16,7 +16,6 @@ from sqlalchemy import select, update
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.db.models import Account, CurrentPosition, CurrentQuote, CurrentTaxLot, Security, SyncState
-from app.optimizer.core import optimize_worker
 from app.schemas import OptimizerMode
 from app.services.exposure_cache import LocalCsvExposureConfig, refresh_exposure_cache
 from tests.optimizer_operation_support import RUNS, confirmed_basket
@@ -127,7 +126,6 @@ def test_real_mode_round_trips_frozen_review_and_exports(
     app = app_factory(
         database_url=database_url,
         seed_policy=True,
-        phase_c_worker=optimize_worker,
     )
     runtime = app.state.runtime
     sessions: sessionmaker[Session] = runtime.session_factory
@@ -205,8 +203,7 @@ def test_real_mode_round_trips_frozen_review_and_exports(
         reader = app_factory(database_url=database_url)
         with TestClient(reader, base_url="http://localhost") as client:
             assert (
-                client.get("/api/v1/optimizer/operations/active").json()["starts_available"]
-                is False
+                client.get("/api/v1/optimizer/operations/active").json()["starts_available"] is True
             )
             assert client.get(f"{run_path}/recommendations", params=guard).json() == basket
             exported = client.get(f"{run_path}/export", params=guard).json()

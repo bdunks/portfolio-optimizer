@@ -3,7 +3,6 @@ from __future__ import annotations
 import hashlib
 import json
 from datetime import date, datetime
-from decimal import Decimal
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -123,7 +122,6 @@ def load_allocation_policy(session: Session, revision_id: int) -> AllocationPoli
             PolicyAllowedSecurity.ticker, PolicyAllowedSecurity.priority, PolicyAllowedSecurity.id
         )
     ).all()
-    policy = session.get(Policy, revision_id)
     return AllocationPolicy(
         sleeves=tuple(
             AllocationSleeve(
@@ -145,7 +143,6 @@ def load_allocation_policy(session: Session, revision_id: int) -> AllocationPoli
             )
             for row in allowed
         ),
-        us_etf_target_pct=policy.us_etf_target_pct if policy is not None else Decimal(100),
     )
 
 
@@ -163,13 +160,6 @@ def load_policy_input(session: Session, revision: Policy) -> PolicyInput:
         min_tlh_loss_usd=revision.min_tlh_loss_usd,
         gain_budget_usd=revision.gain_budget_usd,
         max_incremental_tax_cost_usd=revision.max_incremental_tax_cost_usd,
-        max_sell_tickers_per_batch=revision.max_sell_tickers_per_batch,
-        max_sell_lots_per_batch=revision.max_sell_lots_per_batch,
-        max_total_orders_per_batch=revision.max_total_orders_per_batch,
-        objective_band_weight=revision.objective_band_weight,
-        objective_allocation_weight=revision.objective_allocation_weight,
-        objective_tax_weight=revision.objective_tax_weight,
-        objective_cleanup_weight=revision.objective_cleanup_weight,
         stock_exit=revision.stock_exit,
     )
     return PolicyInput(

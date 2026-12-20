@@ -17,6 +17,14 @@ e39e77fdf237b1d1277777e85dfaac1a2d56d685030609a4445daa99ce30e591  backend/tests/
 14e0af744d117a5309d674eebec30083d9dd888468664970688e5ff7c9f0449b  backend/tests/test_optimizer_representative_reference.py
 ```
 
-`backend/pyproject.toml` excludes exactly these files from Pyrefly and the five `test_*.py` entries above from default pytest collection. Do not run the archived experiments against current application code. Benchmark fixtures shared with maintained tests, including `test_optimizer_benchmark_fixture.py`, stay in the normal checks.
+`backend/pyproject.toml` excludes these 12 files from Pyrefly and the five `test_*.py` entries above from default pytest collection. Do not run the archived experiments against current application code. Benchmark fixtures shared with maintained tests, including `test_optimizer_benchmark_fixture.py`, stay in the normal checks.
 
-This is a preservation pin, not a measurement pin. For the original measured revisions and artifact hashes use the existing [baseline corpus](optimizer_baseline_corpus.md), [baseline t-0217](optimizer_baseline_t0217.md), [candidate-starvation report](optimizer_candidate_starvation.md), [search results](optimizer_search_results.md), [order sweep](optimizer_order_sweep.md), and [order sequence](optimizer_order_sequence.md). For the comparison methodology see the [quality protocol](optimizer_quality_protocol.md). No study was rerun to produce this manifest.
+## C1 manifest builder (`d-0092`)
+
+The C1 manifest builder is pinned separately at `75247b79eca5b7ccf5bd3153cb1aaa7708a78716`. It uses historical custom order limits retired in D1. Exclude only this additional file from Pyrefly; pytest collection and all other checks are unchanged.
+
+```text
+d6a21539087417df313fd70d861d536f89297d98157692eeede769ee740a8cda  backend/tests/optimizer_search_cases.py
+```
+
+These are preservation pins, not measurement pins. For the original measured revisions and artifact hashes use the existing [baseline corpus](optimizer_baseline_corpus.md), [baseline t-0217](optimizer_baseline_t0217.md), [candidate-starvation report](optimizer_candidate_starvation.md), [search results](optimizer_search_results.md), [order sweep](optimizer_order_sweep.md), and [order sequence](optimizer_order_sequence.md). For the comparison methodology see the [quality protocol](optimizer_quality_protocol.md). No study was rerun to produce this manifest.

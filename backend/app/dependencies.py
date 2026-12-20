@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.broker.etrade_oauth import EtradeOAuthService
 from app.broker.protocol import ReadOnlyBroker
+from app.optimizer.core import optimize_worker
 from app.services.exposure_cache import ExposureSourceConfig
 from app.services.optimizer_operations import (
     OptimizerOperations,
@@ -37,8 +38,7 @@ class AppOverrides:
     etrade_transport: BaseAdapter | None = None
     etrade_clock: Callable[[], datetime] | None = None
     etrade_oauth_clock: Callable[[], datetime] | None = None
-    # No environment or policy setting enables this pre-activation composition.
-    phase_c_worker: SearchWorker | None = None
+    phase_c_worker: SearchWorker | None = optimize_worker
     phase_c_validator: Validator | None = None
     phase_c_prepare: PreparationWorker | None = None
 

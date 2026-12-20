@@ -6,12 +6,7 @@
   >
     <h3 class="m-0 font-semibold">Why this basket</h3>
     <p class="m-0">{{ review.decision }}</p>
-    <p
-      v-if="run.optimizer_metrics?.optimizer_status !== 'search_incomplete'"
-      class="m-0 text-muted-foreground"
-    >
-      The planned search finished within its limits.
-    </p>
+    <p v-if="comparisonSummary" class="m-0 text-muted-foreground">{{ comparisonSummary }}</p>
     <p v-if="review.protection" class="m-0">{{ review.protection }}</p>
     <p class="m-0">
       Opening settled buying power: {{ usd(review.settled_buying_power_usd) }} · Sale proceeds:
@@ -52,14 +47,13 @@
     </Table>
     <template v-if="fullExit">
       <p v-if="difference" class="m-0 tabular-nums">
-        <strong>Compared with loss-first:</strong>
+        <strong>Compared with the strongest validated loss-first alternative:</strong>
         {{ usd(difference.extra_retired_usd) }} more stock retired ·
-        {{ usd(difference.extra_tax_usd) }} change in modeled tax.
+        {{ usd(difference.extra_tax_usd) }} incremental modeled tax cost.
+        <template v-if="baselineSource">Source: {{ baselineSource }}.</template>
       </p>
-      <p v-else-if="rows.loss_first" class="m-0">
-        The confirmed basket is loss-first. No gain alternative was selected.
-      </p>
-      <p v-else class="m-0 text-muted-foreground">
+      <p v-else-if="rows.loss_first" class="m-0">No gain-enabled alternative was selected.</p>
+      <p v-else-if="!selection || comparisons?.loss_first" class="m-0 text-muted-foreground">
         Loss-first comparison unavailable. Gains cannot be recommended without it.
       </p>
       <p class="m-0">
@@ -103,7 +97,8 @@
         </Table>
         <p class="m-0 text-muted-foreground">
           Gaps are percentage points (pp) above or below IVV, as a share of remaining individual
-          stocks. ETFs and cash are excluded. Unknown sectors stay in the total.
+          stocks. ETFs and cash are excluded. Unknown sectors stay in the total. IVV guides trims
+          and warns about concentration; it does not veto sales.
         </p>
       </details>
       <p
@@ -139,7 +134,7 @@
     </details>
   </section>
   <p v-else class="m-0 text-sm text-muted-foreground">
-    Allocation review and cash-only comparison unavailable for this run.
+    No validated allocation review was returned for this basket.
   </p>
 </template>
 
@@ -154,6 +149,7 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import { frozenRunSleeveLabel } from '@/pages/run-context';
+import { optimizerComparisonSummary } from '@/pages/recommendations-state';
 import type { JSONValue, OptimizerRecommendationsResponse } from '@/types/api';
 import { formatUsd } from '@/utils/display-values';
 
@@ -167,6 +163,24 @@ function usd(value: JSONValue | undefined): string {
 }
 
 const review = computed(() => record(props.run.optimizer_metrics?.allocation_review));
+const comparisons = computed(() => record(props.run.optimizer_metrics?.comparisons));
+// Fresh runs start at revision 1; only a confirmed group re-solve advances it.
+const selection = computed(() => props.run.basket_revision > 1);
+const comparisonSummary = computed(() =>
+  optimizerComparisonSummary(comparisons.value, selection.value),
+);
+const fundedNoGain = computed(() => record(review.value?.funded_no_gain));
+const baselineSources: Record<string, string> = {
+  funded_no_gain: 'funded no-gain basket',
+  loss_first: 'loss-first search',
+  proposed_no_gain: 'confirmed no-gain basket',
+  cash_only: 'cash-only basket',
+  no_trade: 'no trade',
+};
+const baselineSource = computed(() => {
+  const source = review.value?.loss_first_source;
+  return typeof source === 'string' ? baselineSources[source] : undefined;
+});
 const fullExit = computed(() => review.value?.stock_exit === 'full');
 const difference = computed(() => record(review.value?.versus_loss_first));
 function points(value: JSONValue | undefined): string {
@@ -174,14 +188,20 @@ function points(value: JSONValue | undefined): string {
 }
 const labels = computed(() => ({
   no_trade: 'No trade',
-  cash_only: 'Cash only',
-  ...(fullExit.value ? { loss_first: 'Loss-first' } : {}),
+  ...(!selection.value || rows.value.cash_only ? { cash_only: 'Cash only' } : {}),
+  ...(fullExit.value && (!selection.value || rows.value.loss_first)
+    ? { loss_first: selection.value ? 'Selected-scope loss-first' : 'Strongest loss-first' }
+    : {}),
+  ...(fundedNoGain.value || comparisons.value?.funded_no_gain
+    ? { funded_no_gain: 'Funded no-gain' }
+    : {}),
   proposed: 'Confirmed basket',
 }));
 const rows = computed(() => ({
   no_trade: record(review.value?.no_trade),
   cash_only: record(review.value?.cash_only),
   loss_first: record(review.value?.loss_first),
+  funded_no_gain: fundedNoGain.value,
   proposed: record(review.value?.proposed),
 }));
 const tax = computed(() => record(props.run.optimizer_metrics?.tax_assessment));

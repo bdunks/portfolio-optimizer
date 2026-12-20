@@ -172,8 +172,6 @@ class StockExit:
 @dataclass(frozen=True, slots=True)
 class TransitionTarget:
     us_sleeve_whole_portfolio_pct: Decimal
-    etf_pct: Decimal
-    direct_index_pct: Decimal
 
 
 @dataclass(frozen=True, slots=True)
@@ -520,16 +518,11 @@ def _transition_evaluation(
             opening_tickers=tuple(sorted(stocks)),
             exited_tickers=tuple(sorted(stocks.difference(remaining))),
         )
-    etf_target = policy.us_etf_target_pct
     return TransitionEvaluation(
         sleeve_key=container.key,
         current=snapshot(current, opening),
         proposed_basket=snapshot(proposed, remaining) if proposed_legs else None,
-        target=TransitionTarget(
-            container.target_pct or Decimal(0),
-            etf_target,
-            exact_difference(Decimal(100), etf_target),
-        ),
+        target=TransitionTarget(container.target_pct or Decimal(0)),
         direct_equity_count=len(stocks),
         completion_etf_tickers=tuple(sorted(completion)),
         stock_exit=stock_exit,

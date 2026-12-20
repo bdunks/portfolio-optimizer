@@ -22,6 +22,7 @@ _RECORD_MODULES = frozenset(
         "app.domain.financial_inputs",
         "app.domain.portfolio_accounting",
         "app.domain.tax",
+        "app.domain.transition",
         "app.domain.us_exposure",
         "app.domain.wash",
         "app.optimizer.core",

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, replace
 from decimal import Decimal
 from fractions import Fraction
 from typing import Literal
@@ -12,13 +12,12 @@ from app.domain.decimal_math import (
     exact_sum,
     fraction_to_decimal,
 )
-from app.domain.financial_inputs import PolicySettings
+from app.domain.financial_inputs import FinancialInputs, PolicySettings
+from app.domain.transition import ORDINARY_DEDUCTION_USD, RETAINED_LOSS_DISCOUNT, TransitionBudget
 
 _ZERO = Decimal(0)
 _ONE = Decimal(1)
 _DEFAULT_RETAINED_LOSS = Decimal(3000)
-_DEFAULT_ORDINARY_DEDUCTION = Decimal(3000)
-_DEFAULT_CARRYFORWARD_DISCOUNT = Decimal("0.50")
 
 
 def _finite_decimal(value: object, name: str) -> Decimal:
@@ -64,6 +63,10 @@ class TaxProfile:
     ytd_realized_st_usd: Decimal = _ZERO
     ytd_realized_lt_usd: Decimal = _ZERO
     target_retained_net_loss_usd: Decimal = _DEFAULT_RETAINED_LOSS
+    ordinary_deduction_usd: Decimal = ORDINARY_DEDUCTION_USD
+    retained_loss_discount: Decimal = RETAINED_LOSS_DISCOUNT
+    counted_st_usd: Decimal | Fraction = Fraction(0)
+    counted_lt_usd: Decimal | Fraction = Fraction(0)
 
     def __post_init__(self) -> None:
         for name, rate in (
@@ -121,10 +124,45 @@ class TaxProfile:
         return exact_difference(self.ytd_realized_lt_usd, self.lt_loss_carryforward_usd)
 
     @property
+    def baseline_st_net_exact_usd(self) -> Fraction:
+        return Fraction(self.baseline_st_net_usd) + Fraction(self.counted_st_usd)
+
+    @property
+    def baseline_lt_net_exact_usd(self) -> Fraction:
+        return Fraction(self.baseline_lt_net_usd) + Fraction(self.counted_lt_usd)
+
+    @property
+    def baseline_tax_exact_usd(self) -> Fraction | None:
+        return _tax_value_fraction(
+            self, self.baseline_st_net_exact_usd, self.baseline_lt_net_exact_usd
+        )
+
+    @property
     def carryforward_tax_rate(self) -> Decimal | None:
         if self.long_term_tax_rate is None:
             return None
-        return exact_product(_DEFAULT_CARRYFORWARD_DISCOUNT, self.long_term_tax_rate)
+        return exact_product(self.retained_loss_discount, self.long_term_tax_rate)
+
+
+def opening_tax_profile(budget: TransitionBudget) -> TaxProfile:
+    return TaxProfile(**asdict(budget.opening.tax))
+
+
+def planning_tax_profile(inputs: FinancialInputs) -> TaxProfile:
+    budget = inputs.transition_budget
+    if budget is None:
+        return TaxProfile.from_policy_settings(inputs.policy.settings)
+    return replace(
+        opening_tax_profile(budget),
+        counted_st_usd=budget.counted.realized_st_usd,
+        counted_lt_usd=budget.counted.realized_lt_usd,
+    )
+
+
+def counted_tax_cost(budget: TransitionBudget) -> Fraction | None:
+    return evaluate_tax(
+        opening_tax_profile(budget), budget.counted.realized_st_usd, budget.counted.realized_lt_usd
+    ).incremental_tax_cost_exact_usd
 
 
 @dataclass(frozen=True, slots=True)
@@ -204,7 +242,7 @@ def tax_value(
         )
 
     net_loss = net_capital.copy_negate()
-    ordinary_loss = min(net_loss, _DEFAULT_ORDINARY_DEDUCTION)
+    ordinary_loss = min(net_loss, profile.ordinary_deduction_usd)
     retained_loss = min(net_loss, profile.target_retained_net_loss_usd)
     carryforward_loss = max(_ZERO, exact_difference(retained_loss, ordinary_loss))
     tax_credit = exact_sum(
@@ -240,7 +278,7 @@ def _tax_value_fraction(
             return lt_rate * net_capital
         return st_rate * short_term_net_usd + lt_rate * long_term_net_usd
     net_loss = -net_capital
-    ordinary_loss = min(net_loss, Fraction(_DEFAULT_ORDINARY_DEDUCTION))
+    ordinary_loss = min(net_loss, Fraction(profile.ordinary_deduction_usd))
     retained_loss = min(net_loss, Fraction(profile.target_retained_net_loss_usd))
     carryforward_loss = max(Fraction(0), retained_loss - ordinary_loss)
     return -(st_rate * ordinary_loss + carryforward_rate * carryforward_loss)
@@ -264,46 +302,11 @@ def evaluate_tax(
         if isinstance(realized_lt_usd, Decimal)
         else fraction_to_decimal(realized_lt_exact)
     )
-    if Fraction(reported_st) == realized_st_exact and Fraction(reported_lt) == realized_lt_exact:
-        baseline_st = profile.baseline_st_net_usd
-        baseline_lt = profile.baseline_lt_net_usd
-        post_st = exact_sum((baseline_st, reported_st))
-        post_lt = exact_sum((baseline_lt, reported_lt))
-        baseline_tax = tax_value(profile, baseline_st, baseline_lt)
-        post_tax = tax_value(profile, post_st, post_lt)
-        incremental_cost = (
-            exact_difference(post_tax, baseline_tax)
-            if baseline_tax is not None and post_tax is not None
-            else None
-        )
-        benefit = incremental_cost.copy_negate() if incremental_cost is not None else None
-        return TaxEvaluation(
-            realized_st_usd=reported_st,
-            realized_lt_usd=reported_lt,
-            baseline_st_net_usd=baseline_st,
-            baseline_lt_net_usd=baseline_lt,
-            post_trade_st_net_usd=post_st,
-            post_trade_lt_net_usd=post_lt,
-            baseline_tax_usd=baseline_tax,
-            post_trade_tax_usd=post_tax,
-            incremental_tax_cost_usd=incremental_cost,
-            estimated_tax_benefit_usd=benefit,
-            status="tax_profile_complete"
-            if profile.tax_rates_complete
-            else "tax_profile_incomplete",
-            realized_st_exact_usd=realized_st_exact,
-            realized_lt_exact_usd=realized_lt_exact,
-            incremental_tax_cost_exact_usd=(
-                Fraction(incremental_cost) if incremental_cost is not None else None
-            ),
-        )
-
-    baseline_st = profile.baseline_st_net_usd
-    baseline_lt = profile.baseline_lt_net_usd
-    baseline_tax = tax_value(profile, baseline_st, baseline_lt)
-    post_st_exact = Fraction(baseline_st) + realized_st_exact
-    post_lt_exact = Fraction(baseline_lt) + realized_lt_exact
-    baseline_tax_exact = Fraction(baseline_tax) if baseline_tax is not None else None
+    baseline_st = profile.baseline_st_net_exact_usd
+    baseline_lt = profile.baseline_lt_net_exact_usd
+    post_st_exact = baseline_st + realized_st_exact
+    post_lt_exact = baseline_lt + realized_lt_exact
+    baseline_tax_exact = _tax_value_fraction(profile, baseline_st, baseline_lt)
     post_tax_exact = _tax_value_fraction(profile, post_st_exact, post_lt_exact)
     incremental_exact = (
         post_tax_exact - baseline_tax_exact
@@ -314,11 +317,13 @@ def evaluate_tax(
     return TaxEvaluation(
         realized_st_usd=reported_st,
         realized_lt_usd=reported_lt,
-        baseline_st_net_usd=baseline_st,
-        baseline_lt_net_usd=baseline_lt,
+        baseline_st_net_usd=fraction_to_decimal(baseline_st),
+        baseline_lt_net_usd=fraction_to_decimal(baseline_lt),
         post_trade_st_net_usd=fraction_to_decimal(post_st_exact),
         post_trade_lt_net_usd=fraction_to_decimal(post_lt_exact),
-        baseline_tax_usd=baseline_tax,
+        baseline_tax_usd=fraction_to_decimal(baseline_tax_exact)
+        if baseline_tax_exact is not None
+        else None,
         post_trade_tax_usd=(
             fraction_to_decimal(post_tax_exact) if post_tax_exact is not None else None
         ),
@@ -416,7 +421,7 @@ def _loss_region_affine(
     else:
         sample = exact_product(exact_sum((lower_loss, upper_loss)), Decimal("0.5"))
 
-    deduction = _DEFAULT_ORDINARY_DEDUCTION
+    deduction = profile.ordinary_deduction_usd
     retained = profile.target_retained_net_loss_usd
     ordinary_slope, ordinary_intercept = (1, _ZERO) if sample < deduction else (0, deduction)
     capped_slope, capped_intercept = (1, _ZERO) if sample < retained else (0, retained)
@@ -501,7 +506,7 @@ def enumerate_tax_regions(profile: TaxProfile) -> tuple[TaxAffineRegion, ...] | 
             value
             for value in (
                 _ZERO,
-                _DEFAULT_ORDINARY_DEDUCTION,
+                profile.ordinary_deduction_usd,
                 profile.target_retained_net_loss_usd,
             )
             if value >= 0

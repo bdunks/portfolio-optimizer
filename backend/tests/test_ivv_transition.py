@@ -120,13 +120,10 @@ def test_ivv_guides_a_realistic_stock_exit_from_the_published_cache(
             phase_c_worker=optimize_worker,
         )
         with TestClient(app, base_url="http://localhost") as client:
-            activate_test_policy(client, allocation_targets=("100", "0"), allocation_weight="1")
+            activate_test_policy(client, allocation_targets=("100", "0"))
             policy = client.get("/api/v1/policy").json()["policy"]
             policy["settings"].update(
                 stock_exit="full",
-                max_sell_tickers_per_batch=10,
-                max_sell_lots_per_batch=20,
-                max_total_orders_per_batch=12,
             )
             assert client.put("/api/v1/policy", json=policy).is_success
             sync = client.post("/api/v1/portfolio/sync")

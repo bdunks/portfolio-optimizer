@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 from alembic import command
 from alembic.config import Config
+from fastapi.testclient import TestClient
 from sqlalchemy import Connection, Engine, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -22,6 +23,8 @@ from app.db.models import (
     Base,
     BrokerTransaction,
     CurrentPosition,
+    CurrentQuote,
+    CurrentTaxLot,
     ExposureCacheState,
     ExposureListing,
     OptimizerOperation,
@@ -35,6 +38,13 @@ from app.db.models import (
     SyncState,
 )
 from app.db.session import create_database_engine
+from app.dependencies import AppOverrides
+from app.domain.portfolio_accounting import evaluate_portfolio
+from app.main import create_app
+from app.services.optimizer_service import LOT_QUANTITY_AUTHORITY, _fingerprint_bundle
+from app.services.portfolio_presentation import present_portfolio_evaluation
+from tests.optimizer_test_support import frozen_run_payload
+from tests.optimizer_test_support import inputs as optimizer_inputs
 
 
 def _schema_sql(engine: Engine) -> dict[tuple[str, str], str]:
@@ -49,13 +59,18 @@ def _schema_sql(engine: Engine) -> dict[tuple[str, str], str]:
         return {(row.type, row.name): row.sql for row in rows}
 
 
-def _upgrade_to_initial_schema(engine: Engine) -> None:
+def _upgrade_schema(engine: Engine, revision: str) -> None:
     backend_root = Path(__file__).resolve().parents[1]
     config = Config(str(backend_root / "alembic.ini"))
     config.set_main_option("script_location", str(backend_root / "migrations"))
-    with engine.begin() as connection:
-        config.attributes["connection"] = connection
-        command.upgrade(config, "0001_initial_schema")
+    config.set_main_option("sqlalchemy.url", str(engine.url))
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        monkeypatch.setenv("PORTFOLIO_DATABASE_URL", str(engine.url))
+        command.upgrade(config, revision)
+
+
+def _upgrade_to_initial_schema(engine: Engine) -> None:
+    _upgrade_schema(engine, "0001_initial_schema")
 
 
 def test_optimizer_operation_upgrade_preserves_confirmed_run_and_activity(
@@ -92,7 +107,7 @@ def test_optimizer_operation_upgrade_preserves_confirmed_run_and_activity(
                     details={"run_id": "confirmed"},
                 )
             )
-        upgrade_database(engine)
+        command.upgrade(config, "0009_optimizer_operation")
         with Session(engine) as session:
             run = session.get(OptimizerRun, "confirmed")
             assert run is not None
@@ -138,7 +153,7 @@ def test_listing_upgrade_preserves_cached_publication_and_saved_run(
                 )
             )
 
-        upgrade_database(engine)
+        command.upgrade(config, "0007_exposure_listing")
 
         with Session(engine) as session:
             state = session.get(ExposureCacheState, "ITOT")
@@ -185,7 +200,7 @@ def test_upgrade_removes_legacy_recommendation_annotations(tmp_path: Path) -> No
                 )
             )
 
-        upgrade_database(engine)
+        _upgrade_schema(engine, "0003_remove_group_annotations")
 
         with Session(engine) as session, session.begin():
             existing = session.get(RecommendationGroup, "old")
@@ -253,6 +268,268 @@ def _insert_policy_without_exit_intent(connection: Connection) -> None:
     )
 
 
+def test_retirement_upgrade_preserves_financial_state_and_phase_c_review(tmp_path: Path) -> None:
+    url = f"sqlite:///{tmp_path / 'retire-policy.sqlite3'}"
+    engine = create_database_engine(url)
+    inputs = optimizer_inputs()
+    batch = {"mode": "orders_20", "order_limit": 20}
+    bundle = inputs.to_provenance()
+    frozen_policy = bundle["policy"]
+    assert isinstance(frozen_policy, dict)
+    frozen_policy["allocation"]["us_etf_target_pct"] = "100"
+    retired_settings = {
+        "max_sell_tickers_per_batch": 1,
+        "max_sell_lots_per_batch": 2,
+        "max_total_orders_per_batch": 2,
+        "objective_band_weight": "0",
+        "objective_allocation_weight": "0",
+        "objective_tax_weight": "1",
+        "objective_cleanup_weight": "0",
+    }
+    frozen_policy["settings"].update(retired_settings)
+    bundle.pop("source_checksum", None)
+    bundle["source_checksum"] = _fingerprint_bundle(bundle)
+    bundle.update(lot_quantity_authority=LOT_QUANTITY_AUTHORITY, batch_settings=batch)
+    fingerprint = _fingerprint_bundle(bundle)
+    bundle["input_fingerprint"] = fingerprint
+    now = inputs.account.as_of
+    effects = present_portfolio_evaluation(
+        evaluate_portfolio(inputs, ()), policy=inputs.policy.allocation
+    )
+    transition = effects["us_transition"]
+    assert isinstance(transition, dict)
+    transition["target"].update(etf_pct="100", direct_index_pct="0")
+    try:
+        _upgrade_schema(engine, "0009_optimizer_operation")
+        with engine.begin() as connection:
+            _insert_policy_without_exit_intent(connection)
+            connection.execute(
+                text("""
+                UPDATE policy SET ytd_realized_st_usd = '-42.00000000000001',
+                    gain_budget_usd = '0', max_incremental_tax_cost_usd = '51.25'
+            """)
+            )
+            connection.execute(
+                text("""
+                INSERT INTO policy_sleeve (id, policy_id, sleeve_key, display_name, sort_order,
+                    target_pct, drift_band_pp, is_direct_index_container, is_cash_sleeve)
+                VALUES (1, 1, 'equity', 'Test Equity', 0, '100', '5', 1, 0)
+            """)
+            )
+            connection.execute(
+                text("""
+                INSERT INTO security (id, ticker, asset_type, is_completion_etf, tradable)
+                VALUES (1, 'NEWETF', 'ETF', 0, 1)
+            """)
+            )
+            connection.execute(
+                text("""
+                INSERT INTO policy_allowed_security (policy_id, sleeve_key, ticker, priority)
+                VALUES (1, 'equity', 'NEWETF', 0)
+            """)
+            )
+        with Session(engine) as session, session.begin():
+            session.add(
+                Account(
+                    id=1,
+                    broker_account_id_key="synthetic-d1",
+                    display_name="Synthetic",
+                    account_type="BROKERAGE",
+                    cash_usd=Decimal("42.0123"),
+                    settled_buying_power_usd=Decimal("31.0123"),
+                    source="TEST",
+                    as_of=now,
+                )
+            )
+            session.add(SyncState(id=1, current_generation=5, complete=True, completed_at=now))
+            session.flush()
+            session.add_all(
+                [
+                    CurrentTaxLot(
+                        account_id=1,
+                        broker_lot_id="d1-synthetic-lot",
+                        security_id=1,
+                        acquired_date=now.date(),
+                        shares=Decimal("2.125"),
+                        adjusted_unit_basis_usd=Decimal(10),
+                        broker_total_cost_usd=Decimal("21.2500000001"),
+                        source="TEST",
+                        as_of=now,
+                        sync_generation=5,
+                    ),
+                    CurrentQuote(
+                        security_id=1,
+                        last_usd=Decimal("7.125"),
+                        source="TEST",
+                        as_of=now,
+                        quality="good",
+                        sync_generation=5,
+                    ),
+                    BrokerTransaction(
+                        broker_transaction_key="d1-synthetic-buy",
+                        account_id=1,
+                        security_id=1,
+                        transaction_kind="BUY",
+                        transaction_time=now,
+                        trade_date=now.date(),
+                        shares=Decimal("2.125"),
+                        amount_usd=Decimal("21.2500000001"),
+                        is_acquisition=True,
+                        broker_lot_id="d1-synthetic-lot",
+                        source="TEST",
+                    ),
+                ]
+            )
+            session.add(
+                OptimizerRun(
+                    id="phase-c",
+                    policy_revision_id=inputs.policy.revision_id,
+                    source_generation=inputs.source_generation,
+                    as_of=now,
+                    proposed_trade_date=inputs.proposed_trade_date,
+                    solver_version="phase-c-test",
+                    status="COMPLETE",
+                    batch_settings=batch,
+                    metrics={
+                        "basket_revision": 3,
+                        "portfolio_effects": effects,
+                        "optimizer_status": "no_trade",
+                    },
+                    input_fingerprint=fingerprint,
+                    frozen_input_bundle=bundle,
+                )
+            )
+        with engine.connect() as connection:
+            frozen_bytes = connection.scalar(text("SELECT frozen_input_bundle FROM optimizer_run"))
+
+        _upgrade_schema(engine, "0010_retire_prototype_policy")
+        with engine.connect() as connection:
+            assert connection.execute(
+                text("""
+                SELECT save_token, stock_exit, ytd_realized_st_usd, gain_budget_usd,
+                    max_incremental_tax_cost_usd FROM policy
+            """)
+            ).one() == ("server-default-test", "hold", "-42.00000000000001", "0", "51.25")
+            assert connection.execute(
+                text("SELECT ticker, priority FROM policy_allowed_security")
+            ).one() == (
+                "NEWETF",
+                0,
+            )
+            assert connection.execute(
+                text("SELECT cash_usd, settled_buying_power_usd FROM account")
+            ).one() == (
+                "42.0123",
+                "31.0123",
+            )
+            assert connection.scalar(text("SELECT current_generation FROM sync_state")) == 5
+            assert connection.execute(
+                text("SELECT broker_lot_id, shares, broker_total_cost_usd FROM current_tax_lot")
+            ).one() == ("d1-synthetic-lot", "2.125", "21.2500000001")
+            assert connection.execute(
+                text("SELECT last_usd, sync_generation FROM current_quote")
+            ).one() == ("7.125", 5)
+            assert connection.execute(
+                text("SELECT broker_transaction_key, broker_lot_id FROM broker_transaction")
+            ).one() == ("d1-synthetic-buy", "d1-synthetic-lot")
+            assert (
+                connection.scalar(text("SELECT frozen_input_bundle FROM optimizer_run"))
+                == frozen_bytes
+            )
+            assert connection.execute(text("PRAGMA foreign_key_check")).all() == []
+            assert (
+                connection.scalar(text("SELECT version_num FROM alembic_version"))
+                == "0010_retire_prototype_policy"
+            )
+
+        endpoint = "/api/v1/optimizer/runs/phase-c"
+        with TestClient(create_app(AppOverrides(database_url=url))) as client:
+            opened = client.get(f"{endpoint}/recommendations", params={"basket_revision": 3})
+            assert opened.status_code == 200, opened.text
+            body = opened.json()
+            assert body["actionable"] is False
+            assert body["basket_revision"] == 3
+            assert body["input_fingerprint"] == fingerprint
+            assert body["mode"] == "orders_20"
+            frozen_settings = body["frozen_display_context"]["settings"]
+            assert (
+                frozen_settings["max_incremental_tax_cost_usd"]
+                == frozen_policy["settings"]["max_incremental_tax_cost_usd"]
+            )
+            assert not retired_settings.keys() & frozen_settings.keys()
+            assert "us_etf_target_pct" not in frozen_settings
+            assert body["portfolio_effects"]["us_transition"]["target"] == {
+                "us_sleeve_whole_portfolio_pct": transition["target"][
+                    "us_sleeve_whole_portfolio_pct"
+                ]
+            }
+            exported = client.get(f"{endpoint}/export", params={"basket_revision": 3})
+            assert exported.status_code == 200, exported.text
+            assert exported.json()["run"] == body
+            stale = client.get(f"{endpoint}/export", params={"basket_revision": 2})
+            assert stale.status_code == 409
+    finally:
+        engine.dispose()
+
+
+def test_transition_upgrade_preserves_mode_bearing_basket_without_backfilling(
+    tmp_path: Path,
+) -> None:
+    url = f"sqlite:///{tmp_path / 'd3-upgrade.sqlite3'}"
+    engine = create_database_engine(url)
+    inputs = optimizer_inputs()
+    batch: dict[str, int | str | None] = {"mode": "full_portfolio", "order_limit": None}
+    bundle, fingerprint = frozen_run_payload(inputs, batch)
+    try:
+        _upgrade_schema(engine, "0010_retire_prototype_policy")
+        with Session(engine) as session, session.begin():
+            session.add_all(
+                [
+                    Account(
+                        id=1,
+                        broker_account_id_key="synthetic-d3-upgrade",
+                        display_name="Test",
+                        cash_usd=Decimal("42.125"),
+                        settled_buying_power_usd=Decimal("40.125"),
+                        as_of=inputs.account.as_of,
+                    ),
+                    Policy(id=1, ytd_realized_st_usd=Decimal("-14.125")),
+                    OptimizerRun(
+                        id="d2-saved",
+                        policy_revision_id=inputs.policy.revision_id,
+                        source_generation=inputs.source_generation,
+                        as_of=inputs.account.as_of,
+                        proposed_trade_date=inputs.proposed_trade_date,
+                        status="COMPLETE",
+                        batch_settings=batch,
+                        metrics={"basket_revision": 1},
+                        frozen_input_bundle=bundle,
+                        input_fingerprint=fingerprint,
+                    ),
+                ]
+            )
+        with engine.connect() as connection:
+            before = connection.scalar(text("SELECT frozen_input_bundle FROM optimizer_run"))
+        upgrade_database(engine)
+        with engine.connect() as connection:
+            assert (
+                connection.scalar(text("SELECT frozen_input_bundle FROM optimizer_run")) == before
+            )
+            assert connection.scalar(text("SELECT count(*) FROM managed_transition")) == 0
+            assert connection.scalar(text("SELECT ytd_realized_st_usd FROM policy")) == "-14.125"
+            assert connection.scalar(text("SELECT cash_usd FROM account")) == "42.125"
+        with TestClient(create_app(AppOverrides(database_url=url))) as client:
+            assert client.get("/api/v1/transition").json()["status"] == "not_started"
+            result = client.get("/api/v1/optimizer/runs/d2-saved/export?basket_revision=1")
+            assert result.status_code == 200, result.text
+            assert result.json()["metadata"]["input_fingerprint"] == fingerprint
+            assert (
+                result.json()["metadata"]["frozen_display_context"]["transition_revision"] is None
+            )
+    finally:
+        engine.dispose()
+
+
 def test_fresh_migration_schema_matches_current_sqlalchemy_metadata(tmp_path: Path) -> None:
     migrated = create_database_engine(f"sqlite:///{tmp_path / 'fresh.sqlite3'}")
     reference = create_database_engine("sqlite:///:memory:")
@@ -272,7 +549,7 @@ def test_fresh_migration_schema_matches_current_sqlalchemy_metadata(tmp_path: Pa
         with migrated.connect() as connection:
             assert (
                 connection.scalar(text("SELECT version_num FROM alembic_version"))
-                == "0009_optimizer_operation"
+                == "0011_managed_transition"
             )
             lot_columns = {
                 str(row[1])
@@ -286,12 +563,6 @@ def test_fresh_migration_schema_matches_current_sqlalchemy_metadata(tmp_path: Pa
             )
             assert isinstance(lot_schema, str)
             assert "ck_lot_shares_positive" in lot_schema
-            _insert_policy_without_exit_intent(connection)
-            persisted_target = connection.scalar(
-                text("SELECT us_etf_target_pct FROM policy WHERE id = 1")
-            )
-            assert isinstance(persisted_target, str)
-            assert persisted_target == "100"
             expression_index = connection.scalar(
                 text(
                     "SELECT sql FROM sqlite_master WHERE type = 'index' "
@@ -406,9 +677,7 @@ def test_unclassified_asset_type_migration_preserves_security_dependents(tmp_pat
 
         upgrade_database(engine)
         with engine.connect() as connection:
-            assert connection.execute(
-                text("SELECT us_etf_target_pct, stock_exit FROM policy")
-            ).one() == ("100", "hold")
+            assert connection.execute(text("SELECT stock_exit FROM policy")).one() == ("hold",)
             for table in (
                 "current_position",
                 "current_tax_lot",
@@ -573,7 +842,7 @@ def test_remaining_quantity_migration_preserves_lots_and_audit_records(tmp_path:
                 )
             )
 
-        upgrade_database(engine)
+        _upgrade_schema(engine, "0004_remaining_lot_quantity")
 
         with engine.connect() as connection:
             assert connection.execute(
@@ -749,7 +1018,7 @@ def test_alembic_cli_uses_private_protected_engine_and_environment_url(tmp_path:
             assert connection.scalar(text("PRAGMA busy_timeout")) == 5000
             assert (
                 connection.scalar(text("SELECT version_num FROM alembic_version"))
-                == "0009_optimizer_operation"
+                == "0011_managed_transition"
             )
     finally:
         engine.dispose()

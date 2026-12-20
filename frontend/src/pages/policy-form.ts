@@ -7,7 +7,6 @@ import type {
   SleeveInput,
 } from '@/types/api';
 import {
-  exactHundredComplement,
   fractionToPercentString,
   normalizeServerDecimalNotation,
   percentToFractionString,
@@ -33,16 +32,11 @@ export function compareSleeves(left: EditableSleeve, right: EditableSleeve): num
   return left.sleeve_key > right.sleeve_key ? 1 : 0;
 }
 
-type EditorSettingValue<T> =
-  Exclude<T, undefined> extends number
-    ? string
-    : null extends Exclude<T, undefined>
-      ? string | null
-      : string;
-
 /** Editable settings stay keyed and typed from the generated API input contract. */
 export type EditablePolicySettings = {
-  [Key in keyof PolicySettingsInput]-?: EditorSettingValue<PolicySettingsInput[Key]>;
+  [Key in keyof PolicySettingsInput]-?: null extends PolicySettingsInput[Key]
+    ? string | null
+    : string;
 };
 export type PolicyValidationErrorResponse = {
   code?: string;
@@ -75,30 +69,20 @@ function snapshotTaxRates(settings: EditablePolicySettings): LoadedTaxRates {
 // validation is authoritative in PUT /api/v1/policy.
 const decimalPattern = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/;
 const wholeIntegerPattern = /^[+-]?\d+$/;
-const batchIntegerFields = [
-  'max_sell_tickers_per_batch',
-  'max_sell_lots_per_batch',
-  'max_total_orders_per_batch',
-] as const;
 const requiredDecimalFields = [
-  ['US ETF target percent', 'us_etf_target_pct'],
   ['ST loss carryforward', 'st_loss_carryforward_usd'],
   ['LT loss carryforward', 'lt_loss_carryforward_usd'],
   ['YTD realized ST', 'ytd_realized_st_usd'],
   ['YTD realized LT', 'ytd_realized_lt_usd'],
-  ['retained net loss target', 'target_retained_net_loss_usd'],
+  ['retained-loss credit cap', 'target_retained_net_loss_usd'],
   ['minimum TLH loss percent', 'min_tlh_loss_pct'],
   ['minimum TLH loss USD', 'min_tlh_loss_usd'],
-  ['band objective weight', 'objective_band_weight'],
-  ['allocation objective weight', 'objective_allocation_weight'],
-  ['tax objective weight', 'objective_tax_weight'],
-  ['cleanup objective weight', 'objective_cleanup_weight'],
 ] as const satisfies ReadonlyArray<[string, keyof EditablePolicySettings]>;
 const nullableDecimalFields = [
   ['ST tax rate', 'short_term_tax_rate'],
   ['LT tax rate', 'long_term_tax_rate'],
-  ['gain budget', 'gain_budget_usd'],
-  ['maximum tax cost', 'max_incremental_tax_cost_usd'],
+  ['gross gains allowed', 'gain_budget_usd'],
+  ['maximum added tax', 'max_incremental_tax_cost_usd'],
 ] as const satisfies ReadonlyArray<[string, keyof EditablePolicySettings]>;
 const decimalSettingKeys = new Set<keyof EditablePolicySettings>([
   ...requiredDecimalFields.map(([, key]) => key),
@@ -126,7 +110,6 @@ export function createEmptyPolicySettings(
   if (defaults) return editableSettingsFromDocument(defaults);
   return {
     short_term_tax_rate: '',
-    us_etf_target_pct: '100',
     stock_exit: 'hold',
     long_term_tax_rate: '',
     st_loss_carryforward_usd: '',
@@ -138,13 +121,6 @@ export function createEmptyPolicySettings(
     min_tlh_loss_usd: '',
     gain_budget_usd: '',
     max_incremental_tax_cost_usd: '',
-    max_sell_tickers_per_batch: '',
-    max_sell_lots_per_batch: '',
-    max_total_orders_per_batch: '',
-    objective_band_weight: '',
-    objective_allocation_weight: '',
-    objective_tax_weight: '',
-    objective_cleanup_weight: '',
   };
 }
 
@@ -177,11 +153,9 @@ export function editableSettingsFromDocument(
     (editable as Record<string, unknown>)[key] =
       key === 'short_term_tax_rate' || key === 'long_term_tax_rate'
         ? fractionToPercentString(typeof value === 'string' ? value : null)
-        : typeof value === 'number'
-          ? String(value)
-          : typeof value === 'string' && decimalSettingKeys.has(key)
-            ? normalizeServerDecimalNotation(value)
-            : value;
+        : typeof value === 'string' && decimalSettingKeys.has(key)
+          ? normalizeServerDecimalNotation(value)
+          : value;
   }
   return editable;
 }
@@ -197,13 +171,6 @@ export function editableSleevesFromDocument(
   }));
 }
 
-function batchInteger(value: string, label: string): { value: number | null; issue?: string } {
-  const parsed = parseSafeWholeInteger(value);
-  return parsed === null
-    ? { value: null, issue: `${label} must be a safe whole number.` }
-    : { value: parsed };
-}
-
 export function policySettingErrors(
   settings: EditablePolicySettings,
   loadedTaxRates?: LoadedTaxRates,
@@ -216,12 +183,6 @@ export function policySettingErrors(
     } else if (!isValidDecimalSyntax(value)) {
       errors[key] = `${label} must be an exact decimal string.`;
     }
-  }
-  if (
-    errors.us_etf_target_pct === undefined &&
-    exactHundredComplement(settings.us_etf_target_pct) === null
-  ) {
-    errors.us_etf_target_pct = 'US ETF target percent must be an exact decimal from 0 to 100.';
   }
   for (const [label, key] of nullableDecimalFields) {
     const value = settings[key];
@@ -241,10 +202,6 @@ export function policySettingErrors(
       errors[key] = `${label} must be an exact decimal string or blank (null).`;
       continue;
     }
-  }
-  for (const key of batchIntegerFields) {
-    const parsed = batchInteger(settings[key], key.replaceAll('_', ' '));
-    if (parsed.issue) errors[key] = parsed.issue;
   }
   return errors;
 }
@@ -267,14 +224,8 @@ export function policySettingsToInput(
   if (issues.length) return { value: null, issues };
   const nullable = (value: string | null): string | null => (!value?.trim() ? null : value.trim());
   const required = (value: string): string => value.trim();
-  const parsedIntegers = batchIntegerFields.map((key) => batchInteger(settings[key], key));
-  if (parsedIntegers.some((item) => item.value === null)) {
-    return { value: null, issues: ['Batch limits must be safe whole numbers.'] };
-  }
-  const integers = parsedIntegers.map((item) => item.value as number);
   const value: PolicySettingsInput = {
     short_term_tax_rate: nullable(percentToFractionString(settings.short_term_tax_rate)),
-    us_etf_target_pct: required(settings.us_etf_target_pct),
     stock_exit: settings.stock_exit === 'full' ? 'full' : 'hold',
     long_term_tax_rate: nullable(percentToFractionString(settings.long_term_tax_rate)),
     st_loss_carryforward_usd: required(settings.st_loss_carryforward_usd),
@@ -286,13 +237,6 @@ export function policySettingsToInput(
     min_tlh_loss_usd: required(settings.min_tlh_loss_usd),
     gain_budget_usd: nullable(settings.gain_budget_usd),
     max_incremental_tax_cost_usd: nullable(settings.max_incremental_tax_cost_usd),
-    max_sell_tickers_per_batch: integers[0]!,
-    max_sell_lots_per_batch: integers[1]!,
-    max_total_orders_per_batch: integers[2]!,
-    objective_band_weight: required(settings.objective_band_weight),
-    objective_allocation_weight: required(settings.objective_allocation_weight),
-    objective_tax_weight: required(settings.objective_tax_weight),
-    objective_cleanup_weight: required(settings.objective_cleanup_weight),
   };
   return { value, issues: [] };
 }

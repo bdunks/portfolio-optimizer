@@ -37,6 +37,7 @@ from app.services.optimizer_service import (
     run_validated_candidate,
 )
 from app.services.run_export import export_run
+from tests.optimizer_test_support import frozen_run_payload
 from tests.us_exposure_cases import alignment_inputs, conversion
 
 
@@ -128,9 +129,6 @@ def test_review_counts_consolidated_legs_and_considers_opportunity_beyond_first_
     inputs = _full_exit(*positions, ("ZLARGE", 30), ("VB", 20))
     settings = replace(
         inputs.policy.settings,
-        max_sell_lots_per_batch=1,
-        max_sell_tickers_per_batch=1,
-        max_total_orders_per_batch=1,
     )
     large = next(lot for lot in inputs.lots if lot.ticker == "ZLARGE")
     inputs = replace(
@@ -294,9 +292,6 @@ def test_deselecting_a_gain_keeps_independent_losses_in_the_comparison() -> None
     inputs = _full_exit(("A", 1500), ("B", 200), ("C", 1000), cash_pct=100)
     settings = replace(
         inputs.policy.settings,
-        max_sell_tickers_per_batch=3,
-        max_sell_lots_per_batch=4,
-        max_total_orders_per_batch=4,
     )
     a, b, c = inputs.lots
     inputs = replace(
@@ -507,17 +502,15 @@ def _assert_fallback_publication(
 ) -> None:
     engine = create_database_engine(f"sqlite:///{tmp_path / 'funded-fallback.sqlite3'}")
     batch: dict[str, int | str | None] = {"mode": "orders_20", "order_limit": 20}
+    inputs = replace(inputs, transition_revision=0)
+    bundle, fingerprint = frozen_run_payload(inputs, batch)
     prepared = PreparedOptimizerRun(
         inputs=inputs,
         batch_settings=batch,
         mode="orders_20",
-        frozen_input_bundle={
-            **inputs.to_provenance(),
-            "batch_settings": batch,
-            "input_fingerprint": "funded-fallback",
-        },
-        input_fingerprint="funded-fallback",
-        policy_revision_id="1",
+        frozen_input_bundle=bundle,
+        input_fingerprint=fingerprint,
+        policy_revision_id=inputs.policy.revision_id,
         source_generation=inputs.source_generation,
         as_of=inputs.account.as_of,
         proposed_trade_date=inputs.proposed_trade_date,

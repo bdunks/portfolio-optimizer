@@ -2,7 +2,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import Literal
+from typing import ClassVar, Literal
+
+from pydantic import ConfigDict
 
 
 @dataclass(frozen=True, slots=True)
@@ -26,9 +28,10 @@ class AllowedSecurity:
 
 @dataclass(frozen=True, slots=True)
 class AllocationPolicy:
+    __pydantic_config__: ClassVar[ConfigDict] = ConfigDict(extra="forbid")
+
     sleeves: tuple[AllocationSleeve, ...]
     allowed_securities: tuple[AllowedSecurity, ...]
-    us_etf_target_pct: Decimal = Decimal(100)
 
 
 @dataclass(frozen=True, slots=True)

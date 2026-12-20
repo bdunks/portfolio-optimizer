@@ -7,6 +7,7 @@ import type {
   OptimizerRunInput,
 } from '../../types/api';
 import type { WorkspaceAction } from '../../stores/workspace-store';
+import { hasValidRunLinkage } from '../../pages/recommendations-state';
 
 type RunView = 'current' | 'saved' | 'stale' | null;
 type Perform = <T>(action: WorkspaceAction, operation: () => Promise<T>) => Promise<T>;
@@ -213,6 +214,16 @@ export function createWorkspaceReviewController({
     if (run && run.policy_revision_id !== revisionId) markCurrentRunStale();
   }
 
+  let observedTransitionRevision: number | undefined;
+  function observeTransitionRevision(revision: number): void {
+    observedTransitionRevision = revision;
+    if (
+      currentRun.value &&
+      currentRun.value.frozen_display_context?.transition_revision !== revision
+    )
+      markCurrentRunStale();
+  }
+
   function replacementMatchesObservedResources(run: OptimizerRecommendationsResponse): boolean {
     return (
       pinnedExposureGeneration === exposureGeneration &&
@@ -220,6 +231,8 @@ export function createWorkspaceReviewController({
         run.source_generation === state.observedSourceGeneration) &&
       (observedPricesUpdatedAt === undefined ||
         (run.prices_updated_at ?? null) === observedPricesUpdatedAt) &&
+      (observedTransitionRevision === undefined ||
+        run.frozen_display_context?.transition_revision === observedTransitionRevision) &&
       (!activePolicyObservationKnown || run.policy_revision_id === observedActivePolicyRevision)
     );
   }
@@ -276,6 +289,28 @@ export function createWorkspaceReviewController({
     ) {
       const result = await client.getRecommendations(runId, revision);
       if (version !== observation || state.operationId !== id) return;
+      const previous = currentRun.value;
+      if (
+        response.kind === 'selection' &&
+        (!replacementMatchesObservedResources(result) ||
+          (response.outcome !== 'validated' && response.outcome !== 'no_beneficial_trades') ||
+          result.run_id !== response.source_run_id ||
+          result.mode !== response.mode ||
+          result.proposed_trade_date !== response.proposed_trade_date ||
+          result.constraints_satisfied !== true ||
+          !hasValidRunLinkage(result) ||
+          (previous?.run_id === runId &&
+            (state.currentRunView === 'stale' ||
+              revision <= previous.basket_revision ||
+              result.mode !== previous.mode ||
+              result.input_fingerprint !== previous.input_fingerprint)))
+      ) {
+        release(id);
+        markCurrentRunStale();
+        state.operationNotice =
+          'The selection result could not be confirmed as current. The last confirmed basket was not replaced.';
+        return;
+      }
       if (result.run_id !== runId || result.basket_revision !== revision) {
         throw new ApiError(
           'optimizer_basket_mismatch',
@@ -471,6 +506,7 @@ export function createWorkspaceReviewController({
   return {
     observeSourceGeneration,
     observeActivePolicyRevision,
+    observeTransitionRevision,
     observePricesUpdatedAt,
     invalidateExposure,
     runOptimizer,

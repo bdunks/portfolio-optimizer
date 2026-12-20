@@ -66,6 +66,7 @@ export function assertTempDatabasePath(databasePath: string): void {
 export async function startIsolatedBackend(
   databasePath: string,
   port: number,
+  factory: 'create_browser_app' | 'create_transition_browser_app' = 'create_browser_app',
 ): Promise<IsolatedBackendProcess> {
   assertTempDatabasePath(databasePath);
   const child = spawn(
@@ -74,7 +75,7 @@ export async function startIsolatedBackend(
       'run',
       '--offline',
       'uvicorn',
-      'tests.browser_app:create_browser_app',
+      `tests.browser_app:${factory}`,
       '--factory',
       '--host',
       '127.0.0.1',

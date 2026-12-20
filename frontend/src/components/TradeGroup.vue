@@ -111,6 +111,13 @@
           </TableBody>
         </Table>
       </div>
+      <p v-if="group.impact && group.selected" class="m-0 text-sm tabular-nums">
+        Group sale proceeds: {{ formatUsd(group.impact.sell_proceeds_usd) }}.
+        <template v-if="group.impact.replacement_buy_cost_usd !== null">
+          Attributed BUY cost: {{ formatUsd(group.impact.replacement_buy_cost_usd) }}.
+        </template>
+        Wash status: {{ group.impact.wash_status }}.
+      </p>
       <p class="m-0 text-xs text-muted-foreground">
         Selection changes request an API re-solve; they do not approve or place trades. BUY
         quantities are auto-sized on re-solve.

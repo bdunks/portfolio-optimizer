@@ -37,7 +37,6 @@ from app.domain.portfolio_accounting import (
 )
 from app.optimizer.core import OptimizerRequest, optimize_worker, resolve_subset
 from app.optimizer.validation import (
-    read_objective_policy,
     validate_candidate,
 )
 from tests.optimizer_test_support import fee_safety_inputs as _fee_safety_inputs
@@ -59,15 +58,10 @@ def _ranked_buy_inputs(cash_usd: Decimal) -> FinancialInputs:
             AllowedSecurity("ALTETF", "equity", 1),
         ),
     )
-    settings = replace(
-        inputs.policy.settings,
-        objective_allocation_weight=Decimal(1),
-        objective_tax_weight=Decimal(0),
-    )
     return replace(
         inputs,
         account=replace(inputs.account, cash_usd=cash_usd, settled_buying_power_usd=cash_usd),
-        policy=replace(inputs.policy, allocation=allocation, settings=settings),
+        policy=replace(inputs.policy, allocation=allocation),
         securities=(*inputs.securities, SecurityInput(SecurityIdentity("ALTETF", "ETF"))),
         positions=(),
         lots=(),
@@ -129,7 +123,6 @@ def _drift_test_inputs(equity_value: int, cash_value: int) -> FinancialInputs:
     allocation = replace(
         inputs.policy.allocation,
         sleeves=sleeve_rows,
-        us_etf_target_pct=Decimal(0),
     )
     first_position = replace(
         inputs.positions[0],
@@ -185,7 +178,6 @@ def _us_mix_sale_inputs(
     )
     allocation = replace(
         inputs.policy.allocation,
-        us_etf_target_pct=Decimal(50),
         allowed_securities=(
             *inputs.policy.allocation.allowed_securities,
             AllowedSecurity("VTI", "equity", 1),
@@ -193,13 +185,8 @@ def _us_mix_sale_inputs(
     )
     settings = replace(
         inputs.policy.settings,
-        max_sell_tickers_per_batch=1,
         min_tlh_loss_usd=min_tlh_loss_usd,
         min_tlh_loss_pct=min_tlh_loss_pct,
-        objective_band_weight=Decimal(0),
-        objective_allocation_weight=Decimal(1),
-        objective_tax_weight=Decimal(0),
-        objective_cleanup_weight=Decimal(0),
     )
     return replace(
         inputs,
@@ -372,7 +359,6 @@ def test_stock_hold_defers_all_stock_sales_but_not_cash(basis: int, position_typ
         inputs,
         gain_budget_usd=None,
         max_incremental_tax_cost_usd=None,
-        objective_allocation_weight=Decimal(1),
     )
     result = optimize_worker(OptimizerRequest(inputs))
     assert [(leg.side, leg.ticker) for leg in result.legs] == [("BUY", "NEWETF")]
@@ -406,7 +392,6 @@ def test_worker_uses_marked_value_when_sale_quote_differs() -> None:
         policy=replace(
             inputs.policy,
             allocation=allocation,
-            settings=replace(inputs.policy.settings, objective_tax_weight=Decimal(1)),
         ),
         positions=(
             replace(inputs.positions[0], shares=Decimal(30), market_value_usd=Decimal(30)),
@@ -467,29 +452,6 @@ def test_worker_excludes_immaterial_etf_loss_from_cleanup() -> None:
 
     assert result.status == "no_trade"
     assert result.legs == ()
-
-
-def test_worker_requires_persisted_objective_settings() -> None:
-
-    result = optimize_worker(OptimizerRequest(_inputs(objective_settings=False)))
-
-    assert result.status == "configuration_required"
-    assert "configuration_required:objective_band_weight" in result.metadata.warnings
-    assert result.legs == ()
-
-
-def test_objective_policy_reads_typed_objective_decimals() -> None:
-    config, reasons = read_objective_policy(_inputs())
-
-    assert config is not None
-    assert reasons == ()
-    assert config.weight("objective_tax_weight") == Decimal(1)
-    assert set(dict(config.weights)) == {
-        "objective_band_weight",
-        "objective_allocation_weight",
-        "objective_tax_weight",
-        "objective_cleanup_weight",
-    }
 
 
 def test_owner_applies_market_value_pricing_with_zero_fee_and_wash_check() -> None:
@@ -673,8 +635,9 @@ def test_nonterminating_lot_gain_validation_uses_exact_sign_and_tax() -> None:
     assert validation.accepted, validation.reasons
     assert validation.evaluation is not None
     assert validation.evaluation.realized_st_exact_usd == Fraction(negative_price) - Fraction(1, 3)
-    assert validation.objective_value_exact is not None
-    assert validation.objective_value_exact < 0
+    assert validation.tax is not None
+    assert validation.tax.incremental_tax_cost_exact_usd is not None
+    assert validation.tax.incremental_tax_cost_exact_usd < 0
     assert "nonterminating_lot_realized_pl_reported_to_12_decimal_places" in validation.warnings
 
 
@@ -972,9 +935,6 @@ def test_cash_only_repairs_a_breach_without_reusing_harvest_proceeds() -> None:
             inputs.account, cash_usd=Decimal(100), settled_buying_power_usd=Decimal(50)
         ),
     )
-    inputs = _with_policy_settings(
-        inputs, max_total_orders_per_batch=2, objective_cleanup_weight=Decimal(100)
-    )
     request = OptimizerRequest(inputs)
     result = optimize_worker(request)
     assert result.status == "ready"
@@ -1023,14 +983,13 @@ def test_no_trade_preserves_baseline_objective() -> None:
     assert result.metadata.objective_value == result.metadata.baseline_objective_value
 
 
-def test_uncapped_gain_budget_and_cleanup_weight_cannot_sell_etf_gains() -> None:
+def test_uncapped_gain_budget_cannot_sell_etf_gains() -> None:
     inputs = _fund_inputs(retired=True)
     inputs = replace(inputs, lots=(replace(inputs.lots[0], adjusted_unit_basis_usd=Decimal(10)),))
     inputs = _with_policy_settings(
         inputs,
         gain_budget_usd=None,
         max_incremental_tax_cost_usd=None,
-        objective_cleanup_weight=Decimal(100),
     )
     assert not optimize_worker(OptimizerRequest(inputs)).legs
 
@@ -1098,13 +1057,6 @@ def test_connected_sell_groups_and_shared_buy_emit_one_exactly_scored_opportunit
 
 def test_independent_sales_receive_deterministic_public_priority_ranks() -> None:
     inputs = _add_second_loss_candidate(_fund_inputs(retired=True))
-    inputs = replace(
-        inputs,
-        policy=replace(
-            inputs.policy,
-            settings=replace(inputs.policy.settings, max_sell_tickers_per_batch=2),
-        ),
-    )
 
     result = optimize_worker(OptimizerRequest(inputs))
     repeated = optimize_worker(OptimizerRequest(inputs))
@@ -1160,7 +1112,7 @@ def test_joint_loss_harvest_is_independently_validated_and_prioritized() -> None
     assert priority.rank == 1
     assert all(leg.group_ids == (priority.group_id,) for leg in result.legs)
     assert priority.priority_score is not None
-    assert dict(priority.objective_components)["objective_tax_weight"] > 0
+    assert dict(priority.objective_components)["tax_cost"] > 0
     assert any(
         "Funding and replacement BUYs included: NEWETF." in line for line in priority.rationale
     )
@@ -1296,8 +1248,6 @@ def test_solver_noise_does_not_publish_tiny_gain_lot_sales() -> None:
             settings=replace(
                 inputs.policy.settings,
                 gain_budget_usd=Decimal(100),
-                objective_tax_weight=Decimal(100),
-                max_sell_lots_per_batch=5,
             ),
         ),
     )
@@ -1426,7 +1376,6 @@ def test_fixed_preferred_sale_only_allows_rank_fallback_for_a_loss(basis: Decima
             ),
             settings=replace(
                 inputs.policy.settings,
-                objective_cleanup_weight=Decimal(10),
                 gain_budget_usd=Decimal(100),
                 max_incremental_tax_cost_usd=Decimal(100),
             ),
@@ -1498,12 +1447,6 @@ def _harvest_inputs(
         policy=replace(
             inputs.policy,
             allocation=allocation,
-            settings=replace(
-                inputs.policy.settings,
-                max_sell_tickers_per_batch=len(held),
-                max_sell_lots_per_batch=len(held),
-                max_total_orders_per_batch=2 * len(held),
-            ),
         ),
         securities=tuple(
             SecurityInput(SecurityIdentity(ticker, "EQUITY" if ticker == "AAPL" else "ETF"))
@@ -1592,9 +1535,7 @@ def test_mixed_etf_order_cannot_hide_a_protected_lot() -> None:
         ),
         policy=replace(
             inputs.policy,
-            settings=replace(
-                inputs.policy.settings, gain_budget_usd=None, max_sell_lots_per_batch=3
-            ),
+            settings=replace(inputs.policy.settings, gain_budget_usd=None),
         ),
     )
     result = optimize_worker(OptimizerRequest(inputs))
@@ -1636,7 +1577,6 @@ def test_unfundable_etf_harvest_never_falls_back_to_a_di_loss() -> None:
             for quote in inputs.quotes
         ),
     )
-    inputs = _with_policy_settings(inputs, max_sell_tickers_per_batch=1, max_sell_lots_per_batch=1)
 
     result = optimize_worker(OptimizerRequest(inputs))
 
@@ -1645,15 +1585,11 @@ def test_unfundable_etf_harvest_never_falls_back_to_a_di_loss() -> None:
 
 
 @pytest.mark.parametrize("has_replacement", [True, False])
-def test_harvest_with_tax_value_requires_replacement_even_when_tax_weight_is_zero(
+def test_harvest_with_tax_value_requires_ranked_replacement(
     has_replacement: bool,
 ) -> None:
     ranks = ("NEWETF", "ALTETF") if has_replacement else ("NEWETF",)
     inputs = _harvest_inputs((("NEWETF", "equity", 120),), (ranks,))
-    if has_replacement:
-        inputs = _with_policy_settings(
-            inputs, objective_allocation_weight=Decimal(1), objective_tax_weight=Decimal(0)
-        )
 
     result = optimize_worker(OptimizerRequest(inputs))
 
@@ -1687,14 +1623,14 @@ def test_infeasible_harvest_does_not_invalidate_no_trade_on_a_fresh_run() -> Non
 
 
 @pytest.mark.parametrize(
-    ("other", "basis", "orders", "expected_sales"),
+    ("other", "basis", "expected_sales"),
     [
-        ("AAPL", 120, 2, {"NEWETF"}),
-        ("ALTETF", 90, 5, {"NEWETF"}),
+        ("AAPL", 120, {"NEWETF"}),
+        ("ALTETF", 90, {"NEWETF"}),
     ],
 )
 def test_zero_target_cleanup_does_not_require_a_replacement(
-    other: str, basis: int, orders: int, expected_sales: set[str]
+    other: str, basis: int, expected_sales: set[str]
 ) -> None:
     inputs = _harvest_inputs(
         (("NEWETF", "equity", 120), (other, "equity", basis)), (("NEWETF", "ALTETF"),)
@@ -1706,9 +1642,7 @@ def test_zero_target_cleanup_does_not_require_a_replacement(
         sleeves=(replace(equity, target_pct=Decimal(0)), replace(cash, target_pct=Decimal(100))),
     )
     inputs = replace(inputs, policy=replace(inputs.policy, allocation=allocation))
-    inputs = _with_policy_settings(
-        inputs, max_total_orders_per_batch=orders, gain_budget_usd=Decimal(5000)
-    )
+    inputs = _with_policy_settings(inputs, gain_budget_usd=Decimal(5000))
 
     result = optimize_worker(OptimizerRequest(inputs))
 
@@ -1720,7 +1654,6 @@ def test_drift_reserve_pairs_lower_rank_harvest_with_preferred_buy() -> None:
     inputs = _harvest_inputs(
         (("ALTETF", "equity", 130), ("AAPL", "equity", 110)), (("NEWETF", "ALTETF"),)
     )
-    inputs = _with_policy_settings(inputs, max_total_orders_per_batch=2)
 
     result = optimize_worker(OptimizerRequest(inputs))
 
@@ -1736,7 +1669,6 @@ def test_drift_reserve_restores_retained_preferred_etf_despite_history_gap() -> 
         (("NEWETF", "equity", 90), ("ALTETF", "equity", 140)),
         (("BLOCKED", "NEWETF", "ALTETF", "THIRDETF"),),
     )
-    inputs = _with_policy_settings(inputs, max_total_orders_per_batch=2)
     equity, cash = inputs.policy.allocation.sleeves
     allocation = replace(
         inputs.policy.allocation,
@@ -1798,7 +1730,6 @@ def test_drift_reserve_funds_partial_sale_at_exact_implied_mark() -> None:
     inputs = _harvest_inputs(
         (("FUND", "equity", 70), ("ALTETF", "equity", 90)), (("NEWETF", "ALTETF", "FUND"),)
     )
-    inputs = _with_policy_settings(inputs, max_total_orders_per_batch=2)
     equity, cash = inputs.policy.allocation.sleeves
     allocation = replace(
         inputs.policy.allocation, sleeves=(replace(equity, drift_band_pp=Decimal(0)), cash)
@@ -1844,7 +1775,6 @@ def test_many_harvest_sleeves_with_tight_order_cap_reach_the_solver() -> None:
         ),
     )
     inputs = replace(inputs, policy=replace(inputs.policy, allocation=allocation))
-    inputs = _with_policy_settings(inputs, max_total_orders_per_batch=len(tickers))
 
     result = optimize_worker(OptimizerRequest(inputs))
 
@@ -1858,7 +1788,6 @@ def test_worker_fills_buy_slot_after_filtering_wash_blocked_priority_candidate()
 
     inputs = _fund_inputs()
 
-    settings = replace(inputs.policy.settings, objective_allocation_weight=Decimal(1))
     allocation = replace(
         inputs.policy.allocation,
         allowed_securities=(
@@ -1881,7 +1810,7 @@ def test_worker_fills_buy_slot_after_filtering_wash_blocked_priority_candidate()
     )
     inputs = replace(
         inputs,
-        policy=replace(inputs.policy, allocation=allocation, settings=settings),
+        policy=replace(inputs.policy, allocation=allocation),
         securities=(*inputs.securities, SecurityInput(SecurityIdentity("ALTETF", "ETF"))),
         quotes=(
             *inputs.quotes,
@@ -1959,12 +1888,7 @@ def _add_second_loss_candidate(inputs: FinancialInputs) -> FinancialInputs:
     )
 
 
-def _strict_equity_order_budget_inputs(inputs: FinancialInputs) -> FinancialInputs:
-    settings = replace(
-        inputs.policy.settings,
-        max_sell_tickers_per_batch=2,
-        max_total_orders_per_batch=2,
-    )
+def _strict_equity_allocation_inputs(inputs: FinancialInputs) -> FinancialInputs:
 
     equity, cash = inputs.policy.allocation.sleeves
     allocation = replace(
@@ -1979,7 +1903,6 @@ def _strict_equity_order_budget_inputs(inputs: FinancialInputs) -> FinancialInpu
         policy=replace(
             inputs.policy,
             allocation=allocation,
-            settings=settings,
         ),
     )
 
@@ -1987,7 +1910,7 @@ def _strict_equity_order_budget_inputs(inputs: FinancialInputs) -> FinancialInpu
 def test_worker_reconciles_sell_to_exactly_fund_grid_sized_buy() -> None:
     lot_shares = Decimal("10.005")
     cash_sleeve_key = "reserve"
-    inputs = _strict_equity_order_budget_inputs(_fund_inputs())
+    inputs = _strict_equity_allocation_inputs(_fund_inputs())
     sleeves = tuple(
         replace(sleeve, key=cash_sleeve_key) if sleeve.cash_sleeve else sleeve
         for sleeve in inputs.policy.allocation.sleeves
@@ -2017,8 +1940,9 @@ def test_worker_reconciles_sell_to_exactly_fund_grid_sized_buy() -> None:
 
     assert result.status == "ready", (result.metadata.warnings, result.metadata.solver_statuses)
     assert len(sells) == len(buys) == 1
-    assert sells[0].selected_lots[0].shares == Decimal("10.00")
-    assert buys[0].shares == Decimal("10.00")
+    assert Decimal(0) < sells[0].selected_lots[0].shares <= lot_shares
+    assert buys[0].shares == sells[0].selected_lots[0].shares
+    assert buys[0].shares % Decimal("0.01") == 0
     evidence = result.metadata.decision_diagnostics
     assert evidence is not None
     winner = evidence["winning_region"]
@@ -2036,7 +1960,7 @@ def test_worker_reconciles_sell_to_exactly_fund_grid_sized_buy() -> None:
 
 
 def _small_cash_funding_inputs() -> FinancialInputs:
-    inputs = _strict_equity_order_budget_inputs(_fund_inputs())
+    inputs = _strict_equity_allocation_inputs(_fund_inputs())
     positions = tuple(
         replace(row, shares=Decimal(25), market_value_usd=Decimal(500)) for row in inputs.positions
     )
@@ -2054,12 +1978,6 @@ def _small_cash_funding_inputs() -> FinancialInputs:
         else row
         for row in inputs.quotes
     )
-    settings = replace(
-        inputs.policy.settings,
-        objective_cleanup_weight=Decimal(10),
-        objective_allocation_weight=Decimal(1),
-        objective_tax_weight=Decimal(1),
-    )
     return replace(
         inputs,
         account=replace(
@@ -2067,15 +1985,14 @@ def _small_cash_funding_inputs() -> FinancialInputs:
             cash_usd=Decimal(100),
             settled_buying_power_usd=Decimal(100),
         ),
-        policy=replace(inputs.policy, settings=settings),
         positions=positions,
         lots=lots,
         quotes=quotes,
     )
 
 
-def test_order_budget_can_buy_preferred_etf_after_dropping_its_gain_sale() -> None:
-    inputs = _strict_equity_order_budget_inputs(_fund_inputs())
+def test_optimizer_can_buy_preferred_etf_after_dropping_its_gain_sale() -> None:
+    inputs = _strict_equity_allocation_inputs(_fund_inputs())
     inputs = replace(
         inputs,
         policy=replace(
@@ -2109,9 +2026,9 @@ def test_order_budget_can_buy_preferred_etf_after_dropping_its_gain_sale() -> No
     assert validate_candidate(inputs, result.legs).accepted
 
 
-def test_total_order_budget_keeps_fundable_replacement_ahead_of_unrelated_priority_buy() -> None:
+def test_funding_keeps_required_replacement_ahead_of_unrelated_priority_buy() -> None:
 
-    inputs = _strict_equity_order_budget_inputs(_add_second_loss_candidate(_fund_inputs()))
+    inputs = _strict_equity_allocation_inputs(_add_second_loss_candidate(_fund_inputs()))
     unrelated = SecurityInput(SecurityIdentity("OTHERETF", "ETF"))
     allocation = replace(
         inputs.policy.allocation,
@@ -2152,7 +2069,7 @@ def test_total_order_budget_keeps_fundable_replacement_ahead_of_unrelated_priori
 
 
 def test_etrade_reserved_replacement_uses_exact_sale_funding_and_witness_bounds() -> None:
-    inputs = _strict_equity_order_budget_inputs(_add_second_loss_candidate(_fund_inputs()))
+    inputs = _strict_equity_allocation_inputs(_add_second_loss_candidate(_fund_inputs()))
     positions = (
         *tuple(
             replace(position, shares=Decimal(1), market_value_usd=Decimal(2))
@@ -2206,7 +2123,7 @@ def test_etrade_reserved_replacement_uses_exact_sale_funding_and_witness_bounds(
     assert validation.evaluation.proposed_exact.cash_usd == Fraction(0)
 
 
-def test_order_budget_funds_minimum_buy_with_existing_cash_and_small_loss_sale() -> None:
+def test_existing_cash_and_small_loss_sale_fund_minimum_buy() -> None:
 
     inputs = _small_cash_funding_inputs()
 
@@ -2311,15 +2228,9 @@ def test_validator_uses_exact_funding_and_hundredth_share_boundary(
 
 def test_optimizer_buys_etf_in_hundredth_share_units_with_exact_cash_and_wash_checks() -> None:
     inputs = _inputs()
-    settings = replace(
-        inputs.policy.settings,
-        objective_allocation_weight=Decimal(1),
-        objective_tax_weight=Decimal(0),
-    )
     inputs = replace(
         inputs,
         account=replace(inputs.account, cash_usd=Decimal(50), settled_buying_power_usd=Decimal(50)),
-        policy=replace(inputs.policy, settings=settings),
         positions=(),
         lots=(),
     )
@@ -2376,7 +2287,6 @@ def test_wash_clearance_bundle_is_atomic_without_a_lot_cap() -> None:
         inputs.policy.settings,
         gain_budget_usd=Decimal(100),
         max_incremental_tax_cost_usd=Decimal(100),
-        max_sell_tickers_per_batch=2,
     )
 
     inputs = replace(
@@ -2432,13 +2342,6 @@ def test_wash_clearance_bundle_is_atomic_without_a_lot_cap() -> None:
 def test_wash_blocked_sell_does_not_consume_sell_screen_slot() -> None:
 
     inputs = _add_second_loss_candidate(_fund_inputs())
-    inputs = replace(
-        inputs,
-        policy=replace(
-            inputs.policy,
-            allocation=replace(inputs.policy.allocation, us_etf_target_pct=Decimal(0)),
-        ),
-    )
     recent_date = TRADE_DATE - timedelta(days=10)
     recent_lot = replace(
         inputs.lots[0],
@@ -2496,17 +2399,6 @@ def test_us_etf_share_is_composition_not_allocation_progress() -> None:
                 shares=Decimal("10.2"),
             ),
         ),
-        policy=replace(
-            inputs.policy,
-            allocation=replace(inputs.policy.allocation, us_etf_target_pct=Decimal(0)),
-            settings=replace(
-                inputs.policy.settings,
-                objective_band_weight=Decimal(0),
-                objective_allocation_weight=Decimal(1),
-                objective_tax_weight=Decimal(0),
-                objective_cleanup_weight=Decimal(0),
-            ),
-        ),
         quotes=tuple(
             replace(quote, bid_usd=Decimal(4), ask_usd=Decimal(4), last_usd=Decimal(4))
             if quote.ticker == "NEWETF"
@@ -2518,21 +2410,11 @@ def test_us_etf_share_is_composition_not_allocation_progress() -> None:
         "buy:NEWETF", "BUY", "NEWETF", Decimal(1), Decimal(4), (), (), 0, ("buy:NEWETF",)
     )
 
-    def allocation_component(target_pct: Decimal) -> Fraction:
-        policy = replace(
-            inputs.policy,
-            allocation=replace(inputs.policy.allocation, us_etf_target_pct=target_pct),
-        )
-        validation = validate_candidate(replace(inputs, policy=policy), (buy,))
-        assert validation.accepted, validation.reasons
-        assert validation.evaluation is not None
-        assert dict(validation.evaluation.proposed.sleeve_values_usd)["equity"] == Decimal(1024)
-        assert dict(validation.evaluation.proposed.us_etf_values_usd)["equity"] == Decimal(4)
-        return dict(validation.objective_components_exact)["objective_allocation_weight"]
-
-    target_zero = allocation_component(Decimal(0))
-    target_full = allocation_component(Decimal(100))
-    assert target_zero == target_full == Fraction(1, 50)
+    validation = validate_candidate(inputs, (buy,))
+    assert validation.accepted, validation.reasons
+    assert validation.evaluation is not None
+    assert dict(validation.evaluation.proposed.sleeve_values_usd)["equity"] == Decimal(1024)
+    assert dict(validation.evaluation.proposed.us_etf_values_usd)["equity"] == Decimal(4)
 
 
 @pytest.mark.parametrize("clarabel_inaccurate", [False, True])
@@ -2591,16 +2473,9 @@ def test_inaccurate_osqp_falls_back_and_never_claims_incomplete_search_complete(
         assert result.metadata.tax_region_search_complete
 
 
-def test_mix_term_handles_zero_current_us_value_and_positive_proposed_us() -> None:
+def test_cash_only_can_build_us_sleeve_from_zero() -> None:
 
     inputs = _inputs()
-    settings = replace(
-        inputs.policy.settings,
-        objective_band_weight=Decimal(0),
-        objective_allocation_weight=Decimal(1),
-        objective_tax_weight=Decimal(0),
-        objective_cleanup_weight=Decimal(0),
-    )
 
     inputs = replace(
         inputs,
@@ -2611,49 +2486,12 @@ def test_mix_term_handles_zero_current_us_value_and_positive_proposed_us() -> No
         ),
         positions=(),
         lots=(),
-        policy=replace(inputs.policy, settings=settings),
     )
 
     result = optimize_worker(OptimizerRequest(inputs))
 
     assert result.status == "ready"
     assert any(leg.side == "BUY" and leg.ticker == "NEWETF" for leg in result.legs)
-
-
-def test_buying_from_zero_us_exposure_ignores_legacy_mix_goal() -> None:
-    def fixed_buy_validation(us_etf_target_pct: Decimal) -> Fraction:
-        inputs = _inputs()
-        settings = replace(
-            inputs.policy.settings,
-            objective_band_weight=Decimal(0),
-            objective_allocation_weight=Decimal(1),
-            objective_tax_weight=Decimal(0),
-            objective_cleanup_weight=Decimal(0),
-        )
-        allocation = replace(inputs.policy.allocation, us_etf_target_pct=us_etf_target_pct)
-        inputs = replace(
-            inputs,
-            account=replace(
-                inputs.account,
-                cash_usd=Decimal(1000),
-                settled_buying_power_usd=Decimal(1000),
-            ),
-            positions=(),
-            lots=(),
-            policy=replace(inputs.policy, allocation=allocation, settings=settings),
-        )
-        buy = ConsolidatedLeg(
-            "buy:NEWETF", "BUY", "NEWETF", Decimal(1), Decimal(100), (), (), 0, ("buy:NEWETF",)
-        )
-        validation = validate_candidate(inputs, (buy,))
-        assert validation.accepted, validation.reasons
-        assert validation.objective_value_exact is not None
-        return validation.objective_value_exact
-
-    zero_target = fixed_buy_validation(Decimal(0))
-    full_target = fixed_buy_validation(Decimal(100))
-
-    assert zero_target == full_target
 
 
 def test_tiny_positive_us_strategic_target_does_not_force_a_sale() -> None:
@@ -2668,20 +2506,12 @@ def test_tiny_positive_us_strategic_target_does_not_force_a_sale() -> None:
             replace(cash, target_pct=exact_difference(Decimal(100), tiny_target)),
         ),
     )
-    settings = replace(
-        inputs.policy.settings,
-        objective_band_weight=Decimal(0),
-        objective_allocation_weight=Decimal(1),
-        objective_tax_weight=Decimal(0),
-        objective_cleanup_weight=Decimal(0),
-    )
 
     inputs = replace(
         inputs,
         policy=replace(
             inputs.policy,
             allocation=allocation,
-            settings=settings,
         ),
     )
 
@@ -2690,13 +2520,6 @@ def test_tiny_positive_us_strategic_target_does_not_force_a_sale() -> None:
     assert result.status == "no_trade"
 
     inputs = _inputs()
-    settings = replace(
-        inputs.policy.settings,
-        objective_band_weight=Decimal(0),
-        objective_allocation_weight=Decimal(1),
-        objective_tax_weight=Decimal(0),
-        objective_cleanup_weight=Decimal(0),
-    )
 
     inputs = replace(
         inputs,
@@ -2705,7 +2528,6 @@ def test_tiny_positive_us_strategic_target_does_not_force_a_sale() -> None:
         ),
         positions=(),
         lots=(),
-        policy=replace(inputs.policy, settings=settings),
     )
 
     result = optimize_worker(OptimizerRequest(inputs))
@@ -2727,13 +2549,6 @@ def test_tiny_positive_us_strategic_target_does_not_force_a_sale() -> None:
 
 def test_etrade_position_value_marks_price_buy_candidates_without_quotes() -> None:
     inputs = _buy_only_components_case()
-    settings = replace(
-        inputs.policy.settings,
-        objective_band_weight=Decimal(0),
-        objective_allocation_weight=Decimal(1),
-        objective_tax_weight=Decimal(0),
-        objective_cleanup_weight=Decimal(0),
-    )
     positions = (
         PositionInput(
             "NEWETF",
@@ -2764,7 +2579,6 @@ def test_etrade_position_value_marks_price_buy_candidates_without_quotes() -> No
             cash_usd=Decimal(500),
             settled_buying_power_usd=Decimal(500),
         ),
-        policy=replace(inputs.policy, settings=settings),
         positions=positions,
         lots=(),
         quotes=(),
@@ -2881,14 +2695,6 @@ def test_etrade_nonterminating_mark_preserves_exact_buying_power_funding() -> No
             replace(equity, target_pct=Decimal(100), drift_band_pp=Decimal(0)),
             replace(cash, target_pct=Decimal(0), drift_band_pp=Decimal(0)),
         ),
-        us_etf_target_pct=Decimal(100),
-    )
-    settings = replace(
-        inputs.policy.settings,
-        objective_band_weight=Decimal(0),
-        objective_allocation_weight=Decimal(1),
-        objective_tax_weight=Decimal(0),
-        objective_cleanup_weight=Decimal(0),
     )
     position = PositionInput(
         "NEWETF",
@@ -2908,7 +2714,7 @@ def test_etrade_nonterminating_mark_preserves_exact_buying_power_funding() -> No
             cash_usd=Decimal(2),
             settled_buying_power_usd=Decimal(2),
         ),
-        policy=replace(inputs.policy, allocation=allocation, settings=settings),
+        policy=replace(inputs.policy, allocation=allocation),
         positions=(position,),
         lots=(),
         quotes=(),
@@ -3070,15 +2876,6 @@ def test_worker_sells_full_recent_wash_clearance_quantity() -> None:
     buys = [leg for leg in result.legs if leg.side == "BUY"]
     assert len(sells) == 1
     assert len(buys) == 1
-    max_orders = inputs.policy.settings.max_total_orders_per_batch
-    max_tickers = inputs.policy.settings.max_sell_tickers_per_batch
-    max_lots = inputs.policy.settings.max_sell_lots_per_batch
-    assert isinstance(max_orders, int)
-    assert isinstance(max_tickers, int)
-    assert isinstance(max_lots, int)
-    assert len(result.legs) <= max_orders
-    assert len(sells) <= max_tickers
-    assert len(sells[0].selected_lots) <= max_lots
     sold_lots = {
         allocation.broker_lot_id: allocation.shares for allocation in sells[0].selected_lots
     }
@@ -3106,7 +2903,7 @@ def test_worker_sells_full_recent_wash_clearance_quantity() -> None:
 
 
 def test_shared_wash_clearance_is_consolidated_across_two_loss_lots() -> None:
-    inputs = _wash_clearance_inputs(add_second_loss=True, lot_limit=2)
+    inputs = _wash_clearance_inputs(add_second_loss=True)
     result = optimize_worker(OptimizerRequest(inputs))
 
     assert result.status == "ready"
@@ -3124,7 +2921,7 @@ def test_shared_wash_clearance_is_consolidated_across_two_loss_lots() -> None:
 def test_fractional_recent_lot_is_fully_cleared_for_an_older_loss(
     recent_shares: Decimal,
 ) -> None:
-    inputs = _wash_clearance_inputs(recent_shares=recent_shares, lot_limit=2)
+    inputs = _wash_clearance_inputs(recent_shares=recent_shares)
     result = optimize_worker(OptimizerRequest(inputs))
 
     assert result.status == "ready", (result.metadata.warnings, result.metadata.solver_statuses)
@@ -3297,10 +3094,6 @@ def test_min_tlh_loss_thresholds_filter_small_losses_and_respect_zero_disabling(
     base = _fund_inputs()
     base = replace(
         base,
-        policy=replace(
-            base.policy,
-            allocation=replace(base.policy.allocation, us_etf_target_pct=Decimal(0)),
-        ),
         account=replace(base.account, cash_usd=Decimal(100), settled_buying_power_usd=Decimal(100)),
         positions=(replace(base.positions[0], shares=Decimal(9), market_value_usd=Decimal(900)),),
         lots=(
@@ -3340,7 +3133,6 @@ def test_sub_centipercentage_overweight_cannot_override_protection() -> None:
             replace(equity, target_pct=Decimal(50), drift_band_pp=Decimal(0)),
             replace(cash, target_pct=Decimal(50), drift_band_pp=Decimal(0)),
         ),
-        us_etf_target_pct=Decimal(0),
     )
     settings = replace(
         inputs.policy.settings,
@@ -3406,7 +3198,6 @@ def test_tlh_thresholds_publish_candidate_categories_and_reject_non_etf_buys() -
                 drift_band_pp=Decimal(5),
             ),
         ),
-        us_etf_target_pct=Decimal(70),
         allowed_securities=(
             AllowedSecurity("NEWETF", "us_equities", 0),
             AllowedSecurity("BADSTOCK", "us_equities", 1),
@@ -3423,9 +3214,6 @@ def test_tlh_thresholds_publish_candidate_categories_and_reject_non_etf_buys() -
                 min_tlh_loss_pct=Decimal(25),
                 min_tlh_loss_usd=Decimal(500),
                 gain_budget_usd=Decimal(100),
-                max_sell_tickers_per_batch=3,
-                max_sell_lots_per_batch=3,
-                max_total_orders_per_batch=4,
             ),
         ),
         securities=(
@@ -3511,47 +3299,6 @@ def test_tlh_thresholds_publish_candidate_categories_and_reject_non_etf_buys() -
     assert "buy_not_etf:BADSTOCK" in buy_validation.reasons
 
 
-def test_objective_policy_normalizes_four_core_weights() -> None:
-    inputs = _with_policy_settings(
-        _inputs(),
-        objective_band_weight=Decimal(2),
-        objective_allocation_weight=Decimal(1),
-        objective_tax_weight=Decimal(1),
-        objective_cleanup_weight=Decimal(0),
-    )
-
-    config, reasons = read_objective_policy(inputs)
-    assert reasons == ()
-    assert config is not None
-    weight_map = dict(config.weights)
-    assert set(weight_map) == {
-        "objective_band_weight",
-        "objective_allocation_weight",
-        "objective_tax_weight",
-        "objective_cleanup_weight",
-    }
-    assert sum(weight_map.values(), Decimal(0)) == Decimal(1)
-    assert weight_map["objective_band_weight"] == Decimal("0.5")
-    assert weight_map["objective_allocation_weight"] == Decimal("0.25")
-    assert weight_map["objective_tax_weight"] == Decimal("0.25")
-    assert weight_map["objective_cleanup_weight"] == Decimal(0)
-
-    baseline = validate_candidate(inputs, ())
-    assert baseline.accepted, baseline.reasons
-    assert baseline.estimated_trading_cost_usd == Decimal(0)
-    assert tuple(key for key, _ in baseline.objective_components) == (
-        "objective_band_weight",
-        "objective_allocation_weight",
-        "objective_tax_weight",
-        "objective_cleanup_weight",
-    )
-
-    negative_weight = _with_policy_settings(inputs, objective_cleanup_weight=Decimal(-1))
-    bad_config, bad_reasons = read_objective_policy(negative_weight)
-    assert bad_config is None
-    assert "invalid_configuration:objective_cleanup_weight" in bad_reasons
-
-
 @pytest.mark.parametrize(
     ("allowed", "expected_replacement", "expected_empty_buy"),
     [
@@ -3576,7 +3323,7 @@ def test_objective_policy_normalizes_four_core_weights() -> None:
     ],
 )
 @pytest.mark.parametrize("history_gap", [False, True], ids=["covered", "review"])
-def test_subset_harvest_and_empty_subset_enforce_strict_preference_under_tight_buy_slots(
+def test_subset_harvest_and_empty_subset_enforce_strict_preference(
     allowed: tuple[AllowedSecurity, ...],
     expected_replacement: str,
     expected_empty_buy: str,
@@ -3593,22 +3340,12 @@ def test_subset_harvest_and_empty_subset_enforce_strict_preference_under_tight_b
         ),
         allowed_securities=allowed,
     )
-    settings = replace(
-        inputs.policy.settings,
-        objective_band_weight=Decimal(0),
-        objective_allocation_weight=Decimal(1),
-        objective_tax_weight=Decimal(1),
-        objective_cleanup_weight=Decimal(0),
-        max_sell_tickers_per_batch=1,
-        max_sell_lots_per_batch=1,
-        max_total_orders_per_batch=2,
-    )
     inputs = replace(
         inputs,
         account=replace(
             inputs.account, cash_usd=Decimal(600), settled_buying_power_usd=Decimal(600)
         ),
-        policy=replace(inputs.policy, allocation=allocation, settings=settings),
+        policy=replace(inputs.policy, allocation=allocation),
         securities=(
             SecurityInput(SecurityIdentity("A1", "ETF")),
             SecurityInput(SecurityIdentity("B0", "ETF")),

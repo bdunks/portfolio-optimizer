@@ -41,11 +41,8 @@
       />
 
       <template v-if="canShowRunDetails && run">
-        <section
-          v-if="selectedLegs.length > 0"
-          class="grid gap-2"
-          aria-labelledby="selected-order-summary-title"
-        >
+        <BasketScope :run="run" />
+        <section class="grid gap-2" aria-labelledby="selected-order-summary-title">
           <h3 id="selected-order-summary-title" class="m-0! text-sm font-semibold">
             Selected order summary
           </h3>
@@ -58,8 +55,10 @@
               </dd>
             </div>
             <div>
-              <dt class="text-muted-foreground">Selected canonical orders</dt>
-              <dd class="m-0! font-medium tabular-nums">{{ selectedLegs.length }}</dd>
+              <dt class="text-muted-foreground">Basket revision · quote update</dt>
+              <dd class="m-0! font-medium tabular-nums">
+                {{ run.basket_revision }} · {{ run.prices_updated_at ?? 'Unavailable' }}
+              </dd>
             </div>
             <div>
               <dt class="text-muted-foreground">Gross harvested losses · selected SELL lots</dt>
@@ -107,20 +106,20 @@
               </dd>
             </div>
             <div>
-              <dt class="text-muted-foreground">Gain budget used / frozen cap</dt>
+              <dt class="text-muted-foreground">Gross gains used / frozen ceiling</dt>
               <dd class="m-0! font-medium tabular-nums">
-                {{
-                  formatUsd(
-                    gainUsedUsd,
-                    'Unavailable (selected SELL lot realized P/L is missing or malformed)',
-                  )
-                }}
-                / {{ frozenGainCap }}
+                {{ formatUsd(gainUsedUsd) }} / {{ frozenCeiling('gain_budget_usd') }}
+              </dd>
+            </div>
+            <div>
+              <dt class="text-muted-foreground">Frozen maximum added tax</dt>
+              <dd class="m-0! font-medium tabular-nums">
+                {{ frozenCeiling('max_incremental_tax_cost_usd') }}
               </dd>
             </div>
             <div>
               <dt class="text-muted-foreground">
-                Post-trade net loss / frozen retained TLH target
+                Post-trade net loss / frozen carryforward credit cap
               </dt>
               <dd class="m-0! font-medium tabular-nums">
                 {{
@@ -133,18 +132,19 @@
               </dd>
             </div>
           </dl>
-          <USAllocationTransition
-            :transition="run.portfolio_effects?.us_transition ?? null"
-            review
-          />
         </section>
+        <AllocationReview :run="run" />
+        <USAllocationTransition :transition="run.portfolio_effects?.us_transition ?? null" review />
 
         <WorkspaceEmptyState v-if="selectedLegs.length === 0" title="No orders selected">
-          The API confirms this {{ presentationState === 'saved' ? 'historical ' : '' }}run has an
-          empty selected basket. No order details or basket totals are shown.
+          The API confirms this basket contains no selected orders. No trades were placed.
         </WorkspaceEmptyState>
         <section v-else class="grid gap-2" aria-labelledby="selected-orders-title">
           <h3 id="selected-orders-title" class="m-0! text-sm font-semibold">Selected orders</h3>
+          <p v-if="transitionIdentity" class="m-0 text-sm text-muted-foreground">
+            Temporary reminders below are not optimizer group selections and do not record fills or
+            affect the estimate, orders, holdings, tax or cash.
+          </p>
           <ol class="m-0! grid gap-2 p-0!">
             <li
               v-for="leg in selectedLegs"
@@ -158,12 +158,39 @@
                 }}</Badge>
                 {{ leg.ticker ?? 'Ticker unavailable' }} · {{ leg.shares }} shares
               </p>
-              <template v-if="leg.side === 'BUY'">
-                <p class="mb-0! mt-1 text-muted-foreground">
-                  Depends on: {{ dependencySummary(leg, selectedLegs) }}
-                </p>
-              </template>
-              <template v-else>
+              <p class="mb-0! mt-1 text-muted-foreground">
+                Estimated {{ formatUsd(leg.estimated_unit_price_usd) }}/share ·
+                {{ formatUsd(leg.estimated_notional_usd) }} total
+                <template v-if="typeof leg.details.sleeve_label === 'string'">
+                  · {{ leg.details.sleeve_label }}
+                </template>
+              </p>
+              <p v-if="typeof leg.details.purpose === 'string'" class="mb-0! mt-1">
+                {{ leg.details.purpose }}
+              </p>
+              <p v-if="leg.side === 'BUY'" class="mb-0! mt-1 text-muted-foreground">
+                <template v-if="leg.dependencies.length">
+                  Depends on: {{ dependencySummary(leg, selectedLegs) }}. Verify that required
+                  proceeds have settled before buying.
+                </template>
+                <template v-else
+                  >Funded by available settled cash; no proposed SELL dependency.</template
+                >
+              </p>
+              <div
+                v-if="leg.side === 'BUY' && transitionIdentity"
+                class="mt-2 flex items-center gap-2"
+              >
+                <Checkbox
+                  :id="reminderKey(leg.leg_id)"
+                  :model-value="reminders.has(reminderKey(leg.leg_id))"
+                  @update:model-value="updateReminder(reminderKey(leg.leg_id), $event)"
+                />
+                <label :for="reminderKey(leg.leg_id)"
+                  >Reminder for BUY {{ leg.ticker }} · {{ leg.shares }} shares</label
+                >
+              </div>
+              <template v-if="leg.side === 'SELL'">
                 <ul class="m-0! mt-2 grid gap-1 p-0!">
                   <li
                     v-for="lot in selectedLots(leg)"
@@ -172,7 +199,8 @@
                   >
                     <p class="m-0! tabular-nums">
                       SELL lot {{ lot.broker_lot_id }} · {{ lot.shares }} shares · {{ lot.st_lt }} ·
-                      P/L
+                      acquired {{ lot.acquired_date }} · adjusted basis per share
+                      {{ formatUsd(lot.adjusted_basis_usd) }} · P/L
                       <span :class="usdTone(lot.realized_pl_usd)">{{
                         formatUsd(lot.realized_pl_usd)
                       }}</span>
@@ -190,6 +218,19 @@
                       Proposed-sale conditional wash restriction (not executed/live):
                       {{ saleWashRestriction(leg, lot) }}
                     </p>
+                    <div v-if="transitionIdentity" class="mt-2 flex items-center gap-2">
+                      <Checkbox
+                        :id="reminderKey(leg.leg_id, lot.broker_lot_id)"
+                        :model-value="reminders.has(reminderKey(leg.leg_id, lot.broker_lot_id))"
+                        @update:model-value="
+                          updateReminder(reminderKey(leg.leg_id, lot.broker_lot_id), $event)
+                        "
+                      />
+                      <label :for="reminderKey(leg.leg_id, lot.broker_lot_id)"
+                        >Reminder for SELL {{ leg.ticker }} lot {{ lot.broker_lot_id }} ·
+                        {{ lot.shares }} shares</label
+                      >
+                    </div>
                   </li>
                 </ul>
               </template>
@@ -219,6 +260,21 @@
             </li>
           </ul>
         </section>
+        <details v-if="run.frozen_display_context?.provisional_transition" class="grid gap-2">
+          <summary>Budget frozen when this basket was planned (not current headroom)</summary>
+          <TransitionBudgetTable :budget="run.frozen_display_context.provisional_transition" />
+        </details>
+        <template v-if="transitionIdentity && open">
+          <TransitionEstimateReview
+            v-if="enableTransitionAdvance"
+            :key="reviewKey"
+            :identity="transitionIdentity"
+          />
+          <p v-else class="m-0 text-sm">
+            To sync and review this frozen estimate for counting, open the basket on
+            <RouterLink to="/recommendations" class="underline">Recommendations</RouterLink>.
+          </p>
+        </template>
       </template>
 
       <DialogFooter>
@@ -249,7 +305,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed, ref, useId, watch } from 'vue';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -264,6 +320,12 @@ import {
   DialogTrigger,
 } from '@/components/ui/dialog';
 import ApiActionError from '@/components/ApiActionError.vue';
+import AllocationReview from '@/components/AllocationReview.vue';
+import TransitionEstimateReview from '@/components/TransitionEstimateReview.vue';
+import TransitionBudgetTable from '@/components/TransitionBudgetTable.vue';
+import { Checkbox } from '@/components/ui/checkbox';
+import type { TransitionEstimatePreviewInput } from '@/types/api';
+import BasketScope from '@/components/BasketScope.vue';
 import USAllocationTransition from '@/components/USAllocationTransition.vue';
 import WashHistoryReview from '@/components/WashHistoryReview.vue';
 import WorkspaceEmptyState from '@/components/WorkspaceEmptyState.vue';
@@ -281,11 +343,35 @@ import { formatUsd } from '@/utils/display-values';
 import { isNegativeExactUsd, isZeroExactUsd, sumExactUsd } from '@/utils/exact-usd';
 
 const props = defineProps<{
+  enableTransitionAdvance?: boolean;
   run: OptimizerRecommendationsResponse | null;
   presentationState: 'none' | 'current' | 'saved' | 'stale' | 'unverified' | 'pending';
 }>();
 const store = useWorkspaceStore();
 const open = ref(false);
+const transitionIdentity = computed<TransitionEstimatePreviewInput | null>(() => {
+  const run = props.run;
+  const context = run?.frozen_display_context;
+  const transitionId = context?.provisional_transition?.budget.transition_id;
+  if (!run || !transitionId || typeof context?.transition_revision !== 'number') return null;
+  return {
+    run_id: run.run_id,
+    basket_revision: run.basket_revision,
+    transition_id: transitionId,
+    expected_transition_revision: context.transition_revision,
+  };
+});
+const reviewKey = computed(() => JSON.stringify(transitionIdentity.value));
+const reminders = ref(new Set<string>());
+const reminderId = useId();
+watch([open, reviewKey], () => reminders.value.clear(), { flush: 'sync' });
+function reminderKey(legId: string, lotId?: string) {
+  return `${reminderId}-${encodeURIComponent(JSON.stringify([legId, lotId]))}`;
+}
+function updateReminder(key: string, value: unknown) {
+  if (value === true) reminders.value.add(key);
+  else reminders.value.delete(key);
+}
 const canReview = computed(
   () =>
     props.run !== null &&
@@ -315,16 +401,10 @@ const gainUsedUsd = computed(() =>
 const postTradeNetLoss = computed(() =>
   canShowRunDetails.value ? postTradeNetLossUsd(props.run?.optimizer_metrics) : null,
 );
-const frozenGainCap = computed(() => {
-  const settings = props.run?.frozen_display_context?.settings;
-  if (!settings || !('gain_budget_usd' in settings))
-    return 'Unavailable (not returned in frozen settings)';
-  const value = settings.gain_budget_usd;
-  if (value === null) return 'Uncapped (no frozen cap)';
-  return typeof value === 'string'
-    ? formatUsd(value)
-    : 'Unavailable (not returned as a valid API decimal)';
-});
+function frozenCeiling(key: 'gain_budget_usd' | 'max_incremental_tax_cost_usd'): string {
+  const value = props.run?.frozen_display_context?.settings?.[key];
+  return value === null ? 'Uncapped' : formatUsd(typeof value === 'string' ? value : null);
+}
 const reviewTitle = ref<HTMLElement | null>(null);
 const realizedStUsd = computed(() =>
   props.run ? validApiUsd(props.run.estimated_realized_st_usd) : null,

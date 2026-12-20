@@ -117,7 +117,7 @@ describe('shared workspace lifecycle selectors', () => {
   it('uses the explicitly presented run, including its frozen context or explicit absence', () => {
     const frozenContext = {
       available: true,
-      source: 'policy_revision',
+      source: 'frozen_input_bundle',
       policy_revision_id: activePolicy.id,
       revision_number: 1,
       created_at: null,

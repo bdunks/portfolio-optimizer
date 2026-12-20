@@ -109,17 +109,17 @@ test('sleeve roles reassign, save, and reload through the real policy endpoint',
   await expect(usRole).toContainText(initialCash.display_name);
   await expect(cashRole).toContainText(initialUs.display_name);
 });
-test('policy saves exact percentages and retained loss through the API', async ({
+test('policy saves exact gain ceiling, retained-loss credit and explicit exit intent', async ({
   seededApp,
   page,
 }) => {
   await page.goto(new URL('/#/policy', seededApp.baseUrl).toString());
-  const etfTarget = page.getByRole('textbox', { name: 'ETF target within US sleeve' });
-  await etfTarget.fill('65.00000000000000000001');
+  const gainCeiling = page.getByRole('textbox', { name: 'Gross gains allowed (USD)' });
+  await gainCeiling.fill('65.00000000000000000001');
   const exit = page.getByRole('checkbox', { name: 'Recommend a full exit from individual stocks' });
   await expect(exit).not.toBeChecked();
   await exit.click();
-  const retainedLoss = page.getByRole('textbox', { name: 'Target retained net loss (USD)' });
+  const retainedLoss = page.getByRole('textbox', { name: 'Retained-loss credit cap (USD)' });
   await retainedLoss.fill('2345.670000000000001');
   const save = page.waitForResponse(
     (response) =>
@@ -129,10 +129,10 @@ test('policy saves exact percentages and retained loss through the API', async (
   const response = await save;
   expect(response.status()).toBe(200);
   const saved = (await response.json()) as PolicySaveResponse;
-  expect(saved.policy.settings.us_etf_target_pct).toBe('65.00000000000000000001');
+  expect(saved.policy.settings.gain_budget_usd).toBe('65.00000000000000000001');
   expect(saved.policy.settings.target_retained_net_loss_usd).toBe('2345.670000000000001');
   await page.reload();
-  await expect(etfTarget).toHaveValue('65.00000000000000000001');
+  await expect(gainCeiling).toHaveValue('65.00000000000000000001');
   await expect(exit).toBeChecked();
   await expect(retainedLoss).toHaveValue('2345.670000000000001');
   await expect(page.getByText('Require individual manual order approval: Always on')).toBeVisible();

@@ -2,11 +2,20 @@ import { describe, expect, it } from 'vitest';
 import {
   isNegativeExactUsd,
   isZeroExactUsd,
+  decimalWithinBand,
+  equalPolicyDecimals,
   normalizeServerDecimalNotation,
   sumExactUsd,
 } from './exact-usd';
 
 describe('exact USD arithmetic', () => {
+  it('keeps blank policy facts distinct from zero and negative allocation targets invalid', () => {
+    expect(equalPolicyDecimals(' ', null)).toBe(true);
+    expect(equalPolicyDecimals('', '0')).toBe(false);
+    expect(equalPolicyDecimals(null, '0.00')).toBe(false);
+    expect(decimalWithinBand('-15.000', '-15', '0')).toBeNull();
+    expect(decimalWithinBand('15', '15', '-1')).toBeNull();
+  });
   it('sums decimal values without floating-point rounding and preserves the greatest scale', () => {
     expect(sumExactUsd(['0.10', '0.20', '-0.05'])).toBe('0.25');
     expect(sumExactUsd(['-9007199254740993.0001', '9007199254740994.0000'])).toBe('0.9999');

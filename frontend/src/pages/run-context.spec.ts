@@ -4,7 +4,7 @@ import { completeFrozenRunSleeveLabels, frozenRunSleeveLabel } from './run-conte
 
 const frozenContext: FrozenRunDisplayContextResponse = {
   available: true,
-  source: 'policy_revision',
+  source: 'frozen_input_bundle',
   policy_revision_id: 'policy-historical',
   revision_number: 3,
   created_at: '2024-01-01T00:00:00Z',

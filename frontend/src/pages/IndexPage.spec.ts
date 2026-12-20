@@ -83,7 +83,8 @@ it.each(['invalid linkage', 'stale pending', 'saved pending'] as const)(
       actionable: false,
       input_fingerprint: null,
       source_checksum: null,
-      batch_settings: {},
+      mode: 'orders_20',
+      batch_settings: { mode: 'orders_20', order_limit: 20 },
       estimated_realized_st_usd: '987654.32',
       estimated_realized_lt_usd: '0',
       estimated_tax_benefit_usd: '987654.32',
@@ -155,16 +156,17 @@ it.each(['invalid linkage', 'stale pending', 'saved pending'] as const)(
     } as unknown as OptimizerRecommendationsResponse;
 
     storeRef.current = {
+      transition: {
+        state: { value: null },
+        hasCurrentAdvance: () => false,
+        evidenceBlockReason: () => null,
+      },
       health: { status: 'ok', schema_ready: true },
       portfolio,
       activePolicy: {
         id: 'policy-revision',
         settings: {
           gain_budget_usd: '0',
-          max_sell_tickers_per_batch: 1,
-          max_sell_lots_per_batch: 2,
-          max_total_orders_per_batch: 3,
-          us_etf_target_pct: '60.00',
         },
         sleeves: [
           {

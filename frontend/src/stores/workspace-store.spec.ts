@@ -1,4 +1,18 @@
 import { createPinia } from 'pinia';
+import { renderToString } from '@vue/server-renderer';
+import { createSSRApp, type Component } from 'vue';
+import { createMemoryHistory, createRouter } from 'vue-router';
+import OptimizerOperationNotice from '@/components/OptimizerOperationNotice.vue';
+import IndexPage from '@/pages/IndexPage.vue';
+import RecommendationsPage from '@/pages/RecommendationsPage.vue';
+import TransitionEstimateReview from '@/components/TransitionEstimateReview.vue';
+import PolicyPage from '@/pages/PolicyPage.vue';
+import { easternTaxYear } from '@/utils/transition-display';
+import {
+  activeTransition,
+  estimatePreview,
+  transitionIdentity,
+} from '@/test-utils/transition-fixture';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ApiError, createApiClient, type ApiClient, type LotQuery } from '../services/api';
 import type {
@@ -28,7 +42,6 @@ const defaults = {
   settings: {
     short_term_tax_rate: null,
     long_term_tax_rate: null,
-    us_etf_target_pct: '60',
     st_loss_carryforward_usd: '0',
     lt_loss_carryforward_usd: '0',
     ytd_realized_st_usd: '0',
@@ -38,13 +51,6 @@ const defaults = {
     min_tlh_loss_usd: '0',
     gain_budget_usd: null,
     max_incremental_tax_cost_usd: null,
-    max_sell_tickers_per_batch: 1,
-    max_sell_lots_per_batch: 1,
-    max_total_orders_per_batch: 1,
-    objective_band_weight: '1',
-    objective_allocation_weight: '1',
-    objective_tax_weight: '1',
-    objective_cleanup_weight: '1',
   },
 } satisfies PolicyDocument;
 const portfolio = {
@@ -91,6 +97,8 @@ function optimizerRun(run_id: string): OptimizerRecommendationsResponse {
     status: 'complete',
     policy_revision_id: 'policy-1',
     source_generation: 1,
+    proposed_trade_date: '2026-01-01',
+    constraints_satisfied: true,
     groups: [],
     consolidated_legs: [],
   } as unknown as OptimizerRecommendationsResponse;
@@ -110,7 +118,7 @@ function operation(
     kind,
     status,
     stage: status === 'active' ? 'validating' : null,
-    mode: 'orders_20',
+    mode: run?.mode ?? 'orders_20',
     proposed_trade_date: '2026-01-01',
     source_run_id: kind === 'selection' ? 'run-1' : null,
     result_run_id: run?.run_id ?? null,
@@ -159,6 +167,738 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+async function renderPlanEntry(page: Component, pinia: ReturnType<typeof createPinia>) {
+  const entry: { chooseFull?: () => void; start?: () => Promise<void> } = {};
+  const app = createSSRApp(page);
+  app.use(pinia).use(
+    createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: '/policy', component: { render: () => null } }],
+    }),
+  );
+  // Exercise the rendered bindings without a browser or starting a backend.
+  app.mixin({
+    created() {
+      if (this.$attrs['aria-label'] === 'New plan scope' && this.$props.type === 'single') {
+        entry.chooseFull = () => this.$emit('update:modelValue', 'full_portfolio');
+      }
+      const start = this.$attrs.onClick;
+      if (this.$attrs.name === 'start-optimizer' && typeof start === 'function') {
+        entry.start = () => start();
+      }
+    },
+  });
+  const html = await renderToString(app);
+  return { html, ...entry };
+}
+
+it.each([
+  { name: 'Overview', page: IndexPage, other: RecommendationsPage },
+  { name: 'Recommendations', page: RecommendationsPage, other: IndexPage },
+])(
+  '$name submits the visible fresh scope without syncing or refreshing',
+  async ({ page, other }) => {
+    const createRun = vi.fn<ApiClient['createRun']>(({ request_id }) =>
+      Promise.resolve(operation(request_id, 'active')),
+    );
+    const { store, pinia, fetch } = workspace({
+      createRun,
+      getActiveOptimizerOperation: activeLookup,
+      getOptimizerOperation: (id) => Promise.resolve(operation(id, 'completed')),
+      getHealth: () => Promise.resolve(health),
+      getPortfolio: () => Promise.resolve(portfolio),
+      getPolicy: () => Promise.resolve({ policy: defaults, defaults, policyToken: 'policy-1' }),
+      getTransition: () =>
+        Promise.resolve({
+          revision: 0,
+          status: 'not_started',
+          started_at: null,
+          updated_at: null,
+          planning_block_reason: null,
+          tax_facts_locked: false,
+          provisional: null,
+        }),
+    });
+    try {
+      await store.ensureInitialWorkspace();
+      await store.transition.load();
+      await store.observeOptimizer();
+      const initial = await renderPlanEntry(page, pinia);
+      expect(initial.html).toMatch(
+        /value="orders_20"[^>]*data-state="on"|data-state="on"[^>]*value="orders_20"/,
+      );
+      expect(initial.html).toContain('At most 20 consolidated BUY and SELL orders total');
+      expect(initial.html).toContain('Full portfolio');
+      expect(createRun).not.toHaveBeenCalled();
+      expect(initial.start).toBeTypeOf('function');
+      await initial.start!();
+      expect(createRun).toHaveBeenNthCalledWith(1, {
+        mode: 'orders_20',
+        request_id: expect.any(String),
+      });
+      await store.observeOptimizer();
+
+      const alternate = await renderPlanEntry(other, pinia);
+      expect(alternate.chooseFull).toBeTypeOf('function');
+      alternate.chooseFull!();
+      const full = await renderPlanEntry(page, pinia);
+      expect(full.html).toContain(
+        'No order or lot count limit. Stock-sale permissions and financial limits still apply.',
+      );
+      expect(createRun).toHaveBeenCalledTimes(1);
+      await full.start!();
+      expect(createRun).toHaveBeenNthCalledWith(2, {
+        mode: 'full_portfolio',
+        request_id: expect.any(String),
+      });
+      expect(fetch).not.toHaveBeenCalled();
+    } finally {
+      store.$dispose();
+    }
+  },
+);
+
+function transitionWorkspace(overrides: Partial<ApiClient> = {}) {
+  let generation = 1;
+  let value = activeTransition;
+  const client: Partial<ApiClient> = {
+    getTransition: () => Promise.resolve(value),
+    getHealth: () => Promise.resolve(health),
+    getPolicy: () => Promise.resolve({ policy: defaults, defaults, policyToken: 'policy-1' }),
+    getPortfolio: () => Promise.resolve({ ...portfolio, sync: { ...portfolio.sync, generation } }),
+    getLots: () => Promise.resolve(lotPage(0, generation)),
+    getActivity: () => Promise.resolve({ items: [], limit: 1, offset: 0, total: 0 }),
+    getWashSales: () =>
+      Promise.resolve({
+        source: 'synthetic',
+        history: [],
+        acquisitions: [],
+        current_restrictions: [],
+        proposed_restrictions: [],
+        warnings: [],
+      }),
+    getActiveOptimizerOperation: activeLookup,
+    syncPortfolio: () =>
+      Promise.resolve({
+        generation: ++generation,
+        status: 'complete',
+        as_of: portfolio.as_of,
+        account: 'synthetic',
+        coverage: { positions: true, lots: true, transactions: true, balances: true, quotes: true },
+      }),
+    previewTransitionEstimate: () =>
+      Promise.resolve({
+        ...estimatePreview,
+        later_full_sync_generation: generation > 1 ? generation : null,
+      }),
+    confirmTransitionEstimate: () => {
+      value = { ...value, revision: 5, provisional: estimatePreview.projected_after };
+      return Promise.resolve({
+        transition_revision: value.revision,
+        provisional: estimatePreview.projected_after,
+        counted_basket_fits_current_limits: false,
+      });
+    },
+    ...overrides,
+  };
+  return {
+    client,
+    updateTransition: (next: typeof value) => {
+      value = next;
+    },
+  };
+}
+
+it('reviews the same frozen revision after a manual sync and counts it separately from both planning modes', async () => {
+  const createRun = vi.fn<ApiClient['createRun']>(({ request_id }) =>
+    Promise.resolve(operation(request_id, 'active')),
+  );
+  const { client } = transitionWorkspace({
+    createRun,
+    refreshPrices: () => Promise.resolve({ prices_updated_at: '2026-01-02T01:00:00Z' }),
+    getOptimizerOperation: (id) => Promise.resolve(operation(id, 'completed')),
+  });
+  const preview = vi.spyOn(client, 'previewTransitionEstimate');
+  const sync = vi
+    .spyOn(client, 'syncPortfolio')
+    .mockRejectedValueOnce(new ApiError('sync_failed', 'Synthetic sync failure'));
+  const count = vi.spyOn(client, 'confirmTransitionEstimate');
+  const { store: active, pinia: activePinia, fetch } = workspace(client);
+  try {
+    await active.ensureInitialWorkspace();
+    await active.transition.load();
+    const frozen = {
+      ...optimizerRun(transitionIdentity.run_id),
+      warnings: [],
+      frozen_display_context: {
+        available: true,
+        source: 'frozen_input_bundle',
+        policy_revision_id: 'policy-1',
+        revision_number: null,
+        created_at: null,
+        activated_at: null,
+        sleeves: [],
+        settings: {},
+        allowed_securities: [],
+        unavailable_reason: null,
+        provisional_transition: estimatePreview.before,
+        transition_revision: 4,
+      },
+    } satisfies OptimizerRecommendationsResponse;
+    active.currentRun = frozen;
+    active.currentRunView = 'current';
+    await active.transition.preview(transitionIdentity);
+    expect(active.transition.canConfirm(transitionIdentity)).toBe(false);
+    await active.transition.count(transitionIdentity);
+    expect(sync).not.toHaveBeenCalled();
+    expect(count).not.toHaveBeenCalled();
+
+    await active.refreshPrices();
+    await expect(active.syncPortfolio()).rejects.toMatchObject({ code: 'sync_failed' });
+    await active.transition.preview(transitionIdentity);
+    expect(active.transition.canConfirm(transitionIdentity)).toBe(false);
+    await active.syncPortfolio();
+    expect(active.currentRunView).toBe('stale');
+    expect(preview).toHaveBeenCalledTimes(2);
+    expect(active.transition.canConfirm(transitionIdentity)).toBe(false);
+    await active.transition.preview(transitionIdentity);
+    expect(preview.mock.calls).toEqual([
+      [transitionIdentity],
+      [transitionIdentity],
+      [transitionIdentity],
+    ]);
+    const app = createSSRApp(TransitionEstimateReview, { identity: transitionIdentity }).use(
+      activePinia,
+    );
+    const html = await renderToString(app);
+    for (const copy of [
+      'Counted to date',
+      'Proposed basket',
+      'Combined if counted',
+      '≈ 0.67 USD',
+      '≈ -0.58 USD',
+      'Unavailable',
+      'Uncapped',
+      '0 USD incremental tax',
+      'does not fit current limits',
+      'Qualifying full sync: generation 2',
+      'Skipped losses',
+    ]) {
+      expect(html).toContain(copy);
+    }
+    await active.transition.count(transitionIdentity);
+    expect(count.mock.calls).toEqual([
+      [
+        {
+          ...transitionIdentity,
+          reviewed_full_sync_generation: 2,
+          reviewed_policy_save_token: 'policy-1',
+        },
+      ],
+    ]);
+    expect(active.transition.state.value?.provisional?.remaining_gain_budget_usd).toBe('2/3');
+    expect(createRun).not.toHaveBeenCalled();
+    expect(sync).toHaveBeenCalledTimes(2);
+    expect(active.policy?.policy?.settings.ytd_realized_st_usd).toBe(
+      defaults.settings.ytd_realized_st_usd,
+    );
+    expect(active.currentRun).toBe(frozen);
+    expect(active.currentRunView).toBe('stale');
+    expect(
+      (
+        await renderToString(
+          createSSRApp(TransitionEstimateReview, { identity: transitionIdentity }).use(activePinia),
+        )
+      ).toString(),
+    ).toContain('Whole estimate counted');
+
+    await active.observeOptimizer();
+    const first = await renderPlanEntry(RecommendationsPage, activePinia);
+    expect(first.html).toContain('Plan Next Batch');
+    await first.start!();
+    await active.observeOptimizer();
+    (await renderPlanEntry(IndexPage, activePinia)).chooseFull!();
+    await (
+      await renderPlanEntry(IndexPage, activePinia)
+    ).start!();
+    expect(createRun.mock.calls.map(([input]) => input.mode)).toEqual([
+      'orders_20',
+      'full_portfolio',
+    ]);
+    expect(sync).toHaveBeenCalledTimes(2);
+    expect(fetch).not.toHaveBeenCalled();
+  } finally {
+    active.$dispose();
+  }
+});
+
+async function renderTransitionActions(
+  page: Component,
+  pinia: ReturnType<typeof createPinia>,
+  props = {},
+) {
+  const handlers: Record<string, () => unknown> = {};
+  const app = createSSRApp(page, props).use(pinia);
+  app.mixin({
+    created() {
+      const name = this.$attrs.name;
+      const handler = this.$attrs.onClick;
+      if (typeof name === 'string' && typeof handler === 'function')
+        handlers[name] = () => handler();
+    },
+  });
+  const html = (await renderToString(app)).replaceAll(/<!--[^>]*-->/g, '');
+  const disabled = (name: string) =>
+    html.match(new RegExp(`<button[^>]*name="${name}"[^>]*>`))?.[0]?.match(/\sdisabled(?=[\s=>])/);
+  return { html, handlers, disabled };
+}
+
+it('keeps receipts historical while headroom follows same-revision ceilings, finish and a new start', async () => {
+  let policy: PolicyDocument = defaults;
+  let policyToken = 'policy-1';
+  const { client, updateTransition } = transitionWorkspace({
+    getPolicy: () => Promise.resolve({ policy, defaults, policyToken }),
+  });
+  const read = vi.spyOn(client, 'getTransition');
+  const { store, pinia } = workspace(client);
+  const render = () =>
+    renderTransitionActions(TransitionEstimateReview, pinia, { identity: transitionIdentity });
+  try {
+    await store.ensureInitialWorkspace();
+    await store.transition.load();
+    await store.syncPortfolio();
+    await store.transition.preview(transitionIdentity);
+    await store.transition.count(transitionIdentity);
+    await store.observeOptimizer();
+    expect((await render()).html).toContain('use Plan Next Batch');
+
+    const capped = {
+      ...estimatePreview.projected_after,
+      effective_gain_cap_usd: '0',
+      remaining_gain_budget_usd: '0',
+    };
+    policy = { ...policy, settings: { ...policy.settings, gain_budget_usd: '0' } };
+    policyToken = 'policy-2';
+    const counted = { ...activeTransition, revision: 5, provisional: capped };
+    updateTransition(counted);
+    await store.refreshWorkspace();
+    const changed = (await render()).html;
+    expect(changed).toContain('This acknowledgment is historical');
+    expect(changed).toContain('Effective shared ceilings: 0 USD gross gains');
+    expect(changed).not.toContain('0.67 USD');
+    expect(changed).toContain('use Plan Next Batch');
+
+    read.mockRejectedValueOnce(new Error('Status unavailable'));
+    await store.transition.load();
+    const unavailable = (await render()).html;
+    expect(unavailable).toContain('Current headroom for this transition is unavailable');
+    expect(unavailable).not.toContain('Effective shared ceilings');
+    expect(unavailable).not.toContain('use Plan Next Batch');
+
+    updateTransition({ ...counted, revision: 6, status: 'finished', tax_facts_locked: false });
+    await store.transition.load();
+    const finished = (await render()).html;
+    expect(finished).toContain('This transition has ended');
+    expect(finished).not.toContain('use Plan Next Batch');
+
+    updateTransition({
+      ...activeTransition,
+      revision: 7,
+      provisional: {
+        ...estimatePreview.before,
+        budget: { ...estimatePreview.before.budget, transition_id: 'second-transition' },
+      },
+    });
+    await store.transition.load();
+    const reopened = (await render()).html;
+    expect(reopened).toContain('Whole estimate counted at transition revision 5');
+    expect(reopened).toContain('A different transition is now open');
+    expect(reopened).not.toContain('Effective shared ceilings');
+    expect(reopened).not.toContain('use Plan Next Batch');
+    expect((await renderPlanEntry(IndexPage, pinia)).html).toContain('Replan Locally');
+  } finally {
+    store.$dispose();
+  }
+});
+
+it('distinguishes an exact sub-cent gross overage from exhaustion after restart', async () => {
+  const { client, updateTransition } = transitionWorkspace();
+  const budget = {
+    ...estimatePreview.before,
+    effective_gain_cap_usd: '1.00',
+    remaining_gain_budget_usd: '0',
+  };
+  const stored = (gross_gain_usd: string) => ({
+    ...activeTransition,
+    provisional: {
+      ...budget,
+      budget: { ...budget.budget, counted: { ...budget.budget.counted, gross_gain_usd } },
+    },
+  });
+  updateTransition(stored('10001/10000'));
+  const { store, pinia } = workspace(client);
+  try {
+    await store.loadTransition();
+    const first = await renderTransitionActions(PolicyPage, pinia);
+    expect(first.html).toContain('≈ 1.00 USD');
+    expect(first.html).toContain('Gross gain ceiling exceeded by 1/10000 USD (exact)');
+    expect(first.html).not.toContain('Gross gain ceiling exhausted');
+    updateTransition(stored('1'));
+    await store.transition.load();
+    const second = await renderTransitionActions(PolicyPage, pinia);
+    expect(second.html).toContain('Gross gain ceiling exhausted');
+    expect(second.html).not.toContain('Gross gain ceiling exceeded');
+  } finally {
+    store.$dispose();
+  }
+});
+
+it('recovers local evidence after an uncertain count and a failed input reload without reposting', async () => {
+  let failRead = false;
+  const preview = vi
+    .fn<ApiClient['previewTransitionEstimate']>()
+    .mockResolvedValue({ ...estimatePreview, later_full_sync_generation: 2 });
+  const count = vi.fn<ApiClient['confirmTransitionEstimate']>(() => {
+    failRead = true;
+    return Promise.reject(new ApiError('network_error', 'Connection lost'));
+  });
+  const { client } = transitionWorkspace({
+    previewTransitionEstimate: preview,
+    confirmTransitionEstimate: count,
+    getPolicy: () =>
+      failRead
+        ? Promise.reject(new Error('Policy read failed'))
+        : Promise.resolve({ policy: defaults, defaults, policyToken: 'policy-1' }),
+  });
+  const sync = vi.spyOn(client, 'syncPortfolio');
+  const prices = vi.fn<ApiClient['refreshPrices']>();
+  const { store, pinia } = workspace({ ...client, refreshPrices: prices });
+  const render = () =>
+    renderTransitionActions(TransitionEstimateReview, pinia, { identity: transitionIdentity });
+  try {
+    await store.loadTransition();
+    await store.syncPortfolio();
+    await store.transition.preview(transitionIdentity);
+    await store.transition.count(transitionIdentity);
+    expect(store.transition.state.ready).toBe(true);
+    const blocked = await render();
+    expect(blocked.html).toContain('Saved policy or portfolio evidence is unverified');
+    expect(blocked.disabled('review-transition-estimate')).toBeTruthy();
+    expect(blocked.disabled('refresh-transition-evidence')).toBeFalsy();
+    failRead = false;
+    await blocked.handlers['refresh-transition-evidence']!();
+    expect(store.transition.canConfirm(transitionIdentity)).toBe(false);
+    expect(preview).toHaveBeenCalledTimes(1);
+    const recovered = await render();
+    expect(recovered.disabled('review-transition-estimate')).toBeFalsy();
+    await recovered.handlers['review-transition-estimate']!();
+    expect(store.transition.canConfirm(transitionIdentity)).toBe(true);
+    expect(preview.mock.calls).toEqual([[transitionIdentity], [transitionIdentity]]);
+    expect(count).toHaveBeenCalledTimes(1);
+    expect(sync).toHaveBeenCalledTimes(1);
+    expect(prices).not.toHaveBeenCalled();
+  } finally {
+    store.$dispose();
+  }
+});
+
+it('withholds stale evidence across reset and refreshes state after an uncertain confirmation without retrying it', async () => {
+  const late = Promise.withResolvers<typeof estimatePreview>();
+  const preview = vi
+    .fn<ApiClient['previewTransitionEstimate']>()
+    .mockReturnValueOnce(late.promise)
+    .mockResolvedValue({ ...estimatePreview, later_full_sync_generation: 2 });
+  const count = vi.fn<ApiClient['confirmTransitionEstimate']>();
+  const { client, updateTransition } = transitionWorkspace({
+    previewTransitionEstimate: preview,
+    confirmTransitionEstimate: count,
+    deleteActivity: () => Promise.resolve(),
+  });
+  count.mockImplementation(() => {
+    updateTransition({
+      ...activeTransition,
+      revision: 5,
+      provisional: estimatePreview.projected_after,
+    });
+    return Promise.reject(new ApiError('network_error', 'Connection lost'));
+  });
+  const { store, pinia } = workspace(client);
+  try {
+    await store.ensureInitialWorkspace();
+    await store.transition.load();
+    const pending = store.transition.preview(transitionIdentity);
+    await store.syncPortfolio();
+    await store.transition.preview(transitionIdentity);
+    late.resolve(estimatePreview);
+    await pending;
+    expect(store.transition.canConfirm(transitionIdentity)).toBe(true);
+    await store.transition.count(transitionIdentity);
+    expect(store.transition.state.receipt).toBeNull();
+    expect(store.transition.state.failedCount?.error).toMatchObject({ code: 'network_error' });
+    expect(store.transition.state.value?.revision).toBe(5);
+    const failureView = await renderToString(
+      createSSRApp(TransitionEstimateReview, { identity: transitionIdentity }).use(pinia),
+    );
+    expect(failureView).toContain(
+      'This response does not establish whether this basket was counted',
+    );
+    expect(failureView).not.toContain('Whole estimate counted');
+    await store.transition.count(transitionIdentity);
+    expect(count).toHaveBeenCalledTimes(1);
+    await store.deleteActivity();
+    expect(store.transition.state.failedCount).toBeNull();
+    expect(store.transition.state.value?.revision).toBe(5);
+
+    const restarted = workspace(client).store;
+    await restarted.ensureInitialWorkspace();
+    await restarted.transition.load();
+    expect(restarted.transition.state.value?.provisional?.remaining_gain_budget_usd).toBe('2/3');
+    expect(restarted.transition.state.receipt).toBeNull();
+    expect(restarted.transition.canConfirm(transitionIdentity)).toBe(false);
+    restarted.$dispose();
+  } finally {
+    store.$dispose();
+  }
+});
+
+it.each([
+  { ytd: '-15.000', changed: false },
+  { ytd: '-15.01', changed: true },
+])(
+  'handles signed YTD draft $ytd staged before a failed status read and lock',
+  async ({ ytd, changed }) => {
+    let policy: PolicyDocument = {
+      settings: { ...defaults.settings, ytd_realized_st_usd: '-15' },
+      sleeves: [
+        {
+          sleeve_key: 'equities',
+          display_name: 'Equities',
+          sort_order: 1,
+          target_pct: '100',
+          drift_band_pp: '1',
+          is_direct_index_container: true,
+          is_cash_sleeve: false,
+          etfs: ['TEST'],
+        },
+      ],
+    };
+    const save = vi.fn<ApiClient['savePolicy']>((payload) => {
+      policy = {
+        ...policy,
+        settings: { ...policy.settings, gain_budget_usd: payload.settings.gain_budget_usd ?? null },
+      };
+      return Promise.resolve({ policy, policyToken: 'policy-1' });
+    });
+    const { client, updateTransition } = transitionWorkspace({
+      getPolicy: () => Promise.resolve({ policy, defaults, policyToken: 'policy-1' }),
+      savePolicy: save,
+    });
+    const read = vi.spyOn(client, 'getTransition');
+    updateTransition({
+      ...activeTransition,
+      revision: 0,
+      status: 'not_started',
+      tax_facts_locked: false,
+      provisional: null,
+    });
+    const { store, pinia } = workspace(client);
+    const render = () => renderTransitionActions(PolicyPage, pinia);
+    try {
+      await store.loadTransition();
+      await render();
+      const draft = store.policyEditor.state.form.settings;
+      draft.ytd_realized_st_usd = ytd;
+      draft.gain_budget_usd = '300';
+      store.policyEditor.markDirty();
+      expect((await render()).disabled('save-policy')).toBeFalsy();
+
+      read.mockRejectedValueOnce(new Error('Unable to verify transition status'));
+      await store.transition.load();
+      const unavailable = await render();
+      if (changed) {
+        expect(unavailable.disabled('save-policy')).toBeTruthy();
+        expect(unavailable.html).toContain('Your edits are preserved');
+        await unavailable.handlers['save-policy']!();
+        expect(save).not.toHaveBeenCalled();
+        expect(draft.ytd_realized_st_usd).toBe(ytd);
+        expect(draft.gain_budget_usd).toBe('300');
+      }
+
+      const provisional = estimatePreview.before;
+      updateTransition({
+        ...activeTransition,
+        provisional: {
+          ...provisional,
+          budget: {
+            ...provisional.budget,
+            opening: {
+              ...provisional.budget.opening,
+              tax: { ...provisional.budget.opening.tax, ytd_realized_st_usd: '-15' },
+            },
+          },
+        },
+      });
+      await store.transition.load();
+      const locked = await render();
+      if (changed) {
+        expect(locked.disabled('save-policy')).toBeTruthy();
+        expect(locked.html).toContain('Finish the transition before saving tax changes');
+        await locked.handlers['save-policy']!();
+        expect(save).not.toHaveBeenCalled();
+        expect(store.policyEditor.state.form.settings.ytd_realized_st_usd).toBe(ytd);
+        expect(store.policyEditor.state.form.settings.gain_budget_usd).toBe('300');
+        expect(store.policyEditor.state.dirty).toBe(true);
+      } else {
+        expect(locked.disabled('save-policy')).toBeFalsy();
+        expect(locked.html).not.toContain('Finish the transition before saving tax changes');
+        await locked.handlers['save-policy']!();
+        expect(save).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({
+            settings: expect.objectContaining({ ytd_realized_st_usd: ytd, gain_budget_usd: '300' }),
+          }),
+        );
+        expect(store.policyEditor.state.dirty).toBe(false);
+      }
+    } finally {
+      store.$dispose();
+    }
+  },
+);
+
+it('requires a reviewed policy start and keeps saved tax facts locked while paused and at rollover', async () => {
+  const start = vi.fn<ApiClient['startTransition']>();
+  const change = vi.fn<ApiClient['changeTransition']>();
+  let generation = 1;
+  const { client, updateTransition } = transitionWorkspace({
+    startTransition: start,
+    changeTransition: change,
+    getPortfolio: () => Promise.resolve({ ...portfolio, sync: { ...portfolio.sync, generation } }),
+    getLots: () => Promise.resolve(lotPage(0, 2)),
+  });
+  const notStarted = {
+    ...activeTransition,
+    revision: 0,
+    status: 'not_started',
+    tax_facts_locked: false,
+    provisional: null,
+  } as const;
+  updateTransition(notStarted);
+  start.mockImplementation(() => {
+    updateTransition(activeTransition);
+    return Promise.resolve(activeTransition);
+  });
+  const paused = {
+    ...activeTransition,
+    revision: 5,
+    status: 'paused',
+    planning_block_reason: 'paused',
+  } as const;
+  const finished = {
+    ...paused,
+    revision: 6,
+    status: 'finished',
+    tax_facts_locked: false,
+    planning_block_reason: null,
+  } as const;
+  change.mockImplementation((action) => {
+    const next = action === 'pause' ? paused : finished;
+    updateTransition(next);
+    return Promise.resolve(next);
+  });
+  const { store, pinia } = workspace(client);
+  const renderPolicy = () =>
+    renderToString(createSSRApp(PolicyPage).use(pinia)).then((html) =>
+      html.replaceAll(/<!--[^>]*-->/g, ''),
+    );
+  try {
+    await store.ensureInitialWorkspace();
+    await store.transition.load();
+    expect(await renderPolicy()).toMatch(/disabled[^>]*>Start managed transition/);
+    const review = {
+      expected_revision: 0,
+      reviewed_tax_year: easternTaxYear(),
+      reviewed_policy_save_token: 'policy-1',
+    };
+    await store.transition.start({ ...review, reviewed_policy_save_token: 'stale-token' });
+    expect(start).not.toHaveBeenCalled();
+    await store.loadLots();
+    const mismatched = await renderTransitionActions(PolicyPage, pinia);
+    expect(mismatched.html).toContain(
+      'The local portfolio does not match the latest observed sync generation',
+    );
+    const reviewCheckbox = (html: string) => {
+      const label = html.match(/<label[^>]*for="([^"]+)"[^>]*>\s*I reviewed saved actual YTD/);
+      return html
+        .match(/<button[^>]*role="checkbox"[^>]*>/g)
+        ?.find((tag) => tag.includes(`id="${label?.[1]}"`));
+    };
+    expect(reviewCheckbox(mismatched.html)).toMatch(/\sdisabled(?=[\s=>])/);
+    expect(mismatched.disabled('refresh-transition-evidence')).toBeFalsy();
+    await store.transition.start(review);
+    expect(start).not.toHaveBeenCalled();
+    generation = 2;
+    await mismatched.handlers['refresh-transition-evidence']!();
+    const recovered = await renderTransitionActions(PolicyPage, pinia);
+    expect(reviewCheckbox(recovered.html)).toBeDefined();
+    expect(reviewCheckbox(recovered.html)).not.toMatch(/\sdisabled(?=[\s=>])/);
+    await store.transition.start(review);
+    expect(start).toHaveBeenCalledWith(review);
+    await store.transition.change('pause', 4);
+    expect(store.transitionPlanningAvailable).toBe(false);
+    const html = await renderPolicy();
+    const input = (suffix: string) =>
+      html.match(new RegExp(`<input[^>]*id="[^"]*-${suffix}"[^>]*>`))?.[0];
+    expect(input('ytd-realized-st')).toMatch(/\sdisabled(?=[\s=>])/);
+    expect(input('short-term-tax-rate')).toMatch(/\sdisabled(?=[\s=>])/);
+    expect(input('lt-loss-carryforward')).toMatch(/\sdisabled(?=[\s=>])/);
+    expect(input('target-retained-net-loss')).toMatch(/\sdisabled(?=[\s=>])/);
+    expect(input('gain-budget')).toBeDefined();
+    expect(input('gain-budget')).not.toMatch(/\sdisabled(?=[\s=>])/);
+
+    updateTransition({ ...paused, planning_block_reason: 'tax_year_changed' });
+    await store.transition.load();
+    const rollover = await renderPolicy();
+    expect(rollover).toContain('The Eastern tax year changed');
+    expect(rollover).toMatch(/disabled[^>]*>Resume transition/);
+    await store.transition.change('resume', 5);
+    expect(change).toHaveBeenCalledTimes(1);
+    await store.transition.change('finish', 5);
+    expect(await renderPolicy()).toContain('Review and update actual YTD before a new start');
+    expect(store.transition.state.value?.tax_facts_locked).toBe(false);
+  } finally {
+    store.$dispose();
+  }
+});
+
+it('keeps both entry points disabled when the API reports starts unavailable', async () => {
+  const createRun = vi.fn<ApiClient['createRun']>();
+  const { store, pinia } = workspace({
+    createRun,
+    getActiveOptimizerOperation: () =>
+      Promise.resolve({ starts_available: false, operation: null }),
+    getHealth: () => Promise.resolve(health),
+    getPortfolio: () => Promise.resolve(portfolio),
+    getPolicy: () => Promise.resolve({ policy: defaults, defaults, policyToken: 'policy-1' }),
+  });
+  try {
+    await store.ensureInitialWorkspace();
+    await store.observeOptimizer();
+    for (const page of [IndexPage, RecommendationsPage]) {
+      const entry = await renderPlanEntry(page, pinia);
+      expect(entry.html.match(/<button[^>]*name="start-optimizer"[^>]*>/)?.[0]).toMatch(
+        /\bdisabled\b/,
+      );
+      expect(entry.html).toContain('Optimizer starts and selection changes are unavailable');
+      await entry.start!();
+    }
+    await expect(store.runOptimizer({ mode: 'full_portfolio' })).rejects.toMatchObject({
+      code: 'optimizer_starts_unavailable',
+    });
+    expect(createRun).not.toHaveBeenCalled();
+  } finally {
+    store.$dispose();
+  }
+});
 it('makes a current run stale only after a successful exposure refresh', async () => {
   const { store } = workspace({
     ...optimizerClient(optimizerRun('original')),
@@ -251,7 +991,10 @@ it('only publishes the latest lots request and keeps the last matching confirmat
 
 it('dedupes initialization and publishes only the readable policy when saved ETags are missing', async () => {
   const calls: string[] = [];
-  const latest = { ...defaults, settings: { ...defaults.settings, us_etf_target_pct: '61' } };
+  const latest = {
+    ...defaults,
+    settings: { ...defaults.settings, target_retained_net_loss_usd: '61' },
+  };
   const { store, fetch } = workspace({
     getHealth: () => Promise.resolve(health),
     getPortfolio: () => {
@@ -285,7 +1028,10 @@ it('dedupes initialization and publishes only the readable policy when saved ETa
 
 it('keeps an acknowledged policy when the following workspace refresh fails', async () => {
   const previous = { policy: defaults, defaults, policyToken: 'policy-1' };
-  const changed = { ...defaults, settings: { ...defaults.settings, us_etf_target_pct: '61' } };
+  const changed = {
+    ...defaults,
+    settings: { ...defaults.settings, target_retained_net_loss_usd: '61' },
+  };
   const failure = new ApiError('policy_unavailable', 'Policy read failed', {}, 'fixture', 503);
   const getPolicy = vi
     .fn<ApiClient['getPolicy']>()
@@ -327,7 +1073,7 @@ it('keeps an acknowledged policy when the following workspace refresh fails', as
   expect(savePolicy).toHaveBeenCalledWith(payload);
   expect(getPolicy).toHaveBeenCalledTimes(3);
   expect(getPortfolio).toHaveBeenCalledTimes(1);
-  expect(store.policy?.policy?.settings.us_etf_target_pct).toBe('61');
+  expect(store.policy?.policy?.settings.target_retained_net_loss_usd).toBe('61');
   expect(store.resourceFreshness.policy.status).toBe('stale');
   expect(store.resourceFreshness.portfolio.status).toBe('stale');
   expect(store.actionState.loadPortfolio.error).toBe(failure);
@@ -336,7 +1082,10 @@ it('keeps an acknowledged policy when the following workspace refresh fails', as
 it('does not let a late post-save policy read reconfirm freshness after a newer sync read fails', async () => {
   type PolicyData = Awaited<ReturnType<ApiClient['getPolicy']>>;
   const previous: PolicyData = { policy: defaults, defaults, policyToken: 'policy-1' };
-  const changed = { ...defaults, settings: { ...defaults.settings, us_etf_target_pct: '61' } };
+  const changed = {
+    ...defaults,
+    settings: { ...defaults.settings, target_retained_net_loss_usd: '61' },
+  };
   const acknowledged: PolicyData = { policy: changed, defaults, policyToken: 'policy-2' };
   const failure = new ApiError('policy_unavailable', 'Policy read failed', {}, 'fixture', 503);
   const latePolicyRead = Promise.withResolvers<PolicyData>();
@@ -392,7 +1141,7 @@ it('does not let a late post-save policy read reconfirm freshness after a newer 
   expect(store.actionState.savePolicy.pending).toBe(true);
   expect(store.actionState.syncPortfolio.pending).toBe(true);
   await syncing;
-  expect(store.policy?.policy?.settings.us_etf_target_pct).toBe('61');
+  expect(store.policy?.policy?.settings.target_retained_net_loss_usd).toBe('61');
   expect(store.resourceFreshness.policy.status).toBe('stale');
   expect(store.resourceFreshness.portfolio.status).toBe('stale');
 
@@ -400,7 +1149,7 @@ it('does not let a late post-save policy read reconfirm freshness after a newer 
   await saving;
   expect(getPolicy).toHaveBeenCalledTimes(6);
   expect(getPortfolio).toHaveBeenCalledTimes(3);
-  expect(store.policy?.policy?.settings.us_etf_target_pct).toBe('61');
+  expect(store.policy?.policy?.settings.target_retained_net_loss_usd).toBe('61');
   expect(store.resourceFreshness.policy.status).toBe('stale');
   expect(store.resourceFreshness.portfolio.status).toBe('stale');
   expect(store.actionState.loadPortfolio.error).toBe(failure);
@@ -566,7 +1315,10 @@ it('keeps the last E*TRADE status and records verifier exchange failures', async
 });
 
 it('retries portfolio initialization when the policy token changes during the request', async () => {
-  const changed = { ...defaults, settings: { ...defaults.settings, us_etf_target_pct: '61' } };
+  const changed = {
+    ...defaults,
+    settings: { ...defaults.settings, target_retained_net_loss_usd: '61' },
+  };
   let policyChanged = false;
   const getPolicy = vi.fn<ApiClient['getPolicy']>(() => {
     const document = policyChanged ? changed : defaults;
@@ -680,6 +1432,83 @@ it('keeps a confirmed selection while running, never queues another, and ignores
   expect(store.currentRun).toBe(run);
   expect(store.optimizerOperationPending).toBe(false);
 });
+
+it.each(['validated empty', 'inconclusive', 'stale source'] as const)(
+  'replaces the last basket only with the current validated selection (%s)',
+  async (outcome) => {
+    const run = { ...optimizerRun('run-1'), mode: 'full_portfolio' as const };
+    const updated = { ...run, basket_revision: 2 };
+    const initial = optimizerClient(run);
+    const selection = Promise.withResolvers<OptimizerOperationResponse>();
+    let selectionId: string | undefined;
+    const recalculateSelection = vi.fn<ApiClient['recalculateSelection']>((_id, input) => {
+      selectionId = input.request_id;
+      return Promise.resolve(operation(input.request_id, 'active', undefined, 'selection'));
+    });
+    const getRecommendations = vi.fn<ApiClient['getRecommendations']>((id, revision) =>
+      revision === updated.basket_revision
+        ? Promise.resolve(updated)
+        : initial.getRecommendations!(id, revision),
+    );
+    const { store, pinia } = workspace({
+      ...initial,
+      recalculateSelection,
+      getRecommendations,
+      getOptimizerOperation: (id) =>
+        id === selectionId ? selection.promise : initial.getOptimizerOperation!(id),
+      getPortfolio: () =>
+        Promise.resolve({ ...portfolio, sync: { ...portfolio.sync, generation: 2 } }),
+      getPolicy: () => Promise.resolve({ policy: defaults, defaults, policyToken: 'policy-1' }),
+      getHealth: () => Promise.resolve(health),
+    });
+    try {
+      await confirmFresh(store);
+      await store.recalculateSelection({ selected_group_ids: [] });
+      expect(recalculateSelection).toHaveBeenCalledExactlyOnceWith(run.run_id, {
+        request_id: selectionId,
+        basket_revision: run.basket_revision,
+        selected_group_ids: [],
+      });
+      expect(store.currentRun).toBe(run);
+      if (outcome === 'stale source') await store.ensureInitialWorkspace();
+
+      selection.resolve(
+        outcome === 'inconclusive'
+          ? {
+              ...operation(selectionId!, 'completed', undefined, 'selection'),
+              outcome: 'inconclusive',
+            }
+          : {
+              ...operation(selectionId!, 'completed', updated, 'selection'),
+              outcome: 'no_beneficial_trades',
+              details: { comparisons: { no_trade: 'validated', cash_only: 'validated' } },
+            },
+      );
+      await store.observeOptimizer();
+
+      const notice = await renderToString(createSSRApp(OptimizerOperationNotice).use(pinia));
+      if (outcome === 'validated empty') {
+        expect(store.currentRun).toBe(updated);
+        expect(store.currentRunView).toBe('current');
+        expect(notice).toContain('No beneficial trades found in completed comparisons');
+        expect(notice).toContain(
+          'Selected-intent checks — No trade: validated · Cash-only check: validated',
+        );
+      } else {
+        expect(store.currentRun).toBe(run);
+        expect(store.currentRunView).toBe(outcome === 'stale source' ? 'stale' : 'current');
+        if (outcome === 'stale source') {
+          expect(notice).toContain('The selection result could not be confirmed as current');
+          expect(notice).not.toContain('No beneficial trades found');
+          expect(notice).not.toContain('Cash-only check: validated');
+        }
+      }
+      expect(store.optimizerOperationTracked).toBe(false);
+    } finally {
+      store.$dispose();
+    }
+  },
+);
 
 it('marks a rejected stale revision read-only while retaining the last confirmed basket', async () => {
   const run = optimizerRun('run-1');

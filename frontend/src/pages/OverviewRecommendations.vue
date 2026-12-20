@@ -8,8 +8,8 @@
         {{ pendingCopy }}
       </p>
       <p v-if="!pending && !run" class="m-0 text-sm text-muted-foreground">
-        No confirmed recommendations are available. Sync the portfolio or run the optimizer to
-        review recommendations.
+        No confirmed recommendations are available. Open a saved basket in Activity, or explicitly
+        start a new plan when available.
       </p>
       <template v-if="run">
         <p v-if="outcomeMessage" class="m-0 text-sm" role="status">
@@ -92,7 +92,7 @@
                   <Badge variant="positive">BUY</Badge>
                   <Badge v-if="leg.group_ids.length > 1" variant="secondary">Shared BUY</Badge>
                 </TableCell>
-                <TableCell>{{ buySleeves(leg) }}</TableCell>
+                <TableCell>{{ frozenLegText(leg.details.sleeve_label) }}</TableCell>
                 <TableCell>{{ leg.ticker ?? 'Unavailable' }}</TableCell>
                 <TableCell class="tabular-nums"
                   >Group
@@ -100,7 +100,12 @@
                 >
                 <TableCell class="tabular-nums">{{ leg.shares }}</TableCell>
                 <TableCell>N/A</TableCell>
-                <TableCell>{{ buyDependencies(leg) }}</TableCell>
+                <TableCell>
+                  {{ frozenLegText(leg.details.purpose) }}
+                  <p v-if="leg.dependencies.length" class="m-0 text-xs text-muted-foreground">
+                    Depends on: {{ dependencySummary(leg, run.consolidated_legs) }}
+                  </p>
+                </TableCell>
               </TableRow>
             </TableBody>
           </Table>
@@ -110,7 +115,7 @@
           class="flex min-w-0 flex-wrap items-center justify-between gap-3 border-t border-border pt-3"
         >
           <div class="flex flex-wrap gap-x-5 gap-y-1 text-sm" aria-label="Selected basket summary">
-            <span class="tabular-nums">{{ selectedCanonicalLegCount }} orders selected</span>
+            <BasketScope v-if="canReview" :run="run" />
             <span>
               <span class="text-muted-foreground">Signed net realized P/L:</span>
               {{ ' ' }}
@@ -136,6 +141,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
 import ReviewTradesModal from '@/components/ReviewTradesModal.vue';
+import BasketScope from '@/components/BasketScope.vue';
 import WashHistoryReview from '@/components/WashHistoryReview.vue';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -150,15 +156,12 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import { useWorkspaceStore } from '@/stores/workspace-store';
-import type {
-  OptimizerRecommendationsResponse,
-  RecommendationGroupResponse,
-  RecommendationLegResponse,
-} from '@/types/api';
+import type { OptimizerRecommendationsResponse, RecommendationGroupResponse } from '@/types/api';
 import { formatSignedUsd } from '@/utils/display-values';
 import { isNegativeExactUsd, isZeroExactUsd, sumExactUsd } from '@/utils/exact-usd';
 import {
   canonicalLegs,
+  dependencySummary,
   groupLegs,
   requestGroupSelection,
   optimizerOutcomeMessage,
@@ -315,35 +318,9 @@ const groupRankLabel = (groupId: string): string => {
   const group = props.run?.groups.find((item) => item.group_id === groupId);
   return group ? `#${group.rank}` : 'unavailable';
 };
-const buySleeves = (leg: RecommendationLegResponse): string => {
-  const run = props.run;
-  if (!run) return 'Unavailable';
-  const groups = new Map(run.groups.map((group) => [group.group_id, group]));
-  const keys = [
-    ...new Set(
-      leg.group_ids.flatMap((groupId) => {
-        const group = groups.get(groupId);
-        return group?.sleeve_key ? [group.sleeve_key] : [];
-      }),
-    ),
-  ];
-  return keys.length
-    ? keys.map((key) => frozenRunSleeveLabel(displayContext.value, key)).join(', ')
-    : 'Unavailable';
-};
-const buyDependencies = (leg: RecommendationLegResponse): string => {
-  const run = props.run;
-  if (!run || leg.dependencies.length === 0) return 'Unavailable';
-  const canonical = new Map(canonicalLegs(run).map((item) => [item.leg_id, item]));
-  return leg.dependencies
-    .map((id) => {
-      const dependency = canonical.get(id);
-      return dependency
-        ? `Depends on ${dependency.side} #${dependency.sequence}`
-        : 'Dependency unavailable';
-    })
-    .join(', ');
-};
+function frozenLegText(value: unknown): string {
+  return typeof value === 'string' && value.trim() ? value : 'Unavailable';
+}
 const presentationState = computed(() => {
   if (
     props.pending ||

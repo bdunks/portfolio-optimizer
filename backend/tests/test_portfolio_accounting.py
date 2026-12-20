@@ -64,7 +64,6 @@ def _inputs() -> FinancialInputs:
             AllowedSecurity("BROAD", "us", 0),
             AllowedSecurity("INTL", "international", 0),
         ),
-        us_etf_target_pct=Decimal(50),
     )
     policy_input = PolicyInput(
         "policy",
@@ -221,7 +220,6 @@ def test_empty_basket_is_current_state_with_flat_us_bucket_metrics() -> None:
     assert result.transition.current.etf_pct == Decimal("32.47")
     targets = {row.sleeve_key: row for row in result.allocation.target.sleeves}
     assert targets["us"].target_whole_portfolio_pct == Decimal(60)
-    assert result.transition.target.etf_pct == Decimal(50)
 
 
 def test_transition_label_uses_policy_display_name_or_sleeve_key_fallback() -> None:

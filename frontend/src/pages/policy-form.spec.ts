@@ -10,11 +10,10 @@ import {
   policyDocumentToForm,
   type EditablePolicySettings,
 } from './policy-form';
-import type { PolicyDocument, PolicySettingsResponse } from '@/types/api';
+import type { PolicySettingsResponse } from '@/types/api';
 
 const apiSettings: PolicySettingsResponse = {
   short_term_tax_rate: '0.25',
-  us_etf_target_pct: '65.00000000000000000001',
   long_term_tax_rate: null,
   st_loss_carryforward_usd: '0',
   lt_loss_carryforward_usd: '0',
@@ -25,13 +24,6 @@ const apiSettings: PolicySettingsResponse = {
   min_tlh_loss_usd: '100.00',
   gain_budget_usd: null,
   max_incremental_tax_cost_usd: null,
-  max_sell_tickers_per_batch: 10,
-  max_sell_lots_per_batch: 20,
-  max_total_orders_per_batch: 12,
-  objective_band_weight: '1.0',
-  objective_allocation_weight: '1.0',
-  objective_tax_weight: '1.0',
-  objective_cleanup_weight: '1.0',
 };
 function validSettings(): EditablePolicySettings {
   return editableSettingsFromDocument(apiSettings);
@@ -83,28 +75,18 @@ describe('policy form conversion', () => {
     expect(exactHundredComplement(padded)).toBe('98.7700');
   });
 
-  it('normalizes API decimals and round-trips the exact ETF split setting', () => {
+  it.each([
+    ['', '0', null, '0'],
+    ['0', '30.500000000000000001', '0', '30.500000000000000001'],
+    ['250.05', ' ', '250.05', null],
+  ])('keeps gain and tax ceilings independent (%s, %s)', (gain, tax, expectedGain, expectedTax) => {
     const settings = validSettings();
-    expect(settings.us_etf_target_pct).toBe('65.00000000000000000001');
-    expect(exactHundredComplement(settings.us_etf_target_pct)).toBe('34.99999999999999999999');
-    expect(policySettingsToInput(settings).value?.us_etf_target_pct).toBe(
-      '65.00000000000000000001',
-    );
-    const document: PolicyDocument = { settings: apiSettings, sleeves: [] };
-    expect(policyDocumentToForm(document).settings.us_etf_target_pct).toBe(
-      '65.00000000000000000001',
-    );
-  });
-
-  it('requires an exact in-range ETF percentage and does not coerce blanks or invalid values', () => {
-    const settings = validSettings();
-    for (const value of ['', '101', '-0.01', '1e2', 'not-number']) {
-      settings.us_etf_target_pct = value;
-      expect(policySettingsToInput(settings).value).toBeNull();
-    }
-    settings.us_etf_target_pct = '100.0000';
-    expect(policySettingsToInput(settings).value?.us_etf_target_pct).toBe('100.0000');
-    expect(exactHundredComplement(settings.us_etf_target_pct)).toBe('0.0000');
+    settings.gain_budget_usd = gain;
+    settings.max_incremental_tax_cost_usd = tax;
+    expect(policySettingsToInput(settings).value).toMatchObject({
+      gain_budget_usd: expectedGain,
+      max_incremental_tax_cost_usd: expectedTax,
+    });
   });
 
   it('serializes ordered ETF tickers inside their sleeve and uppercase-normalizes them', () => {
@@ -123,7 +105,6 @@ describe('policy form conversion', () => {
     ];
     const payload = policyFormToPayload(draft);
     expect(payload.issues).toEqual([]);
-    expect(payload.payload?.settings.us_etf_target_pct).toBe(apiSettings.us_etf_target_pct);
     expect(payload.payload?.sleeves).toEqual([
       {
         sleeve_key: 'us-core',

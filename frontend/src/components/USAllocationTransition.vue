@@ -51,10 +51,6 @@
             {{ review ? 'Opening' : 'Current' }} completion funds:
             {{ transition.completion_etf_tickers.join(', ') }}
           </p>
-          <p class="m-0! text-muted-foreground">
-            Approved ETF target: {{ formatPercent(transition.target.etf_pct) }} of US sleeve, not a
-            stock-exit goal.
-          </p>
           <p v-if="allowedEtfTickers" class="m-0!">
             Ranked candidates: {{ allowedEtfTickers.join(', ') || 'None' }}
           </p>

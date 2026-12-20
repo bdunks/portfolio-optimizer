@@ -38,8 +38,10 @@ from app.schemas import (
     OptimizerStage,
 )
 from app.services.errors import AppError
+from app.services.managed_transition import assert_transition_current, transition_revision
 from app.services.optimizer_review import validate_review
 from app.services.optimizer_service import (
+    FROZEN_BASKET_PROOF,
     PreparedOptimizerRun,
     PreparedSelection,
     ValidatedOptimizerCandidate,
@@ -50,6 +52,7 @@ from app.services.optimizer_service import (
     prepare_selection,
     publish_optimizer_result,
     run_validated_candidate,
+    seal_frozen_basket,
 )
 
 logger = logging.getLogger(__name__)
@@ -82,7 +85,11 @@ def _response(row: OptimizerOperation) -> OptimizerOperationResponse:
             "outcome": row.outcome,
             "reason": row.reason,
             "message": row.message,
-            "details": row.details,
+            "details": {
+                key: value for key, value in row.details.items() if key != FROZEN_BASKET_PROOF
+            }
+            if isinstance(row.details, dict)
+            else row.details,
         }
     )
 
@@ -99,6 +106,7 @@ class SourceVersion:
     prices: datetime | None
     policy: str | None
     exposures: tuple[tuple[str, int], ...]
+    transition_revision: int
 
 
 def _source_version(session: Session) -> SourceVersion:
@@ -116,6 +124,7 @@ def _source_version(session: Session) -> SourceVersion:
         sync[1] if sync else None,
         policy,
         tuple((ticker, revision) for ticker, revision in exposures),
+        transition_revision(session),
     )
 
 
@@ -277,16 +286,17 @@ class OptimizerOperations:
                     select(
                         OptimizerRun.proposed_trade_date,
                         func.json_extract(OptimizerRun.batch_settings, "$.mode"),
-                        func.coalesce(
-                            func.json_extract(OptimizerRun.metrics, "$.basket_revision"), 0
-                        ),
+                        func.json_extract(OptimizerRun.metrics, "$.basket_revision"),
                         OptimizerRun.source_generation,
                         OptimizerRun.policy_revision_id,
+                        func.json_extract(
+                            OptimizerRun.frozen_input_bundle, "$.transition_revision"
+                        ),
                     ).where(OptimizerRun.id == run_id)
                 ).one_or_none()
                 if saved is None:
                     raise AppError("run_not_found", "Optimizer run was not found", status_code=404)
-                trade_date, mode, revision, generation, policy = saved
+                trade_date, mode, revision, generation, policy, expected_transition = saved
                 if revision != payload.basket_revision:
                     raise AppError(
                         "stale_optimizer_basket",
@@ -321,6 +331,8 @@ class OptimizerOperations:
                     payload.mode,
                 )
                 source = _source_version(session)
+                expected_transition = source.transition_revision
+            assert_transition_current(session, expected_transition, trade_date)
             pin = Preparation(self._database_path, source, operation_id, request, mode, trade_date)
             row = OptimizerOperation(
                 id=operation_id,
@@ -346,7 +358,7 @@ class OptimizerOperations:
         if worker is None or not self.starts_available:
             raise AppError(
                 "optimizer_starts_unavailable",
-                "Optimizer starts are unavailable pending coordinated planning-control activation. Saved baskets can still be reviewed and exported.",
+                "Optimizer starts are unavailable. Saved baskets can still be reviewed and exported.",
                 status_code=503,
             )
         # The acceptance task owns the small transaction even if its HTTP waiter disconnects.
@@ -560,6 +572,11 @@ class OptimizerOperations:
             if row is None or row.status != "active" or job.stop is not None:
                 return None
             _assert_source_version(session, job.pin.source)
+            run: OptimizerRun | None = None
+            if plan is None:
+                assert_transition_current(
+                    session, prepared.inputs.transition_revision, prepared.proposed_trade_date
+                )
             if plan is not None:
                 run = publish_optimizer_result(
                     session,
@@ -582,6 +599,8 @@ class OptimizerOperations:
                 "tax_region_search_complete": metadata.tax_region_search_complete,
                 "quantity_grid_search_complete": metadata.quantity_grid_search_complete,
             }
+            if run is not None:
+                seal_frozen_basket(session, run, row, prepared.inputs, result)
             response = _response(row)
             session.flush()
             with job.fence:

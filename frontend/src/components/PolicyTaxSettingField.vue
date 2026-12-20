@@ -8,6 +8,7 @@
         <InputGroupText>{{ prefix }}</InputGroupText>
       </InputGroupAddon>
       <InputGroupInput
+        :disabled="disabled"
         class="text-sm tabular-nums"
         :id="inputId"
         :model-value="modelValue"
@@ -54,6 +55,7 @@ defineProps<{
   label: string;
   modelValue: string;
   inputmode: 'decimal' | 'numeric';
+  disabled?: boolean;
   placeholder?: string;
   prefix?: string;
   suffix?: string;

@@ -26,7 +26,7 @@ async function notice(
   }
 }
 
-it('explains the activation hold without suggesting saved reads are disabled', async () => {
+it('explains unavailable starts without suggesting saved reads are disabled', async () => {
   const rendered = await notice({ starts_available: false, operation: null });
   expect(rendered).toContain('Optimizer starts and selection changes are unavailable');
   expect(rendered).toContain('Saved baskets can still be opened and exported');
@@ -74,3 +74,79 @@ it('offers a non-cancelling Stop tracking action for a missing request and idle 
     vi.unstubAllGlobals();
   }
 });
+
+it.each([
+  {
+    status: 'completed',
+    outcome: 'inconclusive',
+    comparisons: { 'variant:2': 'omitted', 'variant:3': 'rejected' },
+    expected: [
+      'the search was inconclusive',
+      'Basket choices skipped or incomplete: 1',
+      'Basket choices not eligible: 1',
+    ],
+  },
+  {
+    status: 'completed',
+    outcome: 'infeasible',
+    comparisons: { no_trade: 'rejected', sale_search: 'omitted' },
+    expected: [
+      'No feasible result within the requested scope',
+      'Sale search: skipped or incomplete',
+    ],
+  },
+  {
+    status: 'completed',
+    outcome: 'infeasible',
+    comparisons: { screening: 'rejected' },
+    expected: [
+      'No feasible result within the requested scope',
+      'Eligibility screening: not eligible',
+    ],
+  },
+  {
+    status: 'stale',
+    outcome: null,
+    comparisons: {},
+    expected: ['Optimizer inputs changed; no basket was applied.'],
+  },
+] as const)(
+  'keeps standalone warnings for $status / $comparisons',
+  async ({ status, outcome, comparisons, expected }) => {
+    const operationId = 'remembered-operation';
+    const map = new Map([['portfolio-optimizer-operation-id', operationId]]);
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => map.get(key) ?? null,
+      removeItem: (key: string) => map.delete(key),
+    });
+    try {
+      const html = await notice(
+        { starts_available: false, operation: null },
+        {
+          getOptimizerOperation: () =>
+            Promise.resolve({
+              operation_id: operationId,
+              status_url: '/operations/remembered',
+              kind: 'selection',
+              status,
+              stage: null,
+              mode: 'orders_20',
+              proposed_trade_date: '2026-01-01',
+              source_run_id: 'earlier-basket',
+              result_run_id: null,
+              basket_revision: null,
+              outcome,
+              reason: null,
+              message: null,
+              details: { comparisons },
+            }),
+        },
+      );
+      for (const text of expected) expect(html).toContain(text);
+      expect(html).toContain('Optimizer request: Selection re-solve');
+      expect(html).not.toContain('variant:');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  },
+);

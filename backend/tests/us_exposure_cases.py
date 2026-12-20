@@ -49,8 +49,6 @@ def alignment_inputs(
     )
     settings = replace(
         base.policy.settings,
-        max_sell_tickers_per_batch=2,
-        max_total_orders_per_batch=3,
         gain_budget_usd=Decimal(20),
         max_incremental_tax_cost_usd=Decimal(5),
     )

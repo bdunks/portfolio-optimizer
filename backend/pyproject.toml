@@ -40,6 +40,7 @@ project-excludes = [
     "tests/optimizer_order_sweep.py",
     "tests/optimizer_quality_reference.py",
     "tests/optimizer_representative_reference.py",
+    "tests/optimizer_search_cases.py",
     "tests/optimizer_search_trial.py",
     "tests/test_optimizer_benchmark_harness.py",
     "tests/test_optimizer_candidate_starvation.py",

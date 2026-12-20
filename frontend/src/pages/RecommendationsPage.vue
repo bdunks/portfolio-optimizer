@@ -5,26 +5,12 @@
     aria-labelledby="recommendations-title"
   >
     <WorkspacePageHeader
-      eyebrow="Small-batch review"
+      eyebrow="Planning review"
       title="Recommendations"
       title-id="recommendations-title"
-      subtitle="Review ranked groups and API-proposed legs. Selection requests a backend re-solve; it never approves or places trades."
-    >
-      <template #actions>
-        <Button
-          type="button"
-          variant="default"
-          size="sm"
-          class="primary-button"
-          :disabled="!canRunOptimizer"
-          @click="runOptimizer"
-        >
-          {{
-            store.actionState.runOptimizer.pending ? 'Running recommendations…' : 'Run Optimizer'
-          }}
-        </Button>
-      </template>
-    </WorkspacePageHeader>
+      subtitle="Review ranked groups and proposed orders. Changing SELL groups re-solves the same frozen inputs; it never approves or places trades."
+    />
+    <OptimizerStartControls class="mt-3" :ready="workspaceReadiness.canRunOptimizer" />
     <OptimizerOperationNotice />
 
     <section
@@ -124,9 +110,7 @@
         aria-label="Run summary"
       >
         <p class="m-0 text-sm"><strong>Run outcome:</strong> {{ currentRun.status }}</p>
-        <h2 class="m-0 text-base font-semibold">
-          {{ currentRun.solver_version }}
-        </h2>
+        <BasketScope v-if="showConfirmedMetrics" :run="currentRun" />
         <p v-if="!showConfirmedMetrics" class="m-0 text-sm text-muted-foreground">
           Metrics and basket totals are unavailable because this run could not be verified.
         </p>
@@ -181,18 +165,17 @@
           Recommendation leg references are missing or inconsistent. Group mutations and trade
           review are disabled.
         </p>
-        <details
-          v-if="runPresentation.state === 'saved'"
-          class="rounded-md border border-border px-3 py-2"
-        >
+        <details v-if="showConfirmedMetrics" class="rounded-md border border-border px-3 py-2">
           <summary class="cursor-pointer font-medium">Frozen run assumptions</summary>
           <p class="mb-0 mt-2 text-sm">
-            Proposed trade date: {{ currentRun.proposed_trade_date ?? 'Unavailable' }}
+            Proposed trade date: {{ currentRun.proposed_trade_date ?? 'Unavailable' }} · Basket
+            revision: {{ currentRun.basket_revision }} · Quotes updated:
+            {{ currentRun.prices_updated_at ?? 'Unavailable' }}
           </p>
           <dl class="m-0 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
             <template v-for="(value, key) in currentRun.batch_settings" :key="key">
               <dt class="text-muted-foreground">{{ humanizeLabel(key) }}</dt>
-              <dd class="m-0 break-words">{{ displayJsonValue(value) }}</dd>
+              <dd class="m-0 break-words">{{ displayJsonValue(key, value) }}</dd>
             </template>
           </dl>
           <p v-if="!runDisplayContext?.available" class="mb-0 mt-2 text-sm">
@@ -206,7 +189,7 @@
             <dl v-else class="m-0 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
               <template v-for="(value, key) in runDisplayContext.settings" :key="`setting-${key}`">
                 <dt class="text-muted-foreground">{{ humanizeLabel(key) }}</dt>
-                <dd class="m-0 break-words">{{ displayJsonValue(value) }}</dd>
+                <dd class="m-0 break-words">{{ displayJsonValue(key, value) }}</dd>
               </template>
             </dl>
             <p class="m-0" v-if="runDisplayContext.allowed_securities === null">
@@ -276,7 +259,7 @@
             Clear SELL groups
           </Button>
           <p v-if="!canChangeSelection" class="m-0 self-center text-sm text-muted-foreground">
-            Saved, stale, pending, or unverified runs are read-only.
+            Selection is unavailable. The last confirmed basket is read-only.
           </p>
         </div>
         <div class="mt-2 grid min-w-0 gap-2">
@@ -319,9 +302,6 @@
           v-if="showConfirmedMetrics"
           class="flex flex-wrap items-center gap-x-5 gap-y-1 text-sm"
         >
-          <span class="font-medium tabular-nums"
-            >{{ selectedCanonicalLegCount }} orders selected</span
-          >
           <span>
             <span class="text-muted-foreground">Signed net realized P/L:</span>
             {{ ' ' }}
@@ -346,7 +326,11 @@
             }}</span>
           </span>
         </div>
-        <ReviewTradesModal :run="currentRun" :presentation-state="modalPresentationState">
+        <ReviewTradesModal
+          enable-transition-advance
+          :run="currentRun"
+          :presentation-state="modalPresentationState"
+        >
           <Button variant="outline" size="sm" :disabled="!linkageValid || !showConfirmedMetrics">
             Review Selected Trades<span aria-hidden="true"> →</span>
           </Button>
@@ -369,6 +353,9 @@ import WorkspacePageHeader from '@/components/WorkspacePageHeader.vue';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import OptimizerOperationNotice from '@/components/OptimizerOperationNotice.vue';
+import OptimizerStartControls from '@/components/OptimizerStartControls.vue';
+import BasketScope from '@/components/BasketScope.vue';
+import { optimizerModeLabel } from '@/utils/optimizer-mode';
 
 import { useWorkspaceStore } from '@/stores/workspace-store';
 import type {
@@ -387,7 +374,6 @@ import {
   optimizerOutcomeMessage,
   hasValidRunLinkage,
   unlinkedLegs,
-  canonicalLegs,
 } from './recommendations-state';
 import { frozenRunSleeveLabel } from './run-context';
 import {
@@ -425,18 +411,33 @@ const workspaceReadiness = computed(() =>
     openSavedRunPending: store.actionState.openSavedRun.pending,
   }),
 );
-const canRunOptimizer = computed(
-  () => store.optimizerControlsAvailable && workspaceReadiness.value.canRunOptimizer,
-);
 const loadingRun = computed(
   () => store.actionState.runOptimizer.pending || store.actionState.openSavedRun.pending,
 );
 const runDisplayContext = computed(() => runPresentation.value.displayContext);
 function humanizeLabel(key: string): string {
-  return key.replaceAll('_', ' ').replace(/\b\w/g, (letter) => letter.toUpperCase());
+  const labels: Record<string, string> = {
+    mode: 'Planning mode',
+    order_limit: 'Order limit',
+    gain_budget_usd: 'Gross gains allowed',
+    max_incremental_tax_cost_usd: 'Maximum added tax',
+    short_term_tax_rate: 'Short-term tax rate',
+    long_term_tax_rate: 'Long-term tax rate',
+    stock_exit: 'Stock-sale permission',
+  };
+  return labels[key] ?? key.replaceAll('_', ' ').replace(/\b\w/g, (letter) => letter.toUpperCase());
 }
-function displayJsonValue(value: JSONValue): string {
-  if (value === null) return 'Unavailable';
+function displayJsonValue(key: string, value: JSONValue): string {
+  if (value === null) {
+    return key === 'gain_budget_usd' ||
+      key === 'max_incremental_tax_cost_usd' ||
+      (key === 'order_limit' && currentRun.value?.mode === 'full_portfolio')
+      ? 'Uncapped'
+      : 'Unavailable';
+  }
+  if (key === 'mode' && (value === 'orders_20' || value === 'full_portfolio')) {
+    return optimizerModeLabel[value];
+  }
   if (typeof value === 'object') return JSON.stringify(value);
   return String(value);
 }
@@ -512,22 +513,11 @@ const signedRunTotal = computed(() =>
       ])
     : null,
 );
-const selectedCanonicalLegCount = computed(() =>
-  currentRun.value ? canonicalLegs(currentRun.value).filter((leg) => leg.selected).length : 0,
-);
 function groupDetailLegs(group: RecommendationGroupResponse): RecommendationLegResponse[] {
   if (!currentRun.value) return [];
   return groupLegs(currentRun.value, group)
     .filter((leg) => leg.leg_id && !invalidLegIds.value.has(leg.leg_id))
     .sort((left, right) => left.sequence - right.sequence);
-}
-async function runOptimizer(): Promise<void> {
-  if (!canRunOptimizer.value) return;
-  try {
-    await store.runOptimizer({});
-  } catch {
-    /* Store retains the structured API error. */
-  }
 }
 async function recalculate(
   selection: Parameters<typeof store.recalculateSelection>[0],

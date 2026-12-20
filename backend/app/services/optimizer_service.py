@@ -11,8 +11,8 @@ import hashlib
 import json
 import subprocess
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, replace
-from datetime import date, datetime
+from dataclasses import dataclass, fields, replace
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from fractions import Fraction
 from functools import cache
@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any, Literal, TypeGuard, cast
 from uuid import UUID, uuid4, uuid5
 
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.orm import Session
 
@@ -28,6 +28,7 @@ from app.db.models import (
     Account,
     ActivityEvent,
     CurrentPosition,
+    OptimizerOperation,
     OptimizerRun,
     Policy,
     RecommendationGroup,
@@ -46,6 +47,7 @@ from app.domain.decimal_math import (
 from app.domain.financial_inputs import (
     FinancialInputs,
     LotInput,
+    PolicySettings,
     configured_buy_candidates,
     financial_inputs_from_provenance,
     lot_basis_ratio_is_approximate,
@@ -58,6 +60,7 @@ from app.domain.portfolio_accounting import (
     PortfolioEvaluation,
     planning_mark_fraction_from_inputs,
 )
+from app.domain.tax import counted_tax_cost
 from app.domain.trade_dates import resolve_proposed_trade_date
 from app.domain.wash import BuyWashSaleAssessment, WashHistoryReview
 from app.optimizer.core import (
@@ -72,7 +75,13 @@ from app.optimizer.runtime import (
     ProcessSupervisor,
     StageReporter,
 )
-from app.optimizer.validation import CandidateValidation, ReviewValidation, consolidated_order_limit
+from app.optimizer.validation import (
+    CandidateValidation,
+    ReviewValidation,
+    consolidated_order_limit,
+    gain_progress_error,
+    validate_basket,
+)
 from app.schemas import (
     OptimizerMode,
     OptimizerSelectionInput,
@@ -81,6 +90,11 @@ from app.schemas import (
 )
 from app.services.errors import AppError
 from app.services.financial_input_loader import load_financial_inputs
+from app.services.managed_transition import (
+    assert_transition_current,
+    describe_budget,
+    freeze_transition,
+)
 from app.services.optimizer_review import allocation_review, exact_notional, validate_review
 from app.services.policy import validate_saved_policy
 from app.services.portfolio_presentation import present_portfolio_evaluation
@@ -190,69 +204,59 @@ def _frozen_input(
             status_code=422,
         )
     inputs = load_financial_inputs(session, account, sync_state, policy, proposed_trade_date)
+    revision, budget = freeze_transition(session, policy, proposed_trade_date)
+    inputs = replace(inputs, transition_revision=revision, transition_budget=budget)
     provenance = inputs.to_provenance()
     provenance.pop("source_checksum", None)
     return replace(inputs, source_checksum=_fingerprint_bundle(provenance))
 
 
-def _run_display_context(run: OptimizerRun) -> dict[str, object]:
-    policy = run.frozen_input_bundle.get("policy")
-    if isinstance(policy, dict) and policy.get("revision_id") == run.policy_revision_id:
-        allocation = policy.get("allocation")
-        settings = policy.get("settings")
-        if isinstance(allocation, dict) and isinstance(settings, dict):
-            sleeves = allocation.get("sleeves")
-            allowed = allocation.get("allowed_securities")
-            if (
-                isinstance(sleeves, list)
-                and all(isinstance(sleeve, Mapping) for sleeve in sleeves)
-                and isinstance(allowed, list)
-            ):
-                display_sleeves = [
-                    {
-                        "sleeve_key": sleeve.get("key"),
-                        "display_name": sleeve.get("display_name"),
-                        "sort_order": sleeve.get("sort_order"),
-                        "target_pct": sleeve.get("target_pct"),
-                        "drift_band_pp": sleeve.get("drift_band_pp"),
-                        "is_direct_index_container": sleeve.get("direct_index_container"),
-                        "is_cash_sleeve": sleeve.get("cash_sleeve"),
-                    }
-                    for sleeve in sleeves
-                ]
-                display_settings = dict(settings)
-                display_settings["us_etf_target_pct"] = allocation.get("us_etf_target_pct")
-                limits = policy.get("stock_exit_limits")
-                if settings.get("stock_exit") == "full" and isinstance(limits, dict):
-                    display_settings.update(limits)
-                return {
-                    "available": True,
-                    "source": "frozen_input_bundle",
-                    "policy_revision_id": run.policy_revision_id,
-                    "revision_number": policy.get("revision_number"),
-                    "created_at": policy.get("created_at"),
-                    "activated_at": policy.get("activated_at"),
-                    "sleeves": display_sleeves,
-                    "settings": display_settings,
-                    "allowed_securities": allowed,
-                    "unavailable_reason": None,
-                }
+def _run_display_context(inputs: FinancialInputs) -> dict[str, object]:
+    policy = inputs.policy
+    frozen_policy = cast(dict[str, Any], inputs.to_provenance()["policy"])
+    settings = frozen_policy["settings"]
+    if policy.settings.stock_exit == "full":
+        settings.update(frozen_policy["stock_exit_limits"])
     return {
-        "available": False,
-        "source": None,
-        "policy_revision_id": run.policy_revision_id,
-        "revision_number": None,
-        "created_at": None,
-        "activated_at": None,
-        "sleeves": None,
-        "settings": None,
-        "allowed_securities": None,
-        "unavailable_reason": "Frozen policy display provenance is unavailable",
+        "available": True,
+        "source": "frozen_input_bundle",
+        "policy_revision_id": policy.revision_id,
+        "revision_number": policy.revision_number,
+        "created_at": policy.created_at,
+        "activated_at": policy.activated_at,
+        "sleeves": [
+            {
+                "sleeve_key": sleeve.key,
+                "display_name": sleeve.display_name,
+                "sort_order": sleeve.sort_order,
+                "target_pct": str(sleeve.target_pct) if sleeve.target_pct is not None else None,
+                "drift_band_pp": str(sleeve.drift_band_pp)
+                if sleeve.drift_band_pp is not None
+                else None,
+                "is_direct_index_container": sleeve.direct_index_container,
+                "is_cash_sleeve": sleeve.cash_sleeve,
+            }
+            for sleeve in policy.allocation.sleeves
+        ],
+        "settings": settings,
+        "allowed_securities": frozen_policy["allocation"]["allowed_securities"],
+        "transition_revision": inputs.transition_revision,
+        "provisional_transition": describe_budget(
+            inputs.transition_budget,
+            policy.settings.gain_budget_usd,
+            policy.settings.max_incremental_tax_cost_usd,
+        ).model_dump(mode="json")
+        if inputs.transition_budget is not None
+        else None,
+        "unavailable_reason": None,
     }
 
 
 def basket_revision(run: OptimizerRun) -> int:
-    return int(run.metrics.get("basket_revision", 0))
+    revision = run.metrics.get("basket_revision") if isinstance(run.metrics, dict) else None
+    if type(revision) is not int or revision < 0:
+        raise _saved_input_error()
+    return revision
 
 
 def get_run(session: Session, run_id: str, *, expected_revision: int | None = None) -> OptimizerRun:
@@ -423,6 +427,9 @@ async def run_validated_candidate(
     )
     evidence = dict(comparisons) if well_formed else {}
     omitted = "omitted" in evidence.values()
+    cap, budget = inputs.cumulative_tax_cap_usd, inputs.transition_budget
+    counted_cost = counted_tax_cost(budget) if budget is not None else None
+    holding_over_cap = cap is not None and counted_cost is not None and counted_cost > Fraction(cap)
     if (
         not well_formed
         or len(evidence) != len(comparisons)
@@ -439,7 +446,10 @@ async def run_validated_candidate(
         or (
             status in {"ready", "no_trade"}
             and (
-                evidence.get("no_trade") == "rejected"
+                (
+                    evidence.get("no_trade") == "rejected"
+                    and (status == "no_trade" or not holding_over_cap)
+                )
                 or omitted
                 or not metadata.tax_region_search_complete
             )
@@ -1429,8 +1439,6 @@ def _prepare_candidate_publication(
             status_code=502,
         )
 
-    prior_metrics = run.metrics if isinstance(run.metrics, dict) else {}
-    basket_revision = int(prior_metrics.get("basket_revision", 0))
     metrics = _optimizer_metrics(prepared, outcome)
     if outcome.validation is not None and outcome.validation.evaluation is not None:
         metrics["allocation_review"] = allocation_review(
@@ -1450,7 +1458,7 @@ def _prepare_candidate_publication(
             core_group_id = priority.get("core_group_id")
             if isinstance(core_group_id, str):
                 priority["core_group_id"] = ownership_remap.get(core_group_id, core_group_id)
-    metrics["basket_revision"] = basket_revision + 1
+    metrics["basket_revision"] = basket_revision(run) + 1 if selected_groups is not None else 1
     metrics["selection_universe"] = universe
     selected_by_core: dict[str, bool] = {}
     selected_source_lots: set[str] = set()
@@ -1937,20 +1945,425 @@ def _new_run(prepared: PreparedOptimizerRun) -> OptimizerRun:
     )
 
 
-def _financial_inputs_for_saved_run(run: OptimizerRun) -> FinancialInputs:
+def _saved_mode(run: OptimizerRun) -> OptimizerMode:
+    mode = run.batch_settings.get("mode") if isinstance(run.batch_settings, dict) else None
+    if mode not in ("orders_20", "full_portfolio"):
+        raise ValueError("unsupported saved planning mode")
+    mode = cast(OptimizerMode, mode)
+    if run.batch_settings != {"mode": mode, "order_limit": consolidated_order_limit(mode)}:
+        raise ValueError("invalid saved planning limits")
+    return mode
+
+
+def _saved_input_error() -> AppError:
+    return AppError(
+        "stale_run_source",
+        "The saved optimizer inputs are unavailable or invalid",
+        status_code=409,
+        details={"basket_unchanged": True, "requires_fresh_run": True},
+    )
+
+
+def _financial_inputs_for_saved_run(
+    run: OptimizerRun, *, for_review: bool = False
+) -> FinancialInputs:
     try:
+        _saved_mode(run)
+        basket_revision(run)
+        if run.proposed_trade_date is None:
+            raise ValueError("missing saved trade date")
         bundle = dict(run.frozen_input_bundle)
-        bundle.pop("lot_quantity_authority", None)
-        bundle.pop("batch_settings", None)
-        bundle.pop("input_fingerprint", None)
-        return financial_inputs_from_provenance(bundle, proposed_trade_date=run.proposed_trade_date)
-    except (TypeError, ValueError) as exc:
-        raise AppError(
-            "stale_run_source",
-            "The saved optimizer inputs are unavailable; create a fresh optimizer run",
-            status_code=409,
-            details={"basket_unchanged": True, "requires_fresh_run": True},
-        ) from exc
+        fingerprint = bundle.pop("input_fingerprint", None)
+        if fingerprint != run.input_fingerprint or fingerprint != _fingerprint_bundle(bundle):
+            raise ValueError("invalid frozen basket fingerprint")
+        if bundle.pop("lot_quantity_authority", None) != LOT_QUANTITY_AUTHORITY:
+            raise ValueError("unsupported lot authority")
+        if bundle.pop("batch_settings", None) != run.batch_settings:
+            raise ValueError("inconsistent frozen planning mode")
+        source = dict(bundle)
+        checksum = source.pop("source_checksum", None)
+        if checksum != _fingerprint_bundle(source):
+            raise ValueError("invalid frozen source checksum")
+        if for_review:
+            bundle = _review_input_projection(bundle)
+        inputs = financial_inputs_from_provenance(
+            bundle, proposed_trade_date=run.proposed_trade_date
+        )
+        if (
+            inputs.policy.revision_id != run.policy_revision_id
+            or inputs.source_generation != run.source_generation
+        ):
+            raise ValueError("inconsistent frozen source identity")
+        return inputs
+    except (KeyError, TypeError, ValueError) as exc:
+        raise _saved_input_error() from exc
+
+
+FROZEN_BASKET_PROOF = "_frozen_basket_v1"
+
+
+@dataclass(frozen=True, slots=True)
+class _PublishedBasket:
+    groups: Sequence[RecommendationGroup]
+    legs: Sequence[RecommendationLeg]
+    links: tuple[tuple[str, str], ...]
+    lots: Sequence[RecommendationSelectedLot]
+
+    def evidence(self) -> object:
+        return {
+            "groups": [
+                (
+                    row.id,
+                    row.selected,
+                    row.rank,
+                    row.group_type,
+                    row.sleeve_key,
+                    row.rationale,
+                    row.estimated_benefit_usd,
+                    row.impact,
+                    row.dependencies,
+                )
+                for row in self.groups
+            ],
+            "legs": [
+                (
+                    row.id,
+                    row.group_id,
+                    row.account_id,
+                    row.security_id,
+                    row.side,
+                    row.sequence,
+                    row.shares,
+                    row.estimated_unit_price_usd,
+                    row.net_st_realized_usd,
+                    row.net_lt_realized_usd,
+                    row.details,
+                )
+                for row in self.legs
+            ],
+            "links": self.links,
+            "lots": [
+                (
+                    row.leg_id,
+                    row.broker_lot_id,
+                    row.shares,
+                    row.acquired_date,
+                    row.adjusted_basis_usd,
+                    row.st_lt_term,
+                    row.realized_pl_usd,
+                    row.selected,
+                )
+                for row in self.lots
+            ],
+        }
+
+
+def _published_basket(session: Session, run: OptimizerRun) -> _PublishedBasket:
+    groups = session.scalars(
+        select(RecommendationGroup)
+        .where(RecommendationGroup.run_id == run.id)
+        .order_by(RecommendationGroup.id)
+        .execution_options(populate_existing=True)
+    ).all()
+    group_ids = [group.id for group in groups]
+    legs = session.scalars(
+        select(RecommendationLeg)
+        .where(RecommendationLeg.group_id.in_(group_ids))
+        .order_by(RecommendationLeg.sequence, RecommendationLeg.id)
+        .execution_options(populate_existing=True)
+    ).all()
+    leg_ids = [leg.id for leg in legs]
+    links = tuple(
+        (group_id, leg_id)
+        for group_id, leg_id in session.execute(
+            select(RecommendationGroupLeg.group_id, RecommendationGroupLeg.leg_id)
+            .where(
+                or_(
+                    RecommendationGroupLeg.group_id.in_(group_ids),
+                    RecommendationGroupLeg.leg_id.in_(leg_ids),
+                )
+            )
+            .order_by(RecommendationGroupLeg.group_id, RecommendationGroupLeg.leg_id)
+        )
+    )
+    lots = session.scalars(
+        select(RecommendationSelectedLot)
+        .where(RecommendationSelectedLot.leg_id.in_(leg_ids))
+        .order_by(RecommendationSelectedLot.leg_id, RecommendationSelectedLot.broker_lot_id)
+        .execution_options(populate_existing=True)
+    ).all()
+    return _PublishedBasket(groups, legs, links, lots)
+
+
+def _basket_proof_digest(
+    run: OptimizerRun,
+    operation: OptimizerOperation,
+    basket: _PublishedBasket,
+    evidence: dict[str, object],
+    details: dict[str, object],
+) -> str:
+    return _fingerprint_bundle(
+        {
+            "publication": (
+                operation.id,
+                operation.correlation_id,
+                operation.outcome,
+                operation.request,
+            ),
+            "run": (run.id, run.input_fingerprint, basket_revision(run), run.metrics),
+            "rows": basket.evidence(),
+            "evidence": evidence,
+            "operation_details": details,
+        }
+    )
+
+
+def seal_frozen_basket(
+    session: Session,
+    run: OptimizerRun,
+    operation: OptimizerOperation,
+    inputs: FinancialInputs,
+    result: ValidatedOptimizerCandidate,
+) -> None:
+    """Bind the exact persisted output and owner verdict in the same publication transaction."""
+    validation = result.validation
+    if (
+        inputs.transition_budget is None
+        or not result.candidate.legs
+        or validation is None
+        or not validation.accepted
+        or validation.evaluation is None
+    ):
+        return
+    metadata = result.candidate.metadata
+    chosen = validation.evaluation
+    baseline = validation.loss_first
+    strongest = None
+    if chosen.gross_gain_usd:
+        if (
+            dict(metadata.comparisons).get("loss_first") != "validated"
+            or metadata.loss_first_source is None
+            or baseline is None
+            or baseline.evaluation is None
+            or gain_progress_error(inputs, chosen, baseline) is not None
+        ):
+            return
+        strongest = (metadata.loss_first_source, str(baseline.evaluation.retired_usd))
+    session.flush()
+    basket = _published_basket(session, run)
+    details = cast(dict[str, object], operation.details)
+    evidence: dict[str, object] = {
+        "published_at": datetime.now(UTC).isoformat(),
+        "strongest_loss_first": list(strongest) if strongest is not None else None,
+    }
+    operation.details = {
+        **details,
+        FROZEN_BASKET_PROOF: {
+            **evidence,
+            "digest": _basket_proof_digest(run, operation, basket, evidence, details),
+        },
+    }
+
+
+def read_frozen_basket(
+    session: Session, run: OptimizerRun, account: Account
+) -> tuple[FinancialInputs, tuple[ConsolidatedLeg, ...], CandidateValidation, datetime | None]:
+    """Read the latest confirmed publication without requiring current planning inputs."""
+    inputs = _financial_inputs_for_saved_run(run)
+    if (
+        inputs.account.local_account_id != account.id
+        or inputs.account.account_key_fingerprint
+        != _fingerprint_bundle(account.broker_account_id_key)
+        or inputs.account.source != account.source
+        or inputs.account.as_of != run.as_of
+    ):
+        raise _saved_input_error()
+    metrics = run.metrics
+    revision = basket_revision(run)
+    publications = session.scalars(
+        select(OptimizerOperation)
+        .where(
+            OptimizerOperation.result_run_id == run.id,
+            OptimizerOperation.status == "completed",
+        )
+        .order_by(OptimizerOperation.basket_revision.desc())
+        .limit(2)
+    ).all()
+    if not publications:
+        raise _saved_input_error()
+    publication = publications[0]
+    if (
+        run.status != "COMPLETE"
+        or metrics.get("constraints_satisfied") is not True
+        or publication.basket_revision != revision
+        or publication.source_fingerprint != run.input_fingerprint
+        or (len(publications) > 1 and publications[1].basket_revision == revision)
+        or publication.outcome not in ("validated", "validated_with_omissions")
+        or not isinstance(publication.details, dict)
+    ):
+        raise _saved_input_error()
+    operation_details = dict(publication.details)
+    proof = operation_details.pop(FROZEN_BASKET_PROOF, None)
+    if not isinstance(proof, dict):
+        raise _saved_input_error()
+    evidence = dict(proof)
+    digest = evidence.pop("digest", None)
+    basket = _published_basket(session, run)
+    if digest != _basket_proof_digest(run, publication, basket, evidence, operation_details):
+        raise _saved_input_error()
+    try:
+        published_at = datetime.fromisoformat(evidence["published_at"])
+        if published_at.utcoffset() is None:
+            raise ValueError("publication time has no offset")
+    except KeyError, TypeError, ValueError:
+        published_at = None
+
+    rows = basket.legs
+    if not rows or len(rows) != metrics.get("orders_count"):
+        raise _saved_input_error()
+    groups = {group.id: group.selected for group in basket.groups}
+    memberships: dict[str, set[str]] = {}
+    for group_id, leg_id in basket.links:
+        if group_id not in groups:
+            raise _saved_input_error()
+        memberships.setdefault(leg_id, set()).add(group_id)
+    if memberships.keys() != {row.id for row in rows}:
+        raise _saved_input_error()
+    lot_rows: dict[str, list[RecommendationSelectedLot]] = {}
+    for lot in basket.lots:
+        lot_rows.setdefault(lot.leg_id, []).append(lot)
+    securities = {security.security_id: security.identity.ticker for security in inputs.securities}
+    legs: list[ConsolidatedLeg] = []
+    for row in rows:
+        ticker = securities.get(row.security_id)
+        side = row.side
+        details = row.details
+        if not isinstance(details, dict):
+            raise _saved_input_error()
+        linked = details.get("group_ids")
+        dependencies = details.get("depends_on_leg_ids")
+        lots = lot_rows.get(row.id, [])
+        if (
+            row.account_id != account.id
+            or not ticker
+            or side not in ("BUY", "SELL")
+            or not isinstance(linked, list)
+            or not all(isinstance(value, str) for value in linked)
+            or set(linked) != memberships[row.id]
+            or len(linked) != len(memberships[row.id])
+            or row.group_id not in linked
+            or not all(groups[group_id] for group_id in linked)
+            or not isinstance(dependencies, list)
+            or not all(isinstance(value, str) for value in dependencies)
+            or any(lot.selected is not True for lot in lots)
+        ):
+            raise _saved_input_error()
+        legs.append(
+            ConsolidatedLeg(
+                leg_id=row.id,
+                ticker=ticker,
+                side=side,
+                shares=row.shares,
+                estimated_unit_price_usd=row.estimated_unit_price_usd,
+                sequence=row.sequence,
+                group_ids=tuple(linked),
+                depends_on_leg_ids=tuple(dependencies),
+                selected_lots=tuple(LotAllocation(lot.broker_lot_id, lot.shares) for lot in lots),
+            )
+        )
+    # The publication already passed the gain comparison. Recheck all frozen basket constraints
+    # without repeating search or substituting the current portfolio or policy.
+    sale_ids: set[str] = set()
+    for leg in legs:
+        if leg.side == "SELL":
+            sale_ids.add(leg.leg_id)
+        elif set(leg.depends_on_leg_ids) != sale_ids:
+            raise _saved_input_error()
+    validation = validate_basket(inputs, legs, mode=_saved_mode(run))
+    evaluation = validation.evaluation
+    if not validation.accepted or evaluation is None or validation.tax is None:
+        raise _saved_input_error()
+    if metrics.get("cash_after_usd") != str(evaluation.proposed.cash_usd):
+        raise _saved_input_error()
+    effects = {effect.broker_lot_id: effect for effect in evaluation.lot_effects}
+    frozen_lots = {lot.broker_lot_id: lot for lot in inputs.lots}
+    if (
+        sorted(effects) != metrics.get("selected_lot_ids")
+        or len(effects) != metrics.get("lots_sold_count")
+        or any(
+            row.st_lt_term != effects[row.broker_lot_id].term
+            or row.realized_pl_usd != effects[row.broker_lot_id].realized_pl_usd
+            or row.acquired_date != frozen_lots[row.broker_lot_id].acquired_date
+            for lots in lot_rows.values()
+            for row in lots
+        )
+    ):
+        raise _saved_input_error()
+    comparisons = operation_details.get("comparisons")
+    strongest = evidence.get("strongest_loss_first")
+    if evaluation.gross_gain_usd and (
+        not isinstance(comparisons, dict)
+        or comparisons.get("loss_first") != "validated"
+        or not isinstance(strongest, list)
+        or len(strongest) != 2
+    ):
+        raise _saved_input_error()
+    return inputs, tuple(legs), validation, published_at
+
+
+def _review_input_projection(bundle: dict[str, object]) -> dict[str, object]:
+    # Phase C mode-bearing records retain their original bytes and checksums.
+    # Retired settings are not review facts and are never projected into a solve.
+    policy = bundle["policy"]
+    if not isinstance(policy, dict):
+        raise TypeError("invalid frozen policy")
+    settings, allocation = policy["settings"], policy["allocation"]
+    if not isinstance(settings, dict) or not isinstance(allocation, dict):
+        raise TypeError("invalid frozen policy")
+    setting_keys = {field.name for field in fields(PolicySettings)}
+    if not setting_keys.issubset(settings):
+        raise ValueError("missing frozen financial facts")
+    retired = {
+        "max_sell_tickers_per_batch",
+        "max_sell_lots_per_batch",
+        "max_total_orders_per_batch",
+        "objective_band_weight",
+        "objective_allocation_weight",
+        "objective_tax_weight",
+        "objective_cleanup_weight",
+    }
+    return {
+        **bundle,
+        "policy": {
+            **policy,
+            "settings": {key: value for key, value in settings.items() if key not in retired},
+            "allocation": {
+                key: value for key, value in allocation.items() if key != "us_etf_target_pct"
+            },
+        },
+    }
+
+
+def _review_portfolio_effects(raw: object) -> object:
+    if not isinstance(raw, dict):
+        return raw
+    transition = raw.get("us_transition")
+    if not isinstance(transition, dict):
+        return raw
+    target = transition.get("target")
+    if not isinstance(target, dict):
+        return raw
+    return {
+        **raw,
+        "us_transition": {
+            **transition,
+            "target": {
+                key: value
+                for key, value in target.items()
+                if key not in {"etf_pct", "direct_index_pct"}
+            },
+        },
+    }
 
 
 def _run_state(session: Session, run_id: str, revision: int) -> _RunState:
@@ -1962,13 +2375,14 @@ def _run_state(session: Session, run_id: str, revision: int) -> _RunState:
             "Only completed optimizer runs can be reviewed",
             status_code=409,
         )
-    mode = run.batch_settings.get("mode")
-    if mode not in ("orders_20", "full_portfolio") or run.proposed_trade_date is None:
-        raise AppError(
-            "optimizer_run_not_editable",
-            "This saved basket can be read and exported but was not created with a planning mode",
-            status_code=409,
-        )
+    try:
+        mode = _saved_mode(run)
+    except ValueError as exc:
+        raise _saved_input_error() from exc
+    frozen_inputs = _financial_inputs_for_saved_run(run)
+    assert_transition_current(
+        session, frozen_inputs.transition_revision, frozen_inputs.proposed_trade_date
+    )
     current_account = session.get(Account, 1)
     if current_account is not None and current_account.source.upper() == "ETRADE":
         sync_state = session.get(SyncState, 1)
@@ -2010,14 +2424,13 @@ def _run_state(session: Session, run_id: str, revision: int) -> _RunState:
             details={"basket_unchanged": True},
         )
     # Current inputs authorize the edit; the saved inputs supply the re-solve evidence.
-    prepared = replace(prepared, inputs=_financial_inputs_for_saved_run(run))
+    prepared = replace(prepared, inputs=frozen_inputs)
     universe, _selected_by_core, current_selected_lots = _existing_group_state(session, run)
-    metrics = run.metrics if isinstance(run.metrics, dict) else {}
     return _RunState(
         run_id=run.id,
         input_fingerprint=run.input_fingerprint or "",
         source_generation=run.source_generation,
-        basket_revision=int(metrics.get("basket_revision", 0)),
+        basket_revision=revision,
         prepared=prepared,
         group_rows=tuple(
             {
@@ -2047,7 +2460,7 @@ def _run_state(session: Session, run_id: str, revision: int) -> _RunState:
 
 
 def _assert_same_run_state(session: Session, state: _RunState) -> None:
-    revision = func.coalesce(func.json_extract(OptimizerRun.metrics, "$.basket_revision"), 0)
+    revision = func.json_extract(OptimizerRun.metrics, "$.basket_revision")
     result = cast(
         CursorResult[Any],
         session.execute(
@@ -2301,6 +2714,9 @@ def publish_optimizer_result(
     publication: ResultPublication | None = None,
 ) -> OptimizerRun:
     """Write a confirmed basket in the operation owner's publication transaction."""
+    assert_transition_current(
+        session, prepared.inputs.transition_revision, prepared.proposed_trade_date
+    )
     if selection is None:
         run = _new_run(prepared)
         if publication is not None:
@@ -2337,7 +2753,7 @@ def _group_warnings(group: RecommendationGroup) -> list[str]:
     return _unique_strings(group.impact.get("warnings") if isinstance(group.impact, dict) else None)
 
 
-def real_run_summary(run: OptimizerRun, session: Session) -> dict[str, object]:
+def _run_summary(run: OptimizerRun, inputs: FinancialInputs) -> dict[str, object]:
     source_metadata = run.frozen_input_bundle.get("source_metadata")
     metrics = run.metrics if isinstance(run.metrics, dict) else {}
     estimated_tax = metrics.get("estimated_tax_benefit_usd")
@@ -2351,13 +2767,13 @@ def real_run_summary(run: OptimizerRun, session: Session) -> dict[str, object]:
         "ready": "complete",
         "no_trade": "complete",
         "infeasible": "infeasible",
-        "deadline_exceeded": "timeout",
         "configuration_required": "failed",
     }.get(optimizer_status, run.status.lower())
+    effects = _review_portfolio_effects(metrics.get("portfolio_effects"))
     return {
         "run_id": run.id,
         "basket_revision": basket_revision(run),
-        "mode": run.batch_settings.get("mode"),
+        "mode": _saved_mode(run),
         "status": status,
         "policy_revision_id": run.policy_revision_id,
         "source_generation": run.source_generation,
@@ -2370,7 +2786,7 @@ def real_run_summary(run: OptimizerRun, session: Session) -> dict[str, object]:
         "actionable": False,
         "input_fingerprint": run.input_fingerprint,
         "source_checksum": run.frozen_input_bundle.get("source_checksum"),
-        "batch_settings": run.batch_settings or {},
+        "batch_settings": run.batch_settings,
         "estimated_realized_st_usd": str(metrics.get("estimated_realized_st_usd", "0")),
         "estimated_realized_lt_usd": str(metrics.get("estimated_realized_lt_usd", "0")),
         "estimated_tax_benefit_usd": str(estimated_tax) if estimated_tax is not None else None,
@@ -2380,21 +2796,23 @@ def real_run_summary(run: OptimizerRun, session: Session) -> dict[str, object]:
         "orders_count": int(metrics.get("orders_count", 0)),
         "cash_before_usd": metrics.get("cash_before_usd"),
         "cash_after_usd": metrics.get("cash_after_usd"),
-        "portfolio_effects": metrics.get("portfolio_effects"),
+        "portfolio_effects": effects,
         "constraints_satisfied": metrics.get("constraints_satisfied"),
         "no_trade_reason": metrics.get("no_trade_reason"),
         "warnings": run.warnings,
         "tax_profile_configured": bool(metrics.get("tax_profile_configured", False)),
         "optimizer_metrics": {
-            key: value for key, value in metrics.items() if key != DIAGNOSTICS_KEY
+            key: effects if key == "portfolio_effects" else value
+            for key, value in metrics.items()
+            if key != DIAGNOSTICS_KEY
         },
-        "frozen_display_context": _run_display_context(run),
+        "frozen_display_context": _run_display_context(inputs),
     }
 
 
 def real_run_recommendations(session: Session, run: OptimizerRun) -> dict[str, object]:
-    response = real_run_summary(run, session)
-    frozen_inputs = _financial_inputs_for_saved_run(run)
+    frozen_inputs = _financial_inputs_for_saved_run(run, for_review=True)
+    response = _run_summary(run, frozen_inputs)
     groups = session.scalars(
         select(RecommendationGroup)
         .where(RecommendationGroup.run_id == run.id)
@@ -2424,7 +2842,9 @@ def real_run_recommendations(session: Session, run: OptimizerRun) -> dict[str, o
                 "rationale": group.rationale,
                 "estimated_benefit_usd": None,
                 "impact": {
-                    key: group.impact.get(key)
+                    key: _review_portfolio_effects(group.impact.get(key))
+                    if key == "portfolio_effects"
+                    else group.impact.get(key)
                     for key in (
                         "wash_status",
                         "selected_sell_lots_count",

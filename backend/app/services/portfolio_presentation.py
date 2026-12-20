@@ -80,8 +80,6 @@ def present_portfolio_evaluation(
                 "us_sleeve_whole_portfolio_pct": str(
                     transition.target.us_sleeve_whole_portfolio_pct
                 ),
-                "etf_pct": str(transition.target.etf_pct),
-                "direct_index_pct": str(transition.target.direct_index_pct),
             },
             "direct_equity_count": transition.direct_equity_count,
             "completion_etf_tickers": list(transition.completion_etf_tickers),

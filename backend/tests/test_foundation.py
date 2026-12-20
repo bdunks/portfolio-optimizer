@@ -60,13 +60,6 @@ def test_policy_settings_are_typed_lossless_and_nested_api_shape_persists(
             "min_tlh_loss_pct": "2.2500000000000000000000000001",
             "min_tlh_loss_usd": "125.50",
             "gain_budget_usd": "250.50",
-            "max_sell_tickers_per_batch": 3,
-            "max_sell_lots_per_batch": 7,
-            "max_total_orders_per_batch": 5,
-            "objective_band_weight": "1.2500000000000000000000000000001",
-            "objective_allocation_weight": "0.50",
-            "objective_tax_weight": "0.75",
-            "objective_cleanup_weight": "2.0",
         }
     )
     response = client.put("/api/v1/policy", json=payload)
@@ -80,12 +73,6 @@ def test_policy_settings_are_typed_lossless_and_nested_api_shape_persists(
     assert revision["settings"]["min_tlh_loss_pct"] == settings["min_tlh_loss_pct"]
     assert revision["settings"]["min_tlh_loss_usd"] == settings["min_tlh_loss_usd"]
     assert revision["settings"]["gain_budget_usd"] == "250.50"
-    assert revision["settings"]["max_sell_lots_per_batch"] == 7
-    assert revision["settings"]["objective_band_weight"] == settings["objective_band_weight"]
-    assert (
-        revision["settings"]["objective_allocation_weight"]
-        == settings["objective_allocation_weight"]
-    )
     assert "sector_bands" not in revision
     with app.state.runtime.session_factory() as session:
         persisted = session.get(Policy, 1)
@@ -93,7 +80,6 @@ def test_policy_settings_are_typed_lossless_and_nested_api_shape_persists(
         assert isinstance(settings["target_retained_net_loss_usd"], str)
         assert isinstance(settings["st_loss_carryforward_usd"], str)
         assert isinstance(settings["min_tlh_loss_pct"], str)
-        assert isinstance(settings["objective_band_weight"], str)
         assert persisted.target_retained_net_loss_usd == Decimal(
             settings["target_retained_net_loss_usd"]
         )
@@ -101,34 +87,9 @@ def test_policy_settings_are_typed_lossless_and_nested_api_shape_persists(
         assert persisted.min_tlh_loss_pct == Decimal(settings["min_tlh_loss_pct"])
         assert persisted.min_tlh_loss_usd == Decimal("125.50")
         assert persisted.gain_budget_usd == Decimal("250.50")
-        assert persisted.max_sell_lots_per_batch == 7
-        assert persisted.objective_band_weight == Decimal(settings["objective_band_weight"])
-        assert persisted.objective_allocation_weight == Decimal("0.50")
 
 
-def test_negative_and_null_core_objective_parameters_are_rejected(
-    seeded_client: tuple[FastAPI, TestClient],
-    policy_payload_builder: PolicyPayloadBuilder,
-) -> None:
-    _, client = seeded_client
-    payload = policy_payload_builder(client)
-    payload["settings"]["objective_tax_weight"] = "-0.01"
-    response = client.put("/api/v1/policy", json=payload)
-    assert response.status_code == 422
-
-    for weight_name in (
-        "objective_band_weight",
-        "objective_allocation_weight",
-        "objective_tax_weight",
-        "objective_cleanup_weight",
-    ):
-        null_payload = policy_payload_builder(client)
-        null_payload["settings"][weight_name] = None
-        null_response = client.put("/api/v1/policy", json=null_payload)
-        assert null_response.status_code == 422
-
-
-def test_flat_top_level_targets_and_us_etf_target_are_exact_decimal(
+def test_flat_top_level_targets_are_exact_decimal(
     seeded_client: tuple[FastAPI, TestClient],
     policy_payload_builder: PolicyPayloadBuilder,
 ) -> None:
@@ -140,15 +101,10 @@ def test_flat_top_level_targets_and_us_etf_target_are_exact_decimal(
     by_key["us_equities"]["target_pct"] = "60.0000000000000000000000000000001"
     by_key["international"]["target_pct"] = "29.9999999999999999999999999999999"
     by_key["cash"]["target_pct"] = "10"
-    payload["settings"]["us_etf_target_pct"] = "12.3456789012345678901234567890123"
 
     saved = client.put("/api/v1/policy", json=payload)
     assert saved.status_code == 200, saved.text
     revision = saved.json()["policy"]
-    assert revision["settings"]["us_etf_target_pct"] == payload["settings"]["us_etf_target_pct"]
-    assert Decimal(revision["settings"]["us_etf_target_pct"]) == Decimal(
-        "12.3456789012345678901234567890123"
-    )
     assert sum((Decimal(row["target_pct"]) for row in revision["sleeves"]), Decimal(0)) == Decimal(
         100
     )

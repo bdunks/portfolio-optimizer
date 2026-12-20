@@ -97,13 +97,6 @@ def _inputs_for_case(family: str, seed: int) -> FinancialInputs:
         min_tlh_loss_usd=Decimal(0),
         gain_budget_usd=gain_budget,
         max_incremental_tax_cost_usd=Decimal(100),
-        max_sell_tickers_per_batch=2,
-        max_sell_lots_per_batch=3,
-        max_total_orders_per_batch=3,
-        objective_band_weight=Decimal("0.20"),
-        objective_allocation_weight=Decimal("0.25"),
-        objective_tax_weight=Decimal("0.25"),
-        objective_cleanup_weight=Decimal("0.15"),
     )
 
     policy = PolicyInput(

@@ -33,6 +33,7 @@ from app.db.models import (
     SyncState,
 )
 from app.db.session import create_database_engine, make_session_factory
+from app.domain.trade_dates import current_eastern_trade_date
 from app.optimizer.core import optimize_worker
 from app.schemas import (
     BrokerSnapshot,
@@ -1334,6 +1335,130 @@ def test_quote_backed_lot_percentage_handles_large_and_tiny_exact_estimates(
         engine.dispose()
 
 
+def _start_transition_opening_stock_value(client: TestClient) -> str | None:
+    reviewed = client.get("/api/v1/policy")
+    started = client.post(
+        "/api/v1/transition/start",
+        json={
+            "expected_revision": 0,
+            "reviewed_policy_save_token": reviewed.headers["ETag"].strip('"'),
+            "reviewed_tax_year": current_eastern_trade_date().year,
+        },
+    )
+    assert started.status_code == 200, started.text
+    value: str | None = started.json()["provisional"]["budget"]["opening"]["direct_stock_value_usd"]
+    return value
+
+
+def test_transition_freezes_accepted_stock_marks_at_start(
+    app_factory: AppFactory,
+    tmp_path: Path,
+) -> None:
+    held = _position()  # Broker-reported value is 100.25 for the one share.
+    responses = [
+        *_successful_cycle(
+            position_rows=(held,),
+            held_price=Decimal("125.50"),
+            candidate_quotes=(_quote("ITOT", timestamp=_epoch_seconds(NOW)),),
+        ),
+        *(
+            _response(
+                _quote_response(_quote("AAA", timestamp=_epoch_seconds(NOW), last=Decimal(price)))
+            )
+            for price in ("150.75", "175.25")
+        ),
+    ]
+    app, engine, _, transport, _ = _publication_app(app_factory, tmp_path, responses)
+    try:
+        with TestClient(app, base_url="http://localhost:8000") as client:
+            activate_test_policy(client, candidate_ticker="ITOT")
+            sync = client.post("/api/v1/portfolio/sync")
+            assert sync.status_code == 200, sync.text
+            portfolio = client.get("/api/v1/portfolio").json()
+            assert Decimal(portfolio["us_transition"]["stock_exit"]["opening_usd"]) == Decimal(
+                "125.50"
+            )
+            assert client.post("/api/v1/portfolio/refresh-prices").status_code == 200
+            portfolio = client.get("/api/v1/portfolio").json()
+            assert Decimal(portfolio["us_transition"]["stock_exit"]["opening_usd"]) == Decimal(
+                "150.75"
+            )
+            calls_before_start = len(transport.calls)
+            assert _start_transition_opening_stock_value(client) == "150.75"
+            assert len(transport.calls) == calls_before_start
+            assert client.post("/api/v1/portfolio/refresh-prices").status_code == 200
+            portfolio = client.get("/api/v1/portfolio").json()
+            assert Decimal(portfolio["us_transition"]["stock_exit"]["opening_usd"]) == Decimal(
+                "175.25"
+            )
+            readback = client.get("/api/v1/transition").json()
+            assert (
+                readback["provisional"]["budget"]["opening"]["direct_stock_value_usd"] == "150.75"
+            )
+    finally:
+        engine.dispose()
+
+
+@pytest.mark.parametrize(
+    ("source", "asset_type", "expected"),
+    [
+        ("ETRADE", "EQUITY", None),
+        ("ETRADE", None, "0"),
+        ("TEST", "EQUITY", "100.25"),
+        ("TEST", "UNCLASSIFIED", None),
+    ],
+    ids=["missing-quote", "known-empty", "nonbroker", "unresolved"],
+)
+def test_transition_stock_reference_preserves_known_and_unavailable_values(
+    app_factory: AppFactory,
+    tmp_path: Path,
+    source: str,
+    asset_type: str | None,
+    expected: str | None,
+) -> None:
+    app = app_factory(
+        database_url=f"sqlite:///{tmp_path / 'opening-reference.sqlite3'}", seed_policy=True
+    )
+    engine = app.state.runtime.engine
+    try:
+        with app.state.runtime.session_factory.begin() as session:
+            # Seed an already published synthetic generation with no cached quotes.
+            session.add_all(
+                [
+                    Account(
+                        id=1,
+                        display_name="Synthetic",
+                        broker_account_id_key="synthetic-reference",
+                        source=source,
+                        as_of=NOW,
+                        cash_usd=Decimal(0),
+                        settled_buying_power_usd=Decimal(0),
+                    ),
+                    SyncState(
+                        id=1, current_generation=1, complete=True, coverage={"positions": True}
+                    ),
+                ]
+            )
+            if asset_type is not None:
+                security = Security(ticker="AAA", asset_type=asset_type)
+                session.add(security)
+                session.flush()
+                session.add(
+                    CurrentPosition(
+                        account_id=1,
+                        security_id=security.id,
+                        sync_generation=1,
+                        as_of=NOW,
+                        shares=Decimal(1),
+                        market_value_usd=Decimal("100.25"),
+                    )
+                )
+        with TestClient(app, base_url="http://localhost:8000") as client:
+            assert _start_transition_opening_stock_value(client) == expected
+    finally:
+        engine.dispose()
+
+
 def test_refresh_prices_updates_overview_and_new_runs_without_syncing(
     app_factory: AppFactory, tmp_path: Path
 ) -> None:
@@ -1369,8 +1494,6 @@ def test_refresh_prices_updates_overview_and_new_runs_without_syncing(
                 client,
                 candidate_ticker="ITOT",
                 replacement_ticker="AAA",
-                allocation_weight="1",
-                tax_weight="1",
                 allocation_targets=("100", "0"),
             )
             assert client.post("/api/v1/portfolio/sync").status_code == 200

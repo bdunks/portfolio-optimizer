@@ -14,7 +14,6 @@ from fractions import Fraction
 from app.domain.allocation import SecurityIdentity
 from app.domain.decimal_math import (
     BUY_SHARE_INCREMENT,
-    exact_sum,
     fraction_to_decimal,
     fraction_to_decimal_preserving_sign,
 )
@@ -32,7 +31,14 @@ from app.domain.portfolio_accounting import (
     mark_price_from_quote,
     planning_mark_fraction_from_inputs,
 )
-from app.domain.tax import TaxEvaluation, TaxProfile, evaluate_tax, marginal_harvest_value
+from app.domain.tax import (
+    TaxEvaluation,
+    TaxProfile,
+    counted_tax_cost,
+    evaluate_tax,
+    marginal_harvest_value,
+    planning_tax_profile,
+)
 from app.domain.us_exposure import StockAlignment, compare_stock_exposure
 from app.domain.wash import (
     BuyWashSaleAssessment,
@@ -47,24 +53,10 @@ from app.schemas import OptimizerMode
 
 _ZERO = Decimal(0)
 _HUNDRED = Decimal(100)
-_OBJECTIVE_WEIGHT_KEYS = (
-    "objective_band_weight",
-    "objective_allocation_weight",
-    "objective_tax_weight",
-    "objective_cleanup_weight",
-)
 
 
 def consolidated_order_limit(mode: OptimizerMode) -> int | None:
     return 20 if mode == "orders_20" else None
-
-
-@dataclass(frozen=True, slots=True)
-class ObjectivePolicy:
-    weights: tuple[tuple[str, Decimal], ...]
-
-    def weight(self, name: str) -> Decimal:
-        return dict(self.weights)[name]
 
 
 @dataclass(frozen=True, slots=True)
@@ -94,7 +86,7 @@ class CandidateValidation:
     objective_components_exact: tuple[tuple[str, Fraction], ...] = ()
     wash_history_reviews: tuple[WashHistoryReviewEvidence, ...] = ()
     harvest_values_usd: tuple[tuple[str, Fraction], ...] = ()
-    # Lexicographic comparison of feasible outcomes, independent of legacy solver diagnostics.
+    # Lexicographic comparison of feasible outcomes, independent of scalar solver diagnostics.
     outcome_key: tuple[Fraction | int, ...] = ()
     alignment: StockAlignment | None = None
     loss_first: CandidateValidation | None = None
@@ -111,40 +103,6 @@ class ReviewValidation:
     funded_no_gain: CandidateValidation | None
     primary_warnings: tuple[str, ...]
     gain_rejection: str | None
-
-
-def read_objective_policy(
-    inputs: FinancialInputs,
-) -> tuple[ObjectivePolicy | None, tuple[str, ...]]:
-    """Read required objective/cost settings as exact Decimals, without adding policy defaults."""
-    settings = inputs.policy.settings
-    configured = (
-        ("objective_band_weight", settings.objective_band_weight),
-        ("objective_allocation_weight", settings.objective_allocation_weight),
-        ("objective_tax_weight", settings.objective_tax_weight),
-        ("objective_cleanup_weight", settings.objective_cleanup_weight),
-    )
-    values: dict[str, Decimal] = {}
-    missing: list[str] = []
-    invalid: list[str] = []
-    for key, value in configured:
-        if value is None:
-            missing.append(key)
-        elif not value.is_finite() or value < 0:
-            invalid.append(key)
-        else:
-            values[key] = value
-    if missing or invalid:
-        reasons = (
-            *(f"configuration_required:{key}" for key in missing),
-            *(f"invalid_configuration:{key}" for key in invalid),
-        )
-        return None, reasons
-    weight_sum = exact_sum(values[key] for key in _OBJECTIVE_WEIGHT_KEYS)
-    if weight_sum <= 0:
-        return None, ("configuration_required:positive_objective_weight_sum",)
-    normalized = tuple((key, values[key] / weight_sum) for key in _OBJECTIVE_WEIGHT_KEYS)
-    return ObjectivePolicy(normalized), ()
 
 
 def _frozen_leg_input_errors(
@@ -338,6 +296,19 @@ def _cash_and_limits(
         else Fraction(tax.incremental_tax_cost_usd)
     ) > Fraction(max_tax):
         reasons.append("max_incremental_tax_cost_exceeded")
+    budget, cap = inputs.transition_budget, inputs.cumulative_tax_cap_usd
+    if budget is not None:
+        remaining = inputs.remaining_gain_budget_usd
+        if remaining is not None and gross_gain > remaining:
+            reasons.append("transition_gain_budget_exceeded")
+        if cap is not None:
+            counted = counted_tax_cost(budget)
+            incremental = tax.incremental_tax_cost_exact_usd
+            if counted is None or incremental is None:
+                if legs:
+                    reasons.append("transition_tax_cost_unverifiable_with_incomplete_rates")
+            elif counted + incremental > Fraction(cap):
+                reasons.append("transition_cumulative_tax_cost_exceeded")
     return reasons
 
 
@@ -562,7 +533,6 @@ def _trade_policy_errors(
 def _objective(
     evaluation: PortfolioEvaluation,
     tax: TaxEvaluation,
-    config: ObjectivePolicy,
     allocation_drift: Fraction,
     band_slack: Fraction,
 ) -> tuple[
@@ -571,7 +541,7 @@ def _objective(
     tuple[tuple[str, Decimal], ...],
     tuple[tuple[str, Fraction], ...],
 ]:
-    """Legacy scalar diagnostics for saved metrics, never a basket comparison."""
+    """Fixed-scale scalar diagnostics, never a basket comparison."""
     portfolio_value = evaluation.current_exact.portfolio_total_usd
     if portfolio_value <= 0:
         return Fraction(0), _ZERO, (), ()
@@ -589,23 +559,20 @@ def _objective(
     cleanup_denominator = max(1, evaluation.position_count_before + evaluation.lot_count_before)
     components_exact = (
         (
-            "objective_band_weight",
-            Fraction(config.weight("objective_band_weight")) * Fraction(band_slack),
+            "band_slack",
+            Fraction(1, 4) * Fraction(band_slack),
         ),
         (
-            "objective_allocation_weight",
-            Fraction(config.weight("objective_allocation_weight")) * Fraction(allocation_drift),
+            "allocation_drift",
+            Fraction(1, 4) * Fraction(allocation_drift),
         ),
         (
-            "objective_tax_weight",
-            Fraction(config.weight("objective_tax_weight"))
-            * tax_cost_exact
-            / Fraction(portfolio_value),
+            "tax_cost",
+            Fraction(1, 4) * tax_cost_exact / Fraction(portfolio_value),
         ),
         (
-            "objective_cleanup_weight",
-            -Fraction(config.weight("objective_cleanup_weight"))
-            * Fraction(cleanup_count, cleanup_denominator),
+            "lot_and_position_reduction",
+            -Fraction(1, 4) * Fraction(cleanup_count, cleanup_denominator),
         ),
     )
     objective_exact = sum((value for _, value in components_exact), Fraction(0))
@@ -649,9 +616,6 @@ def validate_basket(
     mode: OptimizerMode = "orders_20",
 ) -> CandidateValidation:
     """Recompute exact planning feasibility and selected-action wash reviews from frozen inputs."""
-    config, config_errors = read_objective_policy(inputs)
-    if config is None:
-        return CandidateValidation(False, config_errors, (), None, None, (), None, None, None)
     errors: list[str] = []
     warnings: list[str] = []
     normalized_legs = tuple(legs)
@@ -681,7 +645,7 @@ def validate_basket(
         for effect in evaluation.lot_effects
     ):
         warnings.append("nonterminating_lot_realized_pl_reported_to_12_decimal_places")
-    validation_tax_profile = TaxProfile.from_policy_settings(inputs.policy.settings)
+    validation_tax_profile = planning_tax_profile(inputs)
     realized_st_exact = evaluation.realized_st_exact_usd
     realized_lt_exact = evaluation.realized_lt_exact_usd
     realized_st_for_tax: Decimal | Fraction = (
@@ -725,7 +689,7 @@ def validate_basket(
     (allocation_drift, band_slack, drift_errors) = _distance_sum(inputs, evaluation)
     errors.extend(drift_errors)
     objective_value_exact, objective_value, objective_components, objective_components_exact = (
-        _objective(evaluation, tax, config, allocation_drift, band_slack)
+        _objective(evaluation, tax, allocation_drift, band_slack)
     )
     wash_history_reviews = (
         _selected_wash_history_reviews(normalized_legs, wash_assessments, buy_wash_assessments)

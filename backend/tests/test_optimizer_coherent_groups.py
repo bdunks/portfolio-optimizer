@@ -40,6 +40,7 @@ from app.schemas import (
 from app.services import optimizer_service
 from app.services.errors import AppError
 from app.services.run_export import export_run
+from tests.optimizer_test_support import frozen_run_payload
 from tests.optimizer_test_support import shared_funding_case as _shared_funding_case
 
 
@@ -185,24 +186,16 @@ def _seed_real_writer_run(
     batch_settings: dict[str, int | str | None] = {
         "mode": "orders_20",
         "order_limit": 20,
-        "max_sell_tickers_per_batch": 2,
-        "max_sell_lots_per_batch": 2,
-        "max_total_orders_per_batch": 3,
     }
-    input_fingerprint = "real-review-writer-fingerprint"
-    frozen_input_bundle = {
-        **inputs.to_provenance(),
-        "lot_quantity_authority": optimizer_service.LOT_QUANTITY_AUTHORITY,
-        "batch_settings": batch_settings,
-        "input_fingerprint": input_fingerprint,
-    }
+    inputs = replace(inputs, transition_revision=0)
+    frozen_input_bundle, input_fingerprint = frozen_run_payload(inputs, batch_settings)
     prepared = optimizer_service.PreparedOptimizerRun(
         inputs=inputs,
         batch_settings=batch_settings,
         mode="orders_20",
         frozen_input_bundle=frozen_input_bundle,
         input_fingerprint=input_fingerprint,
-        policy_revision_id="1",
+        policy_revision_id=inputs.policy.revision_id,
         source_generation=inputs.source_generation,
         as_of=inputs.account.as_of,
         proposed_trade_date=inputs.proposed_trade_date,
@@ -294,9 +287,6 @@ def test_wash_review_uses_exact_sell_lots_and_shared_buy_funding_groups(
             replace(loss_lot, shares=Decimal(8)),
             replace(loss_lot, broker_lot_id="second-loss", shares=Decimal(1)),
             other_lot,
-        ),
-        policy=replace(
-            inputs.policy, settings=replace(inputs.policy.settings, max_sell_lots_per_batch=4)
         ),
         source_metadata=replace(
             inputs.source_metadata,

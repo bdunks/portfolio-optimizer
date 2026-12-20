@@ -101,6 +101,26 @@ class Account(Base):
     as_of: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
 
 
+class ManagedTransition(Base):
+    __tablename__ = "managed_transition"
+    __table_args__ = (
+        CheckConstraint("revision > 0", name="ck_transition_revision"),
+        CheckConstraint("status IN ('active', 'paused', 'finished')", name="ck_transition_status"),
+    )
+
+    account_id: Mapped[int] = mapped_column(ForeignKey("account.id"), primary_key=True)
+    transition_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    revision: Mapped[int] = mapped_column(Integer, nullable=False)
+    status: Mapped[Literal["active", "paused", "finished"]] = mapped_column(
+        String(12), nullable=False
+    )
+    tax_year: Mapped[int] = mapped_column(Integer, nullable=False)
+    started_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
+    opening: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
+    counted: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
+
+
 class Security(Base):
     __tablename__ = "security"
     __table_args__ = (
@@ -365,9 +385,6 @@ class Policy(Base):
     __table_args__ = (CheckConstraint("id = 1", name="ck_policy_singleton"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
-    us_etf_target_pct: Mapped[Decimal] = mapped_column(
-        DecimalText(), nullable=False, default=Decimal(100), server_default=text("'100'")
-    )
     save_token: Mapped[str] = mapped_column(
         String(36), nullable=False, default=lambda: str(uuid4())
     )
@@ -399,21 +416,6 @@ class Policy(Base):
     )
     gain_budget_usd: Mapped[Decimal | None] = mapped_column(DecimalText())
     max_incremental_tax_cost_usd: Mapped[Decimal | None] = mapped_column(DecimalText())
-    max_sell_tickers_per_batch: Mapped[int] = mapped_column(Integer, nullable=False, default=10)
-    max_sell_lots_per_batch: Mapped[int] = mapped_column(Integer, nullable=False, default=20)
-    max_total_orders_per_batch: Mapped[int] = mapped_column(Integer, nullable=False, default=12)
-    objective_band_weight: Mapped[Decimal] = mapped_column(
-        DecimalText(), nullable=False, default=Decimal("1.0")
-    )
-    objective_allocation_weight: Mapped[Decimal] = mapped_column(
-        DecimalText(), nullable=False, default=Decimal("1.0")
-    )
-    objective_tax_weight: Mapped[Decimal] = mapped_column(
-        DecimalText(), nullable=False, default=Decimal("1.0")
-    )
-    objective_cleanup_weight: Mapped[Decimal] = mapped_column(
-        DecimalText(), nullable=False, default=Decimal("1.0")
-    )
     stock_exit: Mapped[Literal["hold", "full"]] = mapped_column(
         String(4), nullable=False, default="hold", server_default=text("'hold'")
     )

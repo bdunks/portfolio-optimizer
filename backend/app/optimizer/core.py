@@ -52,9 +52,10 @@ from app.domain.portfolio_accounting import (
 from app.domain.tax import (
     TaxAffineRegion,
     TaxProfile,
+    counted_tax_cost,
     enumerate_tax_regions,
     evaluate_tax,
-    tax_value,
+    planning_tax_profile,
 )
 from app.domain.trade_dates import classify_holding_period
 from app.domain.us_exposure import compare_stock_exposure
@@ -76,11 +77,9 @@ from app.optimizer.diagnostics import (
 from app.optimizer.runtime import StageReporter
 from app.optimizer.validation import (
     CandidateValidation,
-    ObjectivePolicy,
     WashHistoryReviewEvidence,
     consolidated_order_limit,
     gain_progress_error,
-    read_objective_policy,
     sale_blocker,
     validate_basket,
     validate_candidate,
@@ -175,7 +174,7 @@ class _SaleCandidate:
     sleeve: str | None = None
     rank_components: tuple[Fraction, ...] = ()
 
-    def share_ceiling(self, gain_budget: Decimal | None) -> Decimal:
+    def share_ceiling(self, gain_budget: Fraction | None) -> Decimal:
         """An individual gain cannot exceed the entire gross cap, even with offset losses."""
         if gain_budget is not None and self.gain_total_exact > gain_budget:
             ceiling = Fraction(self.maximum_shares) * Fraction(gain_budget) / self.gain_total_exact
@@ -315,7 +314,6 @@ def _current_overweight_rank(
 
 def _screen(
     request: OptimizerRequest,
-    config: ObjectivePolicy,
     counts: ScreeningCounts,
     variants: list[dict[str, object]],
     evidence: dict[str, object],
@@ -330,7 +328,7 @@ def _screen(
     warnings: list[str] = []
     position_by_ticker = {row.ticker.upper(): row for row in inputs.positions}
     security_by_ticker = {row.identity.ticker.upper(): row for row in inputs.securities}
-    inputs_profile = TaxProfile.from_policy_settings(inputs.policy.settings)
+    inputs_profile = planning_tax_profile(inputs)
     full_exit = inputs.policy.settings.stock_exit == "full"
     opening = compare_stock_exposure(inputs, baseline) if full_exit else None
     if not full_exit and any(
@@ -393,7 +391,7 @@ def _screen(
         gain_per_share = fraction_to_decimal(gain_total_exact / Fraction(maximum_shares))
         types = ("etf_tlh", "retired_sleeve_exit") if sleeve in retired else ("etf_tlh",)
         if position.asset_type == "EQUITY":
-            if gain_total_exact > 0 and inputs.policy.settings.gain_budget_usd == 0:
+            if gain_total_exact > 0 and inputs.remaining_gain_budget_usd == 0:
                 counts.record("gain_budget_usd_exceeded", "SELL", ticker, sleeve)
                 continue
             types = ("stock_exit",)
@@ -423,13 +421,9 @@ def _screen(
                 inputs, baseline, position, fraction_to_decimal(notional)
             )
             rank_components = (
-                Fraction(config.weight("objective_tax_weight"))
-                * tax_benefit_exact
-                / Fraction(total)
-                if total
-                else Fraction(0),
-                Fraction(config.weight("objective_band_weight")) * Fraction(band_bonus),
-                Fraction(config.weight("objective_allocation_weight")) * Fraction(allocation_bonus),
+                Fraction(1, 4) * tax_benefit_exact / Fraction(total) if total else Fraction(0),
+                Fraction(1, 4) * Fraction(band_bonus),
+                Fraction(1, 4) * Fraction(allocation_bonus),
             )
         rank = sum(rank_components, Fraction(0))
         candidates.append(
@@ -1211,14 +1205,13 @@ def _screen(
     return tuple(screens), (_HARVEST_VARIANTS_TRUNCATED,) if truncated else ()
 
 
-def _cp_float(value: Decimal) -> float:
+def _cp_float(value: Decimal | Fraction) -> float:
     return float(value)
 
 
 def _model_region(
     request: OptimizerRequest,
     screen: _Screen,
-    config: ObjectivePolicy,
     profile: TaxProfile,
     region: TaxAffineRegion | None,
 ) -> tuple[cp.Problem, tuple[cp.Variable, ...], tuple[cp.Variable, ...]]:
@@ -1320,24 +1313,25 @@ def _model_region(
         _cp_float(inputs.account.settled_buying_power_usd) + sell_proceeds - buy_spend >= 0
     )
 
-    gain_budget = inputs.policy.settings.gain_budget_usd
+    gain_budget = inputs.remaining_gain_budget_usd
     if gain_budget is not None:
         constraints.append(net_st_gain_budget + net_lt_gain_budget <= _cp_float(gain_budget))
 
     max_tax = inputs.policy.settings.max_incremental_tax_cost_usd
     if max_tax is not None and not max_tax.is_finite():
         raise ValueError("invalid decimal policy setting: max_incremental_tax_cost_usd")
+    cumulative_cap = inputs.cumulative_tax_cap_usd
     incremental_tax: Any = cp.Constant(0.0)
     if region is not None:
-        post_st = _cp_float(profile.baseline_st_net_usd) + realized_st
-        post_lt = _cp_float(profile.baseline_lt_net_usd) + realized_lt
+        post_st = _cp_float(profile.baseline_st_net_exact_usd) + realized_st
+        post_lt = _cp_float(profile.baseline_lt_net_exact_usd) + realized_lt
         for half_plane in region.inequalities:
             constraints.append(
                 _cp_float(half_plane.short_term_coefficient) * post_st
                 + _cp_float(half_plane.long_term_coefficient) * post_lt
                 <= _cp_float(half_plane.upper_bound_usd)
             )
-        baseline_tax = tax_value(profile, profile.baseline_st_net_usd, profile.baseline_lt_net_usd)
+        baseline_tax = profile.baseline_tax_exact_usd
         assert baseline_tax is not None
         incremental_tax = (
             _cp_float(region.short_term_coefficient) * post_st
@@ -1347,7 +1341,13 @@ def _model_region(
         )
         if max_tax is not None:
             constraints.append(incremental_tax <= _cp_float(max_tax))
-    elif max_tax is not None and (screen.sales or screen.buys):
+        if cumulative_cap is not None and inputs.transition_budget is not None:
+            already_counted = counted_tax_cost(inputs.transition_budget)
+            assert already_counted is not None
+            constraints.append(
+                incremental_tax <= _cp_float(Fraction(cumulative_cap) - already_counted)
+            )
+    elif (max_tax is not None or cumulative_cap is not None) and (screen.sales or screen.buys):
         # Without complete rates the configured tax-cost cap cannot be independently proven.
         constraints.extend(variable == 0 for variable in (*sell_vars, *buy_vars))
     total = baseline.current.portfolio_total_usd
@@ -1377,9 +1377,8 @@ def _model_region(
 
     # Relaxation only proposes sale quantities. Rank actual baskets by exact outcomes.
     objective = cp.Minimize(
-        _cp_float(config.weight("objective_band_weight")) * sum(band_terms, cp.Constant(0.0))
-        + _cp_float(config.weight("objective_allocation_weight"))
-        * sum(allocation_terms, cp.Constant(0.0))
+        0.25 * sum(band_terms, cp.Constant(0.0))
+        + 0.25 * sum(allocation_terms, cp.Constant(0.0))
         + (incremental_tax - retirement) / _cp_float(total)
     )
     problem = cp.Problem(objective, constraints)
@@ -2156,27 +2155,6 @@ def _optimize(
 ) -> OptimizerResult:
     inputs = request.inputs
     mode = request.mode
-    config, config_errors = read_objective_policy(inputs)
-    if config is None:
-        meta = _metadata(
-            inputs,
-            "configuration_required",
-            None,
-            (),
-            0,
-            0,
-            False,
-            0,
-            (),
-            (),
-            None,
-            None,
-            None,
-            None,
-            0,
-            config_errors,
-        )
-        return OptimizerResult("configuration_required", (), meta)
     screening_errors = _screening_errors(inputs)
     if screening_errors:
         meta = _metadata(
@@ -2222,7 +2200,7 @@ def _optimize(
 
     if report is not None:
         report("comparing")
-    screens, screen_errors = _screen(request, config, counts, variants, evidence)
+    screens, screen_errors = _screen(request, counts, variants, evidence)
     evidence["screen_status"] = "incomplete" if screen_errors else "complete"
     evidence["screen_reasons"] = bounded(screen_errors, len(screen_errors))
     variants_truncated = _HARVEST_VARIANTS_TRUNCATED in screen_errors
@@ -2268,7 +2246,10 @@ def _optimize(
     funded_screen = next((row for row in screens if row.funded_no_gain), None)
     baseline_result = validate_candidate(inputs, (), mode=mode)
     if (
-        not baseline_result.accepted
+        (
+            not baseline_result.accepted
+            and baseline_result.reasons != ("transition_cumulative_tax_cost_exceeded",)
+        )
         or baseline_result.objective_value is None
         or baseline_result.objective_value_exact is None
     ):
@@ -2305,7 +2286,7 @@ def _optimize(
     evidence["no_trade_objective"] = objective(baseline_result)
     baseline_objective = baseline_result.objective_value
     baseline_key = baseline_result.outcome_key
-    profile = TaxProfile.from_policy_settings(inputs.policy.settings)
+    profile = planning_tax_profile(inputs)
     sale_screens = tuple(row for row in screens if row.sales)
     has_gains = any(row.gain_enabled for row in sale_screens)
     if profile.tax_rates_complete:
@@ -2325,11 +2306,17 @@ def _optimize(
     cash_only_legs: tuple[ConsolidatedLeg, ...] | None = None
     loss_first = baseline_result
     loss_first_legs: tuple[ConsolidatedLeg, ...] = ()
-    funded_best = baseline_result if funded_screen is not None and not funded_screen.sales else None
+    funded_best = (
+        baseline_result
+        if baseline_result.accepted and funded_screen is not None and not funded_screen.sales
+        else None
+    )
     funded_legs: tuple[ConsolidatedLeg, ...] | None = () if funded_best is not None else None
     # Cash remains a loss-first comparator on re-solve, never a substitute for selected lots.
     fresh = request.sell_lot_ids is None
-    comparisons: list[tuple[str, str]] = [("no_trade", "validated")]
+    comparisons: list[tuple[str, str]] = [
+        ("no_trade", "validated" if baseline_result.accepted else "rejected")
+    ]
     if not request.sell_lot_ids or has_gains:
         cash_screen = (
             replace(screen, sales=(), buys=screen.cash_buys, diagnostic_variant=-1)
@@ -2345,7 +2332,9 @@ def _optimize(
             evidence["cash_only"] = {"accepted": cash_result.accepted, "orders": len(cash_legs)}
             if cash_result.accepted:
                 cash_only_legs = cash_legs
-        if cash_result.accepted and cash_result.outcome_key < best_key:
+        if cash_result.accepted and (
+            not best_validation.accepted or cash_result.outcome_key < best_key
+        ):
             loss_first, loss_first_legs = cash_result, cash_legs
             if not request.sell_lot_ids:
                 best_key = cash_result.outcome_key
@@ -2392,7 +2381,6 @@ def _optimize(
             problem, sell_vars, buy_vars = _model_region(
                 replace(request, sell_lot_ids=None) if comparison_only else request,
                 screen,
-                config,
                 profile,
                 region,
             )
@@ -2458,7 +2446,7 @@ def _optimize(
                 mandatory_clearance_shares.get(candidate.lot.broker_lot_id, _ZERO),
                 _decimal_solution(
                     variable.value,
-                    candidate.share_ceiling(inputs.policy.settings.gain_budget_usd),
+                    candidate.share_ceiling(inputs.remaining_gain_budget_usd),
                     minimum_shares,
                     snap_tolerance=_SOLVER_ROUNDING_TOLERANCE,
                     relative_ceiling="stock_exit" in candidate.categories,
@@ -2586,7 +2574,7 @@ def _optimize(
                     funded_best, funded_legs = validation, repaired
             else:
                 compared |= not screen.gain_enabled
-                if validation.outcome_key < loss_first.outcome_key:
+                if not loss_first.accepted or validation.outcome_key < loss_first.outcome_key:
                     loss_first, loss_first_legs = validation, repaired
         if comparison_only:
             region_row["decision"] = "loss_first_comparison_only"
@@ -2601,7 +2589,11 @@ def _optimize(
         ):
             region_row["decision"] = reason
             continue
-        if validation.outcome_key < best_key or (request.sell_lot_ids and not best_legs):
+        if (
+            not best_validation.accepted
+            or validation.outcome_key < best_key
+            or (request.sell_lot_ids and not best_legs)
+        ):
             previous = evidence["winning_region"]
             if isinstance(previous, dict):
                 previous["decision"] = "superseded"
@@ -2620,6 +2612,7 @@ def _optimize(
                 )
             )
 
+    compared = compared and loss_first.accepted
     comparison = _cohere_trade_group_legs(loss_first_legs) if compared else None
     if funded_legs is not None:
         funded_legs = _cohere_trade_group_legs(funded_legs)

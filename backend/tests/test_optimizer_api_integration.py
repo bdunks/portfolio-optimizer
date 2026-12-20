@@ -7,7 +7,7 @@ import json
 import os
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from functools import partial
 from pathlib import Path
@@ -18,15 +18,28 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from httpx2 import Response
-from sqlalchemy import Connection, event, func, select
+from requests import PreparedRequest
+from sqlalchemy import Connection, event, func, select, text
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from app.db.migrate import upgrade_database
-from app.db.models import Account, OptimizerOperation, OptimizerRun, Policy, SyncState
+from app.db.models import (
+    Account,
+    BrokerTransaction,
+    ManagedTransition,
+    OptimizerOperation,
+    OptimizerRun,
+    Policy,
+    RecommendationLeg,
+    RecommendationSelectedLot,
+    SyncState,
+)
 from app.db.session import create_database_engine, make_session_factory
 from app.domain.financial_inputs import FinancialInputs
 from app.domain.portfolio_accounting import ConsolidatedLeg, LotAllocation
+from app.domain.trade_dates import current_eastern_trade_date
+from app.domain.transition import LOCKED_POLICY_FIELDS
 from app.optimizer.core import OptimizerMetadata, OptimizerRequest, OptimizerResult, optimize_worker
 from app.optimizer.diagnostics import DIAGNOSTICS_KEY
 from app.optimizer.runtime import StageReporter
@@ -45,6 +58,7 @@ from app.services.optimizer_operations import (
 from app.services.optimizer_review import validate_review
 from app.services.sync import refresh_prices
 from tests.etrade_snapshot_support import (
+    BALANCE_AS_OF_MS,
     HISTORY_END,
     HISTORY_START,
     NOW,
@@ -121,23 +135,30 @@ def _app(
     transactions: tuple[dict[str, object], ...] = (),
     lots: tuple[dict[str, object], ...] | None = None,
     holding: str = "VTI",
+    holding_shares: Decimal = Decimal(1),
+    snapshot_at: datetime | None = None,
     worker: SearchWorker = optimize_worker,
     validator: Validator | None = None,
     prepare: PreparationWorker | None = None,
 ) -> tuple[FastAPI, TestClient]:
     engine = create_database_engine(f"sqlite:///{tmp_path / name}")
     upgrade_database(engine)
+    clock = snapshot_at or NOW
+    history_end = clock.date()
     broker, _, _ = adapter(
         [
             *http_responses(
-                position_rows=(position(holding),), lot_rows=lots, transaction_rows=transactions
+                position_rows=(position(holding, shares=holding_shares),),
+                lot_rows=lots,
+                transaction_rows=transactions,
+                balance_source=int(clock.timestamp()) * 1000 if snapshot_at else BALANCE_AS_OF_MS,
             ),
             response(
                 quote_response(
-                    quote("ITOT", timestamp=int(NOW.timestamp())),
-                    quote("VTI", timestamp=int(NOW.timestamp()), last=Decimal("100.25")),
+                    quote("ITOT", timestamp=int(clock.timestamp())),
+                    quote("VTI", timestamp=int(clock.timestamp()), last=Decimal("100.25")),
                     *(
-                        [quote(holding, timestamp=int(NOW.timestamp()), last=Decimal("100.25"))]
+                        [quote(holding, timestamp=int(clock.timestamp()), last=Decimal("100.25"))]
                         if holding != "VTI"
                         else []
                     ),
@@ -145,8 +166,9 @@ def _app(
             ),
         ],
         session_factory=make_session_factory(engine),
-        history_start_date=HISTORY_START,
-        history_end_date=HISTORY_END,
+        history_start_date=history_end - (HISTORY_END - HISTORY_START),
+        history_end_date=history_end,
+        clock=lambda: clock,
     )
     app = app_factory(
         engine=engine,
@@ -163,8 +185,1001 @@ def _app(
     return app, client
 
 
+TRANSITION = "/api/v1/transition"
+
+
+def _open_transition(client: TestClient, revision: int = 0) -> Response:
+    policy = client.get("/api/v1/policy")
+    return client.post(
+        f"{TRANSITION}/start",
+        json={
+            "expected_revision": revision,
+            "reviewed_policy_save_token": policy.headers["ETag"].strip('"'),
+            "reviewed_tax_year": current_eastern_trade_date().year,
+        },
+    )
+
+
 def _fresh(client: TestClient, *, trade_date: date = HISTORY_END) -> Response:
     return confirmed_basket(client, start_fresh(client, trade_date))
+
+
+def test_transition_lifecycle_locks_policy_without_mutating_saved_facts(
+    app_factory: AppFactory,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app, client = _app(app_factory, tmp_path, "transition-lifecycle.sqlite3")
+    try:
+        with client:
+            first = client.get(TRANSITION).json()
+            assert (first["status"], first["revision"]) == ("not_started", 0)
+            prior = client.get("/api/v1/policy")
+            facts = prior.json()["policy"]["settings"]
+            changed = prior.json()["policy"]
+            changed["settings"].update(
+                ytd_realized_st_usd="123",
+                lt_loss_carryforward_usd="2",
+                short_term_tax_rate="0.31",
+                target_retained_net_loss_usd="4000",
+            )
+            wrong_year = client.post(
+                f"{TRANSITION}/start",
+                json={
+                    "expected_revision": 0,
+                    "reviewed_policy_save_token": prior.headers["ETag"].strip('"'),
+                    "reviewed_tax_year": current_eastern_trade_date().year - 1,
+                },
+            )
+            assert wrong_year.status_code == 409
+            response = _open_transition(client)
+            assert response.status_code == 200, response.text
+            opened = response.json()
+            assert opened["tax_facts_locked"]
+            assert (
+                opened["provisional"]["budget"]["opening"]["tax"]["ytd_realized_st_usd"]
+                == facts["ytd_realized_st_usd"]
+            )
+            assert _open_transition(client, opened["revision"]).status_code == 409
+            paused = client.post(
+                f"{TRANSITION}/lifecycle/pause", json={"expected_revision": opened["revision"]}
+            ).json()
+            assert paused["status"] == "paused"
+            assert (
+                client.put("/api/v1/policy", json=changed).json()["code"]
+                == "transition_tax_facts_locked"
+            )
+            assert client.get("/api/v1/policy").json() == prior.json()
+            activate_test_policy(
+                client,
+                candidate_ticker="ITOT",
+                replacement_ticker="VTI",
+                allocation_targets=("80", "20"),
+            )
+            assert client.get("/api/v1/policy").json()["policy"]["sleeves"][0]["etfs"] == [
+                "ITOT",
+                "VTI",
+            ]
+            assert (
+                client.post(
+                    f"{TRANSITION}/lifecycle/finish", json={"expected_revision": opened["revision"]}
+                ).json()["code"]
+                == "stale_transition_revision"
+            )
+            resumed = client.post(
+                f"{TRANSITION}/lifecycle/resume", json={"expected_revision": paused["revision"]}
+            ).json()
+            assert resumed["provisional"] == opened["provisional"]
+            wrong_trade_year = current_eastern_trade_date().replace(
+                month=1, day=1, year=current_eastern_trade_date().year + 1
+            )
+            blocked = start_fresh(client, wrong_trade_year)
+            assert blocked.status_code == 409
+            assert blocked.json()["details"]["reason"] == "tax_year_changed"
+            with monkeypatch.context() as clock:
+                clock.setattr(
+                    "app.services.managed_transition.current_eastern_trade_date",
+                    lambda: wrong_trade_year,
+                )
+                rollover = client.get(TRANSITION).json()
+                assert rollover["planning_block_reason"] == "tax_year_changed"
+                assert rollover["tax_facts_locked"]
+                assert rollover["revision"] == resumed["revision"]
+                assert (
+                    start_fresh(client, current_eastern_trade_date()).json()["details"]["reason"]
+                    == "tax_year_changed"
+                )
+            finished = client.post(
+                f"{TRANSITION}/lifecycle/finish", json={"expected_revision": resumed["revision"]}
+            ).json()
+            assert finished["status"] == "finished"
+            assert not finished["tax_facts_locked"]
+            assert client.put("/api/v1/policy", json=changed).status_code == 200
+            restarted = _open_transition(client, finished["revision"]).json()
+            assert (
+                restarted["provisional"]["budget"]["transition_id"]
+                != opened["provisional"]["budget"]["transition_id"]
+            )
+            assert (
+                restarted["provisional"]["budget"]["opening"]["tax"]["ytd_realized_st_usd"] == "123"
+            )
+    finally:
+        app.state.runtime.engine.dispose()
+
+
+def test_frozen_transition_budget_survives_planning_pause_sync_and_activity_reset(
+    app_factory: AppFactory,
+    tmp_path: Path,
+) -> None:
+    prior_buy = transaction(ticker="VTI", trade_date=HISTORY_END - timedelta(days=7))
+    app, client = _app(app_factory, tmp_path, "provisional.sqlite3", transactions=(prior_buy,))
+    sessions = app.state.runtime.session_factory
+    actual_policy = client.get("/api/v1/policy").json()["policy"]["settings"]
+    try:
+        # Seed the counted estimates as opening test data; D3 has no usage-write API.
+        with sessions.begin() as session:
+            session.add(
+                ManagedTransition(
+                    account_id=1,
+                    transition_id=str(uuid4()),
+                    revision=5,
+                    status="active",
+                    tax_year=current_eastern_trade_date().year,
+                    started_at=NOW,
+                    updated_at=NOW,
+                    opening={
+                        "tax": {
+                            **{field: actual_policy[field] for field in LOCKED_POLICY_FIELDS},
+                            "ordinary_deduction_usd": "3000",
+                            "retained_loss_discount": "0.5",
+                        },
+                        "gain_budget_usd": "100",
+                        "max_incremental_tax_cost_usd": "100",
+                        "source_generation": 1,
+                        "direct_stock_value_usd": "0",
+                    },
+                    counted={
+                        "gross_gain_usd": "1/3",
+                        "realized_st_usd": "-1/3",
+                        "realized_lt_usd": "1/6",
+                    },
+                )
+            )
+        with client:
+            before = client.get(TRANSITION).json()
+            assert before["provisional"]["remaining_gain_budget_usd"] == "299/3"
+            assert before["provisional"]["counted_cumulative_tax_usd"] == "-1/20"
+            for mode in ("orders_20", "full_portfolio"):
+                planned = confirmed_basket(
+                    client, client.post(RUNS, json={"request_id": str(uuid4()), "mode": mode})
+                )
+                assert planned.status_code == 200, planned.text
+                basket = planned.json()
+                assert (
+                    basket["orders_count"] > 0
+                )  # Publishing a nonempty basket still counts nothing.
+                context = basket["frozen_display_context"]
+                assert context["transition_revision"] == before["revision"]
+                assert context["provisional_transition"] == before["provisional"]
+                assert client.get(TRANSITION).json() == before
+            selected = confirmed_basket(client, start_selection(client, basket, []))
+            assert selected.status_code == 200, selected.text
+            basket = selected.json()
+            pause = client.post(
+                f"{TRANSITION}/lifecycle/pause", json={"expected_revision": before["revision"]}
+            ).json()
+            stale = start_selection(client, basket, [])
+            assert stale.status_code == 409
+            assert stale.json()["code"] == "stale_optimizer_input"
+            path = f"{RUNS}/{basket['run_id']}/export?basket_revision={basket['basket_revision']}"
+            assert client.get(path).json()["run"] == basket
+            csv_export = list(csv.DictReader(io.StringIO(client.get(f"{path}&format=csv").text)))
+            assert (
+                json.loads(csv_export[0]["frozen_display_context_json"])
+                == basket["frozen_display_context"]
+            )
+        with client:
+            assert client.get(TRANSITION).json() == pause
+            resumed = client.post(
+                f"{TRANSITION}/lifecycle/resume", json={"expected_revision": pause["revision"]}
+            ).json()
+            reader, _, _ = adapter(
+                [
+                    *http_responses(
+                        position_rows=(position("VTI"),), transaction_rows=(prior_buy,)
+                    ),
+                    response(
+                        quote_response(
+                            quote("VTI", timestamp=int(NOW.timestamp()), last=Decimal("100.25")),
+                        )
+                    ),
+                ],
+                session_factory=sessions,
+                history_start_date=HISTORY_START,
+                history_end_date=HISTORY_END,
+            )
+            app.state.runtime.broker = reader
+            synced = client.post("/api/v1/portfolio/sync")
+            assert synced.status_code == 200, synced.text
+            assert client.delete("/api/v1/activity").status_code == 204
+            assert client.get(TRANSITION).json() == resumed
+            assert resumed["provisional"] == before["provisional"]
+            assert client.get("/api/v1/policy").json()["policy"]["settings"] == actual_policy
+            with sessions() as session:
+                assert session.scalar(select(func.count()).select_from(BrokerTransaction)) == 1
+            finished = client.post(
+                f"{TRANSITION}/lifecycle/finish", json={"expected_revision": resumed["revision"]}
+            ).json()
+            assert finished["provisional"] == before["provisional"]
+            new = _open_transition(client, finished["revision"]).json()
+            assert new["provisional"]["remaining_gain_budget_usd"] == "100"
+            assert new["provisional"]["counted_cumulative_tax_usd"] == "0"
+    finally:
+        app.state.runtime.engine.dispose()
+
+
+def _mixed_partial_stock_basket(
+    request: OptimizerRequest, _report: StageReporter
+) -> OptimizerResult:
+    raw = _candidate_result(request, "ready")
+    return replace(
+        raw,
+        legs=(
+            ConsolidatedLeg(
+                "sell:AAPL",
+                "SELL",
+                "AAPL",
+                Decimal(11),
+                Decimal("100.25"),
+                (LotAllocation("gain-lt", Decimal(10)), LotAllocation("loss-st", Decimal(1))),
+                group_ids=("stock:AAPL",),
+            ),
+            ConsolidatedLeg(
+                "buy:ITOT",
+                "BUY",
+                "ITOT",
+                Decimal("110.06"),
+                Decimal("10.02"),
+                depends_on_leg_ids=("sell:AAPL",),
+                sequence=1,
+                group_ids=("stock:AAPL",),
+            ),
+        ),
+    )
+
+
+def _mixed_estimate_app(
+    app_factory: AppFactory,
+    tmp_path: Path,
+    *,
+    worker: SearchWorker = _mixed_partial_stock_basket,
+) -> tuple[FastAPI, TestClient, datetime]:
+    clock = NOW.replace(year=current_eastern_trade_date().year, month=1, day=1, hour=5)
+    app, client = _app(
+        app_factory,
+        tmp_path,
+        "transition-preview.sqlite3",
+        holding="AAPL",
+        holding_shares=Decimal(24),
+        snapshot_at=clock,
+        worker=worker,
+        lots=(
+            lot(
+                lot_id="gain-lt",
+                shares=Decimal(12),
+                total_cost=Decimal(1202),
+                acquired_ms=int((clock - timedelta(days=540)).timestamp()) * 1000,
+            ),
+            lot(
+                lot_id="loss-st",
+                shares=Decimal(12),
+                total_cost=Decimal(1210),
+                acquired_ms=int((clock - timedelta(days=180)).timestamp()) * 1000,
+            ),
+        ),
+    )
+    activate_test_policy(client, candidate_ticker="ITOT", replacement_ticker="VTI")
+    policy = client.get("/api/v1/policy").json()["policy"]
+    policy["settings"].update(stock_exit="full", ytd_realized_st_usd="-2999.9")
+    assert client.put("/api/v1/policy", json=policy).status_code == 200
+    return app, client, clock
+
+
+def test_transition_estimate_uses_whole_exact_basket_after_price_refresh_and_sync(
+    app_factory: AppFactory, tmp_path: Path
+) -> None:
+    app, client, clock = _mixed_estimate_app(app_factory, tmp_path)
+    sessions = app.state.runtime.session_factory
+    with client:
+        policy = client.get("/api/v1/policy").json()["policy"]
+        # Seed prior estimates to isolate the read-only preview calculation.
+        with sessions.begin() as session:
+            session.add(
+                ManagedTransition(
+                    account_id=1,
+                    transition_id=str(uuid4()),
+                    revision=5,
+                    status="active",
+                    tax_year=clock.year,
+                    started_at=clock,
+                    updated_at=clock,
+                    opening={
+                        "tax": {
+                            **{field: policy["settings"][field] for field in LOCKED_POLICY_FIELDS},
+                            "ordinary_deduction_usd": "3000",
+                            "retained_loss_discount": "0.5",
+                        },
+                        "gain_budget_usd": "2",
+                        "max_incremental_tax_cost_usd": "1",
+                        "source_generation": 1,
+                        "direct_stock_value_usd": "2406",
+                    },
+                    counted={
+                        "gross_gain_usd": "1/3",
+                        "realized_st_usd": "-1/3",
+                        "realized_lt_usd": "1/6",
+                    },
+                )
+            )
+        opened = client.get(TRANSITION).json()
+        planned = _fresh(client, trade_date=clock.date())
+        assert planned.status_code == 200, planned.text
+        basket = planned.json()
+        payload = {
+            "run_id": basket["run_id"],
+            "basket_revision": basket["basket_revision"],
+            "transition_id": opened["provisional"]["budget"]["transition_id"],
+            "expected_transition_revision": opened["revision"],
+        }
+        preview_path = f"{TRANSITION}/estimate-preview"
+        preview = client.post(preview_path, json=payload)
+        assert preview.status_code == 200, preview.text
+        estimate = preview.json()
+        assert estimate["order_count"] == 2
+        assert estimate["later_full_sync_generation"] is None
+        assert estimate["fits_current_limits"] is True
+        assert [
+            (
+                row["broker_lot_id"],
+                row["shares"],
+                row["term"],
+                row["unit_price_usd"],
+                row["allocated_basis_usd"],
+                row["realized_pl_usd"],
+                row["positive_gain_usd"],
+            )
+            for row in estimate["sell_lots"]
+        ] == [
+            ("gain-lt", "10", "LT", "401/4", "3005/3", "5/6", "5/6"),
+            ("loss-st", "1", "ST", "401/4", "605/6", "-7/12", "0"),
+        ]
+        assert estimate["proposed"] == {
+            "gross_gain_usd": "5/6",
+            "realized_st_usd": "-7/12",
+            "realized_lt_usd": "5/6",
+        }
+        before, after = estimate["before"], estimate["projected_after"]
+        assert before == opened["provisional"]
+        assert after["budget"]["counted"] == {
+            "gross_gain_usd": "7/6",
+            "realized_st_usd": "-11/12",
+            "realized_lt_usd": "1",
+        }
+        assert (before["remaining_gain_budget_usd"], after["remaining_gain_budget_usd"]) == (
+            "5/3",
+            "5/6",
+        )
+        assert before["counted_cumulative_tax_usd"] == "-3/100"
+        assert estimate["incremental_tax_cost_usd"] == "11/200"
+        assert after["counted_cumulative_tax_usd"] == "1/40"
+        assert (before["remaining_cumulative_tax_usd"], after["remaining_cumulative_tax_usd"]) == (
+            "103/100",
+            "39/40",
+        )
+
+        failed_reader, _, _ = adapter([response({}, status=500)], session_factory=sessions)
+        app.state.runtime.broker = failed_reader
+        assert client.post("/api/v1/portfolio/sync").status_code >= 400
+        assert client.post(preview_path, json=payload).json() == estimate
+        changed_quote = quote("AAPL", timestamp=int(clock.timestamp()), last=Decimal("250.00"))
+        reader, transport, _ = adapter(
+            [response(quote_response(changed_quote))], session_factory=sessions
+        )
+        app.state.runtime.broker = reader
+        assert client.post("/api/v1/portfolio/refresh-prices").status_code == 200
+        quote_calls = len(transport.calls)
+        assert client.post(preview_path, json=payload).json() == estimate
+        assert len(transport.calls) == quote_calls
+
+        # The new publication replaces the original lots; no lookup or trade inference is needed.
+        reader, transport, _ = adapter(
+            [
+                *http_responses(
+                    position_rows=(position("AAPL"),), balance_source=int(clock.timestamp()) * 1000
+                ),
+                response(
+                    quote_response(
+                        changed_quote,
+                        quote("ITOT", timestamp=int(clock.timestamp())),
+                        quote("VTI", timestamp=int(clock.timestamp())),
+                    )
+                ),
+            ],
+            session_factory=sessions,
+            history_start_date=clock.date() - (HISTORY_END - HISTORY_START),
+            history_end_date=clock.date(),
+            clock=lambda: clock,
+        )
+        app.state.runtime.broker = reader
+        sync = client.post("/api/v1/portfolio/sync")
+        assert sync.status_code == 200, sync.text
+        calls_after_sync = len(transport.calls)
+        activity_after_sync = client.get("/api/v1/activity").json()
+        post_sync = {**estimate, "later_full_sync_generation": sync.json()["generation"]}
+        assert client.post(preview_path, json=payload).json() == post_sync
+        assert client.post(preview_path, json=payload).json() == post_sync
+        assert len(transport.calls) == calls_after_sync
+        assert client.get(TRANSITION).json() == opened
+        assert client.get("/api/v1/activity").json() == activity_after_sync
+        assert client.get("/api/v1/policy").json()["policy"] == policy
+        assert start_selection(client, basket, []).json()["code"] == "stale_run_source"
+        assert (
+            client.get(
+                f"{RUNS}/{basket['run_id']}/export?basket_revision={basket['basket_revision']}"
+            ).json()["run"]
+            == basket
+        )
+
+        # A policy edit does not reprice the evidence or consume anything; current caps are independent.
+        policy["settings"].update(gain_budget_usd="0", max_incremental_tax_cost_usd="0.04")
+        assert client.put("/api/v1/policy", json=policy).status_code == 200
+        tightened = client.post(preview_path, json=payload).json()
+        assert tightened["sell_lots"] == estimate["sell_lots"]
+        assert tightened["before"]["effective_gain_cap_usd"] == "0"
+        assert tightened["before"]["remaining_gain_budget_usd"] == "0"
+        assert tightened["projected_after"]["remaining_cumulative_tax_usd"] == "3/200"
+        assert tightened["fits_current_limits"] is False
+    app.state.runtime.engine.dispose()
+
+
+def _advance_preview_input(client: TestClient, trade_date: date) -> dict[str, object]:
+    started = _open_transition(client)
+    assert started.is_success, started.text
+    opened = started.json()
+    planned = _fresh(client, trade_date=trade_date)
+    assert planned.is_success, planned.text
+    basket = planned.json()
+    return {
+        "run_id": basket["run_id"],
+        "basket_revision": basket["basket_revision"],
+        "transition_id": opened["provisional"]["budget"]["transition_id"],
+        "expected_transition_revision": opened["revision"],
+    }
+
+
+def _sync_for_advance(app: FastAPI, client: TestClient, clock: datetime) -> int:
+    timestamp = int(clock.timestamp())
+    app.state.runtime.broker, _, _ = adapter(
+        [
+            *http_responses(
+                position_rows=(position("AAPL", shares=Decimal(12)),),
+                lot_rows=(
+                    lot(
+                        lot_id="gain-next",
+                        shares=Decimal(12),
+                        total_cost=Decimal(1202),
+                        acquired_ms=int((clock - timedelta(days=540)).timestamp()) * 1000,
+                    ),
+                ),
+                balance_source=timestamp * 1000,
+            ),
+            response(
+                quote_response(
+                    quote("AAPL", timestamp=timestamp, last=Decimal("100.25")),
+                    quote("ITOT", timestamp=timestamp),
+                    quote("VTI", timestamp=timestamp),
+                )
+            ),
+        ],
+        session_factory=app.state.runtime.session_factory,
+        history_start_date=clock.date() - (HISTORY_END - HISTORY_START),
+        history_end_date=clock.date(),
+        clock=lambda: clock,
+    )
+    synced = client.post("/api/v1/portfolio/sync")
+    assert synced.is_success, synced.text
+    return int(synced.json()["generation"])
+
+
+def test_transition_confirmation_requires_current_review_and_rolls_back_on_failed_write(
+    app_factory: AppFactory, tmp_path: Path
+) -> None:
+    app, client, clock = _mixed_estimate_app(app_factory, tmp_path)
+    engine = app.state.runtime.engine
+    path = f"{TRANSITION}/estimate-confirmation"
+    preview_path = f"{TRANSITION}/estimate-preview"
+
+    def fail_advance_write(
+        _conn: Connection,
+        _cursor: object,
+        statement: str,
+        parameters: tuple[object, ...],
+        _context: object,
+        _executemany: bool,
+    ) -> None:
+        if statement.startswith("UPDATE managed_transition SET"):
+            raise OperationalError(
+                statement, parameters, RuntimeError("synthetic failed advance write")
+            )
+
+    try:
+        with client:
+            preview_input = _advance_preview_input(client, clock.date())
+            preview = client.post(preview_path, json=preview_input).json()
+            prior = client.get(TRANSITION).json()
+            payload = {
+                **preview_input,
+                "reviewed_policy_save_token": preview["policy_save_token"],
+                "reviewed_full_sync_generation": preview["frozen_source_generation"] + 1,
+            }
+            assert client.post(path, json=payload).json()["code"] == "transition_full_sync_required"
+            sessions = app.state.runtime.session_factory
+            app.state.runtime.broker, _, _ = adapter(
+                [response(quote_response(quote("AAPL", timestamp=int(clock.timestamp()))))],
+                session_factory=sessions,
+            )
+            assert client.post("/api/v1/portfolio/refresh-prices").is_success
+            assert client.post(path, json=payload).json()["code"] == "transition_full_sync_required"
+            app.state.runtime.broker, _, _ = adapter(
+                [response({}, status=500)], session_factory=sessions
+            )
+            assert not client.post("/api/v1/portfolio/sync").is_success
+            assert client.post(path, json=payload).json()["code"] == "transition_full_sync_required"
+            assert _sync_for_advance(app, client, clock) == payload["reviewed_full_sync_generation"]
+            latest = _sync_for_advance(app, client, clock)
+            assert client.post(path, json=payload).json()["code"] == "transition_full_sync_required"
+            payload["reviewed_full_sync_generation"] = latest
+            assert client.get(TRANSITION).json() == prior
+            assert (
+                client.post(path, json={**payload, "transition_id": str(uuid4())}).status_code
+                == 409
+            )
+            assert client.post(path, json={**payload, "basket_revision": 2}).status_code == 409
+            assert client.post(path, json={**payload, "gross_gain_usd": "0"}).status_code == 422
+
+            policy = client.get("/api/v1/policy").json()["policy"]
+            policy["settings"].update(gain_budget_usd="0", max_incremental_tax_cost_usd="0")
+            assert client.put("/api/v1/policy", json=policy).is_success
+            assert (
+                client.post(path, json=payload).json()["code"] == "stale_transition_estimate_policy"
+            )
+            reviewed = client.post(preview_path, json=preview_input).json()
+            payload["reviewed_policy_save_token"] = reviewed["policy_save_token"]
+            prior = client.get(TRANSITION).json()
+            activity = client.get("/api/v1/activity").json()
+            event.listen(engine, "after_cursor_execute", fail_advance_write)
+            try:
+                with pytest.raises(OperationalError, match="synthetic failed advance write"):
+                    client.post(path, json=payload)
+            finally:
+                event.remove(engine, "after_cursor_execute", fail_advance_write)
+            assert client.get(TRANSITION).json() == prior
+            assert client.get("/api/v1/activity").json() == activity
+
+            counted = client.post(path, json=payload)
+            assert counted.is_success, counted.text
+            assert counted.json() == {
+                "transition_revision": prior["revision"] + 1,
+                "provisional": reviewed["projected_after"],
+                "counted_basket_fits_current_limits": False,
+            }
+            assert counted.json()["provisional"]["budget"]["counted"] == {
+                "gross_gain_usd": "5/6",
+                "realized_st_usd": "-7/12",
+                "realized_lt_usd": "5/6",
+            }
+    finally:
+        engine.dispose()
+
+
+def _advance_race_worker(
+    gate_address: str, request: OptimizerRequest, report: StageReporter
+) -> OptimizerResult:
+    if request.inputs.source_generation == 1:
+        return _mixed_partial_stock_basket(request, report)
+    result = optimize_worker(request, report)
+    if request.mode == "full_portfolio" and request.inputs.transition_revision == 1:
+        gate_worker(gate_address, None)
+    return result
+
+
+def test_transition_confirmation_counts_once_and_fences_real_planning(
+    app_factory: AppFactory, tmp_path: Path
+) -> None:
+    gate = ProcessGate[None](tmp_path / "advance.sock")
+    app, client, clock = _mixed_estimate_app(
+        app_factory, tmp_path, worker=partial(_advance_race_worker, gate.address)
+    )
+    path = f"{TRANSITION}/estimate-confirmation"
+    try:
+        with client:
+            policy = client.get("/api/v1/policy").json()["policy"]
+            policy["settings"]["gain_budget_usd"] = "1.5"
+            assert client.put("/api/v1/policy", json=policy).is_success
+            preview_input = _advance_preview_input(client, clock.date())
+            generation = _sync_for_advance(app, client, clock)
+            estimate = client.post(f"{TRANSITION}/estimate-preview", json=preview_input).json()
+            payload = {
+                **preview_input,
+                "reviewed_policy_save_token": estimate["policy_save_token"],
+                "reviewed_full_sync_generation": generation,
+            }
+
+            uncharged = _fresh(client, trade_date=clock.date())
+            assert uncharged.is_success, uncharged.text
+            assert [
+                lot["broker_lot_id"]
+                for leg in uncharged.json()["consolidated_legs"]
+                for lot in leg["selected_lots"]
+            ] == ["gain-next"]
+            run_id = preview_input["run_id"]
+            revision = preview_input["basket_revision"]
+            export = f"{RUNS}/{run_id}/export?basket_revision={revision}"
+            reviewed_basket = client.get(export).json()["run"]
+            portfolio, lots, wash = (
+                client.get(f"/api/v1/{endpoint}").json()
+                for endpoint in ("portfolio", "lots", "wash-sales")
+            )
+            activity_total = client.get("/api/v1/activity").json()["total"]
+            pending = client.post(
+                RUNS,
+                json={
+                    "request_id": str(uuid4()),
+                    "mode": "full_portfolio",
+                    "proposed_trade_date": str(clock.date()),
+                },
+            )
+            assert pending.status_code == 202, pending.text
+            gate.entered()
+            try:
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    replies = [pool.submit(client.post, path, json=payload) for _ in range(2)]
+                    winner, stale = sorted(
+                        (reply.result() for reply in replies), key=lambda r: r.status_code
+                    )
+                assert winner.is_success, winner.text
+                assert stale.status_code == 409
+                assert stale.json()["code"] == "stale_transition_revision"
+                assert winner.json()["provisional"] == estimate["projected_after"]
+                assert winner.json()["counted_basket_fits_current_limits"] is True
+            finally:
+                gate.release()
+            terminal = terminal_operation(client, pending)
+            assert terminal["status"] == "stale"
+            assert terminal["result_run_id"] is None
+            assert client.get("/api/v1/activity").json()["total"] == activity_total + 1
+            assert (
+                start_selection(client, uncharged.json(), []).json()["code"]
+                == "stale_optimizer_input"
+            )
+            rebound = client.post(
+                path,
+                json={
+                    **payload,
+                    "expected_transition_revision": winner.json()["transition_revision"],
+                },
+            )
+            assert rebound.status_code == 409
+            assert rebound.json()["code"] == "invalid_transition_estimate_evidence"
+            assert client.get(export).json()["run"] == reviewed_basket
+            assert (
+                client.get(f"{RUNS}/{run_id}/recommendations?basket_revision={revision}").json()
+                == reviewed_basket
+            )
+            assert client.get("/api/v1/policy").json()["policy"] == policy
+            assert client.get("/api/v1/portfolio").json() == portfolio
+            assert client.get("/api/v1/lots").json() == lots
+            assert client.get("/api/v1/wash-sales").json() == wash
+
+            planned = _fresh(client, trade_date=clock.date())
+            assert planned.is_success, planned.text
+            assert planned.json()["lots_sold_count"] == 0
+            context = planned.json()["frozen_display_context"]
+            assert context["transition_revision"] == winner.json()["transition_revision"]
+            assert context["provisional_transition"]["remaining_gain_budget_usd"] == "2/3"
+            assert context["provisional_transition"] == winner.json()["provisional"]
+            persisted = client.get(TRANSITION).json()
+            assert client.delete("/api/v1/activity").status_code == 204
+            assert client.get(export).status_code == 404
+    finally:
+        app.state.runtime.engine.dispose()
+        gate.close()
+
+    restarted_app = app_factory(database_url=f"sqlite:///{tmp_path / 'transition-preview.sqlite3'}")
+    with TestClient(restarted_app, base_url="http://localhost") as restarted:
+        assert restarted.post(path, json=payload).json()["code"] == "stale_transition_revision"
+        assert restarted.get(TRANSITION).json() == persisted
+
+
+def test_transition_estimate_guards_basket_and_transition_revisions(
+    app_factory: AppFactory, tmp_path: Path
+) -> None:
+    recent_buy = transaction(ticker="VTI", trade_date=HISTORY_END - timedelta(days=7))
+    app, client = _app(
+        app_factory, tmp_path, "estimate-revisions.sqlite3", transactions=(recent_buy,)
+    )
+    with client:
+        policy = client.get("/api/v1/policy").json()["policy"]
+        policy["settings"].update(
+            short_term_tax_rate=None,
+            long_term_tax_rate=None,
+            gain_budget_usd="0",
+            max_incremental_tax_cost_usd=None,
+        )
+        assert client.put("/api/v1/policy", json=policy).status_code == 200
+        standalone = confirmed_basket(
+            client, client.post(RUNS, json={"request_id": str(uuid4())})
+        ).json()
+        opened = _open_transition(client).json()
+        basket = confirmed_basket(
+            client, client.post(RUNS, json={"request_id": str(uuid4())})
+        ).json()
+        assert basket["orders_count"] > 0
+        path = f"{TRANSITION}/estimate-preview"
+        payload = {
+            "run_id": basket["run_id"],
+            "basket_revision": basket["basket_revision"],
+            "transition_id": opened["provisional"]["budget"]["transition_id"],
+            "expected_transition_revision": opened["revision"],
+        }
+        unavailable_tax = client.post(path, json=payload)
+        assert unavailable_tax.status_code == 200, unavailable_tax.text
+        estimate = unavailable_tax.json()
+        assert estimate["sell_lots"] == []
+        assert estimate["order_count"] == basket["orders_count"]
+        assert estimate["before"]["remaining_gain_budget_usd"] == "0"
+        assert estimate["before"]["effective_cumulative_tax_cap_usd"] is None
+        assert estimate["incremental_tax_cost_usd"] is None
+        assert estimate["projected_after"]["counted_cumulative_tax_usd"] is None
+        assert estimate["fits_current_limits"] is True
+
+        for overrides in (
+            {"basket_revision": True},
+            {"checked_lots": list[str]()},
+            {"proposed": dict[str, str]()},
+        ):
+            assert client.post(path, json={**payload, **overrides}).status_code == 422
+        for overrides, code in (
+            ({"transition_id": str(uuid4())}, "invalid_transition_estimate_evidence"),
+            ({"expected_transition_revision": opened["revision"] + 1}, "stale_transition_revision"),
+            (
+                {"run_id": standalone["run_id"], "basket_revision": standalone["basket_revision"]},
+                "stale_run_source",
+            ),
+        ):
+            rejected = client.post(path, json={**payload, **overrides})
+            assert rejected.status_code == 409
+            assert rejected.json()["code"] == code
+        selected = confirmed_basket(client, start_selection(client, basket, [])).json()
+        assert client.post(path, json=payload).json()["code"] == "stale_optimizer_basket"
+        payload["basket_revision"] = selected["basket_revision"]
+        assert client.post(path, json=payload).status_code == 200
+        # An old completed operation cannot vouch for the latest rows even if the run claims its revision.
+        with app.state.runtime.session_factory.begin() as session:
+            run = session.get(OptimizerRun, basket["run_id"])
+            assert run is not None
+            run.metrics = {**run.metrics, "basket_revision": basket["basket_revision"]}
+        superseded = client.post(
+            path, json={**payload, "basket_revision": basket["basket_revision"]}
+        )
+        assert superseded.status_code == 409
+        assert superseded.json()["code"] == "stale_run_source"
+        with app.state.runtime.session_factory.begin() as session:
+            run = session.get(OptimizerRun, basket["run_id"])
+            assert run is not None
+            run.metrics = {**run.metrics, "basket_revision": selected["basket_revision"]}
+        paused = client.post(
+            f"{TRANSITION}/lifecycle/pause", json={"expected_revision": opened["revision"]}
+        ).json()
+        assert client.post(path, json=payload).status_code == 409
+        resumed = client.post(
+            f"{TRANSITION}/lifecycle/resume", json={"expected_revision": paused["revision"]}
+        ).json()
+        assert (
+            client.post(
+                path, json={**payload, "expected_transition_revision": resumed["revision"]}
+            ).status_code
+            == 409
+        )
+    app.state.runtime.engine.dispose()
+
+
+@pytest.mark.parametrize("invalid_evidence", ["account", "frozen_bundle", "leg"])
+def test_transition_estimate_rejects_contradictory_saved_evidence(
+    app_factory: AppFactory, tmp_path: Path, invalid_evidence: str
+) -> None:
+    app, client = _app(app_factory, tmp_path, "invalid-estimate.sqlite3")
+    with client:
+        opened = _open_transition(client).json()
+        basket = confirmed_basket(
+            client, client.post(RUNS, json={"request_id": str(uuid4())})
+        ).json()
+        # No public write can forge these contradictions. Alter only this synthetic fixture.
+        with app.state.runtime.session_factory.begin() as session:
+            if invalid_evidence == "account":
+                account = session.get(Account, 1)
+                assert account is not None
+                account.broker_account_id_key = "different-synthetic-account"
+            elif invalid_evidence == "frozen_bundle":
+                run = session.get(OptimizerRun, basket["run_id"])
+                assert run is not None
+                run.frozen_input_bundle = {**run.frozen_input_bundle, "source_checksum": "invalid"}
+            else:
+                leg = session.get(RecommendationLeg, basket["consolidated_legs"][0]["leg_id"])
+                assert leg is not None
+                leg.estimated_unit_price_usd += Decimal(1)
+        result = client.post(
+            f"{TRANSITION}/estimate-preview",
+            json={
+                "run_id": basket["run_id"],
+                "basket_revision": basket["basket_revision"],
+                "transition_id": opened["provisional"]["budget"]["transition_id"],
+                "expected_transition_revision": opened["revision"],
+            },
+        )
+        assert result.status_code == 409
+        assert result.json()["code"] == "stale_run_source"
+    app.state.runtime.engine.dispose()
+
+
+@pytest.mark.parametrize(
+    "corruption", ["comparison", "allocations", "allocation_review", "missing_proof"]
+)
+def test_transition_estimate_cannot_borrow_gain_approval(
+    app_factory: AppFactory, tmp_path: Path, corruption: str
+) -> None:
+    app, client, clock = _mixed_estimate_app(app_factory, tmp_path)
+    with client:
+        opened = _open_transition(client).json()
+        accepted = start_fresh(client, clock.date())
+        basket = confirmed_basket(client, accepted).json()
+        operation_id = accepted.json()["operation_id"]
+        status = client.get(f"{OPERATIONS}/{operation_id}").json()
+        payload = {
+            "run_id": basket["run_id"],
+            "basket_revision": basket["basket_revision"],
+            "transition_id": opened["provisional"]["budget"]["transition_id"],
+            "expected_transition_revision": opened["revision"],
+        }
+        path = f"{TRANSITION}/estimate-preview"
+        preview = client.post(path, json=payload)
+        assert preview.status_code == 200, preview.text
+        assert preview.json()["proposed"]["gross_gain_usd"] == "5/6"
+        with app.state.runtime.session_factory.begin() as session:
+            operation = session.get(OptimizerOperation, operation_id)
+            assert operation is not None
+            if corruption == "comparison":
+                old_details = operation.details
+                assert old_details["comparisons"]["loss_first"] == "validated"
+                operation.details = {
+                    **old_details,
+                    "comparisons": {**old_details["comparisons"], "loss_first": "rejected"},
+                }
+            elif corruption == "allocation_review":
+                run = session.get(OptimizerRun, basket["run_id"])
+                assert run is not None
+                run.metrics = {
+                    key: value for key, value in run.metrics.items() if key != "allocation_review"
+                }
+            elif corruption == "missing_proof":
+                operation.details = status["details"]  # Simulate the legacy operation shape.
+            else:
+                leg_id = next(
+                    leg["leg_id"] for leg in basket["consolidated_legs"] if leg["side"] == "SELL"
+                )
+                lots = {
+                    row.broker_lot_id: row
+                    for row in session.scalars(
+                        select(RecommendationSelectedLot).where(
+                            RecommendationSelectedLot.leg_id == leg_id
+                        )
+                    )
+                }
+                # Same 11-share order and rounded per-lot P/L, different exact frozen allocation.
+                lots["gain-lt"].shares = Decimal("10.0000000000003")
+                lots["loss-st"].shares = Decimal("0.9999999999997")
+        result = client.post(path, json=payload)
+        assert result.status_code == 409
+        assert result.json()["code"] == "stale_run_source"
+        review = client.get(
+            f"{RUNS}/{basket['run_id']}/recommendations?basket_revision={basket['basket_revision']}"
+        )
+        assert review.status_code == 200
+        assert (
+            client.get(
+                f"{RUNS}/{basket['run_id']}/export?basket_revision={basket['basket_revision']}"
+            ).status_code
+            == 200
+        )
+    app.state.runtime.engine.dispose()
+
+
+def test_transition_estimate_requires_post_publication_sync_start(
+    app_factory: AppFactory, tmp_path: Path
+) -> None:
+    app, client = _app(app_factory, tmp_path, "overlap-preview.sqlite3")
+    sessions = app.state.runtime.session_factory
+    waiting, release = Event(), Event()
+
+    def gate_quotes(request: PreparedRequest) -> None:
+        if "/market/quote/" in (request.url or ""):
+            waiting.set()
+            assert release.wait(30)
+
+    def build_reader(*, overlap: bool = False) -> None:
+        reader, _, _ = adapter(
+            [
+                *http_responses(position_rows=(position("VTI"),)),
+                response(
+                    quote_response(
+                        quote("VTI", timestamp=int(NOW.timestamp()), last=Decimal("100.25")),
+                    )
+                ),
+            ],
+            before_send=gate_quotes if overlap else None,
+            session_factory=sessions,
+            history_start_date=HISTORY_START,
+            history_end_date=HISTORY_END,
+        )
+        app.state.runtime.broker = reader
+
+    with client, ThreadPoolExecutor(max_workers=1) as pool:
+        opened = _open_transition(client).json()
+        build_reader(overlap=True)
+        pending = pool.submit(client.post, "/api/v1/portfolio/sync")
+        try:
+            assert waiting.wait(30)
+            basket = confirmed_basket(
+                client, client.post(RUNS, json={"request_id": str(uuid4())})
+            ).json()
+        finally:
+            release.set()
+        overlap = pending.result()
+        assert overlap.status_code == 200, overlap.text
+        path = f"{TRANSITION}/estimate-preview"
+        payload = {
+            "run_id": basket["run_id"],
+            "basket_revision": basket["basket_revision"],
+            "transition_id": opened["provisional"]["budget"]["transition_id"],
+            "expected_transition_revision": opened["revision"],
+        }
+        preview = client.post(path, json=payload)
+        assert preview.status_code == 200, preview.text
+        estimate = preview.json()
+        assert overlap.json()["generation"] > estimate["frozen_source_generation"]
+        assert estimate["later_full_sync_generation"] is None
+        build_reader()
+        later = client.post("/api/v1/portfolio/sync")
+        assert later.status_code == 200, later.text
+        proven = {**estimate, "later_full_sync_generation": later.json()["generation"]}
+        assert client.post(path, json=payload).json() == proven
+        app.state.runtime.broker, _, _ = adapter(
+            [response({}, status=500)], session_factory=sessions
+        )
+        assert client.post("/api/v1/portfolio/sync").status_code >= 400
+        assert client.post(path, json=payload).json() == proven
+        with sessions.begin() as session:
+            # A nominally successful generation can still lack trustworthy coverage evidence.
+            session.execute(text("UPDATE sync_state SET coverage = '[]' WHERE id = 1"))
+        assert client.post(path, json=payload).json() == estimate
+        build_reader()
+        assert client.post("/api/v1/portfolio/sync").status_code == 200
+        with sessions.begin() as session:
+            sync = session.get(SyncState, 1)
+            assert sync is not None
+            sync.started_at = None
+        assert client.post(path, json=payload).json() == estimate
+    app.state.runtime.engine.dispose()
 
 
 def _no_trade(request: OptimizerRequest, _report: StageReporter) -> OptimizerResult:
@@ -509,8 +1524,6 @@ def test_optimizer_http_publishes_validated_incumbent_with_incomplete_search_evi
     with client:
         activate_test_policy(
             client,
-            allocation_weight="1",
-            tax_weight="0",
             replacement_ticker="ITOT",
             allocation_targets=("100", "0"),
         )
@@ -613,7 +1626,9 @@ def test_republished_weights_require_a_new_run_without_changing_history(
     app.state.runtime.engine.dispose()
 
 
-@pytest.mark.parametrize("changed_input", ["policy", "prices", "exposures", "generation"])
+@pytest.mark.parametrize(
+    "changed_input", ["policy", "prices", "exposures", "generation", "transition"]
+)
 def test_optimizer_http_stale_initial_run_is_not_published(
     app_factory: AppFactory, tmp_path: Path, changed_input: str
 ) -> None:
@@ -634,6 +1649,14 @@ def test_optimizer_http_stale_initial_run_is_not_published(
             factory = app.state.runtime.session_factory
             if changed_input == "exposures":
                 _publish_weights(app, tmp_path)
+            elif changed_input == "transition":
+                opened = _open_transition(client)
+                assert opened.status_code == 200, opened.text
+                finished = client.post(
+                    f"{TRANSITION}/lifecycle/finish",
+                    json={"expected_revision": opened.json()["revision"]},
+                )
+                assert finished.status_code == 200, finished.text
             elif changed_input == "prices":
                 reader, _, _ = adapter(
                     [response(quote_response(quote("VTI", timestamp=int(NOW.timestamp()))))],
@@ -690,8 +1713,6 @@ def test_optimizer_diagnostics_persist_privately_and_report_actual_mode_and_wash
         activate_test_policy(
             client,
             replacement_ticker="ITOT",
-            allocation_weight="1",
-            tax_weight="0",
             allocation_targets=("100", "0"),
         )
         created = _fresh(client)
@@ -737,7 +1758,19 @@ def test_optimizer_diagnostics_persist_privately_and_report_actual_mode_and_wash
                 assert reopened.json()["lots_sold_count"] == 0
             else:
                 assert blocks["count"] == 0
-                assert reopened.json()["lots_sold_count"] == 4
+                qualified = [
+                    row["lots"]
+                    for row in evidence["screening"]["counts"]
+                    if row["stage"] == "qualified"
+                    and row["side"] == "SELL"
+                    and row["sleeve"] is None
+                ]
+                assert qualified == [4]
+                basket = reopened.json()
+                selected_lots = sum(
+                    len(leg["selected_lots"]) for leg in basket["consolidated_legs"]
+                )
+                assert 0 < basket["lots_sold_count"] == selected_lots <= 4
                 assert evidence["winning_region"] is not None
     app.state.runtime.engine.dispose()
 
@@ -1517,12 +2550,14 @@ def test_terminal_write_failure_keeps_a_reconcilable_owner(
         gate.close()
 
 
-def test_empty_production_database_does_not_seed_portfolio_or_policy(tmp_path: Path) -> None:
+def test_empty_database_without_worker_does_not_seed_or_allow_starts(tmp_path: Path) -> None:
     from app.dependencies import AppOverrides
     from app.main import create_app
 
     app = create_app(
-        AppOverrides(database_url=f"sqlite:///{tmp_path / 'empty-production.sqlite3'}")
+        AppOverrides(
+            database_url=f"sqlite:///{tmp_path / 'empty-production.sqlite3'}", phase_c_worker=None
+        )
     )
     try:
         with TestClient(app, base_url="http://localhost") as client:

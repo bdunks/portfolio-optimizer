@@ -30,6 +30,7 @@ from app.routers import (
     orders,
     policy,
     portfolio,
+    transition,
 )
 from app.schemas import SQLITE_INT_MAX, SQLITE_INT_MIN
 from app.services.errors import AppError
@@ -116,18 +117,11 @@ class _PortfolioOptimizerFastAPI(FastAPI):
     @override
     def openapi(self) -> dict[str, Any]:
         specification = super().openapi()
-        for schema_name, property_names in {
-            "SleeveInput": ("sort_order",),
-            "PolicySettingsInput": (
-                "max_sell_tickers_per_batch",
-                "max_sell_lots_per_batch",
-                "max_total_orders_per_batch",
-            ),
-        }.items():
-            properties = specification["components"]["schemas"][schema_name]["properties"]
-            for property_name in property_names:
-                properties[property_name]["minimum"] = SQLITE_INT_MIN
-                properties[property_name]["maximum"] = SQLITE_INT_MAX
+        sort_order = specification["components"]["schemas"]["SleeveInput"]["properties"][
+            "sort_order"
+        ]
+        sort_order["minimum"] = SQLITE_INT_MIN
+        sort_order["maximum"] = SQLITE_INT_MAX
         return specification
 
 
@@ -368,6 +362,7 @@ def create_app(overrides: AppOverrides | None = None) -> FastAPI:
     application.include_router(policy.router)
     application.include_router(activity.router)
     application.include_router(optimizer.router)
+    application.include_router(transition.router)
     application.include_router(auth.router)
     application.include_router(orders.router)
 

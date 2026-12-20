@@ -22,6 +22,9 @@ import type {
   PortfolioNotSyncedResponse,
   PortfolioReadyResponse,
   SyncResponseDTO,
+  TransitionStartInput,
+  TransitionEstimatePreviewInput,
+  TransitionEstimateConfirmationInput,
   WashSalesResponse,
   JSONValue,
 } from '../types/api';
@@ -325,6 +328,50 @@ export function createApiClient(fetchOverride?: typeof fetch) {
     return { ...result.value, policyToken: result.policyToken };
   }
 
+  function getTransition() {
+    return jsonRequest({
+      operation: 'GET /api/v1/transition',
+      path: '/api/v1/transition',
+      method: 'GET',
+    });
+  }
+
+  function startTransition(body: TransitionStartInput) {
+    return jsonRequest({
+      operation: 'POST /api/v1/transition/start',
+      path: '/api/v1/transition/start',
+      method: 'POST',
+      body,
+    });
+  }
+
+  function changeTransition(action: 'pause' | 'resume' | 'finish', expected_revision: number) {
+    return jsonRequest({
+      operation: 'POST /api/v1/transition/lifecycle/{action}',
+      path: `/api/v1/transition/lifecycle/${action}`,
+      method: 'POST',
+      body: { expected_revision },
+    });
+  }
+
+  function previewTransitionEstimate(body: TransitionEstimatePreviewInput) {
+    return jsonRequest({
+      operation: 'POST /api/v1/transition/estimate-preview',
+      path: '/api/v1/transition/estimate-preview',
+      method: 'POST',
+      body,
+    });
+  }
+
+  function confirmTransitionEstimate(body: TransitionEstimateConfirmationInput) {
+    return jsonRequest({
+      operation: 'POST /api/v1/transition/estimate-confirmation',
+      path: '/api/v1/transition/estimate-confirmation',
+      method: 'POST',
+      body,
+    });
+  }
+
   async function createRun(input: OptimizerRunInput): Promise<OptimizerOperationAccepted> {
     return jsonRequest({
       operation: 'POST /api/v1/optimizer/runs',
@@ -484,6 +531,11 @@ export function createApiClient(fetchOverride?: typeof fetch) {
     getLots,
     getPolicy,
     savePolicy,
+    getTransition,
+    startTransition,
+    changeTransition,
+    previewTransitionEstimate,
+    confirmTransitionEstimate,
     createRun,
     getRecommendations,
     recalculateSelection,

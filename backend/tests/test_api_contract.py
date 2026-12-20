@@ -28,21 +28,11 @@ def test_openapi_http_preserves_exact_sqlite_integer_bounds() -> None:
     response = TestClient(default_app).get("/openapi.json")
     assert response.status_code == 200
     schemas = response.json()["components"]["schemas"]
-    expected = {
-        "SleeveInput": ("sort_order",),
-        "PolicySettingsInput": (
-            "max_sell_tickers_per_batch",
-            "max_sell_lots_per_batch",
-            "max_total_orders_per_batch",
-        ),
-    }
-    for schema_name, property_names in expected.items():
-        for property_name in property_names:
-            property_schema = schemas[schema_name]["properties"][property_name]
-            assert type(property_schema["minimum"]) is int
-            assert property_schema["minimum"] == -(2**63)
-            assert type(property_schema["maximum"]) is int
-            assert property_schema["maximum"] == 2**63 - 1
+    property_schema = schemas["SleeveInput"]["properties"]["sort_order"]
+    assert type(property_schema["minimum"]) is int
+    assert property_schema["minimum"] == -(2**63)
+    assert type(property_schema["maximum"]) is int
+    assert property_schema["maximum"] == 2**63 - 1
 
 
 def _response_schema(response: dict[str, object]) -> dict[str, object]:

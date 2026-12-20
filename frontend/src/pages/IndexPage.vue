@@ -51,23 +51,6 @@
           />
           {{ pricesPending ? 'Refreshing prices…' : 'Refresh Prices' }}
         </Button>
-        <Button
-          type="button"
-          variant="outline"
-          class="overview-page-action min-w-0 whitespace-normal"
-          :disabled="!canRunOptimizer"
-          :aria-busy="store.actionState.runOptimizer.pending"
-          @click="runOptimizer"
-        >
-          <LoaderCircle
-            v-if="store.actionState.runOptimizer.pending"
-            aria-hidden="true"
-            data-icon="inline-start"
-            class="animate-spin"
-          />
-          <Play v-else aria-hidden="true" data-icon="inline-start" />
-          {{ store.actionState.runOptimizer.pending ? 'Running optimizer…' : 'Run Optimizer' }}
-        </Button>
         <ReviewTradesModal
           :run="overviewReviewRun"
           :presentation-state="
@@ -84,6 +67,7 @@
         </ReviewTradesModal>
       </template>
     </WorkspacePageHeader>
+    <OptimizerStartControls class="mt-3" :ready="workspaceReadiness.canRunOptimizer" />
     <OptimizerOperationNotice />
     <EtradeOAuthPanel />
 
@@ -280,16 +264,24 @@
                 ✓ Gain budget: {{ activeSettings ? gainBudgetLabel : 'unavailable' }}
               </li>
               <li class="list-none">
-                ✓ Sell ticker batch limit:
-                {{ activeSettings?.max_sell_tickers_per_batch ?? 'unavailable' }}
+                ✓ Maximum added tax:
+                {{
+                  !activeSettings
+                    ? 'unavailable'
+                    : activeSettings.max_incremental_tax_cost_usd == null
+                      ? 'Uncapped'
+                      : formatUsd(activeSettings.max_incremental_tax_cost_usd)
+                }}
               </li>
               <li class="list-none">
-                ✓ Sell lot batch limit:
-                {{ activeSettings?.max_sell_lots_per_batch ?? 'unavailable' }}
-              </li>
-              <li class="list-none">
-                ✓ Total order batch limit:
-                {{ activeSettings?.max_total_orders_per_batch ?? 'unavailable' }}
+                ✓ Individual stock exit:
+                {{
+                  !activeSettings
+                    ? 'unavailable'
+                    : activeSettings.stock_exit === 'full'
+                      ? 'Full exit'
+                      : 'Hold'
+                }}
               </li>
             </ul>
           </CardContent>
@@ -310,8 +302,9 @@ import { computed, onMounted, ref, watch } from 'vue';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import OptimizerOperationNotice from '@/components/OptimizerOperationNotice.vue';
+import OptimizerStartControls from '@/components/OptimizerStartControls.vue';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
-import { LoaderCircle, Play, RefreshCw } from '@lucide/vue';
+import { LoaderCircle, RefreshCw } from '@lucide/vue';
 import { RouterLink } from 'vue-router';
 import AllocationTargets from '@/components/AllocationTargets.vue';
 
@@ -500,9 +493,6 @@ const workspaceReadiness = computed(() =>
     runPending: store.actionState.runOptimizer.pending,
   }),
 );
-const canRunOptimizer = computed(
-  () => store.optimizerControlsAvailable && workspaceReadiness.value.canRunOptimizer,
-);
 const accountCounts = computed(() => {
   const confirmedPortfolio = store.overviewLotCountGeneration !== null ? portfolio.value : null;
   return {
@@ -523,15 +513,6 @@ async function syncPortfolio(): Promise<void> {
 async function refreshPrices(): Promise<void> {
   try {
     await store.refreshPrices();
-  } catch {
-    // The store retains a structured ApiError for visible presentation in this page.
-  }
-}
-
-async function runOptimizer(): Promise<void> {
-  if (!canRunOptimizer.value) return;
-  try {
-    await store.runOptimizer({});
   } catch {
     // The store retains a structured ApiError for visible presentation in this page.
   }

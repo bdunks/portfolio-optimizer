@@ -26,12 +26,25 @@ from app.domain.financial_inputs import (
 )
 from app.domain.portfolio_accounting import ConsolidatedLeg, LotAllocation
 from app.optimizer.validation import validate_candidate
+from app.services.optimizer_service import LOT_QUANTITY_AUTHORITY, _fingerprint_bundle
 
 TRADE_DATE = date(2026, 11, 13)
 NOW = datetime(2026, 11, 13, 16, 0, tzinfo=UTC)
 
 
-def _inputs(*, objective_settings: bool = True) -> FinancialInputs:
+def frozen_run_payload(
+    inputs: FinancialInputs, batch: dict[str, int | str | None]
+) -> tuple[dict[str, object], str]:
+    bundle = inputs.to_provenance()
+    bundle.pop("source_checksum", None)
+    bundle["source_checksum"] = _fingerprint_bundle(bundle)
+    bundle.update(lot_quantity_authority=LOT_QUANTITY_AUTHORITY, batch_settings=batch)
+    fingerprint = _fingerprint_bundle(bundle)
+    bundle["input_fingerprint"] = fingerprint
+    return bundle, fingerprint
+
+
+def _inputs() -> FinancialInputs:
     settings = PolicySettings(
         short_term_tax_rate=Decimal("0.30"),
         long_term_tax_rate=Decimal("0.15"),
@@ -39,13 +52,6 @@ def _inputs(*, objective_settings: bool = True) -> FinancialInputs:
         min_tlh_loss_usd=Decimal(0),
         gain_budget_usd=Decimal(0),
         max_incremental_tax_cost_usd=Decimal(0),
-        max_sell_tickers_per_batch=1,
-        max_sell_lots_per_batch=2,
-        max_total_orders_per_batch=2,
-        objective_band_weight=Decimal(0) if objective_settings else None,
-        objective_allocation_weight=Decimal(0) if objective_settings else None,
-        objective_tax_weight=Decimal(1) if objective_settings else None,
-        objective_cleanup_weight=Decimal(0) if objective_settings else None,
     )
 
     allocation = AllocationPolicy(
@@ -179,8 +185,6 @@ def _shared_funding_case() -> tuple[FinancialInputs, tuple[ConsolidatedLeg, ...]
             ),
             settings=replace(
                 inputs.policy.settings,
-                max_sell_tickers_per_batch=2,
-                max_total_orders_per_batch=3,
             ),
         ),
     )
@@ -266,7 +270,6 @@ def _wash_clearance_inputs(
     *,
     recent_shares: Decimal = Decimal(1),
     add_second_loss: bool = False,
-    lot_limit: int = 2,
 ) -> FinancialInputs:
     inputs = fund_inputs()
     recent_date = TRADE_DATE - timedelta(days=10)
@@ -281,9 +284,6 @@ def _wash_clearance_inputs(
         inputs.policy.settings,
         gain_budget_usd=Decimal(100),
         max_incremental_tax_cost_usd=Decimal(100),
-        max_sell_lots_per_batch=lot_limit,
-        max_sell_tickers_per_batch=1,
-        max_total_orders_per_batch=2,
     )
     extra_lots = (recent_lot,)
     extra_shares = recent_shares

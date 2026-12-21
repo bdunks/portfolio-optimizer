@@ -1,13 +1,6 @@
 {
   "packages": [
     {
-      "source": "npm:pi-subagents",
-      "autoload": false,
-      "extensions": ["!**"],
-      "skills": ["!**"],
-      "prompts": ["!**"]
-    },
-    {
       "source": "npm:@juicesharp/rpiv-todo",
       "autoload": false,
       "extensions": ["!**"]

@@ -23,7 +23,7 @@ Architecture is a **modular monolith** managing one configured E\*TRADE accountâ
 | Area | Path | Responsibility |
 | --- | --- | --- |
 | Backend API & DTOs | `backend/app/routers/`, `backend/app/schemas.py` | FastAPI route handlers, request/response Pydantic DTOs, error envelopes |
-| Backend app wiring | `backend/app/main.py`, `backend/app/dependencies.py` | Lifespan, Alembic startup upgrade, local-write/CORS middleware, runtime DI |
+| Backend app wiring | `backend/app/main.py`, `backend/app/dependencies.py` | Lifespan, Alembic startup upgrade, write-origin/CORS middleware, runtime DI |
 | Finance core | `backend/app/domain/` | Pure Python/Decimal/rational allocation, IRS tax netting, wash rules, exposure, portfolio accounting (callable without FastAPI) |
 | Optimizer | `backend/app/optimizer/` | Candidate search and sizing (`core.py`), independent validator (`validation.py`), supervised worker runtime (`runtime.py`) |
 | Services | `backend/app/services/` | Atomic sync publication, policy validation/save, optimizer run lifecycle, CSV/JSON export, Vanguard/iShares look-through cache |
@@ -254,7 +254,7 @@ For optimizer creation, reads, selection and exports, persist group-level wash n
 
 ## 10. Local boundary, logging, and operations
 
-- **Local binding & CORS:** Backend binds to `127.0.0.1`. State-changing requests (`POST`/`PUT`/`PATCH`/`DELETE`) require a loopback `Host` (`localhost`, `127.0.0.1`, `::1`); browser writes with an `Origin` header must match the same origin or configured Vite dev origins (`localhost`/`127.0.0.1` on ports `9000` and `5173`). CORS exposes `ETag` and disables credentials.
+- **Local binding & CORS:** Backend binds to `127.0.0.1`. Browser writes with an `Origin` header must match the request origin or a configured Vite dev origin (`localhost`/`127.0.0.1` on ports `9000` and `5173`). An authenticated reverse proxy must preserve the public `Host` and forward the original scheme. CORS exposes `ETag` and disables credentials.
 - **Unrestricted local backend logging:** This is a single-user local application. Backend logs are unrestricted and may log full E\*TRADE HTTP requests, responses, headers, and payloads to aid debugging.
 - **Git & local storage hygiene:** Keep `backend/.env`, `backend/data/` (SQLite DB and backups), real credentials, and exported account files out of Git. Protect local DB and `.env` with OS user file permissions.
 - **Migrations:** Schema changes go through Alembic scripts in `backend/migrations/versions/` and run automatically on startup (and via `uv run alembic upgrade head`).

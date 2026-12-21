@@ -136,15 +136,6 @@ def test_exposure_cache_api_persists_reads_and_preserves_success(
                 == prior_vti_rows
             )
 
-        # Middleware denies an unconfigured cross-origin write before any source is reached.
-        denied = client.post(
-            "/api/v1/market-data/exposures/refresh",
-            headers={"Origin": "http://evil.localhost:5173"},
-        )
-        assert denied.status_code == 403
-        assert denied.json()["code"] == "local_origin_required"
-        assert len(calls) == 4  # one successful plus one failed staged provider pass
-
     assert not transport_client.is_closed
     restarted = app_factory(
         database_url=database_url,

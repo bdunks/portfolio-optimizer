@@ -39,7 +39,6 @@ from app.services.market_data import VanguardFundConfig
 from app.services.optimizer_operations import OptimizerOperations, prepare_operation
 from app.services.optimizer_review import validate_review
 
-LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
 DEFAULT_ORIGINS = [
     "http://localhost:9000",
     "http://127.0.0.1:9000",
@@ -57,7 +56,7 @@ def _error_payload(request: Request, code: str, message: str, details: object) -
     }
 
 
-def _normalized_local_origin(value: str | None) -> tuple[str, str, int] | None:
+def _normalized_origin(value: str | None) -> tuple[str, str, int] | None:
     if not value or value != value.strip() or any(char.isspace() for char in value):
         return None
     try:
@@ -74,7 +73,6 @@ def _normalized_local_origin(value: str | None) -> tuple[str, str, int] | None:
         or "?" in value
         or "#" in value
         or hostname is None
-        or hostname.lower() not in LOCAL_HOSTS
         or parsed.username is not None
         or parsed.password is not None
         or parsed.path
@@ -86,22 +84,15 @@ def _normalized_local_origin(value: str | None) -> tuple[str, str, int] | None:
     return scheme, hostname.lower(), normalized_port
 
 
-def _local_hostname(value: str | None) -> str | None:
-    if value is None:
-        return None
-    parsed = _normalized_local_origin(f"http://{value}")
-    return parsed[1] if parsed else None
-
-
 def _request_origin(request: Request) -> tuple[str, str, int] | None:
     host = request.headers.get("host")
     if not host:
         return None
-    return _normalized_local_origin(f"{request.url.scheme}://{host}")
+    return _normalized_origin(f"{request.url.scheme}://{host}")
 
 
 def _origin_is_allowed(origin: str, allowed_origins: list[str], request: Request) -> bool:
-    normalized_origin = _normalized_local_origin(origin)
+    normalized_origin = _normalized_origin(origin)
     if normalized_origin is None:
         return False
     if normalized_origin == _request_origin(request):
@@ -109,7 +100,7 @@ def _origin_is_allowed(origin: str, allowed_origins: list[str], request: Request
     return normalized_origin in {
         normalized
         for configured in allowed_origins
-        if (normalized := _normalized_local_origin(configured))
+        if (normalized := _normalized_origin(configured))
     }
 
 
@@ -219,7 +210,7 @@ def create_app(overrides: AppOverrides | None = None) -> FastAPI:
     application.state.runtime = runtime
 
     @application.middleware("http")
-    async def correlation_and_local_write_boundary(
+    async def correlation_and_write_origin_check(
         request: Request, call_next: RequestResponseEndpoint
     ) -> Response:
         raw_id = request.headers.get("x-correlation-id", "")
@@ -229,23 +220,13 @@ def create_app(overrides: AppOverrides | None = None) -> FastAPI:
             correlation_id = str(uuid4())
         request.state.correlation_id = correlation_id
         if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
-            hostname = _local_hostname(request.headers.get("host"))
-            if hostname not in LOCAL_HOSTS:
-                response = JSONResponse(
-                    _error_payload(
-                        request, "local_host_required", "Writes are restricted to a local Host", {}
-                    ),
-                    status_code=403,
-                )
-                response.headers["X-Correlation-ID"] = correlation_id
-                return response
             origin = request.headers.get("origin")
             if origin is not None and not _origin_is_allowed(origin, cors_origins, request):
                 response = JSONResponse(
                     _error_payload(
                         request,
-                        "local_origin_required",
-                        "Writes require a configured or actual same-origin local browser Origin",
+                        "origin_not_allowed",
+                        "Writes require a same-origin or configured browser Origin",
                         {},
                     ),
                     status_code=403,

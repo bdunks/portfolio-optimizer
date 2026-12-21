@@ -105,7 +105,7 @@ def test_unconfigured_and_malformed_origins_cannot_trigger_sync(
     with TestClient(app, base_url="http://localhost:8000") as client:
         response = client.post("/api/v1/portfolio/sync", headers={"Origin": origin})
         assert response.status_code == 403
-        assert response.json()["code"] == "local_origin_required"
+        assert response.json()["code"] == "origin_not_allowed"
 
     with app.state.runtime.session_factory() as session:
         assert session.get(Account, 1) is None

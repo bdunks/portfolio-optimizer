@@ -346,7 +346,8 @@ def test_oauth_api_flow_signs_requests_and_keeps_sync_manual(
         etrade_oauth=service,
     )
 
-    with TestClient(application, base_url="http://localhost") as client:
+    origin = "https://optimizer.example"
+    with TestClient(application, base_url=origin, headers={"Origin": origin}) as client:
         initial = client.get("/api/v1/auth/etrade/status").json()
         assert initial["status"] == "unauthenticated"
         assert initial["available"] is True

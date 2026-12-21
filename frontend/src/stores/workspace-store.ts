@@ -9,6 +9,7 @@ import {
   toRefs,
   type ShallowRef,
 } from 'vue';
+import { createWorkspaceSync } from '../composables/mutations/workspace-sync';
 import { defineStore } from 'pinia';
 import type {
   ActivityPageResponse,
@@ -18,7 +19,6 @@ import type {
   OptimizerRunInput,
   EtradeAuthStatusResponse,
   PolicyUpdateInput,
-  SyncResponseDTO,
   WashSalesResponse,
 } from '../types/api';
 import {
@@ -115,7 +115,6 @@ export function createWorkspaceStore(client: ApiClient = api) {
     const activityFilters = ref<ActivityQuery>({});
     const currentRun = shallowRef<OptimizerRecommendationsResponse | null>(null);
     const optimizerMode = ref<NonNullable<OptimizerRunInput['mode']>>('orders_20');
-    const lastSync = shallowRef<SyncResponseDTO | null>(null);
     const etradeAuthStatus = shallowRef<EtradeAuthStatusResponse | null>(null);
     const reviewState = shallowReactive<WorkspaceReviewState>({
       currentRunView: null,
@@ -517,15 +516,15 @@ export function createWorkspaceStore(client: ApiClient = api) {
       });
     }
 
-    function syncPortfolio(): Promise<SyncResponseDTO> {
-      return perform('syncPortfolio', async (isCurrent) => {
-        const result = await client.syncPortfolio();
-        if (isCurrent()) {
-          lastSync.value = result;
+    const sync = createWorkspaceSync(client);
+    async function trackSync(start: boolean) {
+      if (actionState.syncPortfolio.pending) return;
+      await perform('syncPortfolio', async (isCurrent) => {
+        const result = await sync.run(start);
+        if (result && isCurrent()) {
           review.observeSourceGeneration(result.generation);
           await refreshWorkspace();
         }
-        return result;
       });
     }
 
@@ -676,7 +675,6 @@ export function createWorkspaceStore(client: ApiClient = api) {
       lots,
       washSales,
       activity,
-      lastSync,
       resourceFreshness,
       initialWorkspacePending,
       overviewLotCount,
@@ -692,7 +690,10 @@ export function createWorkspaceStore(client: ApiClient = api) {
       loadOverviewLotCount,
       ensureInitialWorkspace,
       refreshWorkspace,
-      syncPortfolio,
+      syncPortfolio: () => trackSync(true),
+      observeSync: () => trackSync(false).catch(() => undefined),
+      syncStage: sync.syncStage,
+      syncUnconfirmed: sync.syncUnconfirmed,
       refreshPrices,
       refreshExposureCache,
       savePolicy,

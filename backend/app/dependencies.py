@@ -21,6 +21,7 @@ from app.services.optimizer_operations import (
     SearchWorker,
     Validator,
 )
+from app.services.sync_operations import SyncOperations
 
 
 @dataclass
@@ -55,6 +56,7 @@ class AppRuntime:
     exposure_clock: Callable[[], datetime] | None
     publication_hook: Callable[[], None] | None
     optimizer_operations: OptimizerOperations
+    sync_operations: SyncOperations
 
 
 def get_runtime(request: Request) -> AppRuntime:

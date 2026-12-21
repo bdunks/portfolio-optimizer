@@ -37,6 +37,7 @@ from app.schemas import (
     TransactionInput,
 )
 from app.services.financial_input_loader import load_financial_inputs
+from tests.optimizer_operation_support import sync_result
 from tests.optimizer_test_support import inputs as _optimizer_inputs
 from tests.test_support import AppFactory
 
@@ -238,7 +239,7 @@ def test_lot_paging_keeps_exact_ties_and_loader_includes_transactions(
         broker=SnapshotBroker(),
     )
     with TestClient(app, base_url="http://localhost") as client:
-        assert client.post("/api/v1/portfolio/sync").status_code == 200
+        sync_result(client)
         first = client.get(
             "/api/v1/lots?sort_by=remaining_shares&sort_direction=desc&limit=1"
         ).json()

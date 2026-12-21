@@ -70,6 +70,7 @@ from tests.optimizer_operation_support import (
     confirmed_basket,
     start_fresh,
     start_selection,
+    sync_result,
     terminal_operation,
 )
 from tests.policy_fixture import activate_test_policy
@@ -490,8 +491,8 @@ def test_nonposition_snapshot_rows_do_not_promote_absent_unclassified_securities
     try:
         with TestClient(app, base_url="http://localhost:8000") as client:
             activate_test_policy(client)
-            assert client.post("/api/v1/portfolio/sync").status_code == 200
-            assert client.post("/api/v1/portfolio/sync").status_code == 200
+            sync_result(client)
+            sync_result(client)
             with factory() as session:
                 by_ticker = {
                     row.ticker: row.asset_type
@@ -543,12 +544,10 @@ def test_unclassified_position_is_published_but_blocks_recommendations_and_recov
     try:
         with TestClient(app, base_url="http://localhost:8000") as client:
             activate_test_policy(client)
-            initial_sync = client.post("/api/v1/portfolio/sync")
-            assert initial_sync.status_code == 200, initial_sync.text
+            sync_result(client)
             original = confirmed_basket(client, start_fresh(client, date(2026, 11, 13))).json()
 
-            unclassified_sync = client.post("/api/v1/portfolio/sync")
-            assert unclassified_sync.status_code == 200, unclassified_sync.text
+            sync_result(client)
             portfolio = client.get("/api/v1/portfolio").json()
             assert portfolio["positions"][0]["asset_type"] == "UNCLASSIFIED"
             assert Decimal(portfolio["portfolio_total_usd"]) == Decimal(
@@ -568,8 +567,7 @@ def test_unclassified_position_is_published_but_blocks_recommendations_and_recov
             assert blocked_selection.json()["code"] == "stale_run_source"
             assert blocked_selection.json()["details"]["basket_unchanged"] is True
 
-            recovered_sync = client.post("/api/v1/portfolio/sync")
-            assert recovered_sync.status_code == 200, recovered_sync.text
+            sync_result(client)
             recovered = client.get("/api/v1/portfolio").json()
             assert recovered["positions"][0]["asset_type"] == "ETF"
             assert recovered["unassigned_tickers"] == []
@@ -607,21 +605,21 @@ def test_sync_omits_unavailable_holding_atomically_and_reports_ticker(
     app, engine, _, _, _ = _publication_app(app_factory, tmp_path, [*first_cycle, *second_cycle])
     try:
         with TestClient(app, base_url="http://localhost:8000") as client:
-            first = client.post("/api/v1/portfolio/sync")
-            assert first.status_code == 200, first.text
-            assert first.json()["omitted_tickers"] == []
+            first = sync_result(client)
+            assert first["omitted_tickers"] == []
             assert client.get("/api/v1/lots?ticker=BBB").json()["total"] == 1
 
-            second = client.post("/api/v1/portfolio/sync")
-            assert second.status_code == 200, second.text
-            assert second.json()["status"] == "complete"
-            assert second.json()["omitted_tickers"] == ["BBB"]
+            second = sync_result(client)
+            assert second["status"] == "complete"
+            assert second["omitted_tickers"] == ["BBB"]
             portfolio = client.get("/api/v1/portfolio").json()
             assert portfolio["sync"]["complete"] is True
-            assert "omitted_tickers" not in portfolio
+            assert portfolio["sync"]["omitted_tickers"] == ["BBB"]
             assert [item["ticker"] for item in portfolio["positions"]] == ["AAA"]
             assert client.get("/api/v1/lots?ticker=BBB").json()["items"] == []
             assert client.get("/api/v1/lots?ticker=AAA").json()["total"] == 1
+        with TestClient(app_factory(engine=engine)) as restarted:
+            assert restarted.get("/api/v1/portfolio").json()["sync"]["omitted_tickers"] == ["BBB"]
     finally:
         engine.dispose()
 
@@ -664,9 +662,8 @@ def test_composed_sync_publishes_exact_generation_readback_and_restart(
     database_url = f"sqlite:///{tmp_path / 'etrade-sync.sqlite3'}"
     try:
         with TestClient(app, base_url="http://localhost:8000") as client:
-            first_sync = client.post("/api/v1/portfolio/sync")
-            assert first_sync.status_code == 200, first_sync.text
-            assert first_sync.json()["generation"] == 1
+            first_sync = sync_result(client)
+            assert first_sync["generation"] == 1
             _assert_refresh_endpoint_counts(transport, 1)
             portfolio = client.get("/api/v1/portfolio").json()
             assert portfolio["status"] == "ready"
@@ -756,9 +753,8 @@ def test_composed_sync_publishes_exact_generation_readback_and_restart(
             _seed_independent_exposure(factory)
             _seed_policy(factory, candidates=("BBB", "CCC"))
             second_cycle_call_offset = len(transport.calls)
-            second_sync = client.post("/api/v1/portfolio/sync")
-            assert second_sync.status_code == 200, second_sync.text
-            assert second_sync.json()["generation"] == 2
+            second_sync = sync_result(client)
+            assert second_sync["generation"] == 2
             second_cycle_paths = [
                 urlsplit(call.url).path
                 for call in transport.calls[second_cycle_call_offset:]
@@ -840,9 +836,8 @@ def test_empty_composed_portfolio_publishes_complete_first_binding(
     app, engine, factory, transport, _ = _publication_app(app_factory, tmp_path, responses)
     try:
         with TestClient(app, base_url="http://localhost:8000") as client:
-            result = client.post("/api/v1/portfolio/sync")
-            assert result.status_code == 200, result.text
-            assert result.json()["generation"] == 1
+            result = sync_result(client)
+            assert result["generation"] == 1
             portfolio = client.get("/api/v1/portfolio").json()
             assert portfolio["status"] == "ready"
             assert portfolio["position_count"] == 0
@@ -885,8 +880,7 @@ def test_failed_candidate_quote_read_preserves_published_financial_generation(
     try:
         with TestClient(app, base_url="http://localhost:8000") as client:
             activate_test_policy(client, candidate_ticker="ITOT")
-            first = client.post("/api/v1/portfolio/sync")
-            assert first.status_code == 200, first.text
+            sync_result(client)
             with factory() as session:
                 account = session.get(Account, 1)
                 state = session.get(SyncState, 1)
@@ -906,9 +900,8 @@ def test_failed_candidate_quote_read_preserves_published_financial_generation(
                     quote_row.ask_usd,
                     quote_row.last_usd,
                 )
-            failed = client.post("/api/v1/portfolio/sync")
-            assert failed.status_code == 502, failed.text
-            assert failed.json()["code"] == "etrade_read_http_error"
+            failed = sync_result(client, failed=True)
+            assert failed["code"] == "etrade_read_http_error"
             lots_status = client.get("/api/v1/lots").json()["cache"]
             failure = client.get("/api/v1/activity?event_type=sync&status=failed").json()["items"][
                 0
@@ -988,15 +981,13 @@ def test_etrade_candidate_quote_publication_rejects_concurrent_policy_save(
     try:
         with TestClient(app, base_url="http://localhost:8000") as client:
             activate_test_policy(client, candidate_ticker="ITOT")
-            initial = client.post("/api/v1/portfolio/sync")
-            assert initial.status_code == 200, initial.text
+            sync_result(client)
             published = _financial_signature(factory)
             save_policy_during_quote[0] = True
-            rejected = client.post("/api/v1/portfolio/sync")
-            assert rejected.status_code == 409, rejected.text
-            assert rejected.json()["code"] == "etrade_sync_policy_changed"
-            assert "retry Sync Portfolio" in rejected.json()["message"]
-            assert rejected.json()["details"]["retry_sync"] is True
+            rejected = sync_result(client, failed=True)
+            assert rejected["code"] == "etrade_sync_policy_changed"
+            assert "retry Sync Portfolio" in rejected["message"]
+            assert rejected["details"]["retry_sync"] is True
             assert _financial_signature(factory) == published
             assert (
                 sum("/market/quote/AAA,ITOT" in (request.url or "") for request in transport.calls)
@@ -1048,8 +1039,7 @@ def test_late_sync_failure_does_not_replace_newer_failure_status(
     try:
         with TestClient(app, base_url="http://localhost:8000") as client:
             activate_test_policy(client, candidate_ticker="ITOT")
-            initial = client.post("/api/v1/portfolio/sync")
-            assert initial.status_code == 200, initial.text
+            sync_result(client)
             block_late_quote[0] = True
             with ThreadPoolExecutor(max_workers=1) as executor:
                 late_sync = executor.submit(
@@ -1102,9 +1092,8 @@ def test_sync_requires_each_held_and_eligible_candidate_quote(
     try:
         with TestClient(app, base_url="http://localhost:8000") as client:
             activate_test_policy(client)
-            synced = client.post("/api/v1/portfolio/sync")
-            assert synced.status_code == 502, synced.text
-            assert synced.json()["details"]["tickers"] == [missing]
+            synced = sync_result(client, failed=True)
+            assert synced["details"]["tickers"] == [missing]
             assert client.get("/api/v1/portfolio").json()["status"] == "not_synced"
             assert urlsplit(transport.calls[-1].url or "").path == "/v1/market/quote/AAA,VTI"
     finally:
@@ -1130,9 +1119,8 @@ def test_failed_composed_publication_retains_all_prior_financial_rows(
     app, engine, factory, transport, _ = _publication_app(app_factory, tmp_path, responses)
     try:
         with TestClient(app, base_url="http://localhost:8000") as client:
-            successful = client.post("/api/v1/portfolio/sync")
-            assert successful.status_code == 200, successful.text
-            assert successful.json()["generation"] == 1
+            successful = sync_result(client)
+            assert successful["generation"] == 1
             published = client.get("/api/v1/lots").json()["cache"]
             assert published["source_generation"] == 1
             assert published["source_as_of"] == client.get("/api/v1/portfolio").json()["as_of"]
@@ -1145,8 +1133,7 @@ def test_failed_composed_publication_retains_all_prior_financial_rows(
             _seed_independent_exposure(factory)
             before = _financial_signature(factory)
             failure_call_offset = len(transport.calls)
-            failed = client.post("/api/v1/portfolio/sync")
-            assert failed.status_code in {409, 422, 502}, failed.text
+            failed = sync_result(client, failed=True)
             if kind in {"partial_page", "incomplete_history"}:
                 failure_paths = [
                     urlsplit(call.url).path
@@ -1158,9 +1145,9 @@ def test_failed_composed_publication_retains_all_prior_financial_rows(
                     "/v1/accounts/list",
                     *([f"/v1/accounts/{ACCOUNT_KEY}/transactions"] * expected_tx_attempts),
                 ]
-            assert failed.json()["code"] == expected_code
+            assert failed["code"] == expected_code
             if kind == "incomplete_history":
-                assert failed.json()["message"] == (
+                assert failed["message"] == (
                     "E*TRADE transaction 'transaction-1': unsupported transactionType "
                     "'Option Assignment'; current state was not changed"
                 )
@@ -1191,9 +1178,8 @@ def test_first_account_binding_waits_for_a_successful_post_flush_commit(
     listener, observed = _arm_post_flush_failure(engine)
     try:
         with TestClient(app, base_url="http://localhost:8000") as client:
-            failed = client.post("/api/v1/portfolio/sync")
-            assert failed.status_code == 500
-            assert failed.json()["code"] == "sync_publish_failed"
+            failed = sync_result(client, failed=True)
+            assert failed["code"] == "sync_publish_failed"
             failed_lots = client.get("/api/v1/lots")
             assert failed_lots.status_code == 200, failed_lots.text
             failed_lots_payload = failed_lots.json()
@@ -1225,9 +1211,8 @@ def test_first_account_binding_waits_for_a_successful_post_flush_commit(
             assert failed_events["total"] == 1
             assert failed_events["items"][0]["details"]["code"] == "sync_publish_failed"
 
-            successful = client.post("/api/v1/portfolio/sync")
-            assert successful.status_code == 200, successful.text
-            assert successful.json()["generation"] == 1
+            successful = sync_result(client)
+            assert successful["generation"] == 1
             with factory() as session:
                 account = session.get(Account, 1)
                 assert account is not None
@@ -1254,17 +1239,15 @@ def test_post_flush_failure_rolls_back_complete_generation_and_reports_failure(
     )
     try:
         with TestClient(app, base_url="http://localhost:8000") as client:
-            first = client.post("/api/v1/portfolio/sync")
-            assert first.status_code == 200, first.text
+            sync_result(client)
             _seed_independent_exposure(factory)
             before = _financial_signature(factory)
             listener, observed = _arm_post_flush_failure(engine)
             try:
-                failed = client.post("/api/v1/portfolio/sync")
+                failed = sync_result(client, failed=True)
             finally:
                 event.remove(engine, "after_cursor_execute", listener)
-            assert failed.status_code == 500
-            assert failed.json()["code"] == "sync_publish_failed"
+            assert failed["code"] == "sync_publish_failed"
             assert {
                 "update account",
                 "delete from current_tax_lot",
@@ -1280,9 +1263,8 @@ def test_post_flush_failure_rolls_back_complete_generation_and_reports_failure(
             assert portfolio["coverage"]["lookthrough"] is True
             failures = client.get("/api/v1/activity?event_type=sync&status=failed").json()
             assert failures["total"] == 1
-            recovered = client.post("/api/v1/portfolio/sync")
-            assert recovered.status_code == 200, recovered.text
-            assert recovered.json()["generation"] == 2
+            recovered = sync_result(client)
+            assert recovered["generation"] == 2
             assert failures["items"][0]["details"]["code"] == "sync_publish_failed"
     finally:
         engine.dispose()
@@ -1322,8 +1304,7 @@ def test_quote_backed_lot_percentage_handles_large_and_tiny_exact_estimates(
     app, engine, _, _, _ = _publication_app(app_factory, tmp_path, cycle)
     try:
         with TestClient(app, base_url="http://localhost:8000") as client:
-            synced = client.post("/api/v1/portfolio/sync")
-            assert synced.status_code == 200, synced.text
+            sync_result(client)
             page = client.get("/api/v1/lots?ticker=AAA")
             assert page.status_code == 200, page.text
             lot = page.json()["items"][0]
@@ -1372,8 +1353,7 @@ def test_transition_freezes_accepted_stock_marks_at_start(
     try:
         with TestClient(app, base_url="http://localhost:8000") as client:
             activate_test_policy(client, candidate_ticker="ITOT")
-            sync = client.post("/api/v1/portfolio/sync")
-            assert sync.status_code == 200, sync.text
+            sync_result(client)
             portfolio = client.get("/api/v1/portfolio").json()
             assert Decimal(portfolio["us_transition"]["stock_exit"]["opening_usd"]) == Decimal(
                 "125.50"
@@ -1496,7 +1476,7 @@ def test_refresh_prices_updates_overview_and_new_runs_without_syncing(
                 replacement_ticker="AAA",
                 allocation_targets=("100", "0"),
             )
-            assert client.post("/api/v1/portfolio/sync").status_code == 200
+            sync_result(client)
             prior = client.get("/api/v1/portfolio").json()
             assert prior["portfolio_total_usd"] == "90"
             lots_before = client.get("/api/v1/lots").json()["items"]
@@ -1630,13 +1610,16 @@ def test_late_price_refresh_cannot_overwrite_newer_portfolio_or_prices(
     )
     try:
         with TestClient(app, base_url="http://localhost:8000") as client:
-            assert client.post("/api/v1/portfolio/sync").status_code == 200
+            sync_result(client)
             with ThreadPoolExecutor(max_workers=1) as executor:
                 late = executor.submit(refresh_prices, factory, late_reader)
                 try:
                     assert waiting.wait(timeout=10)
-                    published = client.post(f"/api/v1/portfolio/{newer_action}")
-                    assert published.status_code == 200, published.text
+                    if newer_action == "sync":
+                        sync_result(client)
+                    else:
+                        published = client.post("/api/v1/portfolio/refresh-prices")
+                        assert published.status_code == 200, published.text
                     newer = client.get("/api/v1/portfolio").json()
                 finally:
                     release.set()
@@ -1662,8 +1645,7 @@ def test_newly_configured_candidate_requires_another_sync(
     )
     try:
         with TestClient(app, base_url="http://localhost:8000") as client:
-            synced = client.post("/api/v1/portfolio/sync")
-            assert synced.status_code == 200, synced.text
+            sync_result(client)
             activate_test_policy(client, candidate_ticker="ITOT")
             created = start_fresh(client, HISTORY_END)
             blocked = terminal_operation(client, created)

@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 from app.optimizer.core import optimize_worker
 from app.schemas import BrokerSnapshot, CoverageInput, LotInput, PositionInput, QuoteInput
 from app.services.ishares_market_data import DEFAULT_ISHARES_FUNDS, ITOT_URL, IVV_URL
-from tests.optimizer_operation_support import confirmed_basket, start_fresh
+from tests.optimizer_operation_support import confirmed_basket, start_fresh, sync_result
 from tests.policy_fixture import activate_test_policy
 from tests.test_support import AppFactory
 from tests.test_transactions_security import SnapshotBroker
@@ -126,8 +126,7 @@ def test_ivv_guides_a_realistic_stock_exit_from_the_published_cache(
                 stock_exit="full",
             )
             assert client.put("/api/v1/policy", json=policy).is_success
-            sync = client.post("/api/v1/portfolio/sync")
-            assert sync.is_success, sync.text
+            sync_result(client)
             refresh = client.post("/api/v1/market-data/exposures/refresh")
             assert refresh.is_success, refresh.text
             assert not files

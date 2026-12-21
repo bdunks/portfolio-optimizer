@@ -13,6 +13,7 @@ from app.schemas import ExposureCacheTickerResponse
 from app.services.exposure_cache import LocalCsvExposureConfig
 from app.services.ishares_market_data import ITOT_URL, IVV_URL, IsharesFundConfig
 from app.services.market_data import VANGUARD_BASE_URL, VanguardFundConfig
+from tests.optimizer_operation_support import sync_result
 from tests.test_exposure_cache import FETCHED_AT
 from tests.test_support import AppFactory
 
@@ -199,9 +200,8 @@ def test_standard_startup_registers_itot_and_ivv_for_manual_refresh_only(
         portfolio = client.get("/api/v1/portfolio").json()
         assert portfolio["status"] == "not_synced"
         assert requests == []
-        synced = client.post("/api/v1/portfolio/sync")
-        assert synced.status_code == 200, synced.text
-        assert synced.json()["status"] == "complete"
+        synced = sync_result(client)
+        assert synced["status"] == "complete"
         assert requests == []  # Broker sync does not fetch look-through data.
         refreshed = client.post("/api/v1/market-data/exposures/refresh")
         assert refreshed.status_code == 200, refreshed.text

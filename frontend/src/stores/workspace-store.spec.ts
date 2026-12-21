@@ -258,6 +258,69 @@ it.each([
   },
 );
 
+it('recovers sync progress after reload and refreshes the published generation without reposting', async () => {
+  vi.useFakeTimers();
+  const { client } = transitionWorkspace();
+  const start = vi.spyOn(client, 'syncPortfolio');
+  const status = vi.spyOn(client, 'getSyncOperation');
+  const reading = (operation_id: string) =>
+    Promise.resolve({
+      operation_id,
+      status_url: '/sync',
+      status: 'active' as const,
+      stage: 'Reading tax lots for holding 3',
+    });
+  status.mockImplementationOnce(reading).mockImplementationOnce(reading);
+  const first = workspace(client).store;
+  const pending = first.syncPortfolio();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(first.syncStage).toBe('Reading tax lots for holding 3');
+  first.$dispose();
+  await pending;
+
+  const reloaded = workspace(client).store;
+  const observed = reloaded.observeSync();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(reloaded.actionState.syncPortfolio.pending).toBe(true);
+  expect(reloaded.syncStage).toBe('Reading tax lots for holding 3');
+  await vi.runAllTimersAsync();
+  await observed;
+  expect(start).toHaveBeenCalledTimes(1);
+  expect(status.mock.calls.every(([id]) => id === start.mock.calls[0]![0])).toBe(true);
+  expect(reloaded.portfolio?.sync.generation).toBe(2);
+  expect(reloaded.actionState.syncPortfolio.pending).toBe(false);
+  reloaded.$dispose();
+});
+
+it('checks a lost start response by ID and keeps the previous portfolio on broker failure', async () => {
+  const start = vi
+    .fn<ApiClient['syncPortfolio']>()
+    .mockRejectedValue(new ApiError('network_error', 'Lost response'));
+  const { client } = transitionWorkspace({
+    syncPortfolio: start,
+    getSyncOperation: (operation_id) =>
+      Promise.resolve({
+        operation_id,
+        status_url: '/sync',
+        status: 'failed',
+        error: {
+          code: 'broker_sync_failed',
+          message: 'Snapshot unavailable',
+          details: {},
+          correlation_id: 'sync-event',
+        },
+      }),
+  });
+  const { store } = workspace(client);
+  await store.ensureInitialWorkspace();
+  await expect(store.syncPortfolio()).rejects.toMatchObject({ code: 'broker_sync_failed' });
+  expect(store.actionState.syncPortfolio.error?.correlationId).toBe('sync-event');
+  expect(store.portfolio?.sync.generation).toBe(1);
+  expect(store.syncUnconfirmed).toBe(false);
+  expect(start).toHaveBeenCalledTimes(1);
+  store.$dispose();
+});
+
 function transitionWorkspace(overrides: Partial<ApiClient> = {}) {
   let generation = 1;
   let value = activeTransition;
@@ -278,13 +341,25 @@ function transitionWorkspace(overrides: Partial<ApiClient> = {}) {
         warnings: [],
       }),
     getActiveOptimizerOperation: activeLookup,
-    syncPortfolio: () =>
+    syncPortfolio: (operation_id) => Promise.resolve({ operation_id, status_url: '/sync' }),
+    getSyncOperation: (operation_id) =>
       Promise.resolve({
-        generation: ++generation,
-        status: 'complete',
-        as_of: portfolio.as_of,
-        account: 'synthetic',
-        coverage: { positions: true, lots: true, transactions: true, balances: true, quotes: true },
+        operation_id,
+        status_url: '/sync',
+        status: 'completed',
+        result: {
+          generation: ++generation,
+          status: 'complete',
+          as_of: portfolio.as_of,
+          account: 'synthetic',
+          coverage: {
+            positions: true,
+            lots: true,
+            transactions: true,
+            balances: true,
+            quotes: true,
+          },
+        },
       }),
     previewTransitionEstimate: () => Promise.resolve(estimatePreview),
     confirmTransitionEstimate: () => {
@@ -1087,15 +1162,13 @@ it('does not let a late post-save policy read reconfirm freshness after a newer 
     policy: changed,
     policyToken: 'policy-2',
   });
-  const syncPortfolio = vi
-    .fn<ApiClient['syncPortfolio']>()
-    .mockResolvedValue({ generation: 2 } as Awaited<ReturnType<ApiClient['syncPortfolio']>>);
+  const { client } = transitionWorkspace();
   const { store } = workspace({
+    ...client,
     getHealth: () => Promise.resolve(health),
     getPortfolio,
     getPolicy,
     savePolicy,
-    syncPortfolio,
     getLots: () => Promise.resolve(lotPage(0, 1)),
     getWashSales: () =>
       Promise.resolve({

@@ -38,6 +38,7 @@ from app.services.ishares_market_data import DEFAULT_ISHARES_FUNDS, IsharesFundC
 from app.services.market_data import VanguardFundConfig
 from app.services.optimizer_operations import OptimizerOperations, prepare_operation
 from app.services.optimizer_review import validate_review
+from app.services.sync_operations import SyncOperations
 
 DEFAULT_ORIGINS = [
     "http://localhost:9000",
@@ -172,6 +173,7 @@ def create_app(overrides: AppOverrides | None = None) -> FastAPI:
         exposure_clock=exposure_clock,
         publication_hook=publication_hook,
         optimizer_operations=operations,
+        sync_operations=SyncOperations(sessions),
     )
 
     @asynccontextmanager
@@ -179,9 +181,11 @@ def create_app(overrides: AppOverrides | None = None) -> FastAPI:
         nonlocal broker, etrade_oauth
         with database_owner(db_engine):
             runtime.optimizer_operations = optimizer_owner()
+            runtime.sync_operations = SyncOperations(sessions)
             try:
                 upgrade_database(db_engine)
                 runtime.optimizer_operations.recover_interrupted()
+                runtime.sync_operations.recover_interrupted()
                 if use_environment_etrade and broker is None and etrade_oauth is None:
                     etrade_services = build_etrade_services_from_env(
                         session_factory=sessions,
@@ -197,6 +201,7 @@ def create_app(overrides: AppOverrides | None = None) -> FastAPI:
                 yield
             finally:
                 await runtime.optimizer_operations.aclose()
+                await runtime.sync_operations.aclose()
                 if etrade_oauth is not None:
                     etrade_oauth.close()
                 if owned_exposure_client and exposure_client is not None:

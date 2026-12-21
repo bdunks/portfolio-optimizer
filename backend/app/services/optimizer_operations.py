@@ -29,8 +29,8 @@ from app.domain.trade_dates import resolve_proposed_trade_date
 from app.optimizer.core import OptimizerRequest, OptimizerResult
 from app.optimizer.runtime import BoundedValidationExecutor, ProcessSupervisor, StageReporter
 from app.schemas import (
+    OperationAccepted,
     OptimizerMode,
-    OptimizerOperationAccepted,
     OptimizerOperationResponse,
     OptimizerOutcome,
     OptimizerRunInput,
@@ -39,6 +39,7 @@ from app.schemas import (
 )
 from app.services.errors import AppError
 from app.services.managed_transition import assert_transition_current, transition_revision
+from app.services.operation_admission import OperationAdmission
 from app.services.optimizer_review import validate_review
 from app.services.optimizer_service import (
     FROZEN_BASKET_PROOF,
@@ -212,8 +213,7 @@ class OptimizerOperations:
         self._prepare = prepare
         self._supervisor = ProcessSupervisor(max_workers=1)
         self._validation = BoundedValidationExecutor(max_workers=1)
-        self._admission = asyncio.Lock()
-        self._reservations: dict[str, set[asyncio.Task[OptimizerOperationAccepted]]] = {}
+        self._admission = OperationAdmission()
         self._active: _Job | None = None
         self._closed = not owned
         self._closing: asyncio.Task[None] | None = None
@@ -353,7 +353,7 @@ class OptimizerOperations:
         *,
         correlation_id: str,
         run_id: str | None = None,
-    ) -> OptimizerOperationAccepted:
+    ) -> OperationAccepted:
         worker = self._worker
         if worker is None or not self.starts_available:
             raise AppError(
@@ -361,31 +361,9 @@ class OptimizerOperations:
                 "Optimizer starts are unavailable. Saved baskets can still be reviewed and exported.",
                 status_code=503,
             )
-        # The acceptance task owns the small transaction even if its HTTP waiter disconnects.
-        operation_id = str(payload.request_id)
-        reservations = self._reservations.setdefault(operation_id, set())
-        task = asyncio.create_task(self._accept(payload, worker, run_id, correlation_id))
-        reservations.add(task)
-
-        def settled(done: asyncio.Task[OptimizerOperationAccepted]) -> None:
-            reservations.remove(done)
-            if not reservations:
-                del self._reservations[operation_id]
-            if not done.cancelled():
-                done.exception()
-
-        task.add_done_callback(settled)
-        return await asyncio.shield(task)
-
-    async def _wait_for_reservation(self, operation_id: str) -> None:
-        # Wait through installation, not merely until SQLite can see the row.
-        while self._active is None or self._active.id != operation_id:
-            pending = tuple(
-                task for task in self._reservations.get(operation_id, ()) if not task.done()
-            )
-            if not pending:
-                return
-            await asyncio.wait(pending)
+        return await self._admission.start(
+            str(payload.request_id), self._accept(payload, worker, run_id, correlation_id)
+        )
 
     async def _accept(
         self,
@@ -393,8 +371,8 @@ class OptimizerOperations:
         worker: SearchWorker,
         run_id: str | None,
         correlation: str,
-    ) -> OptimizerOperationAccepted:
-        async with self._admission:
+    ) -> OperationAccepted:
+        async with self._admission.lock:
             if self._closed:
                 raise AppError(
                     "optimizer_starts_unavailable",
@@ -408,12 +386,12 @@ class OptimizerOperations:
             if accepted is not None:
                 self._active = accepted
                 accepted.task = asyncio.create_task(self._run(accepted, worker))
-        return OptimizerOperationAccepted(
+        return OperationAccepted(
             operation_id=payload.request_id, status_url=_status_url(str(payload.request_id))
         )
 
     async def status(self, operation_id: str) -> OptimizerOperationResponse:
-        await self._wait_for_reservation(operation_id)
+        await self._admission.wait(operation_id)
         if (job := self._active) is not None and job.id == operation_id and not job.forgotten:
             if not job.committing:
                 return job.view
@@ -428,7 +406,7 @@ class OptimizerOperations:
         return job.view
 
     async def cancel(self, operation_id: str) -> OptimizerOperationResponse:
-        await self._wait_for_reservation(operation_id)
+        await self._admission.wait(operation_id)
         if (
             (job := self._active) is not None
             and job.id == operation_id
@@ -450,7 +428,7 @@ class OptimizerOperations:
         await asyncio.shield(self._reset_activity())
 
     async def _reset_activity(self) -> None:
-        async with self._admission:
+        async with self._admission.lock:
             if self._closed:
                 raise AppError(
                     "optimizer_backend_stopping", "The backend is stopping", status_code=503
@@ -486,7 +464,7 @@ class OptimizerOperations:
         self._closing.result()
 
     async def _shutdown(self) -> None:
-        async with self._admission:
+        async with self._admission.lock:
             if (job := self._active) is not None:
                 self._stop(job, "interrupted")
                 if job.task is not None:

@@ -38,6 +38,7 @@ const warning = computed(() => {
     store.resourceFreshness.portfolio.status !== 'fresh' ||
     !value.sync.complete ||
     Boolean(syncError.value) ||
+    Boolean(value.sync.omitted_tickers?.length) ||
     Boolean(value.unpriced_tickers?.length) ||
     selectRequiredPortfolioCoverage(value.source).some((key) => value.coverage[key] !== true)
   );

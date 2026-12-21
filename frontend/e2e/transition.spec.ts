@@ -3,7 +3,7 @@ import { expect, test } from './fixtures';
 import type {
   ManagedTransitionResponse,
   OptimizerExportJSONResponse,
-  OptimizerOperationAccepted,
+  OperationAccepted,
   OptimizerOperationResponse,
   OptimizerRecommendationsResponse,
   TransitionEstimateConfirmationResponse,
@@ -17,6 +17,24 @@ const transition = `${api}/transition`;
 const preview = `${transition}/estimate-preview`;
 const confirmation = `${transition}/estimate-confirmation`;
 
+test('Overview publishes a full sync through the operation API', async ({
+  page,
+  transitionApp,
+}) => {
+  await page.goto(transitionApp.baseUrl);
+  // The synthetic broker provides one held quote refresh before the second snapshot.
+  await page.getByRole('button', { name: 'Refresh Prices' }).click();
+  const sync = page.getByRole('button', { name: 'Sync Portfolio', exact: true });
+  const accepted = page.waitForResponse(
+    (r) => r.request().method() === 'POST' && new URL(r.url()).pathname === `${api}/portfolio/sync`,
+  );
+  await sync.click();
+  expect((await accepted).status()).toBe(202);
+  await expect(sync).toBeEnabled();
+  await page.reload();
+  await page.getByRole('button', { name: /Portfolio as of/ }).click();
+  await expect(page.getByText('Sync generation').locator('..')).toContainText('2');
+});
 test('two local planning modes share one explicitly advanced provisional transition', async ({
   page,
   transitionApp,
@@ -50,7 +68,7 @@ test('two local planning modes share one explicitly advanced provisional transit
 
   async function planned(acceptedResponse: Awaited<ReturnType<typeof post>>) {
     expect(acceptedResponse.status(), await acceptedResponse.text()).toBe(202);
-    const accepted = (await acceptedResponse.json()) as OptimizerOperationAccepted;
+    const accepted = (await acceptedResponse.json()) as OperationAccepted;
     let operation: OptimizerOperationResponse | undefined;
     await expect
       .poll(async () => {

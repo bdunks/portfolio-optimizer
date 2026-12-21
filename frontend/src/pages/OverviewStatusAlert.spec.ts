@@ -19,8 +19,7 @@ async function renderAlert(): Promise<string> {
 
 it('warns for all holdings omitted by sync and clears after a clean sync', async () => {
   storeRef.current = {
-    lastSync: { omitted_tickers: ['AAA', 'BBB'] },
-    portfolio: null,
+    portfolio: { sync: { complete: true, omitted_tickers: ['AAA', 'BBB'] } },
     actionState: {},
     resourceFreshness: {},
   };
@@ -29,11 +28,11 @@ it('warns for all holdings omitted by sync and clears after a clean sync', async
     'E*TRADE did not return tax lots for AAA, BBB; totals and analysis exclude the holdings.',
   );
 
-  storeRef.current.lastSync = { omitted_tickers: ['XYZ'] };
+  storeRef.current.portfolio = { sync: { complete: true, omitted_tickers: ['XYZ'] } };
   expect(await renderAlert()).toContain(
     'E*TRADE did not return tax lots for XYZ; totals and analysis exclude the holding.',
   );
 
-  storeRef.current.lastSync = { omitted_tickers: [] };
+  storeRef.current.portfolio = { sync: { complete: true, omitted_tickers: [] } };
   expect(await renderAlert()).not.toContain('did not return tax lots');
 });

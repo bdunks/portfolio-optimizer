@@ -254,6 +254,16 @@ class BrokerTransaction(Base):
     source: Mapped[str] = mapped_column(String(40), nullable=False)
 
 
+class SyncOperation(Base):
+    __tablename__ = "sync_operation"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    correlation_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False)
+    result: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    error: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+
+
 class SyncState(Base):
     __tablename__ = "sync_state"
     __table_args__ = (CheckConstraint("id = 1", name="ck_sync_state_singleton"),)
@@ -268,6 +278,7 @@ class SyncState(Base):
     last_error_summary: Mapped[str | None] = mapped_column(String(500))
     last_attempted_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
     prices_updated_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
+    omitted_tickers: Mapped[list[str] | None] = mapped_column(JSON)
 
 
 class LotCacheState(Base):

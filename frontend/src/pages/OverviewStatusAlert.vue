@@ -78,7 +78,7 @@ const warnings = computed(() => {
     'policy',
   ]);
   const portfolio = store.portfolio;
-  const omittedTickers = store.lastSync?.omitted_tickers ?? [];
+  const omittedTickers = portfolio?.sync.omitted_tickers ?? [];
   if (omittedTickers.length > 0) {
     const tickers = omittedTickers.join(', ');
     const noun = omittedTickers.length === 1 ? 'holding' : 'holdings';

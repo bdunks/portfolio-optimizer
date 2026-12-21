@@ -24,12 +24,13 @@ from app.db.models import (
     Policy,
     Security,
     SecurityExposure,
+    SyncOperation,
     SyncState,
 )
 from app.domain.allocation import SecurityIdentity
 from app.domain.decimal_math import exact_sum
 from app.domain.financial_inputs import SecurityInput, configured_buy_candidates_from
-from app.schemas import BrokerSnapshot, LotCacheStatusResponse
+from app.schemas import BrokerSnapshot, LotCacheStatusResponse, SyncResponseDTO
 from app.schemas import QuoteInput as SnapshotQuoteInput
 from app.services.errors import AppError
 from app.services.financial_input_loader import load_allocation_policy
@@ -455,17 +456,27 @@ def _security_for_ticker(
 def _record_failure(
     factory: sessionmaker[Session],
     *,
-    code: str,
-    summary: str,
+    error: AppError,
     correlation_id: str,
     started_at: datetime,
+    operation_id: str | None,
 ) -> None:
+    code, summary = error.code, error.message
     with factory.begin() as session:
         session.connection(execution_options={"sqlite_begin_mode": "IMMEDIATE"})
         state = session.get(SyncState, 1)
         if state is None:
             state = SyncState(id=1, current_generation=0, coverage={}, complete=False)
             session.add(state)
+        if operation_id is not None:
+            operation = session.get_one(SyncOperation, operation_id)
+            operation.status = "failed"
+            operation.error = {
+                "code": code,
+                "message": summary,
+                "details": error.details,
+                "correlation_id": correlation_id,
+            }
         latest_attempt = state.last_attempted_at
         status_ignored = latest_attempt is not None and started_at < latest_attempt
         if not status_ignored:
@@ -495,6 +506,8 @@ def sync_portfolio(
     *,
     correlation_id: str,
     publication_hook: Callable[[], None] | None = None,
+    operation_id: str | None = None,
+    report: Callable[[str], None] = lambda _: None,
 ) -> dict[str, object]:
     """Capture and validate a broker snapshot before atomically publishing its full generation."""
     candidate_policy_save_token: str | None = None
@@ -505,9 +518,24 @@ def sync_portfolio(
         started_at = datetime.now(UTC)
         if isinstance(broker, EtradeReadAdapter):
             pricing_base = _pricing_base(session)
+
+    def record_failure(error: AppError) -> None:
+        _record_failure(
+            factory,
+            error=error,
+            correlation_id=correlation_id,
+            started_at=started_at,
+            operation_id=operation_id,
+        )
+
     omitted_tickers: tuple[str, ...] = ()
     try:
-        raw_snapshot = broker.fetch_snapshot()
+        raw_snapshot = (
+            broker.fetch_snapshot(report)
+            if isinstance(broker, EtradeReadAdapter)
+            else broker.fetch_snapshot()
+        )
+        report("Validating portfolio")
         if isinstance(raw_snapshot, BrokerSnapshot):
             omitted_tickers = raw_snapshot._omitted_tickers
         snapshot = BrokerSnapshot.model_validate(raw_snapshot)
@@ -518,6 +546,7 @@ def sync_portfolio(
                 candidate_policy_save_token = policy.save_token if policy else None
                 candidates = _eligible_etrade_candidates(session, policy) if policy else set()
             held = {position.ticker for position in snapshot.positions}
+            report("Reading quotes")
             quotes = _fetch_etrade_quotes(broker, held | candidates)
             snapshot = snapshot.model_copy(
                 update={
@@ -526,41 +555,26 @@ def sync_portfolio(
                 }
             )
     except AppError as exc:
-        _record_failure(
-            factory,
-            code=exc.code,
-            summary=exc.message,
-            correlation_id=correlation_id,
-            started_at=started_at,
-        )
+        record_failure(exc)
         raise
     except ValidationError as exc:
-        _record_failure(
-            factory,
-            code="malformed_sync_payload",
-            summary="Broker snapshot is malformed; current state was not changed",
-            correlation_id=correlation_id,
-            started_at=started_at,
-        )
-        raise AppError(
+        error = AppError(
             "malformed_sync_payload",
             "Broker snapshot is malformed; current state was not changed",
             status_code=422,
-        ) from exc
-    except Exception as exc:
-        _record_failure(
-            factory,
-            code="broker_sync_failed",
-            summary="Read-only broker snapshot could not be obtained or validated",
-            correlation_id=correlation_id,
-            started_at=started_at,
         )
-        raise AppError(
+        record_failure(error)
+        raise error from exc
+    except Exception as exc:
+        error = AppError(
             "broker_sync_failed",
             "Read-only broker snapshot could not be obtained",
             status_code=502,
-        ) from exc
+        )
+        record_failure(error)
+        raise error from exc
 
+    report("Saving portfolio")
     try:
         with factory.begin() as session:
             session.connection(execution_options={"sqlite_begin_mode": "IMMEDIATE"})
@@ -761,6 +775,7 @@ def sync_portfolio(
             # Success publishes in commit order without rolling back attempt ordering.
             state.last_attempted_at = max(state.last_attempted_at or started_at, started_at)
             state.coverage = coverage
+            state.omitted_tickers = list(omitted_tickers)
             state.complete = True
             state.last_error_code = None
             state.last_error_summary = None
@@ -781,33 +796,27 @@ def sync_portfolio(
                     },
                 )
             )
-        return {
-            "generation": generation,
-            "status": "complete",
-            "as_of": snapshot.as_of,
-            "coverage": coverage,
-            "account": snapshot.display_name,
-            "omitted_tickers": list(omitted_tickers),
-        }
+            result: dict[str, object] = {
+                "generation": generation,
+                "status": "complete",
+                "as_of": snapshot.as_of,
+                "coverage": coverage,
+                "account": snapshot.display_name,
+                "omitted_tickers": state.omitted_tickers,
+            }
+            if operation_id is not None:
+                operation = session.get_one(SyncOperation, operation_id)
+                operation.result = SyncResponseDTO.model_validate(result).model_dump(mode="json")
+                operation.status = "completed"
+        return result
     except AppError as exc:
-        _record_failure(
-            factory,
-            code=exc.code,
-            summary=exc.message,
-            correlation_id=correlation_id,
-            started_at=started_at,
-        )
+        record_failure(exc)
         raise
     except (SQLAlchemyError, RuntimeError, ValueError) as exc:
-        _record_failure(
-            factory,
-            code="sync_publish_failed",
-            summary="Validated broker data could not be published; prior state was retained",
-            correlation_id=correlation_id,
-            started_at=started_at,
-        )
-        raise AppError(
+        error = AppError(
             "sync_publish_failed",
             "Validated broker data could not be published; prior state was retained",
             status_code=500,
-        ) from exc
+        )
+        record_failure(error)
+        raise error from exc

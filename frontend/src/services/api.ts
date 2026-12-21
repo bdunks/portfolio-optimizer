@@ -12,7 +12,7 @@ import type {
   HealthResponse,
   LotPageResponse,
   OptimizerExportJSONResponse,
-  OptimizerOperationAccepted,
+  OperationAccepted,
   OptimizerRecommendationsResponse,
   OptimizerRunInput,
   OptimizerSelectionInput,
@@ -21,7 +21,6 @@ import type {
   PolicyUpdateInput,
   PortfolioNotSyncedResponse,
   PortfolioReadyResponse,
-  SyncResponseDTO,
   TransitionStartInput,
   TransitionEstimatePreviewInput,
   TransitionEstimateConfirmationInput,
@@ -251,11 +250,28 @@ export function createApiClient(fetchOverride?: typeof fetch) {
     });
   }
 
-  async function syncPortfolio(): Promise<SyncResponseDTO> {
+  function syncPortfolio(id: string) {
     return jsonRequest({
       operation: 'POST /api/v1/portfolio/sync',
       path: '/api/v1/portfolio/sync',
       method: 'POST',
+      body: { request_id: id },
+    });
+  }
+
+  function getActiveSyncOperation() {
+    return jsonRequest({
+      operation: 'GET /api/v1/portfolio/sync/operations/active',
+      path: '/api/v1/portfolio/sync/operations/active',
+      method: 'GET',
+    });
+  }
+
+  function getSyncOperation(id: string) {
+    return jsonRequest({
+      operation: 'GET /api/v1/portfolio/sync/operations/{operation_id}',
+      path: `/api/v1/portfolio/sync/operations/${encodeURIComponent(id)}`,
+      method: 'GET',
     });
   }
 
@@ -372,7 +388,7 @@ export function createApiClient(fetchOverride?: typeof fetch) {
     });
   }
 
-  async function createRun(input: OptimizerRunInput): Promise<OptimizerOperationAccepted> {
+  async function createRun(input: OptimizerRunInput): Promise<OperationAccepted> {
     return jsonRequest({
       operation: 'POST /api/v1/optimizer/runs',
       path: '/api/v1/optimizer/runs',
@@ -396,7 +412,7 @@ export function createApiClient(fetchOverride?: typeof fetch) {
   async function recalculateSelection(
     runId: string,
     selection: OptimizerSelectionInput,
-  ): Promise<OptimizerOperationAccepted> {
+  ): Promise<OperationAccepted> {
     return jsonRequest({
       operation: 'POST /api/v1/optimizer/runs/{run_id}/selection',
       path: `/api/v1/optimizer/runs/${encodeURIComponent(runId)}/selection`,
@@ -526,6 +542,8 @@ export function createApiClient(fetchOverride?: typeof fetch) {
     getExposureCache,
     refreshExposureCache,
     syncPortfolio,
+    getActiveSyncOperation,
+    getSyncOperation,
     refreshPrices,
     getPortfolio,
     getLots,

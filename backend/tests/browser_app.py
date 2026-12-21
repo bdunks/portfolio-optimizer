@@ -18,6 +18,7 @@ from sqlalchemy.exc import ArgumentError
 from app.broker.etrade_oauth import ACCESS_TOKEN_URL, REQUEST_TOKEN_URL, EtradeOAuthService
 from app.db.session import create_database_engine, make_session_factory
 from app.domain.trade_dates import current_eastern_trade_date
+from app.services.sync import sync_portfolio
 from tests.etrade_snapshot_support import (
     adapter,
     http_responses,
@@ -175,6 +176,5 @@ def create_transition_browser_app() -> FastAPI:
         policy["settings"].update(stock_exit="full", gain_budget_usd="1.5")
         saved = client.put("/api/v1/policy", json=policy)
         assert saved.is_success, saved.text
-        synced = client.post("/api/v1/portfolio/sync")
-        assert synced.is_success, synced.text
+        sync_portfolio(app.state.runtime.session_factory, broker, correlation_id="setup")
     return app

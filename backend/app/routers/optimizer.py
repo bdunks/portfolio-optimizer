@@ -10,9 +10,9 @@ from starlette.responses import Response
 from app.dependencies import AppRuntime, get_runtime, get_session
 from app.routers.responses import API_ERROR_RESPONSES
 from app.schemas import (
+    OperationAccepted,
     OptimizerActiveOperationResponse,
     OptimizerExportJSONResponse,
-    OptimizerOperationAccepted,
     OptimizerOperationResponse,
     OptimizerRecommendationsResponse,
     OptimizerRunInput,
@@ -40,14 +40,14 @@ EXPORT_RESPONSES: dict[int | str, dict[str, Any]] = {
 @router.post(
     "/api/v1/optimizer/runs",
     status_code=202,
-    response_model=OptimizerOperationAccepted,
+    response_model=OperationAccepted,
     responses=API_ERROR_RESPONSES,
 )
 async def create_optimizer_run(
     payload: OptimizerRunInput,
     request: Request,
     runtime: AppRuntime = runtime_dependency,
-) -> OptimizerOperationAccepted:
+) -> OperationAccepted:
     return await runtime.optimizer_operations.start(
         payload, correlation_id=request.state.correlation_id
     )
@@ -56,7 +56,7 @@ async def create_optimizer_run(
 @router.post(
     "/api/v1/optimizer/runs/{run_id}/selection",
     status_code=202,
-    response_model=OptimizerOperationAccepted,
+    response_model=OperationAccepted,
     responses=API_ERROR_RESPONSES,
 )
 async def optimizer_run_selection(
@@ -64,7 +64,7 @@ async def optimizer_run_selection(
     payload: OptimizerSelectionInput,
     request: Request,
     runtime: AppRuntime = runtime_dependency,
-) -> OptimizerOperationAccepted:
+) -> OperationAccepted:
     return await runtime.optimizer_operations.start(
         payload, run_id=run_id, correlation_id=request.state.correlation_id
     )

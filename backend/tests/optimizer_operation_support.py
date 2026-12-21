@@ -23,6 +23,14 @@ def terminal_operation(client: TestClient, start: Response) -> dict[str, Any]:
             return operation
 
 
+def sync_result(client: TestClient, *, failed: bool = False) -> dict[str, Any]:
+    start = client.post("/api/v1/portfolio/sync", json={"request_id": str(uuid4())})
+    operation = terminal_operation(client, start)
+    assert operation["status"] == ("failed" if failed else "completed"), operation
+    result: dict[str, Any] = operation["error" if failed else "result"]
+    return result
+
+
 def confirmed_basket(client: TestClient, accepted: Response) -> Response:
     operation = terminal_operation(client, accepted)
     assert operation["status"] == "completed", operation

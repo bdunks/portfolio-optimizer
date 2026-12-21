@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from typing import Any
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, Request
 from sqlalchemy import select
@@ -14,11 +15,18 @@ from app.domain.decimal_math import exact_difference
 from app.domain.portfolio_accounting import evaluate_portfolio, position_market_value
 from app.domain.trade_dates import resolve_proposed_trade_date
 from app.routers.responses import API_ERROR_RESPONSES
-from app.schemas import PortfolioResponse, PriceRefreshResponse, SyncResponseDTO
+from app.schemas import (
+    ActiveSyncResponse,
+    OperationAccepted,
+    OperationRequest,
+    PortfolioResponse,
+    PriceRefreshResponse,
+    SyncOperationResponse,
+)
 from app.services.errors import AppError
 from app.services.financial_input_loader import load_financial_inputs
 from app.services.portfolio_presentation import present_portfolio_evaluation
-from app.services.sync import refresh_prices, sync_portfolio
+from app.services.sync import refresh_prices
 
 router = APIRouter()
 session_dependency = Depends(get_session)
@@ -26,22 +34,29 @@ runtime_dependency = Depends(get_runtime)
 
 
 @router.post(
-    "/api/v1/portfolio/sync", response_model=SyncResponseDTO, responses=API_ERROR_RESPONSES
+    "/api/v1/portfolio/sync",
+    status_code=202,
+    response_model=OperationAccepted,
+    responses=API_ERROR_RESPONSES,
 )
-def sync_endpoint(request: Request, runtime: AppRuntime = runtime_dependency) -> dict[str, Any]:
-    if runtime.broker is None:
-        raise AppError(
-            "broker_unavailable",
-            "Portfolio sync is unavailable unless a read-only broker adapter is configured",
-            status_code=503,
-            details={"available": False},
-        )
-    return sync_portfolio(
-        runtime.session_factory,
-        runtime.broker,
-        correlation_id=request.state.correlation_id,
-        publication_hook=runtime.publication_hook,
+async def sync_endpoint(
+    payload: OperationRequest, request: Request, runtime: AppRuntime = runtime_dependency
+) -> OperationAccepted:
+    return await runtime.sync_operations.start(
+        payload.request_id, request.state.correlation_id, runtime.broker, runtime.publication_hook
     )
+
+
+@router.get("/api/v1/portfolio/sync/operations/active", responses=API_ERROR_RESPONSES)
+async def active_sync(runtime: AppRuntime = runtime_dependency) -> ActiveSyncResponse:
+    return ActiveSyncResponse(operation=runtime.sync_operations.active)
+
+
+@router.get("/api/v1/portfolio/sync/operations/{operation_id}", responses=API_ERROR_RESPONSES)
+async def sync_status(
+    operation_id: UUID, runtime: AppRuntime = runtime_dependency
+) -> SyncOperationResponse:
+    return await runtime.sync_operations.status(operation_id)
 
 
 @router.post(
@@ -176,6 +191,7 @@ def _sync_status(state: SyncState | None) -> dict[str, Any]:
         }
     return {
         "generation": state.current_generation,
+        "omitted_tickers": state.omitted_tickers,
         "complete": state.complete,
         "started_at": state.started_at,
         "completed_at": state.completed_at,

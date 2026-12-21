@@ -1,7 +1,8 @@
+import { checkOperation, createOperationTracker, startRejected } from './operation-tracker';
 import type { ShallowRef } from 'vue';
 import { ApiError, type ApiClient } from '../../services/api';
 import type {
-  OptimizerOperationAccepted,
+  OperationAccepted,
   OptimizerOperationResponse,
   OptimizerRecommendationsResponse,
   OptimizerRunInput,
@@ -12,32 +13,6 @@ import { hasValidRunLinkage } from '../../pages/recommendations-state';
 type RunView = 'current' | 'saved' | 'stale' | null;
 type Perform = <T>(action: WorkspaceAction, operation: () => Promise<T>) => Promise<T>;
 type SelectionIntent = { selected_group_ids: string[] };
-const rememberedRequest = 'portfolio-optimizer-operation-id';
-
-function loadRemembered(): string | null {
-  try {
-    return globalThis.localStorage.getItem(rememberedRequest);
-  } catch {
-    return null;
-  }
-}
-
-function remember(id: string): void {
-  try {
-    globalThis.localStorage.setItem(rememberedRequest, id);
-  } catch {
-    // The active-operation endpoint still supports reconnect without storage.
-  }
-}
-
-function forget(id: string): void {
-  try {
-    if (loadRemembered() === id) globalThis.localStorage.removeItem(rememberedRequest);
-  } catch {
-    // Storage is not required for local operation ownership.
-  }
-}
-
 export function operationIsActive(operation: OptimizerOperationResponse | null): boolean {
   return operation?.status === 'active' || operation?.status === 'stopping';
 }
@@ -77,17 +52,16 @@ export function createWorkspaceReviewController({
   let showOperationResult = true;
   let exposureGeneration = 0;
   let pinnedExposureGeneration = 0;
-  let poll: ReturnType<typeof setTimeout> | undefined;
-  let rememberedInMemory: string | null = null;
-  const rememberedOperation = () => loadRemembered() ?? rememberedInMemory;
+  const tracker = createOperationTracker('portfolio-optimizer-operation-id');
+  const { rememberedOperation, remember, forget } = tracker;
   let starting: {
     id: string;
     action: 'runOptimizer' | 'recalculateSelection';
-    retire: (result: OptimizerOperationAccepted | ApiError) => void;
+    retire: (result: OperationAccepted | ApiError) => void;
     retired: ApiError | null;
   } | null = null;
 
-  function retireStart(id: string, result: OptimizerOperationAccepted | ApiError): void {
+  function retireStart(id: string, result: OperationAccepted | ApiError): void {
     if (starting?.id !== id) return;
     const { action, retire } = starting;
     if (result instanceof ApiError) starting.retired = result;
@@ -97,7 +71,7 @@ export function createWorkspaceReviewController({
   }
 
   function invalidateObservation(): number {
-    clearTimeout(poll);
+    tracker.stop();
     return ++observation;
   }
 
@@ -112,14 +86,12 @@ export function createWorkspaceReviewController({
     }
     // A discovered active job can be observed without discarding a missing remembered ID.
     if (rememberedOperation() === null) {
-      rememberedInMemory = id;
       remember(id);
     }
   }
 
   function release(id: string): void {
     forget(id);
-    if (rememberedInMemory === id) rememberedInMemory = null;
     const remembered = rememberedOperation();
     state.operationId = remembered === id ? null : remembered;
     state.operationUnknown = state.operationId !== null;
@@ -154,7 +126,6 @@ export function createWorkspaceReviewController({
     const remembered = rememberedOperation();
     const id = state.operationId ?? remembered;
     if (remembered !== null) forget(remembered);
-    rememberedInMemory = null;
     if (id !== null) {
       retireStart(
         remembered ?? id,
@@ -264,18 +235,13 @@ export function createWorkspaceReviewController({
     response: OptimizerOperationResponse,
   ): Promise<void> {
     if (version !== observation || state.operationId !== id) return;
-    if (response.operation_id !== id) {
-      throw new ApiError(
-        'operation_id_mismatch',
-        'The API returned a different optimizer operation',
-      );
-    }
+    checkOperation(id, response);
     state.operation = response;
     state.canStopTrackingOptimizer = false;
     state.operationUnknown = false;
     state.operationNotice = null;
     if (operationIsActive(response)) {
-      poll = setTimeout(() => void pollOperation(id, version), 650);
+      tracker.schedule(() => void pollOperation(id, version));
       return;
     }
     retireStart(id, { operation_id: id, status_url: response.status_url });
@@ -393,8 +359,8 @@ export function createWorkspaceReviewController({
 
   async function start(
     action: 'runOptimizer' | 'recalculateSelection',
-    request: (id: string) => Promise<OptimizerOperationAccepted>,
-  ): Promise<OptimizerOperationAccepted> {
+    request: (id: string) => Promise<OperationAccepted>,
+  ): Promise<OperationAccepted> {
     return perform(action, async () => {
       if (state.optimizerStartsAvailable === false) {
         throw new ApiError(
@@ -413,7 +379,7 @@ export function createWorkspaceReviewController({
         );
       }
       const id = globalThis.crypto.randomUUID();
-      const recovery = Promise.withResolvers<OptimizerOperationAccepted | ApiError>();
+      const recovery = Promise.withResolvers<OperationAccepted | ApiError>();
       const pending = { id, action, retire: recovery.resolve, retired: null as ApiError | null };
       starting = pending;
       savedReadSequence += 1;
@@ -427,12 +393,7 @@ export function createWorkspaceReviewController({
           throw accepted;
         }
         if (starting !== pending) return accepted;
-        if (accepted.operation_id !== id) {
-          throw new ApiError(
-            'operation_id_mismatch',
-            'The API returned a different optimizer operation',
-          );
-        }
+        checkOperation(id, accepted);
         if (state.operationId === id) {
           state.operationUnknown = false;
           state.canStopTrackingOptimizer = false;
@@ -441,13 +402,7 @@ export function createWorkspaceReviewController({
         return accepted;
       } catch (error) {
         if (starting !== pending) throw pending.retired ?? error;
-        const rejected =
-          error instanceof ApiError &&
-          (([400, 403, 404, 409, 422].includes(error.status ?? 0) &&
-            error.code !== 'http_error' &&
-            error.code !== 'invalid_json') ||
-            error.code === 'optimizer_starts_unavailable');
-        if (rejected && state.operationId === id && !state.operation) {
+        if (startRejected(error) && state.operationId === id && !state.operation) {
           release(id);
           if (error.code.startsWith('stale_')) markCurrentRunStale();
           if (error.code === 'optimizer_operation_busy') {

@@ -112,17 +112,10 @@ function count() {
       {{ transitionUsd(actualTax?.ytd_realized_st_usd ?? null) }} /
       {{ transitionUsd(actualTax?.ytd_realized_lt_usd ?? null) }}.
     </p>
-    <Alert
-      v-if="
-        portfolio &&
-        store.lastSync?.generation === portfolio.sync.generation &&
-        store.lastSync.omitted_tickers?.length
-      "
-      variant="warning"
-    >
+    <Alert v-if="portfolio?.sync.omitted_tickers?.length" variant="warning">
       <AlertDescription
         >Sync omitted holdings with missing lot detail:
-        {{ store.lastSync.omitted_tickers.join(', ') }}. This snapshot is not a complete account
+        {{ portfolio.sync.omitted_tickers.join(', ') }}. This snapshot is not a complete account
         reconciliation.</AlertDescription
       >
     </Alert>

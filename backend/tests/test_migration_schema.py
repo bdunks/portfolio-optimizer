@@ -530,6 +530,26 @@ def test_transition_upgrade_preserves_mode_bearing_basket_without_backfilling(
         engine.dispose()
 
 
+def test_sync_operation_upgrade_preserves_generation_without_inventing_omissions(
+    tmp_path: Path,
+) -> None:
+    engine = create_database_engine(f"sqlite:///{tmp_path / 'sync-upgrade.sqlite3'}")
+    try:
+        _upgrade_schema(engine, "0011_managed_transition")
+        with engine.begin() as connection:
+            connection.exec_driver_sql(
+                "INSERT INTO sync_state (id, current_generation, coverage, complete) VALUES (1, 7, '{}', 1)"
+            )
+        upgrade_database(engine)
+        with Session(engine) as session:
+            state = session.get_one(SyncState, 1)
+            assert state.current_generation == 7
+            assert state.complete
+            assert state.omitted_tickers is None
+    finally:
+        engine.dispose()
+
+
 def test_fresh_migration_schema_matches_current_sqlalchemy_metadata(tmp_path: Path) -> None:
     migrated = create_database_engine(f"sqlite:///{tmp_path / 'fresh.sqlite3'}")
     reference = create_database_engine("sqlite:///:memory:")
@@ -549,7 +569,7 @@ def test_fresh_migration_schema_matches_current_sqlalchemy_metadata(tmp_path: Pa
         with migrated.connect() as connection:
             assert (
                 connection.scalar(text("SELECT version_num FROM alembic_version"))
-                == "0011_managed_transition"
+                == "0012_sync_operation"
             )
             lot_columns = {
                 str(row[1])
@@ -1018,7 +1038,7 @@ def test_alembic_cli_uses_private_protected_engine_and_environment_url(tmp_path:
             assert connection.scalar(text("PRAGMA busy_timeout")) == 5000
             assert (
                 connection.scalar(text("SELECT version_num FROM alembic_version"))
-                == "0011_managed_transition"
+                == "0012_sync_operation"
             )
     finally:
         engine.dispose()

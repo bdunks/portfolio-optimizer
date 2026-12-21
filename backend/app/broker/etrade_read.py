@@ -264,7 +264,7 @@ class EtradeReadAdapter:
         self._history_start_date = history_start_date
         self._history_end_date = history_end_date
 
-    def fetch_snapshot(self) -> BrokerSnapshot:
+    def fetch_snapshot(self, report: Callable[[str], None] = lambda _: None) -> BrokerSnapshot:
         """Read durable selection inputs briefly, then fetch one complete snapshot."""
         if self._session_factory is None:
             raise ValueError("fetch_snapshot requires a session factory")
@@ -278,6 +278,7 @@ class EtradeReadAdapter:
         bound_key = self._read_binding()
         accounts = self.list_accounts()
         account = self._resolve_account(accounts, bound_key)
+        report("Reading transactions")
         history = self._fetch_transactions(account, history_start_date, history_end_date)
         for record in history.records:
             if record.coverage_issue is not None:
@@ -286,8 +287,10 @@ class EtradeReadAdapter:
                     f"E*TRADE transaction {record.transaction_id!r}: {record.coverage_issue}; "
                     "current state was not changed",
                 )
+        report("Reading balances")
         balance = self._fetch_balances(account)
-        portfolio = self._fetch_portfolio_with_lots(account)
+        report("Reading holdings")
+        portfolio = self._fetch_portfolio_with_lots(account, report)
         snapshot = BrokerSnapshot(
             account_id_key=account.account_id_key,
             display_name=account.display_name,
@@ -375,7 +378,7 @@ class EtradeReadAdapter:
         return self._fetch_portfolio_with_lots(account)
 
     def _fetch_portfolio_with_lots(
-        self, account: EtradeAccountCandidate
+        self, account: EtradeAccountCandidate, report: Callable[[str], None] = lambda _: None
     ) -> EtradePortfolioWithLots:
         """Read holdings for an account already resolved by the caller."""
         as_of = self._now()
@@ -426,6 +429,7 @@ class EtradeReadAdapter:
                         "E*TRADE returned duplicate security positions.",
                     )
                 seen_tickers.add(position.ticker)
+                report(f"Reading tax lots for holding {len(seen_tickers)}")
 
                 try:
                     detail_payload = self._get_json(

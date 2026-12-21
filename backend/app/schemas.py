@@ -298,14 +298,16 @@ class ManagedTransitionResponse(StrictModel):
     provisional: TransitionBudgetResponse | None
 
 
-class OptimizerRunInput(StrictModel):
+class OperationRequest(StrictModel):
     request_id: UUID
+
+
+class OptimizerRunInput(OperationRequest):
     mode: OptimizerMode = "orders_20"
     proposed_trade_date: date | None = None
 
 
-class OptimizerSelectionInput(StrictModel):
-    request_id: UUID
+class OptimizerSelectionInput(OperationRequest):
     basket_revision: Annotated[StrictInt, Field(ge=0)]
     selected_group_ids: list[str]
 
@@ -322,12 +324,12 @@ class OptimizerSelectionInput(StrictModel):
 type JSONValue = str | int | float | bool | list[JSONValue] | dict[str, JSONValue] | None
 
 
-class OptimizerOperationAccepted(StrictModel):
+class OperationAccepted(StrictModel):
     operation_id: UUID
     status_url: str
 
 
-class OptimizerOperationResponse(OptimizerOperationAccepted):
+class OptimizerOperationResponse(OperationAccepted):
     kind: Literal["fresh", "selection"]
     status: OptimizerOperationStatus
     stage: OptimizerStage | None
@@ -366,6 +368,7 @@ class CoverageResponse(StrictModel):
 
 
 class SyncStatusResponse(StrictModel):
+    omitted_tickers: list[str] | None = None
     generation: int
     complete: bool
     started_at: datetime | None
@@ -389,6 +392,17 @@ class SyncResponseDTO(StrictModel):
     coverage: CoverageResponse
     account: str
     omitted_tickers: list[str] = Field(default_factory=list)
+
+
+class SyncOperationResponse(OperationAccepted):
+    status: Literal["active", "completed", "failed"]
+    stage: str | None = None
+    result: SyncResponseDTO | None = None
+    error: ErrorEnvelope | None = None
+
+
+class ActiveSyncResponse(StrictModel):
+    operation: SyncOperationResponse | None
 
 
 class PriceRefreshResponse(StrictModel):

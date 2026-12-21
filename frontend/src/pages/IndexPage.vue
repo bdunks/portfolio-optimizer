@@ -26,7 +26,13 @@
             class="animate-spin"
           />
           <RefreshCw v-else aria-hidden="true" data-icon="inline-start" />
-          {{ store.actionState.syncPortfolio.pending ? 'Syncing portfolio…' : 'Sync Portfolio' }}
+          {{
+            store.actionState.syncPortfolio.pending
+              ? 'Syncing portfolio…'
+              : store.syncUnconfirmed
+                ? 'Check sync status'
+                : 'Sync Portfolio'
+          }}
         </Button>
         <Button
           type="button"
@@ -67,6 +73,9 @@
         </ReviewTradesModal>
       </template>
     </WorkspacePageHeader>
+    <p v-if="store.syncStage" role="status" class="text-sm text-muted-foreground">
+      {{ store.syncStage }}… You can reload this page without restarting the sync.
+    </p>
     <OptimizerStartControls class="mt-3" :ready="workspaceReadiness.canRunOptimizer" />
     <OptimizerOperationNotice />
     <EtradeOAuthPanel />
@@ -521,6 +530,7 @@ async function refreshPrices(): Promise<void> {
 onMounted(() => {
   void loadExposureCache();
   void store.ensureInitialWorkspace();
+  void store.observeSync();
   void store.observeOptimizer();
   watch(
     () => store.overviewLotCountGeneration,

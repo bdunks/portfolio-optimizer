@@ -55,7 +55,7 @@ from app.services.optimizer_operations import (
     prepare_operation,
 )
 from app.services.optimizer_review import validate_review
-from app.services.sync import refresh_prices
+from app.services.sync import refresh_prices, sync_portfolio
 from tests.etrade_snapshot_support import (
     BALANCE_AS_OF_MS,
     HISTORY_END,
@@ -76,6 +76,7 @@ from tests.optimizer_operation_support import (
     confirmed_basket,
     start_fresh,
     start_selection,
+    sync_result,
     terminal_operation,
 )
 from tests.optimizer_process_gate import ProcessGate, gate_worker
@@ -178,8 +179,7 @@ def _app(
         phase_c_prepare=prepare,
     )
     client = TestClient(app, base_url="http://localhost")
-    sync = client.post("/api/v1/portfolio/sync")
-    assert sync.status_code == 200, sync.text
+    sync_portfolio(app.state.runtime.session_factory, broker, correlation_id="setup")
     activate_test_policy(client)
     return app, client
 
@@ -398,8 +398,7 @@ def test_frozen_transition_budget_survives_planning_pause_sync_and_activity_rese
                 history_end_date=HISTORY_END,
             )
             app.state.runtime.broker = reader
-            synced = client.post("/api/v1/portfolio/sync")
-            assert synced.status_code == 200, synced.text
+            sync_result(client)
             assert client.delete("/api/v1/activity").status_code == 204
             assert client.get(TRANSITION).json() == resumed
             assert resumed["provisional"] == before["provisional"]
@@ -577,7 +576,7 @@ def test_transition_estimate_uses_whole_exact_basket_after_price_refresh_and_syn
 
         failed_reader, _, _ = adapter([response({}, status=500)], session_factory=sessions)
         app.state.runtime.broker = failed_reader
-        assert client.post("/api/v1/portfolio/sync").status_code >= 400
+        sync_result(client, failed=True)
         assert client.post(preview_path, json=payload).json() == estimate
         changed_quote = quote("AAPL", timestamp=int(clock.timestamp()), last=Decimal("250.00"))
         reader, transport, _ = adapter(
@@ -609,8 +608,7 @@ def test_transition_estimate_uses_whole_exact_basket_after_price_refresh_and_syn
             clock=lambda: clock,
         )
         app.state.runtime.broker = reader
-        sync = client.post("/api/v1/portfolio/sync")
-        assert sync.status_code == 200, sync.text
+        sync_result(client)
         calls_after_sync = len(transport.calls)
         activity_after_sync = client.get("/api/v1/activity").json()
         assert client.post(preview_path, json=payload).json() == estimate
@@ -682,8 +680,7 @@ def _sync_for_advance(app: FastAPI, client: TestClient, clock: datetime) -> None
         history_end_date=clock.date(),
         clock=lambda: clock,
     )
-    synced = client.post("/api/v1/portfolio/sync")
-    assert synced.is_success, synced.text
+    sync_result(client)
 
 
 def test_transition_confirmation_without_sync_requires_current_review_and_is_atomic(

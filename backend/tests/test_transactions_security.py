@@ -6,6 +6,7 @@ from decimal import Decimal
 from pathlib import Path
 from threading import Barrier, Event
 from typing import override
+from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
@@ -20,11 +21,13 @@ from app.db.models import (
     CurrentQuote,
     CurrentTaxLot,
     Security,
+    SyncOperation,
     SyncState,
 )
 from app.db.session import create_database_engine, make_session_factory
 from app.schemas import BrokerSnapshot, CoverageInput, LotInput, PositionInput, QuoteInput
 from app.services.sync import sync_portfolio
+from tests.optimizer_operation_support import sync_result, terminal_operation
 from tests.test_support import AppFactory
 
 AS_OF = datetime(2026, 11, 5, 20, tzinfo=UTC)
@@ -103,7 +106,9 @@ def test_unconfigured_and_malformed_origins_cannot_trigger_sync(
 ) -> None:
     app = app_factory(database_url=f"sqlite:///{tmp_path / 'origin.sqlite3'}", allowed_origins=[])
     with TestClient(app, base_url="http://localhost:8000") as client:
-        response = client.post("/api/v1/portfolio/sync", headers={"Origin": origin})
+        response = client.post(
+            "/api/v1/portfolio/sync", json={"request_id": str(uuid4())}, headers={"Origin": origin}
+        )
         assert response.status_code == 403
         assert response.json()["code"] == "origin_not_allowed"
 
@@ -118,12 +123,14 @@ def test_same_origin_and_originless_cli_reach_broker_check(
     app = app_factory(database_url=f"sqlite:///{tmp_path / 'same-origin.sqlite3'}")
     with TestClient(app, base_url="http://localhost:8000") as client:
         canonical = client.post(
-            "/api/v1/portfolio/sync", headers={"Origin": "http://LOCALHOST:08000"}
+            "/api/v1/portfolio/sync",
+            json={"request_id": str(uuid4())},
+            headers={"Origin": "http://LOCALHOST:08000"},
         )
         assert canonical.status_code == 503
         assert canonical.json()["code"] == "broker_unavailable"
 
-        cli = client.post("/api/v1/portfolio/sync")
+        cli = client.post("/api/v1/portfolio/sync", json={"request_id": str(uuid4())})
         assert cli.status_code == 503
         assert cli.json()["code"] == "broker_unavailable"
 
@@ -136,7 +143,9 @@ def test_configured_dev_origin_and_mutation_preflights_are_authorized(
         database_url=f"sqlite:///{tmp_path / 'dev-origin.sqlite3'}", allowed_origins=[origin]
     )
     with TestClient(app, base_url="http://localhost:8000") as client:
-        sync = client.post("/api/v1/portfolio/sync", headers={"Origin": origin})
+        sync = client.post(
+            "/api/v1/portfolio/sync", json={"request_id": str(uuid4())}, headers={"Origin": origin}
+        )
         assert sync.status_code == 503
         assert sync.json()["code"] == "broker_unavailable"
 
@@ -233,13 +242,72 @@ def test_concurrent_syncs_on_separate_engines_allocate_distinct_generations(
         second_engine.dispose()
 
 
+def test_restart_marks_unfinished_sync_interrupted_without_replaying(
+    app_factory: AppFactory, tmp_path: Path
+) -> None:
+    engine = create_database_engine(f"sqlite:///{tmp_path / 'interrupted.sqlite3'}")
+    request_id = str(uuid4())
+    try:
+        upgrade_database(engine)
+        with Session(engine) as session, session.begin():
+            session.add(SyncOperation(id=request_id, status="active", correlation_id=str(uuid4())))
+        with TestClient(app_factory(engine=engine)) as client:
+            path = "/api/v1/portfolio/sync"
+            operation = client.get(f"{path}/operations/{request_id}").json()
+            assert operation["status"] == "failed"
+            assert operation["error"]["code"] == "sync_interrupted"
+            assert client.get(f"{path}/operations/active").json()["operation"] is None
+    finally:
+        engine.dispose()
+
+
+def test_sync_can_be_observed_and_deduplicated_while_publication_is_blocked(
+    app_factory: AppFactory, tmp_path: Path
+) -> None:
+    saving, release = Event(), Event()
+
+    def hold_publication() -> None:
+        saving.set()
+        assert release.wait(timeout=10)
+
+    app = app_factory(
+        database_url=f"sqlite:///{tmp_path / 'sync.sqlite3'}",
+        broker=SnapshotBroker(_snapshot_with_values("1000", "1100")),
+        publication_hook=hold_publication,
+    )
+    path = "/api/v1/portfolio/sync"
+    payload = {"request_id": str(uuid4())}
+    with TestClient(app) as client:
+        try:
+            start = client.post(path, json=payload)
+            assert start.status_code == 202
+            assert saving.wait(timeout=10)
+            active = client.get(f"{path}/operations/active").json()["operation"]
+            assert active["operation_id"] == payload["request_id"]
+            assert active["stage"] == "Saving portfolio"
+            assert client.get(start.json()["status_url"]).json() == active
+            assert client.post(path, json=payload).json() == start.json()
+            assert client.post(path, json={"request_id": str(uuid4())}).status_code == 409
+        finally:
+            release.set()
+        completed = terminal_operation(client, start)
+        assert completed["result"]["generation"] == 1
+        assert terminal_operation(client, client.post(path, json=payload)) == completed
+        assert client.get(f"{path}/operations/active").json()["operation"] is None
+    with TestClient(
+        app_factory(database_url=f"sqlite:///{tmp_path / 'sync.sqlite3'}")
+    ) as restarted:
+        assert restarted.get(start.json()["status_url"]).json() == completed
+        assert terminal_operation(restarted, restarted.post(path, json=payload)) == completed
+
+
 def test_portfolio_response_keeps_one_read_snapshot_during_sync_commit(
     app_factory: AppFactory, tmp_path: Path
 ) -> None:
     broker = SnapshotBroker(_snapshot_with_values("1000", "1100"))
     app = app_factory(database_url=f"sqlite:///{tmp_path / 'read-snapshot.sqlite3'}", broker=broker)
     with TestClient(app, base_url="http://localhost:8000") as client:
-        assert client.post("/api/v1/portfolio/sync").status_code == 200
+        sync_result(client)
         old_portfolio = client.get("/api/v1/portfolio").json()
         broker.snapshot = _snapshot_with_values("4321", "7654", "112.33")
 

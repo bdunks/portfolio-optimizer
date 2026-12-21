@@ -1,6 +1,10 @@
 /* Generated from backend/openapi.json. Do not edit by hand. */
 export type JSONValue = string | number | boolean | null | JSONValue[] | { [key: string]: JSONValue };
 
+export type ActiveSyncResponse = {
+  "operation": SyncOperationResponse | null;
+};
+
 export type ActivityEventResponse = {
   "id": string;
   "created_at": string;
@@ -201,6 +205,15 @@ export type OpeningTaxFacts = {
   "retained_loss_discount": string;
 };
 
+export type OperationAccepted = {
+  "operation_id": string;
+  "status_url": string;
+};
+
+export type OperationRequest = {
+  "request_id": string;
+};
+
 export type OptimizerActiveOperationResponse = {
   "starts_available": boolean;
   "operation": OptimizerOperationResponse | null;
@@ -226,11 +239,6 @@ export type OptimizerExportMetadataResponse = {
   "warnings": Array<string>;
   "frozen_display_context": FrozenRunDisplayContextResponse;
   "optimizer_metrics"?: Record<string, JSONValue>;
-};
-
-export type OptimizerOperationAccepted = {
-  "operation_id": string;
-  "status_url": string;
 };
 
 export type OptimizerOperationResponse = {
@@ -509,6 +517,15 @@ export type StockExitResponse = {
   "exited_tickers": Array<string>;
 };
 
+export type SyncOperationResponse = {
+  "operation_id": string;
+  "status_url": string;
+  "status": "active" | "completed" | "failed";
+  "stage"?: string | null;
+  "result"?: SyncResponseDTO | null;
+  "error"?: ErrorEnvelope | null;
+};
+
 export type SyncResponseDTO = {
   "generation": number;
   "status": "complete";
@@ -519,6 +536,7 @@ export type SyncResponseDTO = {
 };
 
 export type SyncStatusResponse = {
+  "omitted_tickers"?: Array<string> | null;
   "generation": number;
   "complete": boolean;
   "started_at": string | null;
@@ -711,9 +729,41 @@ export interface ApiOperations {
   "POST /api/v1/portfolio/sync": {
     path: Record<never, never>;
     query: Record<never, never>;
+    request: OperationRequest;
+    responses: {
+      "202": OperationAccepted;
+      "403": ErrorEnvelope;
+      "404": ErrorEnvelope;
+      "409": ErrorEnvelope;
+      "422": ErrorEnvelope;
+      "500": ErrorEnvelope;
+      "502": ErrorEnvelope;
+      "503": ErrorEnvelope;
+    };
+  };
+  "GET /api/v1/portfolio/sync/operations/active": {
+    path: Record<never, never>;
+    query: Record<never, never>;
     request: never;
     responses: {
-      "200": SyncResponseDTO;
+      "200": ActiveSyncResponse;
+      "403": ErrorEnvelope;
+      "404": ErrorEnvelope;
+      "409": ErrorEnvelope;
+      "422": ErrorEnvelope;
+      "500": ErrorEnvelope;
+      "502": ErrorEnvelope;
+      "503": ErrorEnvelope;
+    };
+  };
+  "GET /api/v1/portfolio/sync/operations/{operation_id}": {
+    path: {
+  "operation_id": string;
+};
+    query: Record<never, never>;
+    request: never;
+    responses: {
+      "200": SyncOperationResponse;
       "403": ErrorEnvelope;
       "404": ErrorEnvelope;
       "409": ErrorEnvelope;
@@ -880,7 +930,7 @@ export interface ApiOperations {
     query: Record<never, never>;
     request: OptimizerRunInput;
     responses: {
-      "202": OptimizerOperationAccepted;
+      "202": OperationAccepted;
       "403": ErrorEnvelope;
       "404": ErrorEnvelope;
       "409": ErrorEnvelope;
@@ -897,7 +947,7 @@ export interface ApiOperations {
     query: Record<never, never>;
     request: OptimizerSelectionInput;
     responses: {
-      "202": OptimizerOperationAccepted;
+      "202": OperationAccepted;
       "403": ErrorEnvelope;
       "404": ErrorEnvelope;
       "409": ErrorEnvelope;

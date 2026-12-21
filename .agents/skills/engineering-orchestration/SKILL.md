@@ -10,7 +10,7 @@ Use Orca orchestration. Load its skills and version-matched CLI documentation be
 Use these worker settings:
 
 Implementation: openai-codex/gpt-6.2-sol, Medium effort.
-Independent review: openai-codex/gpt-6.3-astra, High effort.
+Independent review: openai-codex/gpt-6.3-astra, Medium effort.
 Only GPT-6.3-Astra, GPT-6.2-Sol and GPT-6-Luna model families are permitted.
 For each task:
 
@@ -18,7 +18,7 @@ Inspect requirements, decisions, connected source and existing tests.
 Use graph-first discovery and coverage checks; verify material claims against source.
 Dispatch one implementation worker with a self-contained brief specifying scope, permitted changes, constraints, required checks and deliverables.
 Read its handoff and actual check results.
-Dispatch an independent Astra reviewer to assess correctness, safety, integration, test adequacy and unnecessary complexity.
+Dispatch an independent Astra reviewer to assess correctness, safety, integration, test adequacy and unnecessary complexity.  Review should always consider this is a personal app that will never be released. Always focus on simplicity and avoiding over-engineering. Reviews should be constructive not adversarial. 
 Require an explicit ACCEPT or HOLD with concrete findings.
 Route blockers to the implementer for targeted fixes and regression tests, then re-review.
 Only the coordinator may accept the task, mark it Done and advance to its dependent task.

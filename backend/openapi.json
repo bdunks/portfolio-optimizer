@@ -2099,6 +2099,18 @@
               }
             ]
           },
+          "policy_revision_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Policy Revision Id"
+          },
           "stock_exit_limits": {
             "$ref": "#/components/schemas/StockExitLimits",
             "default": {
@@ -2111,6 +2123,7 @@
         },
         "required": [
           "policy",
+          "policy_revision_id",
           "defaults"
         ],
         "title": "PolicyResponse",
@@ -2121,10 +2134,16 @@
         "properties": {
           "policy": {
             "$ref": "#/components/schemas/PolicyDocument"
+          },
+          "policy_revision_id": {
+            "format": "uuid",
+            "title": "Policy Revision Id",
+            "type": "string"
           }
         },
         "required": [
-          "policy"
+          "policy",
+          "policy_revision_id"
         ],
         "title": "PolicySaveResponse",
         "type": "object"

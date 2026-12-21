@@ -6,8 +6,7 @@
   >
     <AlertDescription>
       <p v-if="!dataReady">
-        Portfolio data is not ready yet. Load health, portfolio, and policy data before relying on
-        recommendations.
+        Recommendations are not ready. Confirm the portfolio and policy data before relying on them.
       </p>
       <ul v-if="actionErrors.length">
         <li v-for="item in actionErrors" :key="item.name">

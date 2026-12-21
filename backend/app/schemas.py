@@ -642,12 +642,14 @@ class PolicyDocument(StrictModel):
 
 class PolicyResponse(StrictModel):
     policy: PolicyDocument | None
+    policy_revision_id: UUID | None
     defaults: PolicyDocument
     stock_exit_limits: StockExitLimits = StockExitLimits()
 
 
 class PolicySaveResponse(StrictModel):
     policy: PolicyDocument
+    policy_revision_id: UUID
 
 
 class ActivityEventResponse(StrictModel):

@@ -167,7 +167,7 @@ export function createWorkspaceStore(client: ApiClient = api) {
     const policy = computed(() => policyResource.value.data);
     const activePolicy = computed(() => {
       const document = policy.value?.policy;
-      const token = policy.value?.policyToken;
+      const token = policy.value?.policy_revision_id;
       return document && token ? { ...document, id: token } : null;
     });
     const lots = computed(() => lotsResource.value?.value.data ?? null);
@@ -186,7 +186,6 @@ export function createWorkspaceStore(client: ApiClient = api) {
     );
     const initialWorkspacePending = ref(false);
     let initialLoad: Promise<void> | null = null;
-    let portfolioSequence = 0;
     let pendingActivityDeletion: Promise<void> | null = null;
 
     let etradeAuthRevision = 0;
@@ -233,7 +232,7 @@ export function createWorkspaceStore(client: ApiClient = api) {
     const transitionInputs = computed(() => {
       const policyToken =
         policyResource.value.freshness.status === 'fresh'
-          ? (policy.value?.policyToken ?? null)
+          ? (policy.value?.policy_revision_id ?? null)
           : null;
       const current = portfolio.value;
       let inputBlockReason = null;
@@ -300,87 +299,31 @@ export function createWorkspaceStore(client: ApiClient = api) {
     }
 
     function loadPortfolioAndPolicy(): Promise<void> {
-      const sequence = ++portfolioSequence;
-      const isCurrent = () => sequence === portfolioSequence;
-      return perform('loadPortfolio', async () => {
-        const publishPolicy = (value: PolicyData) => {
-          confirm(policyResource, value);
-          review.observeActivePolicyRevision(value.policyToken);
-        };
-        const failPortfolio = () => {
-          if (isCurrent()) fail(portfolioResource);
-        };
-        const failOpeningPolicyRead = () => {
-          failPortfolio();
-          if (!isCurrent()) return;
-          const latestReadable = latestPolicy ?? policy.value;
-          if (latestReadable) publishPolicy(latestReadable);
-          fail(policyResource);
-        };
-        let latestPolicy: PolicyData | null = null;
-        for (let attempt = 0; attempt < 2; attempt += 1) {
-          if (!isCurrent()) return;
-          let before: PolicyData;
-          try {
-            before = await client.getPolicy();
-          } catch (error) {
-            failOpeningPolicyRead();
-            if (!isCurrent()) return;
-            throw error;
-          }
-          let portfolioValue: PortfolioResponse;
-          try {
-            portfolioValue = await client.getPortfolio();
-          } catch (error) {
-            if (!isCurrent()) return;
-            failPortfolio();
-            publishPolicy(before);
-            throw error;
-          }
-          let after: PolicyData;
-          try {
-            after = await client.getPolicy();
-          } catch (error) {
-            failPortfolio();
-            if (!isCurrent()) return;
-            publishPolicy(before);
-            fail(policyResource);
-            throw error;
-          }
-          latestPolicy = after;
-          if (!isCurrent()) return;
-          const bracketMatches =
-            (before.policy === null &&
-              after.policy === null &&
-              before.policyToken === null &&
-              after.policyToken === null) ||
-            (before.policy !== null &&
-              before.policy !== undefined &&
-              after.policy !== null &&
-              after.policy !== undefined &&
-              typeof before.policyToken === 'string' &&
-              before.policyToken.length > 0 &&
-              before.policyToken === after.policyToken);
-          if (bracketMatches) {
-            // Publish both resources in one continuation only after the policy bracket matches.
-            publishPolicy(after);
-            confirm(portfolioResource, portfolioValue);
-            review.observePricesUpdatedAt(
-              portfolioValue.status === 'ready' ? (portfolioValue.prices_updated_at ?? null) : null,
-            );
-            review.observeSourceGeneration(
-              portfolioValue.status === 'ready' && portfolioValue.sync.complete
-                ? portfolioValue.sync.generation
-                : null,
-            );
-            return;
-          }
-        }
-        const terminalError = new Error('policy changed while loading portfolio; refresh');
+      return perform('loadPortfolio', async (isCurrent) => {
+        const [snapshot, savedPolicy] = await Promise.allSettled([
+          client.getPortfolio(),
+          client.getPolicy(),
+        ]);
         if (!isCurrent()) return;
-        failPortfolio();
-        if (latestPolicy) publishPolicy(latestPolicy);
-        throw terminalError;
+        if (savedPolicy.status === 'fulfilled') {
+          confirm(policyResource, savedPolicy.value);
+          review.observeActivePolicyRevision(savedPolicy.value.policy_revision_id);
+        } else {
+          fail(policyResource);
+        }
+        if (snapshot.status === 'rejected') {
+          fail(portfolioResource);
+          throw snapshot.reason;
+        }
+        const value = snapshot.value;
+        confirm(portfolioResource, value);
+        review.observePricesUpdatedAt(
+          value.status === 'ready' ? (value.prices_updated_at ?? null) : null,
+        );
+        review.observeSourceGeneration(
+          value.status === 'ready' && value.sync.complete ? value.sync.generation : null,
+        );
+        if (savedPolicy.status === 'rejected') throw savedPolicy.reason;
       });
     }
 
@@ -553,9 +496,8 @@ export function createWorkspaceStore(client: ApiClient = api) {
     function savePolicy(payload: PolicyUpdateInput) {
       return perform('savePolicy', async () => {
         const result = await client.savePolicy(payload);
-        portfolioSequence += 1;
         confirm(policyResource, { ...result, defaults: policy.value?.defaults ?? result.policy });
-        review.observeActivePolicyRevision(result.policyToken);
+        review.observeActivePolicyRevision(result.policy_revision_id);
         fail(portfolioResource);
         await refreshWorkspace().catch(() => undefined);
         return result;
@@ -563,16 +505,16 @@ export function createWorkspaceStore(client: ApiClient = api) {
     }
 
     const overviewLotCountGeneration = computed(() => {
-      const readiness = selectWorkspaceReadiness({
-        health: health.value,
-        portfolio: portfolio.value,
-        activePolicy: activePolicy.value,
-        resourceFreshness: resourceFreshness.value,
-      });
-      return readiness.dataReady &&
+      const current = portfolio.value;
+      return current?.status === 'ready' &&
+        current.sync.complete &&
+        portfolioResource.value.freshness.status === 'fresh' &&
+        health.value?.status === 'ok' &&
+        health.value.schema_ready &&
+        healthResource.value.freshness.status === 'fresh' &&
         !workspaceResourceLoadPending.value &&
         !actionState.syncPortfolio.pending
-        ? readiness.sourceGeneration
+        ? current.sync.generation
         : null;
     });
     const confirmedLotCount = shallowRef<{ generation: number; total: number } | null>(null);

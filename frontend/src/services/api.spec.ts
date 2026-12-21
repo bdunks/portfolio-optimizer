@@ -147,55 +147,43 @@ describe('typed local API transport', () => {
     await expect(client.getPortfolio()).rejects.toBeInstanceOf(ApiError);
   });
 
-  it('returns the generated policy envelopes with only a validated quoted UUID ETag token', async () => {
-    const policyResponse = {
-      policy: null,
-      defaults: {
-        settings: {
-          short_term_tax_rate: null,
-          long_term_tax_rate: null,
-          st_loss_carryforward_usd: '0',
-          lt_loss_carryforward_usd: '0',
-          ytd_realized_st_usd: '0',
-          ytd_realized_lt_usd: '0',
-          target_retained_net_loss_usd: '3000.00',
-          min_tlh_loss_pct: '3.0',
-          min_tlh_loss_usd: '100.00',
-          gain_budget_usd: null,
-          max_incremental_tax_cost_usd: null,
-        },
-        sleeves: [],
-        allowed_securities: [],
-      },
-    };
+  it('returns the generated policy envelopes using the JSON revision', async () => {
     const token = '8d8064d4-dbd1-4b91-936f-c7ac327658db';
-    const fetcher = vi.fn<typeof fetch>(() =>
-      Promise.resolve(jsonResponse(policyResponse, 200, { ETag: `"${token}"` })),
-    );
+    const defaults = {
+      settings: {
+        short_term_tax_rate: null,
+        long_term_tax_rate: null,
+        st_loss_carryforward_usd: '0',
+        lt_loss_carryforward_usd: '0',
+        ytd_realized_st_usd: '0',
+        ytd_realized_lt_usd: '0',
+        target_retained_net_loss_usd: '3000.00',
+        min_tlh_loss_pct: '3.0',
+        min_tlh_loss_usd: '100.00',
+        gain_budget_usd: null,
+        max_incremental_tax_cost_usd: null,
+      },
+      sleeves: [],
+      allowed_securities: [],
+    };
+    const policyResponse = { policy: defaults, defaults, policy_revision_id: token };
+    const fetcher = vi.fn<typeof fetch>(() => Promise.resolve(jsonResponse(policyResponse)));
     const client = createApiClient(fetcher);
     const result = await client.getPolicy();
-    expect(result).toEqual({ ...policyResponse, policyToken: token });
+    expect(result).toEqual(policyResponse);
     expect(fetcher.mock.calls[0]?.[0]).toBe('/api/v1/policy');
     expect(fetcher.mock.calls[0]?.[1]?.method).toBe('GET');
 
-    const malformed = createApiClient(
-      vi.fn<typeof fetch>(() =>
-        Promise.resolve(jsonResponse(policyResponse, 200, { ETag: 'W/"' + token + '"' })),
-      ),
-    );
-    await expect(malformed.getPolicy()).resolves.toMatchObject({ policyToken: null });
     const payload = {
       settings: policyResponse.defaults.settings,
       sleeves: [],
       allowed_securities: [],
     };
     const saveFetcher = vi.fn<typeof fetch>(() =>
-      Promise.resolve(
-        jsonResponse({ policy: policyResponse.defaults }, 200, { ETag: `"${token}"` }),
-      ),
+      Promise.resolve(jsonResponse({ policy: defaults, policy_revision_id: token })),
     );
     const saved = await createApiClient(saveFetcher).savePolicy(payload);
-    expect(saved).toEqual({ policy: policyResponse.defaults, policyToken: token });
+    expect(saved).toEqual({ policy: policyResponse.defaults, policy_revision_id: token });
     expect(saveFetcher.mock.calls[0]?.[1]?.method).toBe('PUT');
     expect(bodyJson(saveFetcher.mock.calls[0]?.[1])).toEqual(payload);
   });

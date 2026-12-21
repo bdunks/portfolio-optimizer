@@ -218,8 +218,8 @@ All routes live under `/api/v1` (except `/health`) and return the error envelope
 | `GET /api/v1/lots` | Server-driven search (`ticker`, `term`, `fractional`, `search`), sort, and pagination (`offset`, `limit` 1–500) plus embedded read-only cache/freshness metadata |
 | `GET /api/v1/market-data/exposures/cache` | Read SQLite exposure cache status list (never fetches; `[]` if unconfigured) |
 | `POST /api/v1/market-data/exposures/refresh` | Bodyless manual refresh of configured look-through sources (`503` if unconfigured) |
-| `GET /api/v1/policy` | Returns `{policy: <saved or null>, defaults}` + strong `ETag` when saved; performs zero writes |
-| `PUT /api/v1/policy` | Validates and atomically replaces singleton policy and sleeves; returns `200 {policy}` + `ETag`, or `422` with structured `details.errors` (zero writes on error) |
+| `GET /api/v1/policy` | Returns `{policy: <saved or null>, policy_revision_id: <UUID or null>, defaults}`; performs zero writes |
+| `PUT /api/v1/policy` | Validates and atomically replaces singleton policy and sleeves; returns `200 {policy, policy_revision_id}`, or `422` with structured `details.errors` (zero writes on error) |
 | `POST /api/v1/optimizer/runs` | Accept a tracked local solve (`202`) with request UUID, mode and frozen inputs. No sizing/time parameters. |
 | `GET /api/v1/optimizer/runs/{run_id}/recommendations` | Authoritative read of persisted run metrics, frozen context, groups, and consolidated legs (`selected_lots`) |
 | `POST /api/v1/optimizer/runs/{run_id}/selection` | Accept a tracked selection solve (`202`) with request UUID, explicit group IDs and expected basket revision. |

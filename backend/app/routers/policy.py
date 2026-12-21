@@ -43,6 +43,7 @@ def policy(
         response.headers["ETag"] = f'"{saved.save_token}"'
     return {
         "policy": policy_to_dict(session, saved) if saved is not None else None,
+        "policy_revision_id": saved.save_token if saved is not None else None,
         "defaults": canonical_policy_defaults(),
     }
 
@@ -73,6 +74,7 @@ def save_policy(
         session.connection(execution_options={"sqlite_begin_mode": "IMMEDIATE"})
         saved = validate_and_save_policy(session, payload)
         result = policy_to_dict(session, saved)
+        revision = saved.save_token
         session.add(
             ActivityEvent(
                 id=str(uuid4()),
@@ -83,5 +85,5 @@ def save_policy(
                 details={},
             )
         )
-    response.headers["ETag"] = f'"{saved.save_token}"'
-    return {"policy": result}
+    response.headers["ETag"] = f'"{revision}"'
+    return {"policy": result, "policy_revision_id": revision}

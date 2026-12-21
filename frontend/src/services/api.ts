@@ -300,48 +300,21 @@ export function createApiClient(fetchOverride?: typeof fetch) {
     });
   }
 
-  function policyToken(response: Response): string | null {
-    const etag = response.headers.get('etag');
-    const match = etag?.match(
-      /^"([0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})"$/i,
-    );
-    return match?.[1] ?? null;
-  }
-
-  async function policyRequest<T>(
-    spec: RequestSpec<'GET /api/v1/policy' | 'PUT /api/v1/policy'>,
-  ): Promise<{ value: T; policyToken: string | null }> {
-    const response = await send(spec);
-    let text: string;
-    try {
-      text = await response.text();
-    } catch {
-      throw new ApiError('network_error', 'The local API response could not be read');
-    }
-    const payload = parseJson(text, response.status, spec.operation);
-    if (!response.ok) throwHttpError(response.status, payload);
-    return { value: payload as T, policyToken: policyToken(response) };
-  }
-
-  async function getPolicy(): Promise<PolicyResponse & { policyToken: string | null }> {
-    const result = await policyRequest<PolicyResponse>({
+  function getPolicy(): Promise<PolicyResponse> {
+    return jsonRequest({
       operation: 'GET /api/v1/policy',
       path: '/api/v1/policy',
       method: 'GET',
     });
-    return { ...result.value, policyToken: result.policyToken };
   }
 
-  async function savePolicy(
-    payload: PolicyUpdateInput,
-  ): Promise<PolicySaveResponse & { policyToken: string | null }> {
-    const result = await policyRequest<PolicySaveResponse>({
+  function savePolicy(body: PolicyUpdateInput): Promise<PolicySaveResponse> {
+    return jsonRequest({
       operation: 'PUT /api/v1/policy',
       path: '/api/v1/policy',
       method: 'PUT',
-      body: payload,
+      body,
     });
-    return { ...result.value, policyToken: result.policyToken };
   }
 
   function getTransition() {

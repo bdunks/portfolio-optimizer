@@ -29,6 +29,7 @@ def test_policy_get_is_read_only_and_returns_unsaved_defaults(
     assert "ETag" not in first.headers
     body = first.json()
     assert body["policy"] is None
+    assert body["policy_revision_id"] is None
     assert body["defaults"]["settings"]["stock_exit"] == "hold"
     assert body["stock_exit_limits"] == {
         "benchmark": "IVV",
@@ -61,7 +62,9 @@ def test_policy_put_round_trips_and_replaces_singleton(
     response = client.put("/api/v1/policy", json=before)
     assert response.status_code == 200, response.text
     assert response.headers["ETag"] != f'"{initial_token}"'
-    assert response.json() == {"policy": before}
+    first_revision = response.json()["policy_revision_id"]
+    assert first_revision != initial_token
+    assert response.json()["policy"] == before
     saved_event = client.get("/api/v1/activity?event_type=policy_saved").json()["items"][0]
     assert saved_event["details"] == {}
     second = deepcopy(before)
@@ -71,7 +74,9 @@ def test_policy_put_round_trips_and_replaces_singleton(
     with _app.state.runtime.session_factory() as session:
         rotated_token = session.get(Policy, 1).save_token
     assert saved.headers["ETag"] == f'"{rotated_token}"'
-    assert rotated_token != initial_token
+    assert client.get("/api/v1/policy").json()["policy_revision_id"] == rotated_token
+    assert saved.json()["policy_revision_id"] == rotated_token
+    assert rotated_token != first_revision
     assert saved.json()["policy"]["settings"]["gain_budget_usd"] == "123.45"
     with _app.state.runtime.session_factory() as session:
         policy = session.get(Policy, 1)

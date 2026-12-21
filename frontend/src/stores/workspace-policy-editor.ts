@@ -1,5 +1,5 @@
 import { onScopeDispose, reactive } from 'vue';
-import type { PolicyDocument, PolicyResponse, PolicyUpdateInput } from '../types/api';
+import type { PolicyResponse, PolicySaveResponse, PolicyUpdateInput } from '../types/api';
 import type { ApiError } from '../services/api';
 import {
   createEmptyPolicyForm,
@@ -21,10 +21,9 @@ export type PolicyEditorState = {
   dirty: boolean;
   fieldErrors: PolicyFieldError[];
 };
-export type SavedPolicy = { policy: PolicyDocument; policyToken: string | null };
 
 export function createWorkspacePolicyEditor(
-  save: (payload: PolicyUpdateInput) => Promise<SavedPolicy>,
+  save: (payload: PolicyUpdateInput) => Promise<PolicySaveResponse>,
   isSaving: () => boolean,
 ) {
   const state = reactive<PolicyEditorState>({
@@ -34,7 +33,7 @@ export function createWorkspacePolicyEditor(
     fieldErrors: [],
   });
 
-  function initialize(resource: (PolicyResponse & { policyToken: string | null }) | null): void {
+  function initialize(resource: PolicyResponse | null): void {
     if (state.dirty || isSaving()) return;
     const document = resource?.policy ?? resource?.defaults;
     if (!document) return;

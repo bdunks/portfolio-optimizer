@@ -312,12 +312,14 @@ export type PolicyDocument = {
 
 export type PolicyResponse = {
   "policy": PolicyDocument | null;
+  "policy_revision_id": string | null;
   "defaults": PolicyDocument;
   "stock_exit_limits"?: StockExitLimits;
 };
 
 export type PolicySaveResponse = {
   "policy": PolicyDocument;
+  "policy_revision_id": string;
 };
 
 export type PolicySettingsInput = {

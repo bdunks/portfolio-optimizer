@@ -207,7 +207,8 @@ it.each([
       getOptimizerOperation: (id) => Promise.resolve(operation(id, 'completed')),
       getHealth: () => Promise.resolve(health),
       getPortfolio: () => Promise.resolve(portfolio),
-      getPolicy: () => Promise.resolve({ policy: defaults, defaults, policyToken: 'policy-1' }),
+      getPolicy: () =>
+        Promise.resolve({ policy: defaults, defaults, policy_revision_id: 'policy-1' }),
       getTransition: () =>
         Promise.resolve({
           revision: 0,
@@ -327,8 +328,13 @@ function transitionWorkspace(overrides: Partial<ApiClient> = {}) {
   const client: Partial<ApiClient> = {
     getTransition: () => Promise.resolve(value),
     getHealth: () => Promise.resolve(health),
-    getPolicy: () => Promise.resolve({ policy: defaults, defaults, policyToken: 'policy-1' }),
-    getPortfolio: () => Promise.resolve({ ...portfolio, sync: { ...portfolio.sync, generation } }),
+    getPolicy: () =>
+      Promise.resolve({ policy: defaults, defaults, policy_revision_id: 'policy-1' }),
+    getPortfolio: () =>
+      Promise.resolve({
+        ...portfolio,
+        sync: { ...portfolio.sync, generation },
+      }),
     getLots: () => Promise.resolve(lotPage(0, generation)),
     getActivity: () => Promise.resolve({ items: [], limit: 1, offset: 0, total: 0 }),
     getWashSales: () =>
@@ -507,9 +513,9 @@ async function renderTransitionActions(
 
 it('keeps receipts historical while headroom follows same-revision ceilings, finish and a new start', async () => {
   let policy: PolicyDocument = defaults;
-  let policyToken = 'policy-1';
+  let policy_revision_id = 'policy-1';
   const { client, updateTransition } = transitionWorkspace({
-    getPolicy: () => Promise.resolve({ policy, defaults, policyToken }),
+    getPolicy: () => Promise.resolve({ policy, defaults, policy_revision_id }),
   });
   const read = vi.spyOn(client, 'getTransition');
   const { store, pinia } = workspace(client);
@@ -530,7 +536,7 @@ it('keeps receipts historical while headroom follows same-revision ceilings, fin
       remaining_gain_budget_usd: '0',
     };
     policy = { ...policy, settings: { ...policy.settings, gain_budget_usd: '0' } };
-    policyToken = 'policy-2';
+    policy_revision_id = 'policy-2';
     const counted = { ...activeTransition, revision: 5, provisional: capped };
     updateTransition(counted);
     await store.refreshWorkspace();
@@ -620,7 +626,7 @@ it('recovers local evidence after an uncertain count and a failed input reload w
     getPolicy: () =>
       failRead
         ? Promise.reject(new Error('Policy read failed'))
-        : Promise.resolve({ policy: defaults, defaults, policyToken: 'policy-1' }),
+        : Promise.resolve({ policy: defaults, defaults, policy_revision_id: 'policy-1' }),
   });
   const sync = vi.spyOn(client, 'syncPortfolio');
   const prices = vi.fn<ApiClient['refreshPrices']>();
@@ -739,10 +745,10 @@ it.each([
         ...policy,
         settings: { ...policy.settings, gain_budget_usd: payload.settings.gain_budget_usd ?? null },
       };
-      return Promise.resolve({ policy, policyToken: 'policy-1' });
+      return Promise.resolve({ policy, policy_revision_id: 'policy-1' });
     });
     const { client, updateTransition } = transitionWorkspace({
-      getPolicy: () => Promise.resolve({ policy, defaults, policyToken: 'policy-1' }),
+      getPolicy: () => Promise.resolve({ policy, defaults, policy_revision_id: 'policy-1' }),
       savePolicy: save,
     });
     const read = vi.spyOn(client, 'getTransition');
@@ -930,7 +936,8 @@ it('keeps both entry points disabled when the API reports starts unavailable', a
       Promise.resolve({ starts_available: false, operation: null }),
     getHealth: () => Promise.resolve(health),
     getPortfolio: () => Promise.resolve(portfolio),
-    getPolicy: () => Promise.resolve({ policy: defaults, defaults, policyToken: 'policy-1' }),
+    getPolicy: () =>
+      Promise.resolve({ policy: defaults, defaults, policy_revision_id: 'policy-1' }),
   });
   try {
     await store.ensureInitialWorkspace();
@@ -975,7 +982,8 @@ it('refreshes prices without syncing and makes an old run stale in the same gene
   const { store } = workspace({
     getHealth: () => Promise.resolve(health),
     getPortfolio,
-    getPolicy: () => Promise.resolve({ policy: defaults, defaults, policyToken: 'policy-1' }),
+    getPolicy: () =>
+      Promise.resolve({ policy: defaults, defaults, policy_revision_id: 'policy-1' }),
     refreshPrices: () => Promise.resolve({ prices_updated_at }),
     getLots: () => Promise.resolve(lotPage(1, 1)),
     syncPortfolio,
@@ -1041,45 +1049,8 @@ it('only publishes the latest lots request and keeps the last matching confirmat
   expect(store.resourceFreshness.lots).toEqual({ status: 'error', confirmedAt: null });
 });
 
-it('dedupes initialization and publishes only the readable policy when saved ETags are missing', async () => {
-  const calls: string[] = [];
-  const latest = {
-    ...defaults,
-    settings: { ...defaults.settings, target_retained_net_loss_usd: '61' },
-  };
-  const { store, fetch } = workspace({
-    getHealth: () => Promise.resolve(health),
-    getPortfolio: () => {
-      calls.push('portfolio');
-      return Promise.resolve(portfolio);
-    },
-    getPolicy: () => {
-      calls.push('policy');
-      return Promise.resolve({
-        policy: calls.length === 6 ? latest : defaults,
-        defaults,
-        policyToken: null,
-      });
-    },
-  });
-  const first = store.ensureInitialWorkspace();
-  const second = store.ensureInitialWorkspace();
-  expect(store.initialWorkspacePending).toBe(true);
-  await Promise.all([first, second]);
-  expect(calls).toEqual(['policy', 'portfolio', 'policy', 'policy', 'portfolio', 'policy']);
-  expect(fetch).not.toHaveBeenCalled();
-  expect(store.initialWorkspacePending).toBe(false);
-  expect(store.policy?.policy).toBe(latest);
-  expect(store.resourceFreshness.policy.status).toBe('fresh');
-  expect(store.activePolicy).toBeNull();
-  expect(store.portfolio).toBeNull();
-  expect(store.resourceFreshness.portfolio).toEqual({ status: 'error', confirmedAt: null });
-  expect(store.actionState.loadPortfolio.error?.message).toContain('policy changed');
-  expect(store.observedSourceGeneration).toBeNull();
-});
-
 it('keeps an acknowledged policy when the following workspace refresh fails', async () => {
-  const previous = { policy: defaults, defaults, policyToken: 'policy-1' };
+  const previous = { policy: defaults, defaults, policy_revision_id: 'policy-1' };
   const changed = {
     ...defaults,
     settings: { ...defaults.settings, target_retained_net_loss_usd: '61' },
@@ -1088,12 +1059,11 @@ it('keeps an acknowledged policy when the following workspace refresh fails', as
   const getPolicy = vi
     .fn<ApiClient['getPolicy']>()
     .mockResolvedValueOnce(previous)
-    .mockResolvedValueOnce(previous)
     .mockRejectedValueOnce(failure);
   const getPortfolio = vi.fn<ApiClient['getPortfolio']>().mockResolvedValue(portfolio);
   const savePolicy = vi.fn<ApiClient['savePolicy']>().mockResolvedValue({
     policy: changed,
-    policyToken: 'policy-2',
+    policy_revision_id: 'policy-2',
   });
   const { store } = workspace({
     getHealth: () => Promise.resolve(health),
@@ -1123,22 +1093,21 @@ it('keeps an acknowledged policy when the following workspace refresh fails', as
   await store.savePolicy(payload);
 
   expect(savePolicy).toHaveBeenCalledWith(payload);
-  expect(getPolicy).toHaveBeenCalledTimes(3);
-  expect(getPortfolio).toHaveBeenCalledTimes(1);
+  expect(getPolicy).toHaveBeenCalledTimes(2);
+  expect(getPortfolio).toHaveBeenCalledTimes(2);
   expect(store.policy?.policy?.settings.target_retained_net_loss_usd).toBe('61');
   expect(store.resourceFreshness.policy.status).toBe('stale');
-  expect(store.resourceFreshness.portfolio.status).toBe('stale');
+  expect(store.resourceFreshness.portfolio.status).toBe('fresh');
   expect(store.actionState.loadPortfolio.error).toBe(failure);
 });
 
 it('does not let a late post-save policy read reconfirm freshness after a newer sync read fails', async () => {
   type PolicyData = Awaited<ReturnType<ApiClient['getPolicy']>>;
-  const previous: PolicyData = { policy: defaults, defaults, policyToken: 'policy-1' };
+  const previous: PolicyData = { policy: defaults, defaults, policy_revision_id: 'policy-1' };
   const changed = {
     ...defaults,
     settings: { ...defaults.settings, target_retained_net_loss_usd: '61' },
   };
-  const acknowledged: PolicyData = { policy: changed, defaults, policyToken: 'policy-2' };
   const failure = new ApiError('policy_unavailable', 'Policy read failed', {}, 'fixture', 503);
   const latePolicyRead = Promise.withResolvers<PolicyData>();
   const saveReadStarted = Promise.withResolvers<void>();
@@ -1146,21 +1115,18 @@ it('does not let a late post-save policy read reconfirm freshness after a newer 
   const getPolicy = vi
     .fn<ApiClient['getPolicy']>()
     .mockResolvedValueOnce(previous)
-    .mockResolvedValueOnce(previous)
     .mockImplementationOnce(() => {
       saveReadStarted.resolve();
       return latePolicyRead.promise;
     })
-    .mockResolvedValueOnce(acknowledged)
     .mockImplementationOnce(() => {
       newerReadStarted.resolve();
       return Promise.reject(failure);
-    })
-    .mockResolvedValueOnce(previous);
+    });
   const getPortfolio = vi.fn<ApiClient['getPortfolio']>().mockResolvedValue(portfolio);
   const savePolicy = vi.fn<ApiClient['savePolicy']>().mockResolvedValue({
     policy: changed,
-    policyToken: 'policy-2',
+    policy_revision_id: 'policy-2',
   });
   const { client } = transitionWorkspace();
   const { store } = workspace({
@@ -1193,24 +1159,23 @@ it('does not let a late post-save policy read reconfirm freshness after a newer 
   await syncing;
   expect(store.policy?.policy?.settings.target_retained_net_loss_usd).toBe('61');
   expect(store.resourceFreshness.policy.status).toBe('stale');
-  expect(store.resourceFreshness.portfolio.status).toBe('stale');
+  expect(store.resourceFreshness.portfolio.status).toBe('fresh');
 
   latePolicyRead.resolve(previous);
   await saving;
-  expect(getPolicy).toHaveBeenCalledTimes(6);
+  expect(getPolicy).toHaveBeenCalledTimes(3);
   expect(getPortfolio).toHaveBeenCalledTimes(3);
   expect(store.policy?.policy?.settings.target_retained_net_loss_usd).toBe('61');
   expect(store.resourceFreshness.policy.status).toBe('stale');
-  expect(store.resourceFreshness.portfolio.status).toBe('stale');
+  expect(store.resourceFreshness.portfolio.status).toBe('fresh');
   expect(store.actionState.loadPortfolio.error).toBe(failure);
 });
 
-it('re-publishes the cached policy, but not the portfolio, if the opening policy read fails', async () => {
-  const saved = { policy: defaults, defaults, policyToken: 'policy-1' };
+it('refreshes holdings and keeps the cached policy stale if the policy read fails', async () => {
+  const saved = { policy: defaults, defaults, policy_revision_id: 'policy-1' };
   const failure = new ApiError('policy_unavailable', 'Policy read failed', {}, 'fixture', 503);
   const getPolicy = vi
     .fn<ApiClient['getPolicy']>()
-    .mockResolvedValueOnce(saved)
     .mockResolvedValueOnce(saved)
     .mockRejectedValueOnce(failure);
   const getPortfolio = vi.fn<ApiClient['getPortfolio']>().mockResolvedValue(portfolio);
@@ -1246,15 +1211,15 @@ it('re-publishes the cached policy, but not the portfolio, if the opening policy
   const refreshTime = '2026-01-02T00:00:00.000Z';
   vi.setSystemTime(new Date(refreshTime));
   await store.refreshWorkspace();
-  expect(getPolicy).toHaveBeenCalledTimes(3);
-  expect(getPortfolio).toHaveBeenCalledTimes(1);
+  expect(getPolicy).toHaveBeenCalledTimes(2);
+  expect(getPortfolio).toHaveBeenCalledTimes(2);
   expect(store.policy).toEqual(saved);
   expect(store.portfolio).toEqual(portfolio);
-  expect(store.resourceFreshness.policy).toEqual({ status: 'stale', confirmedAt: refreshTime });
-  expect(store.resourceFreshness.portfolio).toEqual({
+  expect(store.resourceFreshness.policy).toEqual({
     status: 'stale',
     confirmedAt: initiallyConfirmedAt,
   });
+  expect(store.resourceFreshness.portfolio).toEqual({ status: 'fresh', confirmedAt: refreshTime });
   expect(store.actionState.loadPortfolio.error).toBe(failure);
 });
 
@@ -1268,7 +1233,8 @@ it('publishes the Overview count only for matching, still-demanded generation wi
   const { store } = workspace({
     getHealth: () => Promise.resolve(health),
     getPortfolio: () => Promise.resolve(portfolio),
-    getPolicy: () => Promise.resolve({ policy: defaults, defaults, policyToken: 'policy-1' }),
+    getPolicy: () =>
+      Promise.resolve({ policy: defaults, defaults, policy_revision_id: 'policy-1' }),
     getLots,
   });
   const demand = new AbortController();
@@ -1362,47 +1328,6 @@ it('keeps the last E*TRADE status and records verifier exchange failures', async
   await expect(store.verifyEtradeAuth('12345')).rejects.toBe(failure);
   expect(store.etradeAuthStatus).toEqual(unauthenticated);
   expect(store.actionState.verifyEtradeAuth.error).toBe(failure);
-});
-
-it('retries portfolio initialization when the policy token changes during the request', async () => {
-  const changed = {
-    ...defaults,
-    settings: { ...defaults.settings, target_retained_net_loss_usd: '61' },
-  };
-  let policyChanged = false;
-  const getPolicy = vi.fn<ApiClient['getPolicy']>(() => {
-    const document = policyChanged ? changed : defaults;
-    return Promise.resolve({
-      policy: document,
-      defaults,
-      policyToken: policyChanged ? 'policy-2' : 'policy-1',
-    });
-  });
-  const firstPortfolio = Promise.withResolvers<PortfolioReadyResponse>();
-  const portfolioStarted = Promise.withResolvers<void>();
-  const getPortfolio = vi
-    .fn<ApiClient['getPortfolio']>()
-    .mockImplementationOnce(() => {
-      policyChanged = true;
-      portfolioStarted.resolve();
-      return firstPortfolio.promise;
-    })
-    .mockResolvedValue(portfolio);
-  const { store } = workspace({
-    getHealth: () => Promise.resolve(health),
-    getPolicy,
-    getPortfolio,
-  });
-
-  const initializing = store.ensureInitialWorkspace();
-  await portfolioStarted.promise;
-  expect(store.portfolio).toBeNull();
-  firstPortfolio.resolve({ ...portfolio, cash_usd: '9' });
-  await initializing;
-  expect(store.policy?.policy).toEqual(changed);
-  expect(store.portfolio).toBe(portfolio);
-  expect(store.resourceFreshness.policy.status).toBe('fresh');
-  expect(store.resourceFreshness.portfolio.status).toBe('fresh');
 });
 
 it('reconnects by the remembered UUID after a lost start response, without a repost', async () => {
@@ -1508,7 +1433,8 @@ it.each(['validated empty', 'inconclusive', 'stale source'] as const)(
         id === selectionId ? selection.promise : initial.getOptimizerOperation!(id),
       getPortfolio: () =>
         Promise.resolve({ ...portfolio, sync: { ...portfolio.sync, generation: 2 } }),
-      getPolicy: () => Promise.resolve({ policy: defaults, defaults, policyToken: 'policy-1' }),
+      getPolicy: () =>
+        Promise.resolve({ policy: defaults, defaults, policy_revision_id: 'policy-1' }),
       getHealth: () => Promise.resolve(health),
     });
     try {
@@ -1897,7 +1823,8 @@ it('keeps policy initialization available when wash-sale data fails', async () =
   const { store } = workspace({
     getHealth: () => Promise.resolve(health),
     getPortfolio: () => Promise.resolve(portfolio),
-    getPolicy: () => Promise.resolve({ policy: defaults, defaults, policyToken: 'policy-1' }),
+    getPolicy: () =>
+      Promise.resolve({ policy: defaults, defaults, policy_revision_id: 'policy-1' }),
     getWashSales: vi.fn<ApiClient['getWashSales']>().mockRejectedValue(failure),
   });
 

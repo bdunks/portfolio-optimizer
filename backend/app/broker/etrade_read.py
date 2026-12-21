@@ -1387,6 +1387,8 @@ def _decode_transaction_record(
     )
     amount_source = row.get("amount")
     quantity_source = brokerage.get("quantity")
+    quantity = _optional_transaction_decimal(quantity_source, "transaction quantity")
+    amount = _optional_transaction_decimal(amount_source, "transaction amount")
     coverage_issue = None
     if trade_date < requested_start_date:
         coverage_issue = (
@@ -1397,9 +1399,9 @@ def _decode_transaction_record(
     transaction_kind: Literal["BUY", "SELL", "DIVIDEND", "OTHER"] | None = None
     is_acquisition = False
     wash_relevant = False
-    supported_trade_type = normalized_type in {
+    sale_type = normalized_type in {"sold", "security sold"}
+    supported_trade_type = sale_type or normalized_type in {
         "bought",
-        "sold",
         "reinvestment",
         "dividend reinvestment",
     }
@@ -1416,11 +1418,19 @@ def _decode_transaction_record(
         "ach deposit",
         "deposit",
         "interest income",
+        "service fee",
+        "misc",
         "stock split",
+        "stock spin-off",
+        "reorganization",
+        "exchange received in",
+        "exchange delivered out",
     }
-    if supported_trade_type:
+    if normalized_type == "security sold" and quantity == 0 and amount is not None and amount > 0:
+        transaction_kind = "OTHER"
+    elif supported_trade_type:
         wash_relevant = True
-        transaction_kind = "SELL" if normalized_type == "sold" else "BUY"
+        transaction_kind = "SELL" if sale_type else "BUY"
         is_acquisition = transaction_kind == "BUY"
     elif dividend_type:
         transaction_kind = "DIVIDEND"
@@ -1443,8 +1453,6 @@ def _decode_transaction_record(
                 asset_supported = True
             except AppError:
                 pass
-        quantity = _optional_transaction_decimal(quantity_source, "transaction quantity")
-        amount = _optional_transaction_decimal(amount_source, "transaction amount")
         if quantity is None or quantity <= 0:
             coverage_issue = coverage_issue or "brokerage.quantity must be positive"
         elif amount is None or (amount >= 0 if transaction_kind == "BUY" else amount <= 0):
@@ -1477,8 +1485,6 @@ def _decode_transaction_record(
             if transaction is None:
                 coverage_issue = coverage_issue or "trade fields failed wash-sale validation"
     elif transaction_kind == "DIVIDEND":
-        quantity = _optional_transaction_decimal(quantity_source, "transaction quantity")
-        amount = _optional_transaction_decimal(amount_source, "transaction amount")
         if amount is not None and amount < 0:
             coverage_issue = coverage_issue or "dividend amount must be nonnegative"
         if (
@@ -1498,20 +1504,23 @@ def _decode_transaction_record(
                 amount_usd=amount,
                 is_acquisition=False,
             )
-    elif transaction_kind == "OTHER" and ticker is not None:
-        quantity = _optional_transaction_decimal(quantity_source, "transaction quantity")
-        amount = _optional_transaction_decimal(amount_source, "transaction amount")
-        if quantity is not None and amount is not None and _transaction_currency_is_usd(brokerage):
-            transaction = _make_transaction_input(
-                transaction_id=transaction_id,
-                ticker=ticker,
-                transaction_kind="OTHER",
-                transaction_time=transaction_time,
-                trade_date=trade_date,
-                shares=quantity,
-                amount_usd=amount,
-                is_acquisition=False,
-            )
+    elif (
+        transaction_kind == "OTHER"
+        and ticker is not None
+        and quantity is not None
+        and amount is not None
+        and _transaction_currency_is_usd(brokerage)
+    ):
+        transaction = _make_transaction_input(
+            transaction_id=transaction_id,
+            ticker=ticker,
+            transaction_kind="OTHER",
+            transaction_time=transaction_time,
+            trade_date=trade_date,
+            shares=quantity,
+            amount_usd=amount,
+            is_acquisition=False,
+        )
 
     return EtradeTransactionRecord(
         transaction_id=transaction_id,

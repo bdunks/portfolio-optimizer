@@ -954,10 +954,18 @@ def test_negative_amount_dividend_blocks_wash_history() -> None:
     assert history.records[0].transaction is None
 
 
-@pytest.mark.parametrize("transaction_type", ["Interest Income", "Deposit", "Funds Received"])
-def test_cash_activity_does_not_block_wash_history(transaction_type: str) -> None:
+@pytest.mark.parametrize(
+    ("transaction_type", "amount"),
+    [
+        ("Interest Income", "1.25"),
+        ("Deposit", "1.25"),
+        ("Funds Received", "1.25"),
+        ("Service Fee", "-1.25"),
+    ],
+)
+def test_cash_activity_does_not_block_wash_history(transaction_type: str, amount: str) -> None:
     cash = _transaction(
-        "cash-activity", transaction_type=transaction_type, amount="1.25", ticker=None
+        "cash-activity", transaction_type=transaction_type, amount=amount, ticker=None
     )
     reader, _ = _adapter([_response(_account_payload()), _response(_page([cash]))])
 
@@ -968,9 +976,25 @@ def test_cash_activity_does_not_block_wash_history(transaction_type: str) -> Non
     assert history.transactions == ()
 
 
-def test_stock_split_is_not_a_purchase_or_sale() -> None:
-    split = _transaction("split", transaction_type="Stock Split", amount="0", quantity="4")
-    reader, _ = _adapter([_response(_account_payload()), _response(_page([split]))])
+@pytest.mark.parametrize(
+    ("transaction_type", "amount", "quantity"),
+    [
+        ("Stock Split", "0", "4"),
+        ("Exchange Received In", "0", "1"),
+        ("Exchange Delivered Out", "1.25", "1"),
+        ("Stock Spin-Off", "0", "3"),
+        ("Reorganization", "0", "3"),
+        ("MISC", "-0.01", "0"),
+        ("Security Sold", "4.25", "0"),
+    ],
+)
+def test_non_trade_security_activity_is_not_a_purchase_or_sale(
+    transaction_type: str, amount: str, quantity: str
+) -> None:
+    activity = _transaction(
+        "non-trade", transaction_type=transaction_type, amount=amount, quantity=quantity
+    )
+    reader, _ = _adapter([_response(_account_payload()), _response(_page([activity]))])
 
     history = reader.fetch_transactions(TRADE_DATE, TRADE_DATE)
 
@@ -981,11 +1005,33 @@ def test_stock_split_is_not_a_purchase_or_sale() -> None:
     assert transaction.is_acquisition is False
 
 
+@pytest.mark.parametrize(
+    ("quantity", "amount", "complete"),
+    [("0.25", "4.25", True), (None, "4.25", False), ("0", "0", False), ("0.25", "-4.25", False)],
+)
+def test_security_sold_uses_normal_sale_validation(
+    quantity: str | None, amount: str, complete: bool
+) -> None:
+    sale = _transaction("sale", transaction_type="Security Sold", amount=amount, quantity=quantity)
+    reader, _ = _adapter([_response(_account_payload()), _response(_page([sale]))])
+
+    history = reader.fetch_transactions(TRADE_DATE, TRADE_DATE)
+
+    assert history.coverage.transactions is complete
+    assert history.records[0].wash_relevant is True
+    if complete:
+        (transaction,) = history.transactions
+        assert transaction.transaction_kind == "SELL"
+        assert transaction.shares == Decimal("0.25")
+    else:
+        assert history.transactions == ()
+
+
 def test_unknown_history_coverage_blocks_wash_clearance_but_retains_raw_fields() -> None:
     start = TRADE_DATE - timedelta(days=30)
     unknown_row = _transaction(
         "unsupported-event",
-        transaction_type="Reorganization",
+        transaction_type="Synthetic Unsupported Activity",
         extra={"unmodeled": {"token_like": "synthetic-not-a-secret"}},
     )
     reader, _ = _adapter([_response(_account_payload()), _response(_page([unknown_row]))])

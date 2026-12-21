@@ -23,12 +23,14 @@ Use Backlog as the canonical decision store; the project specs retain precedence
 
 ### When to create a record
 
-**Would a future maintainer need to know why we chose this over a plausible alternative, or need explicit authority to reverse it?**
+Create a decision record only when **both** are true:
 
-- **Yes:** Record the choice, why we made it, the rejected alternative or trade-off, who approved it, and where the current rule lives. Keep together only rules that can be replaced together.
-- **No:** Put expected behavior in the spec, delivery sequence in the milestone, implementation and acceptance criteria in the task, and observations in the handoff or supporting evidence.
+1. The settled choice establishes or changes durable product policy, a cross-cutting invariant, or an architectural constraint.
+2. A future maintainer needs rationale that the specs, code, and tests do not make clear, or needs explicit authority to reverse the choice.
 
-A small decision can pass this test. An owner-approved task adjustment does not automatically pass it; record that approval in the task unless the choice itself qualifies.
+**Do not record routine applications of an existing rule.** A broker label alias that reuses existing validation and downstream behavior belongs in code and tests. Owner approval, a plausible alternative, or a rejected edge case is not enough. Do not record provisional or withdrawn implementation proposals; revising a proposal is not a supersession event.
+
+For qualifying decisions, record the choice, rationale and trade-off, and where the current rule lives. Keep together only rules that can be replaced together. Otherwise, use the spec for requirements, the milestone for delivery sequence, and the task or handoff for one-off approvals and delivery context when needed.
 
 Keep mandatory constraints and required reads in the brief; a native link alone is not a required read. Link shared decisions to the relevant milestone and narrow decisions to the affected task.
 

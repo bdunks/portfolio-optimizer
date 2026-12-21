@@ -25,7 +25,7 @@ describe('typed local API transport', () => {
       '/api/v1/optimizer/runs/run%2Fwith%20space/recommendations',
     );
     expect(fetcher.mock.calls[0]?.[1]).toMatchObject({
-      credentials: 'omit',
+      credentials: 'same-origin',
       mode: 'same-origin',
       redirect: 'error',
     });
@@ -233,7 +233,7 @@ describe('typed local API transport', () => {
     ]);
     expect(bodyJson(fetcher.mock.calls[3]?.[1])).toEqual({ verifier: '123456' });
     expect(fetcher.mock.calls[3]?.[1]).toMatchObject({
-      credentials: 'omit',
+      credentials: 'same-origin',
       mode: 'same-origin',
       redirect: 'error',
     });

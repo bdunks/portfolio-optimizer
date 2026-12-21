@@ -177,7 +177,7 @@ export function createApiClient(fetchOverride?: typeof fetch) {
     try {
       return await fetcher(url, {
         method: spec.method,
-        credentials: 'omit',
+        credentials: 'same-origin',
         mode: 'same-origin',
         redirect: 'error',
         headers: {

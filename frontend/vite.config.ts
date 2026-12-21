@@ -5,6 +5,7 @@ import { defineConfig, loadEnv } from 'vite';
 
 const frontendDirectory = fileURLToPath(new URL('.', import.meta.url));
 const apiProxyPaths = ['/api/v1', '/health'] as const;
+const allowedHosts = ['dev.bdunks.com', 'optimizer.bdunks.com'];
 
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, frontendDirectory, ['QCLI_', 'PORTFOLIO_API_TARGET', 'PORTFOLIO_E2E']);
@@ -28,6 +29,7 @@ export default defineConfig(({ mode }) => {
     },
     server: {
       host: '127.0.0.1',
+      allowedHosts,
       port: 9000,
       strictPort: true,
       open,
@@ -35,6 +37,7 @@ export default defineConfig(({ mode }) => {
     },
     preview: {
       host: '127.0.0.1',
+      allowedHosts,
       port: 9000,
       strictPort: true,
       open,

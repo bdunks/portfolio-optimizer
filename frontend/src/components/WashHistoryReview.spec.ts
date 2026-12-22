@@ -434,7 +434,7 @@ it('reopens saved group notices verbatim in selected basket review, with export 
   expect(html).toContain('No validated allocation review was returned for this basket.');
   expect(html).not.toContain('The planned search finished');
   expect(html).toContain('Historical saved run');
-  expect(html).toContain('20-order maximum · 4 orders · 4 SELL lots');
+  expect(html).toContain('Confirmed plan scope:</strong> 20-order maximum');
   expect(html).toMatch(
     /<summary[^>]*>Depends on 2 sales<\/summary>\s*<ul[^>]*>\s*<li[^>]*>#1 · SELL TESTA<\/li>\s*<li[^>]*>#2 · SELL TESTB<\/li>/,
   );
@@ -454,7 +454,7 @@ it('reopens saved group notices verbatim in selected basket review, with export 
   expect(html).toContain('2025-01-01 through 2025-01-02; 2025-01-31');
   expect(html).toContain(checkAcquisitions);
   expect(html).toContain(checkLossSales);
-  const exportButton = html.match(/<button\b[^>]*>\s*Export CSV/);
+  const exportButton = html.match(/<button\b[^>]*>\s*Export\s*</);
   expect(exportButton?.[0]).toBeTruthy();
   expect(exportButton?.[0]).not.toMatch(/\sdisabled(?:=|\s|>)/);
 });
@@ -666,7 +666,7 @@ it('withholds plan metrics and trade review when saved basket links cannot be ve
   expect(html).not.toContain('Realized ST / LT');
   expect(html).not.toContain('Ranked trade groups');
   expect(html).not.toContain('Proposed orders');
-  expect(html).not.toContain('Export CSV');
+  expect(html).not.toMatch(/<button\b[^>]*>\s*Export\s*</);
   expect(html).not.toContain('Review budget impact');
   store.$dispose();
 });
@@ -719,7 +719,7 @@ it.each([1, 2])('shows a discretionary cash-funded BUY at revision %i', async (r
   const { store, render } = setup({ getRecommendations: () => Promise.resolve(saved) });
   await store.openSavedRun(saved.run_id);
   const html = await render(RecommendationsPage);
-  expect(html).toContain('1 order · 0 SELL lots');
+  expect(html).toContain('1 order · 0 SELL · 1 BUY · 0 SELL lots');
   expect(html).toMatch(/Short-term tax rate<\/dt><dd[^>]*>Unavailable/);
   expect(html).toContain('Fund an underweight sleeve · Bonds');
   expect(html).toContain(

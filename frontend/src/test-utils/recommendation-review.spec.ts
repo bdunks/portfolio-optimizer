@@ -19,7 +19,6 @@ it.each([
     const html = await render(example);
     expect(html).toContain('Current API-confirmed plan');
     expect(html).toContain(example === 'orders-20' ? '20-order maximum' : 'Full portfolio');
-    expect(html).toContain(`${orders} orders · ${lots} SELL lots`);
     expect(html).toContain(
       `Proposed individual stock reduction: <strong>${stockReduction}</strong>`,
     );
@@ -70,12 +69,12 @@ it.each([
 
 it('renders two selectable groups with a shared purchase and distinct wash evidence', async () => {
   const html = await render('shared-buy');
-  expect(html).toContain('3 orders · 3 SELL lots');
+  expect(html).toContain('3 orders · 2 SELL · 1 BUY · 3 SELL lots');
   expect(html).not.toContain('Start trade checklist');
-  expect(html).toMatch(/<button[^>]*id="adjust-plan"[^>]*>Adjust plan<\/button>/);
   expect(html).not.toContain('role="checkbox"');
   expect(html.match(/>#3 · BUY QXFU</g)).toHaveLength(1);
   const orders = html.split('aria-labelledby="orders-title"')[1]?.split('</section>')[0];
+  expect(orders).toMatch(/<button[^>]*id="adjust-plan"[^>]*>\s*Adjust plan\s*<\/button>/);
   expect(orders).toContain('Shared by group priorities: 1, 2');
   expect(orders).not.toMatch(/review-[12]/);
   expect(html.match(/<summary[^>]*>Depends on 2 sales<\/summary>/g)).toHaveLength(1);
@@ -86,13 +85,14 @@ it('renders two selectable groups with a shared purchase and distinct wash evide
   expect(html).not.toContain('QXAB loss SELL');
 });
 
-it('renders the full-portfolio fixture as a read-only saved plan with both export formats', async () => {
+it('renders the full-portfolio fixture as a read-only saved plan with one export trigger', async () => {
   const html = await render('full-portfolio', 'saved');
   expect(html).toContain('Historical saved run');
   expect(html).toContain('46 orders · 44 SELL · 2 BUY · 155 SELL lots');
-  expect(html).toContain('aria-label="Export confirmed plan"');
-  expect(html).toContain('Export CSV');
-  expect(html).toContain('Export JSON');
+  expect(html).toMatch(/<button\b[^>]*aria-haspopup="menu"[^>]*>\s*Export\s*</);
+  expect(html).not.toContain('Export CSV');
+  expect(html).not.toContain('Export JSON');
+  expect(html).toContain('Revision 1');
   expect(html).toMatch(/<button[^>]*aria-pressed="true"[^>]*>\s*20 orders\s*<\/button>/);
   expect(html).toMatch(/<button[^>]*aria-pressed="false"[^>]*>\s*Full portfolio\s*<\/button>/);
   expect(html).not.toContain('Adjust plan');

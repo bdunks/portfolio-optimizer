@@ -8,6 +8,10 @@ const router = createRouter({
       const target = document.getElementById(to.hash.slice(1));
       if (target) {
         target.focus({ preventScroll: true });
+        // The plan heading receives focus without scrolling the report actions out of view.
+        if (to.path === '/recommendations' && to.hash === '#plan-identity-title') {
+          return { left: 0, top: 0 };
+        }
         return { el: target };
       }
     }

@@ -1,9 +1,11 @@
 <template>
-  <section class="mt-2 min-w-0" aria-labelledby="orders-title">
+  <section class="min-w-0 border-t pt-4" aria-labelledby="orders-title">
     <div class="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-      <h2 id="orders-title" class="m-0 text-base font-semibold">Proposed orders</h2>
+      <h2 id="orders-title" class="m-0 text-base font-semibold">
+        {{ showOrders ? 'Proposed orders' : 'Order tools' }}
+      </h2>
       <Button
-        v-if="enableReminders"
+        v-if="showOrders && enableReminders"
         type="button"
         size="sm"
         variant="outline"
@@ -30,10 +32,11 @@
         Activity history or switch plans or revisions.
       </p>
     </section>
-    <div class="xl:flex xl:flex-wrap xl:items-baseline xl:gap-x-4">
+    <div v-if="showOrders" class="xl:flex xl:flex-wrap xl:items-baseline xl:gap-x-4">
       <p class="my-1 text-sm tabular-nums">
-        {{ orders.length }} orders · {{ sellCount }} SELL · {{ orders.length - sellCount }} BUY ·
-        {{ lotCount }} SELL lots
+        {{ orders.length }} {{ orders.length === 1 ? 'order' : 'orders' }} · {{ sellCount }} SELL ·
+        {{ orders.length - sellCount }} BUY · {{ lotCount }} SELL
+        {{ lotCount === 1 ? 'lot' : 'lots' }}
       </p>
       <p class="my-1 text-xs text-muted-foreground">
         Order numbers show the plan’s funding sequence. Group priority ranks the opportunity, not
@@ -41,30 +44,34 @@
       </p>
     </div>
     <div class="my-2 flex flex-wrap items-end gap-2">
-      <div class="grid min-w-0 gap-1 xl:flex xl:items-center xl:gap-2">
-        <Label for="order-ticker-search" class="xl:whitespace-nowrap">Find ticker</Label>
-        <Input id="order-ticker-search" v-model="query" autocomplete="off" />
-      </div>
-      <Button type="button" size="sm" variant="outline" :disabled="!query" @click="clearSearch">
-        Clear search
-      </Button>
-      <Button
-        type="button"
-        size="sm"
-        variant="outline"
-        :disabled="!visibleSales.length"
-        @click="toggleVisibleSales"
-      >
-        {{ allVisibleOpen ? 'Collapse visible lots' : 'Expand visible lots' }}
-      </Button>
+      <template v-if="showOrders">
+        <div class="grid min-w-0 gap-1 xl:flex xl:items-center xl:gap-2">
+          <Label for="order-ticker-search" class="xl:whitespace-nowrap">Find ticker</Label>
+          <Input id="order-ticker-search" v-model="query" autocomplete="off" />
+        </div>
+        <Button type="button" size="sm" variant="outline" :disabled="!query" @click="clearSearch">
+          Clear search
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          :disabled="!visibleSales.length"
+          @click="toggleVisibleSales"
+        >
+          {{ allVisibleOpen ? 'Collapse visible lots' : 'Expand visible lots' }}
+        </Button>
+      </template>
+      <slot name="actions" />
     </div>
-    <p role="status" class="my-2 text-sm text-muted-foreground">
+    <slot name="before-list" />
+    <p v-if="showOrders" role="status" class="my-2 text-sm text-muted-foreground">
       {{ visibleOrders.length }} of {{ orders.length }} orders shown
       <template v-if="!visibleOrders.length && query.trim()">
         · No orders match this ticker. Clear search to see the full plan.</template
       >
     </p>
-    <ol class="m-0 list-none divide-y divide-border border-y border-border p-0">
+    <ol v-if="showOrders" class="m-0 list-none divide-y divide-border border-y border-border p-0">
       <li
         v-for="{ leg, lots, priorities } in visibleOrders"
         :key="leg.leg_id"
@@ -255,7 +262,11 @@ import {
 } from '@/utils/display-values';
 import { sumExactUsd } from '@/utils/exact-usd';
 
-const props = defineProps<{ run: OptimizerRecommendationsResponse; enableReminders?: boolean }>();
+const props = defineProps<{
+  run: OptimizerRecommendationsResponse;
+  showOrders: boolean;
+  enableReminders?: boolean;
+}>();
 const query = ref('');
 const openSales = ref(new Set<string>());
 const reminders = ref(new Set<string>());

@@ -1,7 +1,7 @@
 <template>
   <Dialog v-model:open="open">
     <DialogTrigger as-child>
-      <Button type="button" variant="outline" size="sm">Recent plans</Button>
+      <Button type="button" variant="link">Recent plans</Button>
     </DialogTrigger>
     <DialogContent
       :class="comparisonAttempt ? 'max-w-5xl' : undefined"

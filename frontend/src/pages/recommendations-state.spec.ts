@@ -480,8 +480,8 @@ it('reopens frozen Full scope with consolidated counts and the actual loss-first
     await store.openSavedRun(saved.run_id);
     const html = await renderToString(app);
     expect(store.optimizerMode).toBe('orders_20');
-    expect(html).toContain('Full portfolio · 3 orders ·');
-    expect(html).toContain('2 SELL lots');
+    expect(html).toContain('Confirmed plan scope:</strong> Full portfolio');
+    expect(html).toContain('3 orders · 2 SELL · 1 BUY · 2 SELL lots');
     expect(html).toMatch(/Order limit<\/dt><dd[^>]*>Uncapped/);
     expect(html).toMatch(/Gross gains allowed<\/dt><dd[^>]*>Uncapped/);
     expect(html).toMatch(/Maximum added tax<\/dt><dd[^>]*>\$0\.00<\/dd>/);

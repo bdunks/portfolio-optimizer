@@ -1,19 +1,36 @@
 <template>
-  <div class="grid min-w-0 gap-2">
-    <div
-      role="group"
-      aria-label="Export confirmed plan"
-      :aria-busy="store.actionState.exportRun.pending"
-      class="flex flex-wrap gap-2"
-    >
-      <Button variant="outline" size="sm" :disabled="blocked" @click="download('csv')"
-        >Export CSV</Button
-      >
-      <Button variant="outline" size="sm" :disabled="blocked" @click="download('json')"
-        >Export JSON</Button
-      >
-    </div>
+  <div class="contents">
+    <DropdownMenu :open="open && !blocked" @update:open="open = $event && !blocked">
+      <DropdownMenuTrigger as-child>
+        <Button
+          type="button"
+          :aria-disabled="blocked || undefined"
+          :aria-busy="store.actionState.exportRun.pending"
+          class="aria-disabled:opacity-50"
+        >
+          Export
+          <LoaderCircle
+            v-if="store.actionState.exportRun.pending"
+            aria-hidden="true"
+            data-icon="inline-end"
+            class="animate-spin"
+          />
+          <ChevronDown v-else aria-hidden="true" data-icon="inline-end" />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end">
+        <DropdownMenuGroup>
+          <DropdownMenuItem :disabled="blocked" @select="download('csv')">
+            Export CSV
+          </DropdownMenuItem>
+          <DropdownMenuItem :disabled="blocked" @select="download('json')">
+            Export JSON
+          </DropdownMenuItem>
+        </DropdownMenuGroup>
+      </DropdownMenuContent>
+    </DropdownMenu>
     <ApiActionError
+      class="basis-full"
       :error="error"
       title="Recommendation export failed"
       :recovery="
@@ -26,14 +43,23 @@
 </template>
 
 <script setup lang="ts">
-import { computed, shallowRef } from 'vue';
+import { computed, ref, shallowRef } from 'vue';
+import { ChevronDown, LoaderCircle } from '@lucide/vue';
 import ApiActionError from '@/components/ApiActionError.vue';
 import { Button } from '@/components/ui/button';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import { ApiError, type ExportFormat } from '@/services/api';
 import { useWorkspaceStore } from '@/stores/workspace-store';
-
 const props = defineProps<{ runId: string; revision: number }>();
 const store = useWorkspaceStore();
+// Keep the trigger focusable when a selection closes the menu and starts a download.
+const open = ref(false);
 const error = shallowRef<ApiError | null>(null);
 const blocked = computed(
   () =>

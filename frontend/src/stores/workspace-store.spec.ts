@@ -1485,7 +1485,7 @@ it('keeps a confirmed selection while running, never queues another, and ignores
   expect(pending).toMatch(/Basket revision<\/dt><dd[^>]*>1<\/dd>/);
   expect(pending).toContain('Independently validating the basket');
   expect(pending).toContain('Cancel optimizer operation');
-  expect(pending).not.toContain('19 orders · 92 SELL lots');
+  expect(pending).not.toContain('Proposed orders');
   expect(pending).not.toContain('Adjust plan');
   await expect(store.recalculateSelection(selection)).rejects.toMatchObject({
     code: 'optimizer_operation_busy',
@@ -1499,7 +1499,7 @@ it('keeps a confirmed selection while running, never queues another, and ignores
   expect(store.optimizerOperationPending).toBe(false);
   const restored = (await renderPlanEntry(RecommendationsPage, pinia)).html;
   expect(restored).toContain('Current plan');
-  expect(restored).toContain('19 orders · 92 SELL lots');
+  expect(restored).toContain('19 orders · 17 SELL · 2 BUY · 92 SELL lots');
   store.$dispose();
 });
 
@@ -1584,7 +1584,7 @@ it.each(['validated empty', 'inconclusive', 'stale source'] as const)(
 it('marks a rejected stale revision read-only while retaining the last confirmed basket', async () => {
   const run = optimizerRun('run-1');
   const stale = new ApiError('stale_optimizer_basket', 'The revision changed', {}, null, 409);
-  const { store } = workspace({
+  const { store, pinia } = workspace({
     ...optimizerClient(run),
     recalculateSelection: () => Promise.reject(stale),
   });
@@ -1592,6 +1592,11 @@ it('marks a rejected stale revision read-only while retaining the last confirmed
   await expect(store.recalculateSelection({ selected_group_ids: [] })).rejects.toBe(stale);
   expect(store.currentRunView).toBe('stale');
   expect(store.currentRun).toBe(run);
+  const html = (await renderPlanEntry(RecommendationsPage, pinia)).html;
+  expect(html).toContain('Stale plan');
+  expect(html).toContain('The group change was not confirmed');
+  expect(html).not.toContain('Adjust plan');
+  expect(html).toContain('aria-haspopup="menu"');
 });
 
 it('re-observes a lost POST across a true 404 and reload without reposting', async () => {

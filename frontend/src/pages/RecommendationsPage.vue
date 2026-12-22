@@ -1,103 +1,48 @@
 <template>
-  <section
-    class="workspace-page recommendations-page mx-auto my-0! min-w-0 gap-2 px-4 py-4"
-    data-recommendations-root
-    aria-labelledby="recommendations-title"
-  >
-    <WorkspacePageHeader
-      class="wrap-anywhere"
-      eyebrow="Planning review"
-      title="Recommendations"
-      title-id="recommendations-title"
-      subtitle="Review ranked groups and proposed orders. Changing SELL groups re-solves the same frozen inputs; it never approves or places trades."
+  <div class="@container">
+    <section
+      class="mx-auto grid min-w-0 max-w-[1200px] grid-cols-[minmax(0,1fr)] gap-4 bg-card px-4 py-4 text-card-foreground @min-[680px]:my-4 @min-[680px]:w-[calc(100%-2rem)] @min-[680px]:rounded-lg @min-[680px]:border @min-[680px]:px-6 @min-[680px]:py-5 @min-[1024px]:px-8"
+      data-recommendations-root
+      aria-labelledby="recommendations-title"
     >
-      <template #actions>
-        <RecentPlans />
-        <Button v-if="!currentRun" as-child variant="outline" size="sm">
-          <RouterLink to="/activity">Open Activity</RouterLink>
-        </Button>
-      </template>
-    </WorkspacePageHeader>
-
-    <div class="grid min-w-0 gap-2 empty:hidden" aria-label="Recommendation request errors">
-      <ApiActionError
-        :error="store.actionState.loadHealth.error"
-        title="Local API health could not be loaded"
-        recovery="Check that the local API is running and ready, then reopen Recommendations."
-      />
-      <ApiActionError
-        :error="store.actionState.loadPortfolio.error"
-        title="Portfolio or allocation policy could not be loaded"
-        recovery="Check portfolio sync status in Overview and the saved allocation policy before starting a plan."
-      />
-      <ApiActionError
-        :error="store.actionState.runOptimizer.error"
-        title="Recommendation run failed"
-        recovery="Check local inputs and Technical details before trying again. If the request status is uncertain, observe it rather than starting another."
-      />
-      <ApiActionError
-        :error="store.actionState.openSavedRun.error"
-        title="Saved plan could not be opened"
-        recovery="Refresh Recent plans or check Activity for the saved result before opening it again."
-      />
-      <ApiActionError
-        :error="store.actionState.recalculateSelection.error"
-        title="The group change was not confirmed"
-        recovery="Check the displayed revision and request details before trying again. If the outcome is uncertain, observe the request first."
-      />
-    </div>
-    <ResourceFreshnessNotice />
-    <div
-      class="grid min-w-0 items-start gap-3"
-      :class="{ 'xl:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]': showConfirmedMetrics }"
-    >
-      <div class="grid min-w-0 content-start gap-3">
+      <div>
+        <header class="flex flex-wrap items-center gap-x-2 gap-y-2 border-b pb-3">
+          <h1
+            id="recommendations-title"
+            class="me-auto min-w-0 basis-full text-[1.25rem]/[1.3] font-semibold tracking-tight wrap-anywhere @min-[480px]:basis-auto @min-[680px]:text-page-title"
+          >
+            Recommendations
+          </h1>
+          <RecentPlans />
+          <Button
+            v-if="currentRun"
+            type="button"
+            variant="outline"
+            :aria-expanded="newPlanOpen"
+            aria-controls="new-plan-controls"
+            @click="newPlanOpen = !newPlanOpen"
+          >
+            New plan
+            <ChevronDown aria-hidden="true" data-icon="inline-end" />
+          </Button>
+          <RecommendationExport
+            v-if="currentRun && canReviewPlan"
+            :key="planKey"
+            :run-id="currentRun.run_id"
+            :revision="currentRun.basket_revision"
+          />
+          <Button v-if="!currentRun" as-child variant="outline">
+            <RouterLink to="/activity">Open Activity</RouterLink>
+          </Button>
+        </header>
         <section
-          v-if="currentRun"
-          class="grid min-w-0 gap-2 rounded-lg border border-border bg-card p-4"
-          aria-labelledby="plan-identity-title"
+          v-show="!currentRun || newPlanOpen"
+          id="new-plan-controls"
+          aria-label="New plan controls"
+          class="border-b py-4"
         >
-          <div class="flex flex-wrap items-start justify-between gap-2">
-            <h2 id="plan-identity-title" tabindex="-1" class="m-0 text-lg font-semibold">
-              {{ planTitle }}
-            </h2>
-            <div v-if="canReviewPlan" class="flex flex-wrap items-start gap-2">
-              <Button
-                v-if="canAdjustPlan"
-                id="adjust-plan"
-                type="button"
-                variant="outline"
-                size="sm"
-                :aria-expanded="Boolean(adjustmentDraft)"
-                :aria-controls="adjustmentDraft ? 'plan-adjustment' : undefined"
-                @click="openAdjustment"
-                >Adjust plan</Button
-              >
-              <RecommendationExport
-                :key="planKey"
-                :run-id="currentRun.run_id"
-                :revision="currentRun.basket_revision"
-              />
-            </div>
-          </div>
-          <template v-if="canReviewPlan">
-            <p class="m-0 text-sm">
-              Proposed trade date: {{ formatCalendarDate(currentRun.proposed_trade_date) }}
-            </p>
-            <BasketScope
-              :run="currentRun"
-              :hide-counts="!showConfirmedMetrics || Boolean(result?.noPlan)"
-            />
-          </template>
-          <p class="m-0 text-sm text-muted-foreground" role="status">
-            {{ planStatus }}
-          </p>
-        </section>
-
-        <OptimizerOperationNotice :result-presented="showConfirmedMetrics" />
-        <details :open="!currentRun" class="rounded-md border border-border px-3 py-2">
-          <summary class="cursor-pointer font-medium">New plan</summary>
-          <OptimizerStartControls class="mt-2" :ready="workspaceReadiness.canRunOptimizer" />
+          <h2 v-if="!currentRun" class="mb-2 text-base font-semibold">New plan</h2>
+          <OptimizerStartControls :ready="workspaceReadiness.canRunOptimizer" />
           <section
             v-if="store.optimizerStartsAvailable === true && !workspaceReadiness.canRunOptimizer"
             class="mt-2"
@@ -117,11 +62,64 @@
               policy.
             </p>
           </section>
-        </details>
+        </section>
       </div>
+
+      <div class="grid min-w-0 gap-2 empty:hidden" aria-label="Recommendation request errors">
+        <ApiActionError
+          :error="store.actionState.loadHealth.error"
+          title="Local API health could not be loaded"
+          recovery="Check that the local API is running and ready, then reopen Recommendations."
+        />
+        <ApiActionError
+          :error="store.actionState.loadPortfolio.error"
+          title="Portfolio or allocation policy could not be loaded"
+          recovery="Check portfolio sync status in Overview and the saved allocation policy before starting a plan."
+        />
+        <ApiActionError
+          :error="store.actionState.runOptimizer.error"
+          title="Recommendation run failed"
+          recovery="Check local inputs and Technical details before trying again. If the request status is uncertain, observe it rather than starting another."
+        />
+        <ApiActionError
+          :error="store.actionState.openSavedRun.error"
+          title="Saved plan could not be opened"
+          recovery="Refresh Recent plans or check Activity for the saved result before opening it again."
+        />
+        <ApiActionError
+          :error="store.actionState.recalculateSelection.error"
+          title="The group change was not confirmed"
+          recovery="Check the displayed revision and request details before trying again. If the outcome is uncertain, observe the request first."
+        />
+      </div>
+      <ResourceFreshnessNotice />
+      <section v-if="currentRun" aria-labelledby="plan-identity-title">
+        <div class="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-sm wrap-anywhere">
+          <h2 id="plan-identity-title" tabindex="-1" class="m-0 font-semibold">
+            {{ planTitle }}
+          </h2>
+          <template v-if="canReviewPlan">
+            <p class="m-0 text-muted-foreground">
+              Proposed trade date: {{ formatCalendarDate(currentRun.proposed_trade_date) }}
+            </p>
+            <BasketScope :run="currentRun" hide-counts />
+            <p class="m-0 text-muted-foreground">Revision {{ currentRun.basket_revision }}</p>
+          </template>
+        </div>
+        <p
+          class="mb-0 mt-1 text-sm text-muted-foreground"
+          :class="{ 'sr-only': planStatus === 'Current API-confirmed plan' }"
+          role="status"
+        >
+          {{ planStatus }}
+        </p>
+      </section>
+
+      <OptimizerOperationNotice :result-presented="showConfirmedMetrics" />
+
       <section
         v-if="currentRun && showConfirmedMetrics"
-        class="grid min-w-0 gap-2 rounded-lg border border-border bg-card p-4"
+        class="grid min-w-0 gap-2"
         aria-label="Run summary"
       >
         <RecommendationOutcome v-if="!result?.noPlan" :run="currentRun" />
@@ -203,225 +201,246 @@
           </details>
         </div>
       </section>
-    </div>
-    <WorkspaceEmptyState
-      v-if="!currentRun"
-      class="mt-4"
-      :title="planBusy ? 'Loading recommendations' : 'No recommendation run loaded'"
-    >
-      <template v-if="planBusy">The local API is preparing or reopening a run.</template>
-      <template v-else>Open Activity to reopen a saved plan, or use New plan above.</template>
-    </WorkspaceEmptyState>
+      <WorkspaceEmptyState
+        v-if="!currentRun"
+        :title="planBusy ? 'Loading recommendations' : 'No recommendation run loaded'"
+      >
+        <template v-if="planBusy">The local API is preparing or reopening a run.</template>
+      </WorkspaceEmptyState>
 
-    <template v-else>
-      <details class="rounded-md border border-border px-3 py-2 text-sm wrap-anywhere">
-        <summary class="cursor-pointer font-medium">Technical details</summary>
-        <dl class="my-2 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
-          <dt>Run ID</dt>
-          <dd class="m-0">{{ currentRun.run_id || 'Unavailable' }}</dd>
-          <dt>Policy revision ID</dt>
-          <dd class="m-0">{{ currentRun.policy_revision_id || 'Unavailable' }}</dd>
-          <dt>Source generation</dt>
-          <dd class="m-0">{{ currentRun.source_generation ?? 'Unavailable' }}</dd>
-          <dt>Basket revision</dt>
-          <dd class="m-0">{{ currentRun.basket_revision ?? 'Unavailable' }}</dd>
-          <dt>Run status code</dt>
-          <dd class="m-0">{{ currentRun.status || 'Unavailable' }}</dd>
-          <dt v-if="currentRun.optimizer_metrics?.optimizer_status">Optimizer status code</dt>
-          <dd v-if="currentRun.optimizer_metrics?.optimizer_status" class="m-0">
-            {{ currentRun.optimizer_metrics.optimizer_status }}
-          </dd>
-          <dt v-if="currentRun.estimated_tax_benefit_status">Original tax-benefit status</dt>
-          <dd v-if="currentRun.estimated_tax_benefit_status" class="m-0">
-            {{ currentRun.estimated_tax_benefit_status }}
-          </dd>
-          <dt v-if="runDisplayContext?.unavailable_reason">Frozen context diagnostic</dt>
-          <dd v-if="runDisplayContext?.unavailable_reason" class="m-0">
-            {{ runDisplayContext.unavailable_reason }}
-          </dd>
-        </dl>
-        <p v-if="extractNoTradeReason(currentRun.no_trade_reason)" class="m-0">
-          Original no-trade explanation: {{ extractNoTradeReason(currentRun.no_trade_reason) }}
+      <template v-else>
+        <details class="text-sm wrap-anywhere">
+          <summary class="cursor-pointer font-medium">Technical details</summary>
+          <dl class="my-2 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
+            <dt>Run ID</dt>
+            <dd class="m-0">{{ currentRun.run_id || 'Unavailable' }}</dd>
+            <dt>Policy revision ID</dt>
+            <dd class="m-0">{{ currentRun.policy_revision_id || 'Unavailable' }}</dd>
+            <dt>Source generation</dt>
+            <dd class="m-0">{{ currentRun.source_generation ?? 'Unavailable' }}</dd>
+            <dt>Basket revision</dt>
+            <dd class="m-0">{{ currentRun.basket_revision ?? 'Unavailable' }}</dd>
+            <dt>Run status code</dt>
+            <dd class="m-0">{{ currentRun.status || 'Unavailable' }}</dd>
+            <dt v-if="currentRun.optimizer_metrics?.optimizer_status">Optimizer status code</dt>
+            <dd v-if="currentRun.optimizer_metrics?.optimizer_status" class="m-0">
+              {{ currentRun.optimizer_metrics.optimizer_status }}
+            </dd>
+            <dt v-if="currentRun.estimated_tax_benefit_status">Original tax-benefit status</dt>
+            <dd v-if="currentRun.estimated_tax_benefit_status" class="m-0">
+              {{ currentRun.estimated_tax_benefit_status }}
+            </dd>
+            <dt v-if="runDisplayContext?.unavailable_reason">Frozen context diagnostic</dt>
+            <dd v-if="runDisplayContext?.unavailable_reason" class="m-0">
+              {{ runDisplayContext.unavailable_reason }}
+            </dd>
+          </dl>
+          <p v-if="extractNoTradeReason(currentRun.no_trade_reason)" class="m-0">
+            Original no-trade explanation: {{ extractNoTradeReason(currentRun.no_trade_reason) }}
+          </p>
+          <template v-if="currentRun.warnings?.length">
+            <p class="m-0 font-medium">Original warnings</p>
+            <ul class="my-1 list-disc pl-5">
+              <li v-for="warning in new Set(currentRun.warnings)" :key="warning">{{ warning }}</li>
+            </ul>
+          </template>
+          <template
+            v-if="
+              currentRun.optimizer_metrics?.search_evidence ||
+              currentRun.optimizer_metrics?.comparisons
+            "
+          >
+            <p class="m-0 font-medium">Original search and comparison diagnostics</p>
+            <pre class="m-0 whitespace-pre-wrap break-words">{{
+              JSON.stringify(
+                currentRun.optimizer_metrics.search_evidence ??
+                  currentRun.optimizer_metrics.comparisons,
+                null,
+                2,
+              )
+            }}</pre>
+          </template>
+        </details>
+
+        <Collapsible v-if="transitionIdentity" :key="planKey" class="min-w-0">
+          <CollapsibleTrigger as-child>
+            <Button type="button" variant="outline" size="sm">Review budget impact</Button>
+          </CollapsibleTrigger>
+          <CollapsibleContent class="mt-3">
+            <TransitionEstimateReview :identity="transitionIdentity" />
+          </CollapsibleContent>
+        </Collapsible>
+        <p v-if="adjustmentDiscarded" role="status" class="m-0 text-sm text-muted-foreground">
+          The draft was discarded because the confirmed plan or editing availability changed.
         </p>
-        <template v-if="currentRun.warnings?.length">
-          <p class="m-0 font-medium">Original warnings</p>
-          <ul class="my-1 list-disc pl-5">
-            <li v-for="warning in new Set(currentRun.warnings)" :key="warning">{{ warning }}</li>
-          </ul>
-        </template>
-        <template
-          v-if="
-            currentRun.optimizer_metrics?.search_evidence ||
-            currentRun.optimizer_metrics?.comparisons
-          "
+        <RecommendationOrders
+          v-if="showOrders || canAdjustPlan"
+          :key="planKey"
+          :run="currentRun"
+          :show-orders="showOrders"
+          :enable-reminders="Boolean(transitionIdentity)"
         >
-          <p class="m-0 font-medium">Original search and comparison diagnostics</p>
-          <pre class="m-0 whitespace-pre-wrap break-words">{{
-            JSON.stringify(
-              currentRun.optimizer_metrics.search_evidence ??
-                currentRun.optimizer_metrics.comparisons,
-              null,
-              2,
-            )
-          }}</pre>
-        </template>
-      </details>
-
-      <Collapsible
-        v-if="transitionIdentity"
-        :key="planKey"
-        class="mt-4 rounded-md border border-border p-2"
-      >
-        <CollapsibleTrigger as-child>
-          <Button type="button" variant="outline" size="sm">Review budget impact</Button>
-        </CollapsibleTrigger>
-        <CollapsibleContent class="mt-3">
-          <TransitionEstimateReview :identity="transitionIdentity" />
-        </CollapsibleContent>
-      </Collapsible>
-      <section
-        v-if="adjustmentDraft"
-        id="plan-adjustment"
-        class="grid min-w-0 gap-3 rounded-lg border border-border bg-card p-4"
-        aria-labelledby="plan-adjustment-title"
-      >
-        <h2 id="plan-adjustment-title" tabindex="-1" class="m-0 text-base font-semibold">
-          Adjust plan
-        </h2>
-        <p class="m-0 text-sm">
-          Choose which sale groups to include. Clearing every group requests no sales; available
-          cash can still fund purchases. Purchases are sized automatically on recalculation.
-        </p>
-        <FieldSet>
-          <FieldLegend>Sale groups by priority</FieldLegend>
-          <FieldGroup>
-            <Field
-              v-for="group in adjustableGroups"
-              :key="group.group_id"
-              orientation="horizontal"
-              class="items-start"
-            >
-              <Checkbox
-                :id="`adjust-group-${group.group_id}`"
-                :model-value="adjustmentDraft.has(group.group_id)"
-                @update:model-value="chooseGroup(group.group_id, $event)"
-              />
-              <FieldContent class="min-w-0 wrap-anywhere">
-                <FieldLabel :for="`adjust-group-${group.group_id}`"
-                  >Include group {{ group.rank }} ·
-                  {{
-                    group.sleeve_key ? sleeveLabel(group.sleeve_key) : 'Sleeve unavailable'
-                  }}</FieldLabel
-                >
-                <FieldDescription>{{ group.rationale }}</FieldDescription>
-                <FieldDescription>Group reference: {{ group.group_id }}</FieldDescription>
-                <FieldDescription v-if="group.impact && group.selected">
-                  Confirmed group effects: sale proceeds
-                  {{ formatUsdDetail(group.impact.sell_proceeds_usd) }} · realized P/L
-                  {{
-                    formatUsdDetail(
-                      sumExactUsd([group.impact.realized_st_usd, group.impact.realized_lt_usd]),
-                      undefined,
-                      true,
-                    )
-                  }}<template v-if="group.impact.replacement_buy_cost_usd !== null">
-                    · attributed BUY cost
-                    {{ formatUsdDetail(group.impact.replacement_buy_cost_usd) }}</template
-                  >.
-                </FieldDescription>
-                <FieldDescription v-else-if="!group.selected"
-                  >Not in the confirmed plan. Include to request its saved sales again;
-                  recalculation will determine the effects.</FieldDescription
-                >
-                <FieldDescription v-else>Confirmed group effects unavailable.</FieldDescription>
-              </FieldContent>
-            </Field>
-          </FieldGroup>
-        </FieldSet>
-        <p role="status" class="m-0 text-sm">
-          {{
-            unappliedChanges === 0
-              ? 'No unapplied changes.'
-              : `${unappliedChanges} unapplied ${unappliedChanges === 1 ? 'change' : 'changes'}.`
-          }}
-          Orders, totals and exports still use confirmed revision {{ currentRun.basket_revision }}.
-        </p>
-        <div class="flex flex-wrap gap-2">
-          <Button type="button" :disabled="!unappliedChanges" @click="applyAdjustment"
-            >Apply &amp; recalculate</Button
-          >
-          <Button type="button" variant="outline" @click="cancelAdjustment">Cancel draft</Button>
-        </div>
-      </section>
-      <p v-else-if="adjustmentDiscarded" role="status" class="m-0 text-sm text-muted-foreground">
-        The draft was discarded because the confirmed plan or editing availability changed.
-      </p>
-      <RecommendationOrders
-        v-if="showConfirmedMetrics && !result?.noPlan && currentRun.orders_count > 0"
-        :key="planKey"
-        :run="currentRun"
-        :enable-reminders="Boolean(transitionIdentity)"
-      />
-
-      <section
-        v-if="showConfirmedMetrics && currentRun.groups.length"
-        class="mt-3 min-w-0"
-        aria-labelledby="groups-title"
-      >
-        <header class="flex flex-wrap items-center justify-between gap-2">
-          <h2 id="groups-title" class="m-0 text-base font-semibold">Ranked trade groups</h2>
-          <fieldset
-            v-if="sleeveOptions.length > 2"
-            class="flex flex-wrap items-center gap-2"
-            aria-label="Filter groups by sleeve"
-          >
-            <legend class="sr-only">Filter groups by sleeve</legend>
+          <template v-if="canAdjustPlan" #actions>
             <Button
-              v-for="option in sleeveOptions"
-              :key="option.key ?? 'all'"
+              id="adjust-plan"
               type="button"
+              variant="outline"
               size="sm"
-              class="rounded-full"
-              :variant="activeSleeve === option.key ? 'default' : 'outline'"
-              :aria-pressed="activeSleeve === option.key"
-              @click="activeSleeve = option.key"
-              >{{ option.label }}</Button
+              :aria-expanded="Boolean(adjustmentDraft)"
+              :aria-controls="adjustmentDraft ? 'plan-adjustment' : undefined"
+              @click="openAdjustment"
             >
-          </fieldset>
-        </header>
-        <div class="mt-2 grid min-w-0 gap-2">
-          <TradeGroup
-            v-for="group in filteredGroups"
-            :key="group.group_id"
-            :group="group"
-            :sleeve-label="group.sleeve_key ? sleeveLabel(group.sleeve_key) : 'Unavailable'"
-          />
-        </div>
-      </section>
+              Adjust plan
+            </Button>
+          </template>
+          <template #before-list>
+            <section
+              v-if="adjustmentDraft"
+              id="plan-adjustment"
+              class="grid min-w-0 gap-3 rounded-lg border border-border bg-card p-4"
+              aria-labelledby="plan-adjustment-title"
+            >
+              <h2 id="plan-adjustment-title" tabindex="-1" class="m-0 text-base font-semibold">
+                Adjust plan
+              </h2>
+              <p class="m-0 text-sm">
+                Choose which sale groups to include. Clearing every group requests no sales;
+                available cash can still fund purchases. Purchases are sized automatically on
+                recalculation.
+              </p>
+              <FieldSet>
+                <FieldLegend>Sale groups by priority</FieldLegend>
+                <FieldGroup>
+                  <Field
+                    v-for="group in adjustableGroups"
+                    :key="group.group_id"
+                    orientation="horizontal"
+                    class="items-start"
+                  >
+                    <Checkbox
+                      :id="`adjust-group-${group.group_id}`"
+                      :model-value="adjustmentDraft.has(group.group_id)"
+                      @update:model-value="chooseGroup(group.group_id, $event)"
+                    />
+                    <FieldContent class="min-w-0 wrap-anywhere">
+                      <FieldLabel :for="`adjust-group-${group.group_id}`"
+                        >Include group {{ group.rank }} ·
+                        {{
+                          group.sleeve_key ? sleeveLabel(group.sleeve_key) : 'Sleeve unavailable'
+                        }}</FieldLabel
+                      >
+                      <FieldDescription>{{ group.rationale }}</FieldDescription>
+                      <FieldDescription>Group reference: {{ group.group_id }}</FieldDescription>
+                      <FieldDescription v-if="group.impact && group.selected">
+                        Confirmed group effects: sale proceeds
+                        {{ formatUsdDetail(group.impact.sell_proceeds_usd) }} · realized P/L
+                        {{
+                          formatUsdDetail(
+                            sumExactUsd([
+                              group.impact.realized_st_usd,
+                              group.impact.realized_lt_usd,
+                            ]),
+                            undefined,
+                            true,
+                          )
+                        }}<template v-if="group.impact.replacement_buy_cost_usd !== null">
+                          · attributed BUY cost
+                          {{ formatUsdDetail(group.impact.replacement_buy_cost_usd) }}</template
+                        >.
+                      </FieldDescription>
+                      <FieldDescription v-else-if="!group.selected"
+                        >Not in the confirmed plan. Include to request its saved sales again;
+                        recalculation will determine the effects.</FieldDescription
+                      >
+                      <FieldDescription v-else
+                        >Confirmed group effects unavailable.</FieldDescription
+                      >
+                    </FieldContent>
+                  </Field>
+                </FieldGroup>
+              </FieldSet>
+              <p role="status" class="m-0 text-sm">
+                {{
+                  unappliedChanges === 0
+                    ? 'No unapplied changes.'
+                    : `${unappliedChanges} unapplied ${unappliedChanges === 1 ? 'change' : 'changes'}.`
+                }}
+                Orders, totals and exports still use confirmed revision
+                {{ currentRun.basket_revision }}.
+              </p>
+              <div class="flex flex-wrap gap-2">
+                <Button type="button" :disabled="!unappliedChanges" @click="applyAdjustment"
+                  >Apply &amp; recalculate</Button
+                >
+                <Button type="button" variant="outline" @click="cancelAdjustment"
+                  >Cancel draft</Button
+                >
+              </div>
+            </section>
+          </template>
+        </RecommendationOrders>
 
-      <Alert
-        v-if="visibleUnlinkedLegs.length"
-        class="mt-3"
-        role="region"
-        aria-label="Unlinked API legs"
-      >
-        <AlertDescription>
-          <strong>Unlinked API legs — diagnostic only, not executable.</strong>
-          <ul class="my-1 list-disc pl-5">
-            <li v-for="leg in visibleUnlinkedLegs" :key="leg.leg_id">
-              Sequence {{ leg.sequence }} · {{ leg.side }}
-              {{ leg.ticker ?? 'ticker unavailable' }} · referenced groups unavailable or
-              inconsistent
-            </li>
-          </ul>
-        </AlertDescription>
-      </Alert>
-    </template>
-  </section>
+        <section
+          v-if="showConfirmedMetrics && currentRun.groups.length"
+          class="mt-3 min-w-0"
+          aria-labelledby="groups-title"
+        >
+          <header class="flex flex-wrap items-center justify-between gap-2">
+            <h2 id="groups-title" class="m-0 text-base font-semibold">Ranked trade groups</h2>
+            <fieldset
+              v-if="sleeveOptions.length > 2"
+              class="flex flex-wrap items-center gap-2"
+              aria-label="Filter groups by sleeve"
+            >
+              <legend class="sr-only">Filter groups by sleeve</legend>
+              <Button
+                v-for="option in sleeveOptions"
+                :key="option.key ?? 'all'"
+                type="button"
+                size="sm"
+                class="rounded-full"
+                :variant="activeSleeve === option.key ? 'default' : 'outline'"
+                :aria-pressed="activeSleeve === option.key"
+                @click="activeSleeve = option.key"
+                >{{ option.label }}</Button
+              >
+            </fieldset>
+          </header>
+          <div class="mt-2 grid min-w-0 gap-2">
+            <TradeGroup
+              v-for="group in filteredGroups"
+              :key="group.group_id"
+              :group="group"
+              :sleeve-label="group.sleeve_key ? sleeveLabel(group.sleeve_key) : 'Unavailable'"
+            />
+          </div>
+        </section>
+
+        <Alert
+          v-if="visibleUnlinkedLegs.length"
+          class="mt-3"
+          role="region"
+          aria-label="Unlinked API legs"
+        >
+          <AlertDescription>
+            <strong>Unlinked API legs — diagnostic only, not executable.</strong>
+            <ul class="my-1 list-disc pl-5">
+              <li v-for="leg in visibleUnlinkedLegs" :key="leg.leg_id">
+                Sequence {{ leg.sequence }} · {{ leg.side }}
+                {{ leg.ticker ?? 'ticker unavailable' }} · referenced groups unavailable or
+                inconsistent
+              </li>
+            </ul>
+          </AlertDescription>
+        </Alert>
+      </template>
+    </section>
+  </div>
 </template>
 
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue';
+import { ChevronDown } from '@lucide/vue';
 import { RouterLink, useRoute } from 'vue-router';
 import AllocationReview from '@/components/AllocationReview.vue';
 import RecommendationOutcome from '@/components/RecommendationOutcome.vue';
@@ -433,7 +452,6 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/component
 import RecommendationOrders from '@/components/RecommendationOrders.vue';
 import TradeGroup from '@/components/TradeGroup.vue';
 import WorkspaceEmptyState from '@/components/WorkspaceEmptyState.vue';
-import WorkspacePageHeader from '@/components/WorkspacePageHeader.vue';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import OptimizerOperationNotice from '@/components/OptimizerOperationNotice.vue';
@@ -475,6 +493,7 @@ const store = useWorkspaceStore();
 const route = useRoute();
 
 const activeSleeve = ref<string | null>(null);
+const newPlanOpen = ref(false);
 const {
   currentRun,
   runPresentation,
@@ -488,6 +507,18 @@ const {
   result,
 } = useRecommendationPlan(store);
 const runDisplayContext = computed(() => runPresentation.value.displayContext);
+const showOrders = computed(
+  () =>
+    showConfirmedMetrics.value &&
+    !result.value?.noPlan &&
+    (currentRun.value?.orders_count ?? 0) > 0,
+);
+watch(
+  () => Boolean(currentRun.value),
+  (hasRun) => {
+    if (!hasRun) newPlanOpen.value = false;
+  },
+);
 const assumptionLabels: Record<string, string> = {
   mode: 'Planning mode',
   order_limit: 'Order limit',

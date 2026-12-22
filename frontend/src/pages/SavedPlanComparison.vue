@@ -58,19 +58,21 @@ const headers = computed(() => {
   const [reference, compared] = plans.value;
   const a = reference?.plan ? confirmedPlanScopeLabel[reference.plan.mode] : 'Plan A';
   const b = compared?.plan ? confirmedPlanScopeLabel[compared.plan.mode] : 'Plan B';
-  return [`${a} (reference)`, b, `${b} minus ${a}`];
+  return [`${a} (A · reference)`, `${b} (B)`, 'Difference (B − A)'];
 });
 </script>
 
 <template>
   <div class="grid min-w-0 gap-4 text-sm wrap-anywhere">
     <div v-if="comparison.measures" class="grid gap-1" aria-live="polite">
-      <h3 class="m-0 text-base font-semibold">{{ comparison.measures.summary }}</h3>
-      <p v-if="comparison.measures.share" class="m-0">{{ comparison.measures.share }}</p>
+      <h3 class="m-0 text-lg font-semibold">{{ comparison.measures.summary }}</h3>
+      <p v-if="comparison.measures.share" class="m-0 text-muted-foreground">
+        {{ comparison.measures.share }}
+      </p>
     </div>
-    <div class="flex flex-wrap items-start justify-between gap-2">
+    <div class="flex flex-wrap items-baseline justify-between gap-2 border-y border-border py-2">
       <p class="m-0">
-        <Badge variant="secondary">{{
+        <Badge as="span" variant="secondary">{{
           comparison.status === 'Adjusted' ? 'Adjusted plan' : `${comparison.status} inputs`
         }}</Badge>
         {{ comparison.reason }}
@@ -80,11 +82,82 @@ const headers = computed(() => {
         Swap reference
       </Button>
     </div>
+    <template v-if="comparison.measures">
+      <div class="@container min-w-0">
+        <p class="m-0 px-2 pb-2 text-sm font-medium">
+          Difference: {{ headers[1] }} minus {{ headers[0] }}.
+        </p>
+        <table role="table" class="block w-full table-fixed text-sm @min-[42rem]:table">
+          <caption class="sr-only">
+            Saved plan differences:
+            {{
+              headers[1]
+            }}
+            minus
+            {{
+              headers[0]
+            }}.
+          </caption>
+          <TableHeader
+            role="rowgroup"
+            class="sr-only @min-[42rem]:not-sr-only @min-[42rem]:table-header-group"
+          >
+            <TableRow role="row">
+              <TableHead role="columnheader" scope="col">Measure</TableHead>
+              <TableHead
+                v-for="header in headers"
+                :key="header"
+                role="columnheader"
+                scope="col"
+                class="h-auto py-2 text-right whitespace-normal"
+                >{{ header }}</TableHead
+              >
+            </TableRow>
+          </TableHeader>
+          <TableBody role="rowgroup" class="block @min-[42rem]:table-row-group">
+            <TableRow
+              v-for="row in comparison.measures.rows"
+              :key="row.label"
+              role="row"
+              class="grid grid-cols-2 py-1 tabular-nums @min-[42rem]:table-row"
+            >
+              <TableHead
+                role="rowheader"
+                scope="row"
+                class="col-span-full h-auto p-2 whitespace-normal"
+                >{{ row.label }}</TableHead
+              >
+              <TableCell
+                v-for="(value, index) in row.values"
+                :key="index"
+                role="cell"
+                class="min-w-0 align-top whitespace-normal last:col-span-full last:font-semibold @min-[42rem]:text-right"
+              >
+                <span
+                  aria-hidden="true"
+                  class="block text-xs text-muted-foreground @min-[42rem]:hidden"
+                  >{{ headers[index] }}</span
+                >
+                {{ value }}
+              </TableCell>
+            </TableRow>
+          </TableBody>
+        </table>
+      </div>
+      <p class="m-0 text-muted-foreground">
+        These are independent proposals, not consecutive batches. Differences do not show shared
+        orders or imply either plan contains the other. Matching inputs do not guarantee complete
+        exposure data or a complete search.
+      </p>
+    </template>
+    <p v-else class="m-0 text-muted-foreground">
+      Choose another plan to return to Recent plans and open a verified result on its own.
+    </p>
     <div class="grid min-w-0 gap-3 sm:grid-cols-2">
       <section
         v-for="({ entry, plan, reason }, index) in plans"
         :key="entry.candidate.runId"
-        class="min-w-0 border-t py-2"
+        class="grid min-w-0 content-start gap-1 border-t py-3"
       >
         <h3 class="m-0 font-semibold">
           {{ plan ? confirmedPlanScopeLabel[plan.mode] : 'Saved plan unavailable' }}
@@ -146,68 +219,5 @@ const headers = computed(() => {
         </p>
       </section>
     </div>
-    <template v-if="comparison.measures">
-      <div class="@container min-w-0">
-        <table role="table" class="block w-full table-fixed text-sm @min-[42rem]:table">
-          <caption class="sr-only">
-            {{
-              headers[2]
-            }}: saved plan differences
-          </caption>
-          <TableHeader
-            role="rowgroup"
-            class="sr-only @min-[42rem]:not-sr-only @min-[42rem]:table-header-group"
-          >
-            <TableRow role="row">
-              <TableHead role="columnheader" scope="col">Measure</TableHead>
-              <TableHead
-                v-for="header in headers"
-                :key="header"
-                role="columnheader"
-                scope="col"
-                class="h-auto py-2 text-right whitespace-normal"
-                >{{ header }}</TableHead
-              >
-            </TableRow>
-          </TableHeader>
-          <TableBody role="rowgroup" class="block @min-[42rem]:table-row-group">
-            <TableRow
-              v-for="row in comparison.measures.rows"
-              :key="row.label"
-              role="row"
-              class="grid grid-cols-2 py-1 tabular-nums @min-[42rem]:table-row"
-            >
-              <TableHead
-                role="rowheader"
-                scope="row"
-                class="col-span-full h-auto p-2 whitespace-normal"
-                >{{ row.label }}</TableHead
-              >
-              <TableCell
-                v-for="(value, index) in row.values"
-                :key="index"
-                role="cell"
-                class="min-w-0 align-top whitespace-normal last:col-span-full @min-[42rem]:text-right"
-              >
-                <span
-                  aria-hidden="true"
-                  class="block text-xs text-muted-foreground @min-[42rem]:hidden"
-                  >{{ headers[index] }}</span
-                >
-                {{ value }}
-              </TableCell>
-            </TableRow>
-          </TableBody>
-        </table>
-      </div>
-      <p class="m-0 text-muted-foreground">
-        These are independent proposals, not consecutive batches. A difference is not an order list
-        or evidence that one plan contains the other. Matching source does not guarantee complete
-        exposure data or a complete search.
-      </p>
-    </template>
-    <p v-else class="m-0 text-muted-foreground">
-      Choose another plan to return to the list and open an available result individually.
-    </p>
   </div>
 </template>

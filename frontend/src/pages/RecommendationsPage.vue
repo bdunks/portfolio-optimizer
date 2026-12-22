@@ -320,25 +320,29 @@
             <section
               v-if="adjustmentDraft"
               id="plan-adjustment"
-              class="grid min-w-0 gap-3 rounded-lg border border-border bg-card p-4"
+              class="grid min-w-0 gap-4 border-y border-border bg-muted/35 px-3 py-4 @min-[42rem]:px-4"
               aria-labelledby="plan-adjustment-title"
             >
-              <h2 id="plan-adjustment-title" tabindex="-1" class="m-0 text-base font-semibold">
-                Adjust plan
-              </h2>
-              <p class="m-0 text-sm">
-                Choose which sale groups to include. Clearing every group requests no sales;
-                available cash can still fund purchases. Purchases are sized automatically on
-                recalculation.
-              </p>
+              <header class="grid gap-1">
+                <h2 id="plan-adjustment-title" tabindex="-1" class="m-0 text-base font-semibold">
+                  Adjust plan
+                </h2>
+                <p class="m-0 text-sm font-medium tabular-nums">
+                  Draft · Confirmed revision {{ currentRun.basket_revision }} still shown
+                </p>
+                <p class="m-0 text-sm text-muted-foreground">
+                  Choose sale groups. Clear all to request no sales. Recalculation sizes purchases,
+                  including any funded with available cash.
+                </p>
+              </header>
               <FieldSet>
                 <FieldLegend>Sale groups by priority</FieldLegend>
-                <FieldGroup>
+                <FieldGroup class="gap-0 divide-y border-y border-border">
                   <Field
                     v-for="group in adjustableGroups"
                     :key="group.group_id"
                     orientation="horizontal"
-                    class="items-start"
+                    class="items-start gap-3 py-3"
                   >
                     <Checkbox
                       :id="`adjust-group-${group.group_id}`"
@@ -353,52 +357,78 @@
                         }}</FieldLabel
                       >
                       <FieldDescription>{{ group.rationale }}</FieldDescription>
-                      <FieldDescription>Group reference: {{ group.group_id }}</FieldDescription>
-                      <FieldDescription v-if="group.impact && group.selected">
-                        Confirmed group effects: sale proceeds
-                        {{ formatUsdDetail(group.impact.sell_proceeds_usd) }} · realized P/L
+                      <FieldDescription>
+                        <span
+                          v-if="adjustmentDraft.has(group.group_id) !== group.selected"
+                          class="font-medium text-primary"
+                        >
+                          {{ group.selected ? 'Removal staged' : 'Inclusion staged' }} ·
+                        </span>
                         {{
-                          formatUsdDetail(
-                            sumExactUsd([
-                              group.impact.realized_st_usd,
-                              group.impact.realized_lt_usd,
-                            ]),
-                            undefined,
-                            true,
-                          )
-                        }}<template v-if="group.impact.replacement_buy_cost_usd !== null">
-                          · attributed BUY cost
-                          {{ formatUsdDetail(group.impact.replacement_buy_cost_usd) }}</template
-                        >.
+                          group.selected ? 'In the confirmed plan.' : 'Not in the confirmed plan.'
+                        }}
+                        <template v-if="!group.selected">
+                          Include to request its saved sales again.</template
+                        >
                       </FieldDescription>
-                      <FieldDescription v-else-if="!group.selected"
-                        >Not in the confirmed plan. Include to request its saved sales again;
-                        recalculation will determine the effects.</FieldDescription
-                      >
-                      <FieldDescription v-else
-                        >Confirmed group effects unavailable.</FieldDescription
-                      >
+                      <template v-if="group.impact && group.selected">
+                        <p class="m-0 text-xs text-muted-foreground">Confirmed effects</p>
+                        <dl class="m-0 flex flex-wrap gap-x-5 gap-y-2 text-sm tabular-nums">
+                          <div>
+                            <dt class="text-xs text-muted-foreground">Sale proceeds</dt>
+                            <dd class="m-0">
+                              {{ formatUsdDetail(group.impact.sell_proceeds_usd) }}
+                            </dd>
+                          </div>
+                          <div>
+                            <dt class="text-xs text-muted-foreground">Realized gain / loss</dt>
+                            <dd class="m-0">
+                              {{
+                                formatUsdDetail(
+                                  sumExactUsd([
+                                    group.impact.realized_st_usd,
+                                    group.impact.realized_lt_usd,
+                                  ]),
+                                  undefined,
+                                  true,
+                                )
+                              }}
+                            </dd>
+                          </div>
+                          <div v-if="group.impact.replacement_buy_cost_usd !== null">
+                            <dt class="text-xs text-muted-foreground">Attributed BUY cost</dt>
+                            <dd class="m-0">
+                              {{ formatUsdDetail(group.impact.replacement_buy_cost_usd) }}
+                            </dd>
+                          </div>
+                        </dl>
+                      </template>
+                      <FieldDescription v-else-if="group.selected">
+                        Confirmed group effects unavailable.
+                      </FieldDescription>
+                      <FieldDescription>Group reference: {{ group.group_id }}</FieldDescription>
                     </FieldContent>
                   </Field>
                 </FieldGroup>
               </FieldSet>
-              <p role="status" class="m-0 text-sm">
-                {{
-                  unappliedChanges === 0
-                    ? 'No unapplied changes.'
-                    : `${unappliedChanges} unapplied ${unappliedChanges === 1 ? 'change' : 'changes'}.`
-                }}
-                Orders, totals and exports still use confirmed revision
-                {{ currentRun.basket_revision }}.
-              </p>
-              <div class="flex flex-wrap gap-2">
-                <Button type="button" :disabled="!unappliedChanges" @click="applyAdjustment"
-                  >Apply &amp; recalculate</Button
-                >
-                <Button type="button" variant="outline" @click="cancelAdjustment"
-                  >Cancel draft</Button
-                >
-              </div>
+              <footer class="flex flex-wrap items-center justify-between gap-3">
+                <p role="status" class="m-0 text-sm text-muted-foreground">
+                  {{
+                    unappliedChanges === 0
+                      ? 'No unapplied changes.'
+                      : `${unappliedChanges} unapplied ${unappliedChanges === 1 ? 'change' : 'changes'}.`
+                  }}
+                  Orders, totals and exports stay confirmed until recalculation succeeds.
+                </p>
+                <div class="flex flex-wrap items-center gap-2">
+                  <Button type="button" variant="outline" @click="cancelAdjustment">
+                    Cancel draft
+                  </Button>
+                  <Button type="button" :disabled="!unappliedChanges" @click="applyAdjustment">
+                    Apply &amp; recalculate
+                  </Button>
+                </div>
+              </footer>
             </section>
           </template>
         </RecommendationOrders>
@@ -429,7 +459,7 @@
               >
             </fieldset>
           </header>
-          <div class="mt-2 grid min-w-0 gap-2">
+          <div class="mt-2 min-w-0 divide-y border-y border-border">
             <TradeGroup
               v-for="group in filteredGroups"
               :key="group.group_id"

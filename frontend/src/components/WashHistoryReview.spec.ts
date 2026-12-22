@@ -501,7 +501,7 @@ it('shows newer local data separately from the frozen snapshot and quotes of a s
   store.$dispose();
 });
 
-it('shows the plus sign on a positive realized group badge', async () => {
+it('shows the plus sign on a positive realized group result', async () => {
   const sale = leg('sell-positive', 'TESTA', 1, ['group-1'], ['loss-lot-1', 'gain-lot-2']);
   sale.selected_lots[0]!.st_lt = 'ST';
   sale.selected_lots[1]!.adjusted_basis_usd = '4.80';
@@ -528,7 +528,7 @@ it('shows the plus sign on a positive realized group badge', async () => {
     allLegs: [sale],
     sleeveLabel: 'US equities',
   });
-  expect(html.match(/Realized P\/L [^<]+/)?.[0]).toBe('Realized P/L +$4.20');
+  expect(html).toMatch(/Realized gain \/ loss<\/dt><dd[^>]*>\+\$4\.20<\/dd>/);
 });
 
 it('does not present placeholder figures when the saved search never validated a plan', async () => {
@@ -772,7 +772,7 @@ it.each([1, 2])('shows a discretionary cash-funded BUY at revision %i', async (r
     'Opening settled buying power: $10.00 · Sale proceeds: $0.00 · Purchases: $10.00',
   );
   expect(html).toMatch(/Modeled tax benefit<\/dt><dd[^>]*>Unavailable<\/dd>/);
-  expect(html).toContain('Attributed BUY cost: $10.00');
+  expect(html).toMatch(/Attributed BUY cost<\/dt><dd[^>]*>\$10\.00<\/dd>/);
   expect(html).not.toContain('Replacement purchase:');
   const cashRow = /<th[^>]*scope="row"[^>]*>Cash only<\/th>/;
   if (revision === 2) {

@@ -338,8 +338,11 @@ test('two local planning modes share one explicitly advanced provisional transit
   await recent.click();
   const olderScope = history
     .getByRole('listitem')
-    .filter({ hasText: '20-order maximum · First saved' });
-  const fullScope = history.getByRole('listitem').filter({ hasText: 'Full portfolio · Saved' });
+    .filter({ has: page.getByRole('heading', { name: '20-order maximum', exact: true }) });
+  const fullScope = history
+    .getByRole('listitem')
+    .filter({ has: page.getByRole('heading', { name: 'Full portfolio', exact: true }) });
+  await expect(history.getByRole('heading', { name: 'Recent plans' })).toBeFocused();
   await expect(history.getByRole('listitem')).toHaveCount(2);
   await expect(olderScope).toContainText('Selection recorded:');
   await expect(olderScope).toContainText(`Revision ${newer.basket.basket_revision}`);
@@ -415,15 +418,13 @@ test('two local planning modes share one explicitly advanced provisional transit
   await budgetToggle.click();
   await expect(checkedLot).not.toBeChecked();
   await expect(buy).not.toBeChecked();
-  await expect(estimateReview).toContainText(
-    'Skipped losses, different execution and unrelated trades',
-  );
+  await expect(estimateReview).toContainText('Skipped losses, different fills or unrelated trades');
   await checkedLot.click();
   const continueToConfirmation = estimateReview.getByRole('button', {
     name: 'Continue to confirmation',
   });
   const countDialog = page.getByRole('alertdialog', { name: 'Count the whole estimate?' });
-  const confirm = countDialog.getByRole('button', { name: 'Confirm counting the whole estimate' });
+  const confirm = countDialog.getByRole('button', { name: 'Count whole estimate' });
   const reviewEstimate = estimateReview.getByRole('button', { name: 'Review frozen estimate' });
   const beforeSync = post(preview);
   await reviewEstimate.click();
@@ -445,6 +446,14 @@ test('two local planning modes share one explicitly advanced provisional transit
   await expect(uncheckedLot).not.toBeChecked();
   const desktopViewport = page.viewportSize();
   await page.setViewportSize({ width: 390, height: 844 });
+  const budget = estimateReview.getByRole('table', { name: /Provisional planning estimates/ });
+  const remaining = budget.getByRole('row', { name: /Remaining gross gain limit/ });
+  await expect(remaining.getByRole('cell')).toHaveText([
+    'Counted to date $1.50',
+    'Proposed basket Not applicable',
+    'Combined if counted $0.50',
+  ]);
+  await expect(remaining.getByText('Combined if counted', { exact: true })).toBeVisible();
   await continueToConfirmation.click();
   await expect(countDialog).toBeInViewport();
   const back = countDialog.getByRole('button', { name: 'Back without counting' });

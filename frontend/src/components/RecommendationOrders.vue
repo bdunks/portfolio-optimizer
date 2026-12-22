@@ -58,17 +58,16 @@
     <section
       v-if="checklistActive"
       id="trade-checklist"
-      class="my-2 rounded-md border border-border p-2"
+      class="my-2 grid gap-1 border-l-2 border-info bg-info-surface px-3 py-2 text-info-foreground"
       aria-labelledby="trade-checklist-title"
     >
       <h3 id="trade-checklist-title" class="m-0 text-sm font-semibold">
         Temporary trade checklist
       </h3>
-      <p class="my-1 text-sm text-muted-foreground">
-        Use the reminder boxes beside the orders and expanded SELL lots to keep your place. Checks
-        do not record fills, approve trades, select groups or change accounting. They do not affect
-        counting the estimate. Checks clear when you end the checklist, leave this review, clear
-        Activity history or switch plans or revisions.
+      <p class="m-0 text-sm">
+        Checks are reminders only. They don’t record fills, approve trades, change groups or count
+        the estimate. They clear when you end the checklist, leave the review, clear Activity or
+        switch plans or revisions.
       </p>
     </section>
     <slot name="before-list" />
@@ -187,14 +186,18 @@
                     >Est. price {{ formatUsdDetail(leg.estimated_unit_price_usd) }}/share
                   </p>
                   <OrderFunding :leg="leg" :run="run" :selected-legs="selectedLegs" />
-                  <div v-if="checklistActive" class="mt-2 flex items-start gap-2">
+                  <div v-if="checklistActive" class="mt-2 flex items-center gap-2">
                     <Checkbox
                       :id="reminderKey(leg.leg_id)"
                       :aria-label="`Reminder for BUY ${leg.ticker ?? 'ticker unavailable'} · ${formatBuyShares(leg.shares)} shares · order #${leg.sequence}`"
                       :model-value="reminders.has(reminderKey(leg.leg_id))"
                       @update:model-value="updateReminder(reminderKey(leg.leg_id), $event)"
                     />
-                    <Label :for="reminderKey(leg.leg_id)">Reminder</Label>
+                    <Label
+                      class="flex min-h-8 cursor-pointer items-center"
+                      :for="reminderKey(leg.leg_id)"
+                      >Reminder</Label
+                    >
                   </div>
                 </template>
               </div>
@@ -253,7 +256,11 @@
                               updateReminder(reminderKey(leg.leg_id, lot.broker_lot_id), $event)
                             "
                           />
-                          <Label :for="reminderKey(leg.leg_id, lot.broker_lot_id)">Reminder</Label>
+                          <Label
+                            class="flex min-h-8 cursor-pointer items-center"
+                            :for="reminderKey(leg.leg_id, lot.broker_lot_id)"
+                            >Reminder</Label
+                          >
                         </div>
                       </th>
                       <td role="cell">

@@ -24,19 +24,37 @@ function comparisonPair(smaller?: string | null, larger?: string | null) {
   }) as [OptimizerRecommendationsResponse, OptimizerRecommendationsResponse];
 }
 
+it('labels the saved-plan subtraction direction and repeats it on narrow measure rows', async () => {
+  const pair = comparisonPair().map((plan) => ({
+    status: 'confirmed',
+    plan,
+    expectedRevision: plan.basket_revision,
+    candidate: { runId: plan.run_id, createdAt: '2026-04-06T14:48:00Z' },
+  }));
+  const html = (await renderToString(createSSRApp(SavedPlanComparison, { pair }))).replaceAll(
+    /<!--[^>]*-->/g,
+    '',
+  );
+  expect(html).toContain('Full portfolio (B) minus 20-order maximum (A · reference)');
+  const orders = html.match(/>Orders<\/th>.*?<\/tr>/)?.[0];
+  expect(orders).toMatch(/20-order maximum \(A · reference\)<\/span>\s*19/);
+  expect(orders).toMatch(/Full portfolio \(B\)<\/span>\s*46/);
+  expect(orders).toMatch(/Difference \(B − A\)<\/span>\s*\+27/);
+});
+
 it('compares the two proposals without scoring them, using either scope as reference', () => {
   const [smaller, larger] = comparisonPair('7810', '10000');
   const forward = savedPlanMeasures(smaller, larger);
   const reverse = savedPlanMeasures(larger, smaller);
   expect(forward.summary).toContain(
-    '$2,190.00 more in individual stock reduction than the reference (20-order maximum), with 27 more orders and 63 more SELL lots',
+    'Full portfolio vs 20-order maximum: $2,190.00 more in proposed individual stock sales, with 27 more orders and 63 more SELL lots',
   );
   expect(reverse.summary).toContain(
-    '$2,190.00 less in individual stock reduction than the reference (Full portfolio), with 27 fewer orders and 63 fewer SELL lots',
+    '20-order maximum vs Full portfolio: $2,190.00 less in proposed individual stock sales, with 27 fewer orders and 63 fewer SELL lots',
   );
   expect(reverse.share).toBe(forward.share);
   expect(forward.share).toContain(
-    '78.1% of the larger plan’s proposed stock reduction (Full portfolio), not of the portfolio',
+    '78.1% of Full portfolio’s stock reduction, not of account value',
   );
   for (const [label, lower, upper, plus, minus] of [
     ['Positions fully exited', '7', '15', '+8', '−8'],
@@ -197,8 +215,8 @@ it.each(['opening direct-stock total', 'opening cash', 'settled buying power'])(
     expect(html).toContain('Unknown inputs');
     expect(html).toContain(`Reported differences: ${field}.`);
     expect(html).toContain('Scope-only differences are not shown.');
-    expect(html).not.toContain('saved plan differences');
-    expect(html).not.toContain('of the larger plan’s proposed stock reduction');
+    expect(html).not.toContain('<table');
+    expect(html).not.toContain('not of account value');
     expect(frozenPlanComparison(a, { ...b, source_checksum: null })).toMatchObject({
       status: 'Different',
       reason: expect.stringContaining(field),
@@ -263,8 +281,8 @@ it('withholds differences after a selected pinned revision changes and preserves
     expect(html).toContain('Unknown inputs');
     expect(html).toContain('This revision changed. A newer basket was not substituted.');
     expect(html).toContain('20-order maximum');
-    expect(html).toContain('open an available result individually');
-    expect(html).not.toContain('saved plan differences');
+    expect(html).toContain('open a verified result on its own');
+    expect(html).not.toContain('<table');
   } finally {
     scope.stop();
   }

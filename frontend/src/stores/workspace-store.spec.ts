@@ -443,7 +443,7 @@ it('counts a reviewed basket without syncing and can plan the next batch in both
       'Local synced snapshot: Dec 31, 2025, 7:00 PM ET',
       'Local prices updated: Unavailable',
       'Sync omitted holdings with missing lot detail: TESTOMIT',
-      'Saved actual YTD ST / LT (separate from provisional estimates):',
+      'Saved actual YTD short-term gain / loss',
       'Proposed trade date: 2026-01-02',
       'Counted to date',
       'Proposed basket',
@@ -459,7 +459,7 @@ it('counts a reviewed basket without syncing and can plan the next batch in both
     ]) {
       expect(html).toContain(copy);
     }
-    expect(html).not.toContain('Confirm counting the whole estimate');
+    expect(html).not.toContain('Count whole estimate');
     await active.transition.count(transitionIdentity);
     expect(count.mock.calls).toEqual([
       [

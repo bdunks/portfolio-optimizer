@@ -257,10 +257,10 @@ export function savedPlanMeasures(reference: Plan, compared: Plan) {
   const direction = compareReportedUsd(reduction ?? undefined, '0');
   const stockChange =
     direction === null
-      ? 'cannot be compared on proposed individual stock reduction'
+      ? 'individual stock sales difference unavailable'
       : direction === 0
-        ? 'proposes the same individual stock reduction as the reference'
-        : `proposes ${formatUsd(reduction?.replace(/^-/, ''))} ${direction > 0 ? 'more' : 'less'} in individual stock reduction than the reference`;
+        ? 'same proposed individual stock sales'
+        : `${formatUsd(reduction?.replace(/^-/, ''))} ${direction > 0 ? 'more' : 'less'} in proposed individual stock sales`;
   const leftName = confirmedPlanScopeLabel[reference.mode];
   const rightName = confirmedPlanScopeLabel[compared.mode];
   const smallerFirst = direction === 1;
@@ -268,9 +268,9 @@ export function savedPlanMeasures(reference: Plan, compared: Plan) {
     ? reductionShare(smallerFirst ? a.retired : b.retired, smallerFirst ? b.retired : a.retired)
     : null;
   return {
-    summary: `${rightName} ${stockChange} (${leftName}), with ${effort(countDelta(a.orders, b.orders), 'order', 'orders')} and ${effort(countDelta(a.lots, b.lots), 'SELL lot', 'SELL lots')}.`,
+    summary: `${rightName} vs ${leftName}: ${stockChange}, with ${effort(countDelta(a.orders, b.orders), 'order', 'orders')} and ${effort(countDelta(a.lots, b.lots), 'SELL lot', 'SELL lots')}.`,
     share: ratio
-      ? `The ${smallerFirst ? leftName : rightName} plan proposes ${ratio} of the larger plan’s proposed stock reduction (${smallerFirst ? rightName : leftName}), not of the portfolio.`
+      ? `${smallerFirst ? leftName : rightName} proposes ${ratio} of ${smallerFirst ? rightName : leftName}’s stock reduction, not of account value.`
       : null,
     rows: [
       money('Proposed individual stock reduction', a.retired, b.retired),

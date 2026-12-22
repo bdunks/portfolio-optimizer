@@ -4,10 +4,11 @@
       <Button type="button" variant="link">Recent plans</Button>
     </DialogTrigger>
     <DialogContent
-      :class="comparisonAttempt ? 'max-w-5xl' : undefined"
+      :class="comparisonAttempt ? 'max-w-5xl p-4 sm:p-6' : 'p-4 sm:p-6'"
+      @open-auto-focus="focusOnOpen"
       @close-auto-focus="focusSavedPlan"
     >
-      <DialogHeader>
+      <DialogHeader class="border-b border-border pb-3 pr-8 text-left">
         <DialogTitle data-recent-plans-title tabindex="-1">
           {{ comparisonAttempt ? 'Compare saved plans' : 'Recent plans' }}
         </DialogTitle>
@@ -15,14 +16,14 @@
           Compare two saved results without changing the plan under review.
         </DialogDescription>
         <DialogDescription v-else>
-          Browse saved results without changing the plan under review. Choose Open to review one, or
-          select two for comparison. The first choice is the reference.
+          Browsing leaves the open plan unchanged. Open one to review it, or select two to compare.
+          Your first selection is the reference.
         </DialogDescription>
       </DialogHeader>
       <template v-if="comparisonAttempt">
         <div class="flex flex-wrap gap-2">
           <Button variant="outline" size="sm" @click="open = false">Back to review</Button>
-          <Button variant="outline" size="sm" @click="chooseAnother">Choose another plan</Button>
+          <Button variant="ghost" size="sm" @click="chooseAnother">Choose another plan</Button>
         </div>
         <SavedPlanComparison v-if="comparedPlans" :pair="comparedPlans" />
         <p v-else-if="comparisonInterrupted" class="m-0 text-sm" role="alert">
@@ -53,19 +54,32 @@
         <p v-else-if="recentSummaries?.length === 0" class="m-0 text-sm" role="status">
           No recent saved plans. Start a new plan when ready, or check older history in Activity.
         </p>
-        <ol v-if="rows.length" aria-label="Saved results" class="m-0 list-none divide-y p-0">
+        <ol
+          v-if="rows.length"
+          aria-label="Saved results"
+          class="m-0 list-none divide-y border-y border-border p-0"
+        >
           <li
             v-for="row in rows"
             :key="row.runId"
-            class="grid gap-2 py-3 sm:grid-cols-[minmax(0,1fr)_auto]"
+            class="grid min-w-0 gap-2 py-3 sm:grid-cols-[minmax(0,1fr)_auto]"
           >
-            <div :id="`recent-plan-${row.number}`" class="min-w-0 text-sm">
-              <p class="m-0 font-semibold">{{ row.label }}</p>
-              <p v-if="row.selectionTime" class="m-0 text-muted-foreground">
+            <div :id="`recent-plan-${row.number}`" class="grid min-w-0 gap-1 text-sm wrap-anywhere">
+              <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
+                <h3 class="m-0 font-semibold">{{ row.scope }}</h3>
+                <Badge v-if="selectedRunIds[0] === row.runId" variant="secondary"
+                  >Reference (A)</Badge
+                >
+                <Badge v-else-if="selectedRunIds[1] === row.runId" variant="secondary"
+                  >Compared (B)</Badge
+                >
+              </div>
+              <p class="m-0 text-xs text-muted-foreground">First saved: {{ row.savedTime }}</p>
+              <p v-if="row.selectionTime" class="m-0 text-xs text-muted-foreground">
                 Selection recorded: {{ row.selectionTime }}
               </p>
               <template v-if="row.plan">
-                <p class="m-0 text-muted-foreground">
+                <p class="m-0 text-xs text-muted-foreground">
                   Proposed trade date: {{ formatCalendarDate(row.plan.proposed_trade_date) }} ·
                   Revision {{ row.plan.basket_revision }}
                 </p>
@@ -78,7 +92,7 @@
               <p v-else class="m-0" role="status">{{ row.issue }}</p>
             </div>
             <div v-if="row.plan" class="flex flex-wrap items-center gap-3 self-start">
-              <label class="flex min-h-8 items-center gap-2 text-sm">
+              <label class="flex min-h-9 cursor-pointer items-center gap-2 text-sm">
                 <Checkbox
                   :aria-describedby="`recent-plan-${row.number}`"
                   :model-value="selectedRunIds.includes(row.runId)"
@@ -88,7 +102,7 @@
                   @update:model-value="select(row.runId, $event === true)"
                 />
                 <span
-                  >Select<span class="sr-only"> for comparison: {{ row.label }}</span></span
+                  >Compare<span class="sr-only">: {{ row.label }}</span></span
                 >
               </label>
               <Button
@@ -128,6 +142,7 @@ import { computed, nextTick, onScopeDispose, ref, watch } from 'vue';
 import { RouterLink, useRouter } from 'vue-router';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
+import { Badge } from '@/components/ui/badge';
 import {
   Dialog,
   DialogContent,
@@ -187,14 +202,10 @@ const rows = computed(
       const issue = Object.hasOwn(openIssues.value, runId) ? openIssues.value[runId] : undefined;
       const plan =
         !issue && row.status === 'confirmed' && hasValidRunLinkage(row.plan) ? row.plan : null;
-      const date = formatEasternInstant(row.candidate.createdAt);
+      const savedTime = formatEasternInstant(row.candidate.createdAt);
       const adjusted = row.candidate.eventRevision === null;
-      const label = [
-        ...(plan ? [confirmedPlanScopeLabel[plan.mode] ?? 'Scope unavailable'] : []),
-        date === 'Unavailable'
-          ? 'Saved date unavailable'
-          : `${adjusted ? 'First saved' : 'Saved'} ${date}`,
-      ].join(' · ');
+      const scope = plan ? confirmedPlanScopeLabel[plan.mode] : 'Saved plan unavailable';
+      const label = `${scope} · First saved: ${savedTime}`;
       const outcome =
         plan &&
         (recommendationResult(plan)?.message ??
@@ -209,6 +220,8 @@ const rows = computed(
         runId,
         plan,
         label,
+        scope,
+        savedTime,
         outcome,
         number: index + 1,
         selectionTime: adjusted ? formatEasternInstant(row.candidate.recordedAt) : null,
@@ -277,6 +290,10 @@ onScopeDispose(() => {
   comparisonAttempt.value = null;
 });
 
+function focusOnOpen(event: Event) {
+  event.preventDefault();
+  void focusBrowserTitle();
+}
 async function focusBrowserTitle() {
   await nextTick();
   const title = document.querySelector<HTMLElement>('[data-recent-plans-title]');

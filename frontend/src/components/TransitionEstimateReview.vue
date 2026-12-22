@@ -132,15 +132,19 @@ async function count() {
 </script>
 
 <template>
-  <section class="grid min-w-0 gap-3" :aria-labelledby="headingId">
+  <section
+    class="grid min-w-0 gap-4 border-y border-border py-4 wrap-anywhere"
+    :aria-labelledby="headingId"
+  >
     <h3 :id="headingId" ref="heading" tabindex="-1" class="m-0 text-base font-semibold">
       Advance with the frozen basket estimate
     </h3>
     <div class="grid gap-1 text-sm">
-      <h4 class="m-0 text-sm font-semibold">Frozen plan evidence</h4>
-      <p class="m-0">
-        Basket revision {{ identity.basket_revision }}. Review and count the frozen estimate without
-        syncing. Counting does not verify execution.
+      <p class="m-0 font-medium tabular-nums">
+        Frozen basket · Revision {{ identity.basket_revision }}
+      </p>
+      <p class="m-0 text-muted-foreground">
+        You can count without syncing. Counting does not verify execution.
       </p>
       <PortfolioDataTimes
         v-if="frozenRun"
@@ -151,12 +155,12 @@ async function count() {
     </div>
     <Alert variant="warning">
       <AlertDescription>
-        The whole estimate is counted, even if you skipped trades, filled only part of the basket,
-        or left reminders unchecked. Skipped losses, different execution and unrelated trades can
-        overstate remaining headroom. These are provisional limits, not actual gains or tax.
+        Counting uses the whole estimate, even for skipped trades, partial fills or unchecked
+        reminders. Skipped losses, different fills or unrelated trades can leave less headroom than
+        shown. These are provisional limits, not actual gains or tax.
       </AlertDescription>
     </Alert>
-    <div v-if="portfolio" class="grid gap-1 text-sm">
+    <div v-if="portfolio" class="grid gap-1 border-t border-border pt-3 text-sm">
       <h4 class="m-0 text-sm font-semibold">Broker-synced holdings and cash</h4>
       <p class="m-0">
         {{ portfolio.position_count }} positions · Cash {{ transitionUsd(portfolio.cash_usd) }} ·
@@ -180,11 +184,16 @@ async function count() {
       </details>
     </div>
     <p v-else class="m-0 text-sm">Synced holdings and cash are unavailable.</p>
-    <p class="m-0 text-sm">
-      Saved actual YTD ST / LT (separate from provisional estimates):
-      {{ transitionUsd(actualTax?.ytd_realized_st_usd ?? null) }} /
-      {{ transitionUsd(actualTax?.ytd_realized_lt_usd ?? null) }}.
-    </p>
+    <dl class="m-0 flex flex-wrap gap-x-5 gap-y-1 text-sm tabular-nums">
+      <div>
+        <dt class="text-xs text-muted-foreground">Saved actual YTD short-term gain / loss</dt>
+        <dd class="m-0">{{ transitionUsd(actualTax?.ytd_realized_st_usd ?? null) }}</dd>
+      </div>
+      <div>
+        <dt class="text-xs text-muted-foreground">Saved actual YTD long-term gain / loss</dt>
+        <dd class="m-0">{{ transitionUsd(actualTax?.ytd_realized_lt_usd ?? null) }}</dd>
+      </div>
+    </dl>
     <Alert v-if="portfolio?.sync.omitted_tickers?.length" variant="warning">
       <AlertDescription
         >Sync omitted holdings with missing lot detail:
@@ -237,13 +246,13 @@ async function count() {
       </p>
       <template v-if="liveBudget">
         <h4 class="m-0 text-sm font-semibold">Current headroom for this transition</h4>
-        <TransitionBudgetTable :budget="liveBudget" />
+        <TransitionBudgetTable :budget="liveBudget" report />
       </template>
       <p v-else class="m-0 text-sm">{{ missingLiveBudget }}</p>
       <p class="m-0 text-sm">
-        After external trades, we recommend Sync Portfolio in Overview before planning again.
-        Refresh Prices alone does not update holdings, lots, cash or wash history. You can continue
-        without syncing.
+        After external trades, we recommend Sync Portfolio in Overview before planning again. You
+        can continue without it. Refresh Prices alone does not update holdings, lots, cash or wash
+        history.
       </p>
       <p v-if="canPlanAfterCount" class="m-0 text-sm">
         When you’re ready, use Plan Next Batch under New plan.
@@ -269,15 +278,18 @@ async function count() {
         basket remains a review, not current execution evidence.
       </p>
       <template v-if="preview">
-        <p class="m-0 text-sm" role="status">
-          Proposed trade date: {{ formatCalendarDate(preview.proposed_trade_date) }} ·
-          {{ preview.order_count }} consolidated orders · {{ preview.sell_lots.length }} SELL lots.
-        </p>
-        <p class="m-0 text-sm">
-          Tax year {{ preview.before.budget.tax_year }} · Current per-basket ceilings:
-          {{ transitionUsd(preview.current_per_basket_gain_cap_usd, 'Uncapped') }} gross gains ·
-          {{ transitionUsd(preview.current_per_basket_tax_cap_usd, 'Uncapped') }} incremental tax.
-        </p>
+        <header class="grid gap-1 border-t border-border pt-3 text-sm">
+          <h4 class="m-0 font-semibold">Provisional budget impact</h4>
+          <p class="m-0 tabular-nums text-muted-foreground" role="status">
+            Proposed trade date: {{ formatCalendarDate(preview.proposed_trade_date) }} ·
+            {{ preview.order_count }} orders · {{ preview.sell_lots.length }} SELL lots
+          </p>
+          <p class="m-0 tabular-nums">
+            Tax year {{ preview.before.budget.tax_year }} · Per-basket ceilings:
+            {{ transitionUsd(preview.current_per_basket_gain_cap_usd, 'Uncapped') }} gross gains ·
+            {{ transitionUsd(preview.current_per_basket_tax_cap_usd, 'Uncapped') }} incremental tax.
+          </p>
+        </header>
         <Alert v-if="!preview.fits_current_limits" variant="warning">
           <AlertDescription
             >This frozen estimate does not fit current limits. Counting it reflects the whole
@@ -285,7 +297,7 @@ async function count() {
             plan.</AlertDescription
           >
         </Alert>
-        <TransitionBudgetTable :budget="preview.before" :preview="preview" />
+        <TransitionBudgetTable :budget="preview.before" :preview="preview" report />
       </template>
       <AlertDialog :open="confirmation !== null" @update:open="setConfirmation">
         <AlertDialogTrigger v-if="preview" as-child>
@@ -297,19 +309,19 @@ async function count() {
           <AlertDialogTitle class="text-lg font-semibold"
             >Count the whole estimate?</AlertDialogTitle
           >
-          <AlertDialogDescription class="text-sm">
-            <template v-if="confirmation">
+          <AlertDialogDescription class="grid gap-2 text-sm">
+            <span v-if="confirmation" class="font-medium text-foreground tabular-nums">
               Basket revision {{ confirmation.basket_revision }} ·
-              {{ confirmation.order_count }} orders · {{ confirmation.sell_lots.length }} SELL lots.
-            </template>
-            Count the entire frozen plan once against provisional limits, even if trades were
-            skipped, partially filled, or left unchecked. This does not change actual YTD or synced
-            holdings.
+              {{ confirmation.order_count }} orders · {{ confirmation.sell_lots.length }} SELL lots
+            </span>
+            <span>
+              Count this frozen basket once against provisional limits, even if trades were skipped,
+              partly filled or left unchecked. Actual YTD and synced holdings do not change.
+            </span>
+            <span>
+              Skipped losses, different fills and unrelated trades can reduce actual headroom.
+            </span>
           </AlertDialogDescription>
-          <p class="m-0 text-sm">
-            Skipped losses, different fills and unrelated trades can leave you with less headroom
-            than the estimate shows.
-          </p>
           <p v-if="!confirmationValid" role="status" class="m-0 text-sm text-warning">
             The reviewed evidence changed or is unavailable. Go back and review the estimate again.
           </p>
@@ -318,7 +330,7 @@ async function count() {
               <Button type="button" variant="outline">Back without counting</Button>
             </AlertDialogCancel>
             <Button type="button" :disabled="!confirmationValid" @click="count">
-              Confirm counting the whole estimate
+              Count whole estimate
             </Button>
           </div>
         </AlertDialogContent>

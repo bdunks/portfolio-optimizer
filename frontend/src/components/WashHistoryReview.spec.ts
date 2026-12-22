@@ -307,7 +307,7 @@ it('distinguishes frozen stock retirement, sleeve flows and fund composition in 
   expect(html).toContain('+0.93 pp');
   expect(html).toContain('Remaining: $150.00');
   expect(html).toContain('Names fully exited: 1');
-  expect(html).toContain('1 position would fully close.');
+  expect(html).toContain('1 full exit.');
   expect(html).toContain('· TESTA');
   expect(html).toContain('60.00% of US sleeve');
   expect(html).toContain('Completion ETFs: $50.00');
@@ -355,7 +355,7 @@ it.each([
     const [visible, technical] = (await render(RecommendationsPage)).split(
       '>Technical details</summary>',
     );
-    const tax = visible?.split('Estimated tax benefit (modeled)</dt>')[1]?.split('</dd>')[0];
+    const tax = visible?.split('Modeled tax benefit</dt>')[1]?.split('</dd>')[0];
     expect(tax).toMatch(/<dd\b/);
     expect(tax?.trim().endsWith(`>${copy}`)).toBe(true);
     expect(visible).not.toContain(status);
@@ -411,7 +411,7 @@ it('shows the saved cash comparison separately from search limits, DI deferral a
   expect(html).toContain('Completion funds are protected.');
   expect(html).toContain('$12.12');
   expect(html).not.toMatch(/\(source: [^)]* USD\)/);
-  expect(html).toMatch(/Estimated net gain \/ loss<\/dt><dd[^>]*>−\$3\.77<\/dd>/);
+  expect(html).toMatch(/Est. net gain \/ loss<\/dt><dd[^>]*>−\$3\.77<\/dd>/);
   expect(html).toMatch(/Cash after<\/dt><dd[^>]*>\$5\.12<\/dd>/);
   expect(html).toContain('−$4.00 outside band');
   expect(html).toContain('TESTA $0.25');
@@ -420,7 +420,7 @@ it('shows the saved cash comparison separately from search limits, DI deferral a
   expect(html).toMatch(
     /<summary[^>]*>Depends on 2 sales<\/summary>\s*<ul[^>]*>\s*<li[^>]*>#1 · SELL TESTA<\/li>\s*<li[^>]*>#2 · SELL TESTB<\/li>/,
   );
-  expect(html).toContain('Check that required sale proceeds have settled before buying.');
+  expect(html).toContain('Check sale proceeds have settled before buying.');
   expect(html).not.toMatch(/<button[^>]*>\s*(Approve|Submit|Place|Preview)/i);
 });
 
@@ -433,12 +433,12 @@ it('reopens saved group notices verbatim in selected basket review, with export 
   const html = await render(RecommendationsPage, {}, true);
   expect(html).toContain('No validated allocation review was returned for this basket.');
   expect(html).not.toContain('The planned search finished');
-  expect(html).toContain('Historical saved run');
+  expect(html).toContain('Frozen plan · read-only');
   expect(html).toContain('Confirmed plan scope:</strong> 20-order maximum');
   expect(html).toMatch(
     /<summary[^>]*>Depends on 2 sales<\/summary>\s*<ul[^>]*>\s*<li[^>]*>#1 · SELL TESTA<\/li>\s*<li[^>]*>#2 · SELL TESTB<\/li>/,
   );
-  expect(html).toContain('Check that required sale proceeds have settled before buying.');
+  expect(html).toContain('Check sale proceeds have settled before buying.');
   expect(html).toContain('Adjusted basis / share');
   expect(html).toContain('>2023-01-01</td>');
   expect(html).toContain('$11.00 · Approximate');
@@ -490,7 +490,7 @@ it('shows newer local data separately from the frozen snapshot and quotes of a s
   expect(page).toContain('Local prices updated: Jul 5, 2026, 10:29 AM ET');
   expect(page).toContain('Frozen portfolio snapshot: Apr 6, 2026, 10:30 AM ET');
   expect(page).toContain('Frozen prices updated: Apr 6, 2026, 10:29 AM ET');
-  expect(page).toContain('Proposed trade date: 2026-04-06');
+  expect(page).toMatch(/Proposed trade date:<\/span>\s*2026-04-06/);
   expect(page).not.toContain('TESTOMIT');
   expect(page).toMatch(
     /<details[^>]*>\s*<summary[^>]*>\s*Frozen source timestamps\s*<\/summary>[\s\S]*?2026-04-06T14:29:12Z[\s\S]*?<\/details>/,
@@ -551,8 +551,8 @@ it('does not present placeholder figures when the saved search never validated a
     'The search was inconclusive. It did not validate a plan or rule one out.',
   );
   expect(html).not.toContain('This plan passed validation');
-  expect(html).not.toContain('Estimated net gain / loss');
-  expect(html).not.toContain('Estimated tax benefit (modeled)');
+  expect(html).not.toContain('Est. net gain / loss');
+  expect(html).not.toContain('Modeled tax benefit');
   expect(html).not.toContain('0 orders · 0 SELL lots');
   store.$dispose();
 });
@@ -639,9 +639,51 @@ it('keeps conditional dates, history windows and blocking evidence tied to their
   store.$dispose();
 });
 
+it.each(['exact', 'wrong ID', 'duplicate', 'blocker', 'manual review'] as const)(
+  'uses whole-table wash attribution only for identical and unambiguous evidence (%s)',
+  async (evidence) => {
+    const run = fixture();
+    const [sale] = run.consolidated_legs;
+    run.groups[0]!.wash_history_reviews = evidence === 'manual review' ? [sellReview] : [];
+    const assessment = {
+      ticker: sale!.ticker,
+      planning_eligible: true,
+      no_buy_through: '2025-03-02',
+      next_eligible_purchase_date: '2025-03-03',
+    };
+    const first = { ...assessment, broker_lot_id: 'loss-lot-1' };
+    const second = { ...assessment, broker_lot_id: 'loss-lot-2' };
+    run.optimizer_metrics = {
+      sale_wash_assessments:
+        evidence === 'wrong ID'
+          ? [first, { ...second, broker_lot_id: 'unselected-lot' }]
+          : evidence === 'duplicate'
+            ? [first, first]
+            : evidence === 'blocker'
+              ? [first, second, { ...second, planning_eligible: false }]
+              : [first, second],
+    };
+    const { store, render } = setup({ getRecommendations: () => Promise.resolve(run) });
+    await store.openSavedRun(run.run_id);
+    const html = await render(RecommendationsPage, {}, true);
+    expect(html).toContain('If sold 2025-01-31, avoid buying TESTA through 2025-03-02.');
+    expect(html).toContain('Next eligible date: 2025-03-03.');
+    for (const id of ['loss-lot-1', 'loss-lot-2']) {
+      expect(html).toMatch(new RegExp(`<th[^>]*scope="row"[^>]*>\\s*<span[^>]*>${id}</span>`));
+    }
+    if (evidence === 'exact') {
+      expect(html).toContain('All 2 lots:');
+      expect(html).not.toContain('Affected SELL lots:');
+    } else {
+      expect(html).not.toContain('All 2 lots:');
+      expect(html).toContain('Affected SELL lots: loss-lot-1');
+    }
+    store.$dispose();
+  },
+);
 it.each([
   [['missing-sale'], 'Unresolved funding SELL ID: missing-sale'],
-  [[], 'Funding source unavailable; settled cash funding is not verified.'],
+  [[], 'Funding unknown; settled cash not verified.'],
 ] as const)(
   'does not turn missing funding evidence into a cash-funded BUY (%j)',
   async (ids, message) => {
@@ -651,7 +693,7 @@ it.each([
     await store.openSavedRun(saved.run_id);
     const html = await render(RecommendationsPage);
     expect(html).toContain(message);
-    expect(html).not.toContain('Funded from the plan’s opening settled cash');
+    expect(html).not.toContain('Funded by opening settled cash');
     store.$dispose();
   },
 );
@@ -722,16 +764,14 @@ it.each([1, 2])('shows a discretionary cash-funded BUY at revision %i', async (r
   const { store, render } = setup({ getRecommendations: () => Promise.resolve(saved) });
   await store.openSavedRun(saved.run_id);
   const html = await render(RecommendationsPage);
-  expect(html).toContain('1 order · 0 SELL · 1 BUY · 0 SELL lots');
+  expect(html).toContain('0 sells · 0 lots · 1 buy');
   expect(html).toMatch(/Short-term tax rate<\/dt><dd[^>]*>Unavailable/);
   expect(html).toContain('Fund an underweight sleeve · Bonds');
-  expect(html).toContain(
-    'Funded from the plan’s opening settled cash; no proposed sale dependencies.',
-  );
+  expect(html).toContain('Funded by opening settled cash; no sales needed.');
   expect(html).toContain(
     'Opening settled buying power: $10.00 · Sale proceeds: $0.00 · Purchases: $10.00',
   );
-  expect(html).toMatch(/Estimated tax benefit \(modeled\)<\/dt><dd[^>]*>Unavailable<\/dd>/);
+  expect(html).toMatch(/Modeled tax benefit<\/dt><dd[^>]*>Unavailable<\/dd>/);
   expect(html).toContain('Attributed BUY cost: $10.00');
   expect(html).not.toContain('Replacement purchase:');
   const cashRow = /<th[^>]*scope="row"[^>]*>Cash only<\/th>/;
@@ -917,7 +957,7 @@ it.each(['other run', 'newer revision'] as const)(
       await store.openSavedRun(saved.run_id);
       await store.observeOptimizer();
       const html = await render(RecommendationsPage);
-      expect(html).toContain('Historical saved run');
+      expect(html).toContain('Frozen plan · read-only');
       expect(html).toContain('Saved basket explanation');
       expect(html).not.toContain('Confirmed best-found basket ready');
       expect(html).not.toContain('Cash only: skipped or incomplete');

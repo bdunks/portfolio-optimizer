@@ -19,13 +19,9 @@
         </li>
       </ul>
     </details>
-    <p v-else-if="cashFunded" class="m-0">
-      Funded from the plan’s opening settled cash; no proposed sale dependencies.
-    </p>
-    <p v-else class="m-0">Funding source unavailable; settled cash funding is not verified.</p>
-    <p v-if="links.length" class="my-1">
-      Check that required sale proceeds have settled before buying.
-    </p>
+    <p v-else-if="cashFunded" class="m-0">Funded by opening settled cash; no sales needed.</p>
+    <p v-else class="m-0">Funding unknown; settled cash not verified.</p>
+    <p v-if="links.length" class="my-1">Check sale proceeds have settled before buying.</p>
   </div>
 </template>
 

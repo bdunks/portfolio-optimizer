@@ -20,19 +20,19 @@ it.each([
     expect(html).toContain('Current API-confirmed plan');
     expect(html).toContain(example === 'orders-20' ? '20-order maximum' : 'Full portfolio');
     expect(html).toContain(
-      `${stockReduction} proposed reduction in individual stocks, with no projected gross gains.</h2>`,
+      `${stockReduction} less in individual stocks; no projected gross gains.</h2>`,
     );
-    expect(html).toContain(`${exits} positions would fully close.`);
-    expect(html).toMatch(/Verify settlement before using sale proceeds to fund\s+2\s+purchases\./);
+    expect(html).toContain(`${exits} full exits.`);
+    expect(html).toContain('Check settlement before buying with sale proceeds.');
     expect(html).toMatch(
       new RegExp(
         `Proposed orders</dt><dd[^>]*>${example === 'orders-20' ? '19 of 20' : '46'}</dd>`,
       ),
     );
     expect(html).toContain(`>${loss}</dd>`);
-    expect(html).toMatch(/Estimated tax benefit \(modeled\)<\/dt><dd[^>]*>\$0\.00<\/dd>/);
+    expect(html).toMatch(/Modeled tax benefit<\/dt><dd[^>]*>\$0\.00<\/dd>/);
     expect(html).toContain('Strongest loss-first / Funded no-gain / Confirmed basket');
-    expect(html).toContain(`${orders} orders · ${orders - 2} SELL · 2 BUY · ${lots} SELL lots`);
+    expect(html).toContain(`${orders - 2} sells · ${lots} lots · 2 buys`);
     const sequence = [
       ...html.matchAll(/class="order-side"[^>]*>[^<]*<span[^>]*>#(\d+)<\/span>\s*(?:BUY|SELL)/g),
     ].map(([, number]) => Number(number));
@@ -52,7 +52,11 @@ it.each([
       expect(list).toContain(lastSell);
     }
     expect(html).toContain(lastSell);
-    expect(html.match(/IVV comparison unavailable\. For a future plan/g)).toHaveLength(1);
+    expect(
+      html.match(
+        /IVV comparison unavailable\. Refresh ETF look-through in Overview for future plans/g,
+      ),
+    ).toHaveLength(1);
     expect(html).not.toContain('Direct-stock comparison unavailable for this run.');
     expect(html.match(/This plan passed validation\./g) ?? []).toHaveLength(
       example === 'full-portfolio' ? 1 : 0,
@@ -80,7 +84,7 @@ it.each([
 
 it('renders two selectable groups with a shared purchase and distinct wash evidence', async () => {
   const html = await render('shared-buy');
-  expect(html).toContain('3 orders · 2 SELL · 1 BUY · 3 SELL lots');
+  expect(html).toContain('2 sells · 3 lots · 1 buy');
   expect(html).not.toContain('Start trade checklist');
   expect(html).not.toContain('role="checkbox"');
   expect(html.match(/>#3<\/span>\s*BUY<\/span>\s*<strong[^>]*>QXFU</g)).toHaveLength(1);
@@ -98,8 +102,8 @@ it('renders two selectable groups with a shared purchase and distinct wash evide
 
 it('renders the full-portfolio fixture as a read-only saved plan with one export trigger', async () => {
   const html = await render('full-portfolio', 'saved');
-  expect(html).toContain('Historical saved run');
-  expect(html).toContain('46 orders · 44 SELL · 2 BUY · 155 SELL lots');
+  expect(html).toContain('Frozen plan · read-only');
+  expect(html).toContain('44 sells · 155 lots · 2 buys');
   expect(html).toMatch(/<button\b[^>]*aria-haspopup="menu"[^>]*>\s*Export\s*</);
   expect(html).not.toContain('Export CSV');
   expect(html).not.toContain('Export JSON');

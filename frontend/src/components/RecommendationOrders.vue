@@ -6,9 +6,9 @@
           {{ showOrders ? 'Proposed orders' : 'Order tools' }}
         </h2>
         <p v-if="showOrders" class="m-0 text-xs text-muted-foreground tabular-nums">
-          {{ orders.length }} {{ orders.length === 1 ? 'order' : 'orders' }} · {{ sellCount }} SELL
-          · {{ orders.length - sellCount }} BUY · {{ lotCount }} SELL
-          {{ lotCount === 1 ? 'lot' : 'lots' }}
+          {{ sellCount }} {{ sellCount === 1 ? 'sell' : 'sells' }} · {{ lotCount }}
+          {{ lotCount === 1 ? 'lot' : 'lots' }} · {{ orders.length - sellCount }}
+          {{ orders.length - sellCount === 1 ? 'buy' : 'buys' }}
         </p>
       </div>
       <div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
@@ -28,20 +28,17 @@
             />
           </div>
           <Button v-if="query" type="button" size="sm" variant="ghost" @click="clearSearch">
-            Clear search
+            <span aria-hidden="true">Clear</span><span class="sr-only">Clear search</span>
           </Button>
           <Button
             type="button"
             size="sm"
             variant="ghost"
             :disabled="!visibleSales.length"
-            :aria-label="allVisibleOpen ? 'Collapse visible lots' : 'Expand visible lots'"
+            :aria-label="allVisibleOpen ? 'Collapse lots shown' : 'Expand lots shown'"
             @click="toggleVisibleSales"
           >
-            <span
-              >{{ allVisibleOpen ? 'Collapse' : 'Expand' }}
-              <span class="hidden @min-[680px]:inline">visible </span>lots</span
-            >
+            {{ allVisibleOpen ? 'Collapse lots' : 'Expand lots' }}
           </Button>
         </template>
         <slot name="actions" />
@@ -77,12 +74,16 @@
     <slot name="before-list" />
     <template v-if="showOrders">
       <div class="my-2 flex flex-wrap items-baseline gap-x-3 gap-y-1 text-xs text-muted-foreground">
-        <p class="m-0">Order numbers show funding sequence, not group priority.</p>
+        <p :class="run.groups.length > 1 ? 'm-0' : 'sr-only'">
+          Order numbers show funding order<span v-if="run.groups.length > 1"
+            >, not group priority</span
+          >.
+        </p>
         <p role="status" :class="query.trim() ? 'm-0 font-medium' : 'sr-only'">
           {{ visibleOrders.length }} of {{ orders.length }} orders shown<template
             v-if="!visibleOrders.length && query.trim()"
           >
-            · No orders match this ticker. Clear search to see the full plan.</template
+            · No matching ticker.</template
           >
         </p>
       </div>
@@ -143,16 +144,17 @@
                   <span v-else aria-hidden="true" class="text-muted-foreground">—</span>
                 </div>
                 <span class="order-shares">
-                  <span class="narrow-label @min-[680px]:sr-only">Shares</span>
-                  {{ leg.side === 'BUY' ? formatBuyShares(leg.shares) : leg.shares }}
+                  <span class="sr-only">Shares</span>
+                  {{ leg.side === 'BUY' ? formatBuyShares(leg.shares) : leg.shares
+                  }}<span aria-hidden="true" class="narrow-label"> shares</span>
                 </span>
                 <span class="order-value">
-                  <span class="narrow-label @min-[680px]:sr-only">Est. value</span>
+                  <span class="sr-only">Estimated value</span>
                   {{ formatUsd(leg.estimated_notional_usd) }}
                 </span>
                 <span v-if="leg.side === 'SELL'" class="order-gain">
                   <span class="sr-only">Estimated gain / loss</span>
-                  <span aria-hidden="true" class="narrow-label">Est. P/L</span>
+                  <span aria-hidden="true" class="narrow-label">P/L</span>
                   {{
                     formatSignedUsd(sumExactUsd([leg.net_st_realized_usd, leg.net_lt_realized_usd]))
                   }}
@@ -182,7 +184,7 @@
                       "
                     >
                       · </template
-                    >Estimated price: {{ formatUsdDetail(leg.estimated_unit_price_usd) }} per share
+                    >Est. price {{ formatUsdDetail(leg.estimated_unit_price_usd) }}/share
                   </p>
                   <OrderFunding :leg="leg" :run="run" :selected-legs="selectedLegs" />
                   <div v-if="checklistActive" class="mt-2 flex items-start gap-2">
@@ -212,10 +214,10 @@
                 </p>
                 <div class="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
                   <p v-if="leg.estimated_unit_price_usd" class="m-0">
-                    Estimated price: {{ formatUsdDetail(leg.estimated_unit_price_usd) }} per share
+                    Est. price {{ formatUsdDetail(leg.estimated_unit_price_usd) }}/share
                   </p>
                   <p v-if="run.prices_updated_at" class="m-0">
-                    Frozen plan price snapshot: {{ formatEasternInstant(run.prices_updated_at) }}
+                    Plan prices {{ formatEasternInstant(run.prices_updated_at) }}
                   </p>
                   <p v-if="run.groups.length > 1 && priorities.length" class="m-0">
                     {{ priorities.length > 1 ? 'Shared by group priorities' : 'Group priority' }}:
@@ -241,7 +243,6 @@
                   <tbody role="rowgroup">
                     <tr v-for="lot in lots" :key="lot.broker_lot_id" role="row">
                       <th role="rowheader" scope="row">
-                        <span aria-hidden="true" class="narrow-label">Broker lot ID:</span>
                         <span class="font-mono">{{ lot.broker_lot_id }}</span>
                         <div v-if="checklistActive" class="mt-2 flex flex-wrap items-center gap-2">
                           <Checkbox
@@ -261,13 +262,13 @@
                       </td>
                       <td role="cell">
                         <span aria-hidden="true" class="narrow-label">Term</span
-                        >{{ lot.st_lt === 'ST' ? 'Short-term (ST)' : 'Long-term (LT)' }}
+                        >{{ lot.st_lt === 'ST' ? 'Short-term' : 'Long-term' }}
                       </td>
                       <td role="cell">
                         <span aria-hidden="true" class="narrow-label">Shares</span>{{ lot.shares }}
                       </td>
                       <td role="cell">
-                        <span aria-hidden="true" class="narrow-label">Adjusted basis / share</span
+                        <span aria-hidden="true" class="narrow-label">Basis / share</span
                         >{{ formatUsdDetail(lot.adjusted_basis_usd)
                         }}<template v-if="approximateLotIds.includes(lot.broker_lot_id)">
                           · Approximate</template
@@ -464,6 +465,7 @@ function toggleVisibleSales(): void {
     vertical-align: baseline;
   }
 
+  .order-shares .narrow-label,
   .order-gain .narrow-label,
   .lot-table .narrow-label {
     display: none;

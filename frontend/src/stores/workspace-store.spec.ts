@@ -1499,7 +1499,7 @@ it('keeps a confirmed selection while running, never queues another, and ignores
   expect(store.optimizerOperationPending).toBe(false);
   const restored = (await renderPlanEntry(RecommendationsPage, pinia)).html;
   expect(restored).toContain('Current plan');
-  expect(restored).toContain('19 orders · 17 SELL · 2 BUY · 92 SELL lots');
+  expect(restored).toContain('17 sells · 92 lots · 2 buys');
   store.$dispose();
 });
 

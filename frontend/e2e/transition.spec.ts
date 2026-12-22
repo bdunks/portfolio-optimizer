@@ -298,12 +298,14 @@ test('two local planning modes share one explicitly advanced provisional transit
   const tickerSearch = orders.getByLabel('Find ticker');
   await expect(orders.getByRole('status')).toHaveText('2 of 2 orders shown');
   await tickerSearch.fill(' not-a-ticker ');
-  await expect(orders.getByRole('status')).toContainText('0 of 2 orders shown · No orders match');
+  await expect(orders.getByRole('status')).toContainText(
+    '0 of 2 orders shown · No matching ticker',
+  );
   await orders.getByRole('button', { name: 'Clear search' }).click();
   await expect(tickerSearch).toBeFocused();
   await tickerSearch.fill(' aapl ');
   await expect(orders.getByRole('status')).toHaveText('1 of 2 orders shown');
-  await expect(orders).toContainText('2 orders · 1 SELL · 1 BUY · 2 SELL lots');
+  await expect(orders).toContainText('1 sell · 2 lots · 1 buy');
   const showLots = orders.getByRole('button', { name: /Show 2 SELL lots for AAPL/ });
   await showLots.focus();
   await page.keyboard.press('Space');
@@ -311,9 +313,9 @@ test('two local planning modes share one explicitly advanced provisional transit
   await expect(hideLots).toBeFocused();
   await expect(orders.getByRole('rowheader', { name: 'opening-one', exact: true })).toBeVisible();
   await expect(orders.getByRole('rowheader', { name: 'opening-two', exact: true })).toBeVisible();
-  await orders.getByRole('button', { name: 'Collapse visible lots' }).click();
+  await orders.getByRole('button', { name: 'Collapse lots shown' }).click();
   await expect(orders.getByRole('rowheader', { name: 'opening-one', exact: true })).toBeHidden();
-  await orders.getByRole('button', { name: 'Expand visible lots' }).click();
+  await orders.getByRole('button', { name: 'Expand lots shown' }).click();
   await expect(orders.getByRole('rowheader', { name: 'opening-one', exact: true })).toBeVisible();
   const csvResponse = page.waitForResponse((response) => {
     const url = new URL(response.url());
@@ -547,7 +549,7 @@ test('two local planning modes share one explicitly advanced provisional transit
   await expect(savedIdentity).toContainText('Confirmed plan scope: Full portfolio');
   await tickerSearch.fill('ITOT');
   await expect(orders.getByRole('status')).toHaveText('1 of 2 orders shown');
-  await expect(savedIdentity).toContainText('Historical saved run');
+  await expect(savedIdentity).toContainText('Frozen plan · read-only');
   const downloaded = page.waitForEvent('download');
   await exportTrigger.click();
   await exportMenu.getByRole('menuitem', { name: 'Export JSON' }).click();

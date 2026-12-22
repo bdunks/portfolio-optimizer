@@ -171,7 +171,7 @@ const warningCopy: ReadonlyMap<string, string> = new Map([
   ],
   [
     'IVV holdings are stale. Refresh ETF look-through.',
-    'The frozen IVV holdings were stale. For a future plan, use Overview → Refresh ETF Look-Through. This will not change this plan.',
+    'IVV holdings in this plan were stale. Refresh ETF look-through in Overview for future plans.',
   ],
   [
     'IVV comparison is partial. Stocks with unknown sectors still count in the total.',
@@ -208,7 +208,7 @@ export function recommendationWarnings(
   ) {
     warnings.add(
       includeFutureSteps
-        ? 'IVV comparison unavailable. For a future plan, use Overview → Refresh ETF Look-Through. This will not change this plan.'
+        ? 'IVV comparison unavailable. Refresh ETF look-through in Overview for future plans.'
         : 'IVV comparison unavailable.',
     );
   }

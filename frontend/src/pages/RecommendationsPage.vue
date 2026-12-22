@@ -100,9 +100,11 @@
           </h2>
           <template v-if="canReviewPlan">
             <p class="m-0 text-muted-foreground">
-              Proposed trade date: {{ formatCalendarDate(currentRun.proposed_trade_date) }}
+              <span aria-hidden="true">Proposed</span
+              ><span class="sr-only">Proposed trade date:</span>
+              {{ formatCalendarDate(currentRun.proposed_trade_date) }}
             </p>
-            <BasketScope :run="currentRun" hide-counts />
+            <BasketScope :run="currentRun" hide-counts hide-label />
             <p class="m-0 text-muted-foreground">Revision {{ currentRun.basket_revision }}</p>
           </template>
         </div>
@@ -111,7 +113,11 @@
           :class="{ 'sr-only': planStatus === 'Current API-confirmed plan' }"
           role="status"
         >
-          {{ planStatus }}
+          {{
+            canReviewPlan && !planBusy && runPresentation.state === 'saved'
+              ? 'Frozen plan · read-only'
+              : planStatus
+          }}
         </p>
       </section>
 
@@ -156,7 +162,7 @@
           </template>
         </RecommendationOutcome>
         <details v-if="showConfirmedMetrics" class="analysis-disclosure">
-          <summary>Plan assumptions and data times</summary>
+          <summary>Assumptions and data times</summary>
           <PortfolioDataTimes
             class="mt-2 text-sm"
             source="frozen"
@@ -638,7 +644,7 @@ const planWarnings = computed(() => {
   const sync = store.portfolio?.sync;
   if (sync?.omitted_tickers?.length && run.source_generation === sync.generation) {
     warnings.unshift(
-      `The source snapshot excludes holdings without tax lots: ${sync.omitted_tickers.join(', ')}.`,
+      `Plan excludes holdings without tax lots: ${sync.omitted_tickers.join(', ')}.`,
     );
   }
   return warnings;

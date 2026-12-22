@@ -67,11 +67,9 @@ const settlementCaution = computed(
 const finding = computed(() => {
   if (!props.run.orders_count) return 'No proposed orders';
   const noGains =
-    selectedSells.value.length > 0 && grossGainSign.value === 0
-      ? ', with no projected gross gains'
-      : '';
+    selectedSells.value.length > 0 && grossGainSign.value === 0 ? '; no projected gross gains' : '';
   if (compareReportedUsd(retired.value, '0') === 1)
-    return `${formatUsdDetail(retired.value)} proposed reduction in individual stocks${noGains}.`;
+    return `${formatUsdDetail(retired.value)} less in individual stocks${noGains}.`;
   const proceeds = reportedText(review.value?.sale_proceeds_usd);
   if (compareReportedUsd(proceeds, '0') === 1)
     return `${formatUsdDetail(proceeds)} in proposed sales${noGains}.`;
@@ -79,10 +77,10 @@ const finding = computed(() => {
   if (!selectedSells.value.length && compareReportedUsd(purchases, '0') === 1)
     return `${formatUsdDetail(purchases)} in proposed purchases.`;
   if (selectedSells.value.length && selectedBuys.value.length)
-    return 'The plan proposes sales and purchases.';
-  if (selectedSells.value.length) return 'The plan proposes sales.';
-  if (selectedBuys.value.length) return 'The plan proposes purchases.';
-  return 'The confirmed basket proposes orders.';
+    return 'Proposed sales and purchases.';
+  if (selectedSells.value.length) return 'Proposed sales.';
+  if (selectedBuys.value.length) return 'Proposed purchases.';
+  return 'Orders proposed.';
 });
 const orders = computed(() => {
   const limit = props.run.batch_settings?.order_limit;
@@ -143,12 +141,10 @@ function ceiling(value: JSONValue | undefined): string {
           </template>
           <template v-if="run.positions_exited_count > 0">
             {{ run.positions_exited_count }}
-            {{ run.positions_exited_count === 1 ? 'position' : 'positions' }} would fully close.
+            {{ run.positions_exited_count === 1 ? 'full exit' : 'full exits' }}.
           </template>
           <template v-if="settlementCaution">
-            Verify settlement before using sale proceeds to fund
-            {{ selectedBuys.length || '' }}
-            {{ selectedBuys.length === 1 ? 'purchase' : 'purchases' }}.
+            Check settlement before buying with sale proceeds.
           </template>
         </p>
       </template>
@@ -165,11 +161,15 @@ function ceiling(value: JSONValue | undefined): string {
           <dd class="m-0 tabular-nums">{{ orders }}</dd>
         </div>
         <div>
-          <dt class="text-muted-foreground">Estimated net gain / loss</dt>
+          <dt class="text-muted-foreground">
+            {{ compact ? 'Estimated net gain / loss' : 'Est. net gain / loss' }}
+          </dt>
           <dd class="m-0 font-medium tabular-nums">{{ formatUsdDetail(net, undefined, true) }}</dd>
         </div>
         <div>
-          <dt class="text-muted-foreground">Estimated tax benefit (modeled)</dt>
+          <dt class="text-muted-foreground">
+            {{ compact ? 'Estimated tax benefit (modeled)' : 'Modeled tax benefit' }}
+          </dt>
           <dd class="m-0 font-medium tabular-nums">
             {{ formatUsdDetail(run.estimated_tax_benefit_usd, unavailableTaxBenefit) }}
           </dd>
@@ -212,7 +212,7 @@ function ceiling(value: JSONValue | undefined): string {
     <slot name="cautions" />
     <slot name="rationale" />
     <details v-if="!compact && !result?.noPlan" class="analysis-disclosure">
-      <summary>Funding, tax and allocation changes</summary>
+      <summary>Funding, tax and allocation</summary>
       <div class="mt-2 grid min-w-0 gap-2">
         <p class="m-0">
           Cash before / after: {{ formatUsdDetail(run.cash_before_usd) }} /

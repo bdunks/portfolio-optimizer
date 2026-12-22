@@ -6,6 +6,7 @@ import { confirmedPlanScopeLabel } from '@/utils/optimizer-mode';
 const props = defineProps<{
   run: OptimizerRecommendationsResponse;
   hideCounts?: boolean;
+  hideLabel?: boolean;
 }>();
 const scopeLabel = computed(() => confirmedPlanScopeLabel[props.run.mode] ?? 'Unavailable');
 const countsLabel = computed(() => {
@@ -16,7 +17,7 @@ const countsLabel = computed(() => {
 
 <template>
   <p class="m-0 text-sm tabular-nums">
-    <strong>Confirmed plan scope:</strong>
+    <strong :class="{ 'sr-only': hideLabel }">Confirmed plan scope:</strong>
     {{ hideCounts ? scopeLabel : `${scopeLabel} · ${countsLabel}` }}
   </p>
 </template>

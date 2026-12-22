@@ -6,6 +6,7 @@ import RecommendationsPage from '@/pages/RecommendationsPage.vue';
 import type { ActivityEventResponse, OptimizerOperationResponse } from '@/types/api';
 import {
   recommendationComparisonFixtures,
+  recommendationPolicyComparisonPlans,
   recommendationReviewFixture,
 } from './recommendation-review-fixture';
 import { estimatePreview } from './transition-fixture';
@@ -14,7 +15,7 @@ export async function prepareRecommendationReview(
   example: Parameters<typeof recommendationReviewFixture>[0],
   view: 'current' | 'saved' = 'current',
   withChecklist = false,
-  withComparison = false,
+  comparison: 'scope' | 'policy' | null = null,
 ) {
   const { run, portfolio, policy } = recommendationReviewFixture(example);
   if (withChecklist) {
@@ -22,12 +23,22 @@ export async function prepareRecommendationReview(
     run.frozen_display_context.transition_revision = estimatePreview.transition_revision;
   }
   // Typed display evidence for the comparison study, not a solver result or a live source.
-  const comparisons = withComparison
-    ? recommendationComparisonFixtures().map(({ run }) => run)
-    : [];
+  const comparisons =
+    comparison === 'policy'
+      ? recommendationPolicyComparisonPlans()
+      : comparison === 'scope'
+        ? recommendationComparisonFixtures().map(({ run }) => run)
+        : [];
   const events = comparisons.map((plan, index): ActivityEventResponse => ({
     id: `compare-event-${index}`,
-    created_at: index === 0 ? '2026-04-06T14:48:00Z' : '2026-04-06T15:03:00Z',
+    created_at:
+      comparison === 'policy'
+        ? index === 0
+          ? '2026-04-06T13:10:00Z'
+          : '2026-04-06T13:18:00Z'
+        : index === 0
+          ? '2026-04-06T14:48:00Z'
+          : '2026-04-06T15:03:00Z',
     event_type: 'production_optimizer_run',
     status: 'complete',
     correlation_id: 'synthetic-comparison',

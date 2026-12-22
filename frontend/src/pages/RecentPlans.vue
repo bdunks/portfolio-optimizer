@@ -4,7 +4,7 @@
       <Button type="button" variant="link">Recent plans</Button>
     </DialogTrigger>
     <DialogContent
-      :class="comparisonAttempt ? 'max-w-5xl p-4 sm:p-6' : 'p-4 sm:p-6'"
+      :class="comparisonAttempt ? 'max-w-5xl p-4 sm:p-6 dark:scheme-dark' : 'p-4 sm:p-6'"
       @open-auto-focus="focusOnOpen"
       @close-auto-focus="focusSavedPlan"
     >

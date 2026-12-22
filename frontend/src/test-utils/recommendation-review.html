@@ -13,6 +13,7 @@
       <a href="?case=shared-buy&amp;checklist">Shared BUY checklist</a>
       <a href="?case=full-portfolio&amp;view=saved">Saved full-portfolio plan</a>
       <a href="?case=full-portfolio&amp;compare">Compare saved plans</a>
+      <a href="?case=full-portfolio&amp;compare=policy">Compare different gross-gain limits</a>
     </nav>
     <div id="app"></div>
     <script type="module">
@@ -29,7 +30,7 @@
           example,
           params.get('view') === 'saved' ? 'saved' : 'current',
           params.has('checklist'),
-          params.has('compare'),
+          params.get('compare') === 'policy' ? 'policy' : params.has('compare') ? 'scope' : null,
         );
         createApp(RecommendationsPage).use(pinia).use(router).mount('#app');
       }

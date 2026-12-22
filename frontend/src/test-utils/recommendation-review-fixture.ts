@@ -422,6 +422,217 @@ export function recommendationReviewFixture(name: keyof typeof cases, comparison
   return { run, portfolio, policy };
 }
 
+export function recommendationPolicyComparisonPlans() {
+  return ([false, true] as const).map((higher): OptimizerRecommendationsResponse => {
+    const { run } = recommendationReviewFixture('full-portfolio');
+    const groupId = 'policy-comparison';
+    const commonCount = 20;
+    const uniqueCount = higher ? 10 : 2;
+    const proceeds = higher ? 50_000 : 32_000;
+    const lots = higher ? 91 : 64;
+    const st = higher ? -800 : -600;
+    const lt = higher ? 4300 : 1600;
+    const gross = higher ? 7500 : 4200;
+    const tax = higher ? 525 : 150;
+    const sells = Array.from(
+      { length: commonCount + uniqueCount },
+      (_, index): RecommendationLegResponse => {
+        const common = index < commonCount;
+        const ticker = tickerFor(common ? index + 12 : index - commonCount + (higher ? 2 : 0));
+        const value = common ? 1500 : higher ? 2000 : 1000;
+        const lotCount = common ? 3 : higher ? (index === commonCount ? 4 : 3) : 2;
+        const selected_lots = Array.from({ length: lotCount }, (_, lot) => {
+          const shares =
+            !common && higher && lotCount === 3 ? (lot === 2 ? 80 : 60) : value / 10 / lotCount;
+          const isShort =
+            (common && index === 4 && lot === 0) ||
+            (!common && higher && index === 24 && lot === 0);
+          const gain = common
+            ? index < 3
+              ? lot === 0
+                ? 460
+                : 470
+              : isShort
+                ? -600
+                : index < 6 && index >= 4
+                  ? -520
+                  : 0
+            : higher && index < 24 && (index < 23 || lot < 1)
+              ? 300
+              : higher && index === 24
+                ? isShort
+                  ? -200
+                  : -300
+                : 0;
+          return {
+            broker_lot_id: `POLICY-${ticker}-${lot + 1}`,
+            shares: String(shares),
+            st_lt: isShort ? ('ST' as const) : ('LT' as const),
+            acquired_date: isShort ? '2026-01-05' : '2024-10-07',
+            adjusted_basis_usd: String(10 - gain / shares),
+            realized_pl_usd: String(gain),
+            selected: true,
+          };
+        });
+        const term = (value: 'ST' | 'LT') =>
+          String(
+            sum(
+              selected_lots
+                .filter((lot) => lot.st_lt === value)
+                .map((lot) => Number(lot.realized_pl_usd)),
+            ),
+          );
+        return {
+          leg_id: `sell-${ticker}`,
+          ticker,
+          side: 'SELL',
+          sequence: index + 1,
+          group_ids: [groupId],
+          selected: true,
+          dependencies: [],
+          shares: String(value / 10),
+          estimated_unit_price_usd: '10',
+          estimated_notional_usd: String(value),
+          net_st_realized_usd: term('ST'),
+          net_lt_realized_usd: term('LT'),
+          selected_lots,
+          details: { sleeve_label: 'US equities', purpose },
+        };
+      },
+    );
+    const buy: RecommendationLegResponse = {
+      leg_id: 'buy-QXFI',
+      ticker: 'QXFI',
+      side: 'BUY',
+      sequence: sells.length + 1,
+      group_ids: [groupId],
+      selected: true,
+      dependencies: sells.map((leg) => leg.leg_id),
+      shares: buyShares(proceeds),
+      estimated_unit_price_usd: '50',
+      estimated_notional_usd: String(proceeds),
+      net_st_realized_usd: '0',
+      net_lt_realized_usd: '0',
+      selected_lots: [],
+      details: { sleeve_label: 'International equities', purpose: 'Fund an underweight sleeve' },
+    };
+    const policy_revision_id = `synthetic-policy-${higher ? 'higher' : 'lower'}-ceiling`;
+    const settings = {
+      ...run.frozen_display_context.settings,
+      gain_budget_usd: higher ? '8000' : '4500',
+      max_incremental_tax_cost_usd: null,
+      short_term_tax_rate: '0.32',
+      long_term_tax_rate: '0.15',
+    };
+    const targets = { us: '60', international: '30', bonds: '10', cash: '0' };
+    const sleeves = [
+      ...run.frozen_display_context.sleeves!.map((sleeve) => ({
+        ...sleeve,
+        target_pct: targets[sleeve.sleeve_key as 'us' | 'international' | 'cash'],
+        drift_band_pp: sleeve.is_cash_sleeve ? '0' : '2',
+      })),
+      {
+        sleeve_key: 'bonds',
+        display_name: 'Bonds',
+        sort_order: 3,
+        target_pct: '10',
+        drift_band_pp: '2',
+        is_direct_index_container: false,
+        is_cash_sleeve: false,
+      },
+    ];
+    const exits = higher ? 12 : 7;
+    const excess = higher ? 0 : 8000;
+    const drift = higher ? 0 : 18000;
+    return {
+      ...run,
+      run_id: higher ? 'policy-comparison-b' : 'policy-comparison-a',
+      input_fingerprint: `synthetic-input-${policy_revision_id}`,
+      source_checksum: `synthetic-source-${policy_revision_id}`,
+      as_of: '2026-04-06T12:45:00Z',
+      prices_updated_at: '2026-04-06T12:50:00Z',
+      policy_revision_id,
+      batch_settings: { ...settings, mode: 'full_portfolio', order_limit: null },
+      orders_count: sells.length + 1,
+      lots_sold_count: lots,
+      positions_exited_count: exits,
+      estimated_realized_st_usd: String(st),
+      estimated_realized_lt_usd: String(lt),
+      estimated_tax_benefit_usd: String(-tax),
+      warnings: ['IVV comparison unavailable. Refresh ETF look-through.'],
+      frozen_display_context: {
+        ...run.frozen_display_context,
+        policy_revision_id,
+        settings,
+        sleeves,
+        revision_number: higher ? 2 : 1,
+      },
+      portfolio_effects: {
+        allocation: {
+          current: {
+            total_portfolio_usd: '500000',
+            sleeve_weights_pct: { us: '70', international: '20', bonds: '10', cash: '0' },
+          },
+          proposed: {
+            total_portfolio_usd: '500000',
+            sleeve_weights_pct: {
+              ...targets,
+              ...(higher ? {} : { us: '63.6', international: '26.4' }),
+            },
+          },
+          target: { sleeve_weights_pct: targets },
+        },
+        us_transition: null,
+      },
+      optimizer_metrics: {
+        optimizer_status: 'ready',
+        allocation_review: {
+          stock_exit: 'full',
+          denominator_usd: '500000',
+          settled_buying_power_usd: '0',
+          sale_proceeds_usd: String(proceeds),
+          buy_cost_usd: String(proceeds),
+          gains_matched_by_basket_losses_usd: higher ? '4000' : '3200',
+          no_trade: { direct_usd: '200000' },
+          proposed: {
+            direct_usd: String(200_000 - proceeds),
+            retired_usd: String(proceeds),
+            gross_gain_usd: String(gross),
+            band_gap_usd: String(2 * excess),
+            cash_needed_usd: String(excess),
+          },
+          sleeves: {
+            us: { drift_usd: String(drift), outside_band_usd: String(excess) },
+            international: { drift_usd: String(-drift), outside_band_usd: String(-excess) },
+            bonds: { drift_usd: '0', outside_band_usd: '0' },
+            cash: { drift_usd: '0', outside_band_usd: '0' },
+          },
+        },
+      },
+      groups: [
+        {
+          ...run.groups[0]!,
+          group_id: groupId,
+          estimated_benefit_usd: String(-tax),
+          dependencies: buy.dependencies,
+          leg_ids: [...buy.dependencies, buy.leg_id],
+          impact: {
+            wash_status: 'validated',
+            selected_sell_lots_count: lots,
+            sell_proceeds_usd: String(proceeds),
+            realized_st_usd: String(st),
+            realized_lt_usd: String(lt),
+            replacement_buy_shares: buy.shares,
+            replacement_buy_cost_usd: String(proceeds),
+            cash_after_usd: '0',
+            portfolio_effects: null,
+          },
+        },
+      ],
+      consolidated_legs: [...sells, buy],
+    };
+  });
+}
 export function recommendationComparisonFixtures() {
   return (['orders-20', 'full-portfolio'] as const).map((mode) => {
     const fixture = recommendationReviewFixture(mode, true);

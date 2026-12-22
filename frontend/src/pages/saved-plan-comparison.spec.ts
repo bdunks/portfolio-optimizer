@@ -3,7 +3,12 @@ import { createSSRApp, effectScope } from 'vue';
 import { expect, it } from 'vitest';
 import { createSavedPlanReads, useSavedPlans } from '@/composables/useSavedPlans';
 import { ApiError } from '@/services/api';
-import { recommendationComparisonFixtures } from '@/test-utils/recommendation-review-fixture';
+import {
+  recommendationComparisonFixtures,
+  recommendationPolicyComparisonPlans,
+  recommendationReviewFixture,
+} from '@/test-utils/recommendation-review-fixture';
+import { estimatePreview } from '@/test-utils/transition-fixture';
 import type { ActivityEventResponse, OptimizerRecommendationsResponse } from '@/types/api';
 import SavedPlanComparison from './SavedPlanComparison.vue';
 import { frozenPlanComparison, savedPlanMeasures } from './saved-plan-comparison';
@@ -35,23 +40,23 @@ it('labels the saved-plan subtraction direction and repeats it on narrow measure
     /<!--[^>]*-->/g,
     '',
   );
-  expect(html).toContain('Full portfolio (B) minus 20-order maximum (A · reference)');
+  expect(html).toContain('B − A means B minus the reference, A.');
+  expect(html).toContain('A · Reference · 20-order maximum');
+  expect(html).toContain('B · Full portfolio');
   const orders = html.match(/>Orders<\/th>.*?<\/tr>/)?.[0];
-  expect(orders).toMatch(/20-order maximum \(A · reference\)<\/span>\s*19/);
-  expect(orders).toMatch(/Full portfolio \(B\)<\/span>\s*46/);
-  expect(orders).toMatch(/Difference \(B − A\)<\/span>\s*\+27/);
+  expect(orders).toMatch(/A · Reference<\/span>\s*19/);
+  expect(orders).toMatch(/B<\/span>\s*46/);
+  expect(orders).toMatch(/B − A<\/span>\s*\+27/);
 });
 
 it('compares the two proposals without scoring them, using either scope as reference', () => {
   const [smaller, larger] = comparisonPair('7810', '10000');
   const forward = savedPlanMeasures(smaller, larger);
   const reverse = savedPlanMeasures(larger, smaller);
-  expect(forward.summary).toContain(
-    'Full portfolio vs 20-order maximum: $2,190.00 more in proposed individual stock sales, with 27 more orders and 63 more SELL lots',
-  );
-  expect(reverse.summary).toContain(
-    '20-order maximum vs Full portfolio: $2,190.00 less in proposed individual stock sales, with 27 fewer orders and 63 fewer SELL lots',
-  );
+  expect(forward.summary).toContain('$2,190.00 more in individual stock sales');
+  expect(forward.summary).toContain('27 more orders');
+  expect(reverse.summary).toContain('$2,190.00 less in individual stock sales');
+  expect(reverse.summary).toContain('27 fewer orders');
   expect(reverse.share).toBe(forward.share);
   expect(forward.share).toContain(
     '78.1% of Full portfolio’s stock reduction, not of account value',
@@ -63,8 +68,12 @@ it('compares the two proposals without scoring them, using either scope as refer
     ['SELL orders', '17', '44', '+27', '−27'],
     ['BUY orders', '2', '2', '0', '0'],
   ]) {
-    expect(forward.rows.find((row) => row.label === label)?.values).toEqual([lower, upper, plus]);
-    expect(reverse.rows.find((row) => row.label === label)?.values).toEqual([upper, lower, minus]);
+    expect(forward.rows.concat(forward.trading).find((row) => row.label === label)?.values).toEqual(
+      [lower, upper, plus],
+    );
+    expect(reverse.rows.concat(reverse.trading).find((row) => row.label === label)?.values).toEqual(
+      [upper, lower, minus],
+    );
   }
 });
 
@@ -204,7 +213,7 @@ it.each(['opening direct-stock total', 'opening cash', 'settled buying power'])(
         eventId: plan.run_id,
         eventKind: 'production_optimizer_run' as const,
         recordedAt: '2026-04-06T14:48:00Z',
-        savedAt: '2026-04-06T14:48:00Z',
+        createdAt: '2026-04-06T14:48:00Z',
         eventRevision: plan.basket_revision,
         eventFingerprint: plan.input_fingerprint,
       },
@@ -212,10 +221,14 @@ it.each(['opening direct-stock total', 'opening cash', 'settled buying power'])(
     const html = await renderToString(
       createSSRApp(SavedPlanComparison, { pair: [confirmed(a), confirmed(b)] }),
     );
-    expect(html).toContain('Unknown inputs');
     expect(html).toContain(`Reported differences: ${field}.`);
-    expect(html).toContain('Scope-only differences are not shown.');
-    expect(html).not.toContain('<table');
+    expect(html).toContain('The opening snapshots differ. Outcome differences are withheld.');
+    expect(html).toContain('aria-label="Proposed outcome"');
+    expect(savedPlanMeasures(a, b).rows.find(({ label }) => label === 'Orders')?.values).toEqual([
+      '19',
+      '46',
+      '—',
+    ]);
     expect(html).not.toContain('not of account value');
     expect(frozenPlanComparison(a, { ...b, source_checksum: null })).toMatchObject({
       status: 'Different',
@@ -225,65 +238,168 @@ it.each(['opening direct-stock total', 'opening cash', 'settled buying power'])(
   },
 );
 
-it('withholds differences after a selected pinned revision changes and preserves the verified result', async () => {
-  const [a, b] = comparisonPair();
-  const events = [a, b].map((plan, i): ActivityEventResponse => ({
-    id: `${i}`,
-    status: 'complete',
-    event_type: 'production_optimizer_run',
-    created_at: `2026-04-06T14:0${i}:00Z`,
-    correlation_id: 'synthetic',
-    details: { run_id: plan.run_id, input_fingerprint: plan.input_fingerprint },
-  }));
-  const requests: [string, number | undefined][] = [];
-  let changed = false;
-  const scope = effectScope();
-  const reads = scope.run(() =>
-    useSavedPlans(
-      {
-        activityHistoryRevision: 0,
-        savedPlanReads: createSavedPlanReads({
-          getActivity: (query) => {
-            const items = query?.event_type === 'production_optimizer_run' ? events : [];
-            return Promise.resolve({ items, total: items.length, limit: 25, offset: 0 });
-          },
-          getRecommendations: (id, revision) => {
-            requests.push([id, revision]);
-            if (changed && id === b.run_id) {
-              return Promise.reject(
-                new ApiError(
-                  'stale_optimizer_basket',
-                  'Revision changed',
-                  { basket_revision: 2 },
-                  null,
-                  409,
-                ),
-              );
-            }
-            return Promise.resolve(id === a.run_id ? a : b);
-          },
-        }),
-      },
-      () => '/recommendations',
-    ),
-  )!;
-  try {
-    await reads.loadRecentSummaries();
-    changed = true;
-    await reads.loadPair(a.run_id, b.run_id);
-    expect(requests.slice(2)).toEqual([
-      [a.run_id, 1],
-      [b.run_id, 1],
-    ]);
-    const html = await renderToString(
-      createSSRApp(SavedPlanComparison, { pair: reads.comparedPlans.value! }),
-    );
-    expect(html).toContain('Unknown inputs');
-    expect(html).toContain('This revision changed. A newer basket was not substituted.');
-    expect(html).toContain('20-order maximum');
-    expect(html).toContain('open a verified result on its own');
-    expect(html).not.toContain('<table');
-  } finally {
-    scope.stop();
+it.each([
+  ['stale_optimizer_basket', 409, 'This revision changed. A newer basket was not substituted.'],
+  ['run_not_found', 404, 'This plan was removed.'],
+] as const)(
+  'keeps only the verified result when the paired read returns %s',
+  async (code, status, issue) => {
+    const [a, b] = comparisonPair();
+    const events = [a, b].map((plan, i): ActivityEventResponse => ({
+      id: `${i}`,
+      status: 'complete',
+      event_type: 'production_optimizer_run',
+      created_at: `2026-04-06T14:0${i}:00Z`,
+      correlation_id: 'synthetic',
+      details: { run_id: plan.run_id, input_fingerprint: plan.input_fingerprint },
+    }));
+    const requests: [string, number | undefined][] = [];
+    let changed = false;
+    const scope = effectScope();
+    const reads = scope.run(() =>
+      useSavedPlans(
+        {
+          activityHistoryRevision: 0,
+          savedPlanReads: createSavedPlanReads({
+            getActivity: (query) => {
+              const items = query?.event_type === 'production_optimizer_run' ? events : [];
+              return Promise.resolve({ items, total: items.length, limit: 25, offset: 0 });
+            },
+            getRecommendations: (id, revision) => {
+              requests.push([id, revision]);
+              if (changed && id === b.run_id) {
+                return Promise.reject(
+                  new ApiError(code, 'Revision changed', { basket_revision: 2 }, null, status),
+                );
+              }
+              return Promise.resolve(id === a.run_id ? a : b);
+            },
+          }),
+        },
+        () => '/recommendations',
+      ),
+    )!;
+    try {
+      await reads.loadRecentSummaries();
+      changed = true;
+      await reads.loadPair(a.run_id, b.run_id);
+      expect(requests.slice(2)).toEqual([
+        [a.run_id, 1],
+        [b.run_id, 1],
+      ]);
+      const html = await renderToString(
+        createSSRApp(SavedPlanComparison, { pair: reads.comparedPlans.value! }),
+      );
+      expect(html).toContain('Only the verified result is shown.');
+      expect(html).toContain(issue);
+      expect(html).toContain('20-order maximum');
+      expect(html).not.toContain('B · Full portfolio');
+      expect(html).toContain('aria-label="Proposed outcome"');
+      expect(html).not.toContain('Swap reference');
+    } finally {
+      scope.stop();
+    }
+  },
+);
+
+it('shows the different-policy Full portfolio trade-off and reverses the reported amounts', () => {
+  const [a, b] = recommendationPolicyComparisonPlans();
+  const forward = savedPlanMeasures(a!, b!);
+  const reverse = savedPlanMeasures(b!, a!);
+  expect(forward.share).toBeNull();
+  expect(forward.summary).toContain('$375.00 higher modeled tax');
+  expect(reverse.summary).toContain('$375.00 lower modeled tax');
+  for (const [label, left, right, plus, minus] of [
+    [
+      'Proposed individual stock reduction',
+      '$32,000.00',
+      '$50,000.00',
+      '+$18,000.00',
+      '−$18,000.00',
+    ],
+    ['Modeled tax change', '+$150.00', '+$525.00', '+$375.00', '−$375.00'],
+    ['Orders', '23', '31', '+8', '−8'],
+    ['SELL lots', '64', '91', '+27', '−27'],
+  ]) {
+    expect(forward.rows.find((row) => row.label === label)?.values).toEqual([left, right, plus]);
+    expect(reverse.rows.find((row) => row.label === label)?.values).toEqual([right, left, minus]);
   }
+  expect(forward.changedSettings.map(({ label, values }) => [label, values])).toEqual([
+    ['Gross gain limit', ['$4,500.00', '$8,000.00', '+$3,500.00']],
+  ]);
+  expect(forward.tax.find(({ label }) => label === 'Gross losses')?.values).toEqual([
+    '−$3,200.00',
+    '−$4,000.00',
+    '−$800.00',
+  ]);
+  expect(
+    forward.tax.find(({ label }) => label === 'Unused per-plan gross gain limit')?.values,
+  ).toEqual(['+$300.00', '+$500.00', '+$200.00']);
+  expect(forward.trading.find(({ label }) => label === 'BUY orders')?.values).toEqual([
+    '1',
+    '1',
+    '0',
+  ]);
+  expect(forward.sleeves.find(({ label }) => label === 'US equities')).toMatchObject({
+    values: ['63.60%', '60.00%', '−3.60 pp'],
+    detail: [
+      expect.arrayContaining(['Target 60.00% · gap +3.60 pp', 'Above band']),
+      expect.arrayContaining(['Within band']),
+    ],
+  });
+});
+
+it('uses each saved sleeve target and does not subtract dollar gaps defined by different targets', () => {
+  const [a, b] = recommendationPolicyComparisonPlans();
+  b!.frozen_display_context.sleeves!.find((sleeve) => sleeve.sleeve_key === 'us')!.target_pct =
+    '59';
+  b!.portfolio_effects!.allocation.target!.sleeve_weights_pct.us = '59';
+  const result = savedPlanMeasures(a!, b!);
+  expect(
+    result.changedSettings.find(({ label }) => label === 'US equities target')?.values,
+  ).toEqual(['60.00%', '59.00%', '−1.00 pp']);
+  expect(result.sleeves.find(({ label }) => label === 'US equities')?.detail?.[1]).toContain(
+    'Target 59.00% · gap +1.00 pp',
+  );
+  expect(result.allocation[0]?.values).toEqual(['$16,000.00', '$0.00', '—']);
+});
+
+it('withholds unsupported differences without inventing settings or hiding a shared BUY count', () => {
+  const a = recommendationReviewFixture('shared-buy').run;
+  const b = { ...a, run_id: 'different', basket_revision: 2, policy_revision_id: 'other' };
+  const result = savedPlanMeasures(a, b);
+  expect(result.changedSettings).toEqual([]);
+  expect(result.share).toBeNull();
+  expect(result.trading.find(({ label }) => label === 'BUY orders')?.values).toEqual([
+    '1',
+    '1',
+    '—',
+  ]);
+  const [fresh, compared] = comparisonPair();
+  const adjusted = savedPlanMeasures(fresh, { ...compared, basket_revision: 2 });
+  expect(adjusted.rows.find(({ label }) => label === 'Orders')?.values).toEqual([
+    '19',
+    '46',
+    '+27',
+  ]);
+  expect(adjusted.share).toBeNull();
+});
+
+it('distinguishes unavailable frozen tax room from an uncapped transition', () => {
+  const [a, b] = comparisonPair();
+  a.frozen_display_context.provisional_transition = estimatePreview.before;
+  b.frozen_display_context.provisional_transition = {
+    ...estimatePreview.before,
+    effective_cumulative_tax_cap_usd: null,
+  };
+  b.source_checksum = 'other-transition-assumptions';
+  const result = savedPlanMeasures(a, b);
+  expect(
+    result.changedSettings.find(({ label }) => label === 'Effective transition modeled tax ceiling')
+      ?.values,
+  ).toEqual(['$0.00', 'Uncapped', '—']);
+  expect(
+    result.tax.find(({ label }) => label === 'Transition modeled tax room at planning time')
+      ?.values,
+  ).toEqual(['Unavailable', 'Uncapped', '—']);
 });

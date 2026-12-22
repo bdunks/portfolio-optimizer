@@ -367,8 +367,16 @@ test('two local planning modes share one explicitly advanced provisional transit
   expect((await adjustedRead).ok()).toBe(true);
   expect((await fullRead).ok()).toBe(true);
   await expect(comparison.getByRole('heading', { name: 'Compare saved plans' })).toBeFocused();
-  await expect(comparison.getByText(/adjusted for a fixed selection of SELL lots/i)).toBeVisible();
-  await expect(comparison.getByRole('table')).toHaveCount(0);
+  await expect(comparison.getByText(/Revision .*Adjusted selection/i)).toBeVisible();
+  const outcomes = comparison.getByRole('table', { name: 'Proposed outcome' });
+  await expect(outcomes.getByRole('row', { name: /^Orders/ })).toContainText('2');
+  await comparison.getByRole('button', { name: 'Swap reference' }).click();
+  await expect(
+    comparison.getByRole('heading', { name: 'A · Reference · Full portfolio' }),
+  ).toBeVisible();
+  await comparison.getByText('Tax and realized gains', { exact: true }).focus();
+  await page.keyboard.press('Enter');
+  await expect(comparison.getByRole('table', { name: 'Tax breakdown' })).toBeVisible();
   await comparison.getByRole('button', { name: 'Back to review' }).focus();
   await page.keyboard.press('Enter');
   await expect(recent).toBeFocused();

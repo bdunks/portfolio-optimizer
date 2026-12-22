@@ -1,14 +1,22 @@
 <script setup lang="ts">
+import { computed } from 'vue';
 import type { OptimizerRecommendationsResponse } from '@/types/api';
-import { optimizerModeLabel } from '@/utils/optimizer-mode';
+import { confirmedPlanScopeLabel } from '@/utils/optimizer-mode';
 
-defineProps<{ run: OptimizerRecommendationsResponse }>();
+const props = defineProps<{
+  run: OptimizerRecommendationsResponse;
+  hideCounts?: boolean;
+}>();
+const scopeLabel = computed(() => confirmedPlanScopeLabel[props.run.mode] ?? 'Unavailable');
+const countsLabel = computed(() => {
+  const { orders_count: orders, lots_sold_count: lots } = props.run;
+  return `${orders} ${orders === 1 ? 'order' : 'orders'} · ${lots} SELL ${lots === 1 ? 'lot' : 'lots'}`;
+});
 </script>
 
 <template>
   <p class="m-0 text-sm tabular-nums">
     <strong>Confirmed plan scope:</strong>
-    {{ optimizerModeLabel[run.mode] ?? 'Unavailable' }} · {{ run.orders_count }} orders ·
-    {{ run.lots_sold_count }} SELL lots
+    {{ hideCounts ? scopeLabel : `${scopeLabel} · ${countsLabel}` }}
   </p>
 </template>

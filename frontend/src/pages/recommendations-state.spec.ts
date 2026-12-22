@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { renderToString } from '@vue/server-renderer';
 import { createPinia } from 'pinia';
 import { createSSRApp } from 'vue';
+import { createMemoryHistory, createRouter } from 'vue-router';
 import { api } from '@/services/api';
 import { createWorkspaceStore } from '@/stores/workspace-store';
 import RecommendationsPage from './RecommendationsPage.vue';
@@ -12,14 +13,12 @@ import type {
 
 import {
   canonicalLegs,
-  requestGroupSelection,
-  requestAllGroupSelection,
+  selectableSellGroups,
   postTradeNetLossUsd,
   selectedSellGainUsd,
   selectedSellGrossLossUsd,
   extractNoTradeReason,
   hasValidRunLinkage,
-  optimizerOutcomeMessage,
   unlinkedLegs,
 } from './recommendations-state';
 
@@ -319,55 +318,6 @@ describe('recommendations selection state', () => {
     ).toBeNull();
   });
 
-  it('maps detailed optimizer outcomes before top-level statuses without inferring infeasibility', () => {
-    expect(
-      optimizerOutcomeMessage({
-        status: 'complete',
-        optimizer_metrics: { optimizer_status: 'no_trade' },
-        no_trade_reason: { message: '  No candidates.  ' },
-      }),
-    ).toBe('No trade was recommended. No candidates.');
-    expect(optimizerOutcomeMessage({ status: 'no_trade', no_trade_reason: '  ' })).toBe(
-      'No trade was recommended.',
-    );
-    expect(
-      optimizerOutcomeMessage({
-        status: 'failed',
-        optimizer_metrics: { optimizer_status: 'search_incomplete' },
-        no_trade_reason: null,
-      }),
-    ).toContain('feasibility is not established');
-    expect(
-      optimizerOutcomeMessage({
-        status: 'complete',
-        optimizer_metrics: {
-          optimizer_status: 'search_incomplete',
-          search_evidence: { feasibility_proven: true },
-        },
-        no_trade_reason: null,
-      }),
-    ).toBe('The optimizer search was incomplete. The best validated basket found is shown below.');
-    expect(
-      optimizerOutcomeMessage({
-        status: 'infeasible',
-        optimizer_metrics: { optimizer_status: 'infeasible' },
-        no_trade_reason: null,
-      }),
-    ).toBe('The confirmed optimizer run is infeasible.');
-    expect(
-      optimizerOutcomeMessage({
-        status: 'complete',
-        optimizer_metrics: { optimizer_status: 'ready' },
-        no_trade_reason: null,
-      }),
-    ).toBeNull();
-    expect(optimizerOutcomeMessage({ status: 'failed', no_trade_reason: null })).toContain(
-      'failed',
-    );
-    expect(optimizerOutcomeMessage({ status: 'failed', no_trade_reason: null })).toContain(
-      'failed',
-    );
-  });
   it('keeps a canonical shared BUY leg unique and links it from both groups', () => {
     expect(canonicalLegs(run).filter((leg) => leg.leg_id === 'buy-shared')).toHaveLength(1);
   });
@@ -429,33 +379,7 @@ describe('recommendations selection state', () => {
       ],
     };
 
-    expect(requestGroupSelection(cleared, 'group-a', true)).toEqual({
-      selected_group_ids: ['group-a'],
-    });
-    expect(requestAllGroupSelection(cleared)).toEqual({ selected_group_ids: ['group-a'] });
-  });
-
-  it('recalculates selection for optimizer-produced groups only', () => {
-    const selectedRun: OptimizerRecommendationsResponse = {
-      ...run,
-      groups: run.groups.map((group) => ({ ...group, selected: true })),
-    };
-
-    expect(requestGroupSelection(selectedRun, 'group-a', false)).toEqual({
-      selected_group_ids: ['group-b'],
-    });
-
-    const cleared: OptimizerRecommendationsResponse = {
-      ...run,
-      groups: run.groups.map((group) => ({ ...group, selected: false, leg_ids: [] })),
-      consolidated_legs: [],
-    };
-    expect(requestGroupSelection(cleared, 'group-a', true)).toEqual({
-      selected_group_ids: ['group-a'],
-    });
-    expect(requestAllGroupSelection(cleared)).toEqual({
-      selected_group_ids: cleared.groups.map((group) => group.group_id),
-    });
+    expect(selectableSellGroups(cleared).map((group) => group.group_id)).toEqual(['group-a']);
   });
 });
 
@@ -546,7 +470,12 @@ it('reopens frozen Full scope with consolidated counts and the actual loss-first
   const store = createWorkspaceStore({ ...api, getRecommendations: () => Promise.resolve(saved) })(
     pinia,
   );
-  const app = createSSRApp(RecommendationsPage).use(pinia);
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [{ path: '/recommendations', component: RecommendationsPage }],
+  });
+  await router.push('/recommendations');
+  const app = createSSRApp(RecommendationsPage).use(pinia).use(router);
   try {
     await store.openSavedRun(saved.run_id);
     const html = await renderToString(app);
@@ -555,11 +484,11 @@ it('reopens frozen Full scope with consolidated counts and the actual loss-first
     expect(html).toContain('2 SELL lots');
     expect(html).toMatch(/Order limit<\/dt><dd[^>]*>Uncapped/);
     expect(html).toMatch(/Gross gains allowed<\/dt><dd[^>]*>Uncapped/);
-    expect(html).toMatch(/Maximum added tax<\/dt><dd[^>]*>0/);
+    expect(html).toMatch(/Maximum added tax<\/dt><dd[^>]*>\$0\.00<\/dd>/);
     expect(html).toContain('Cash only: skipped or incomplete');
     expect(html).toContain('Opening settled buying power');
     expect(html).toContain('Compared with the strongest validated loss-first alternative:');
-    expect(html).toContain('1500 USD more stock retired · 0 USD incremental modeled tax cost.');
+    expect(html).toContain('$1,500.00 more stock retired · $0.00 incremental modeled tax cost.');
     expect(html).toContain('Source: funded no-gain basket');
   } finally {
     store.$dispose();

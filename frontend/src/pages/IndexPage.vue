@@ -57,112 +57,20 @@
           />
           {{ pricesPending ? 'Refreshing prices…' : 'Refresh Prices' }}
         </Button>
-        <ReviewTradesModal
-          :run="overviewReviewRun"
-          :presentation-state="
-            overviewPending && overviewReviewRun
-              ? 'pending'
-              : overviewReviewRun
-                ? 'current'
-                : 'none'
-          "
-        >
-          <Button variant="default" size="sm" :disabled="!overviewReviewRun">
-            Review Trades <span aria-hidden="true">→</span>
-          </Button>
-        </ReviewTradesModal>
       </template>
     </WorkspacePageHeader>
     <p v-if="store.syncStage" role="status" class="text-sm text-muted-foreground">
       {{ store.syncStage }}… You can reload this page without restarting the sync.
     </p>
     <OptimizerStartControls class="mt-3" :ready="workspaceReadiness.canRunOptimizer" />
-    <OptimizerOperationNotice />
+    <OverviewRecommendations />
     <EtradeOAuthPanel />
 
     <OverviewStatusAlert :data-ready="workspaceReadiness.dataReady" />
     <section
-      class="summary-grid overview-summary-grid grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-5"
-      aria-label="Current optimization outcomes"
+      class="summary-grid grid grid-cols-1 gap-4 sm:grid-cols-2"
+      aria-label="Current portfolio counts and composition"
     >
-      <Card class="summary-card min-w-0">
-        <CardHeader class="gap-1 pb-2">
-          <CardTitle
-            role="heading"
-            aria-level="2"
-            class="text-sm font-medium text-muted-foreground"
-          >
-            Selected gross losses
-          </CardTitle>
-        </CardHeader>
-        <CardContent class="grid gap-1">
-          <p class="m-0! text-2xl font-semibold tracking-tight tabular-nums">
-            {{
-              overviewHasSelectedBasket && overviewGrossLossUsd !== null
-                ? formatUsd(overviewGrossLossUsd)
-                : 'Unavailable'
-            }}
-          </p>
-          <CardDescription>
-            {{
-              overviewHasSelectedBasket
-                ? 'Gross losses from selected SELL lots only'
-                : 'No selected current recommendation basket'
-            }}
-          </CardDescription>
-        </CardContent>
-      </Card>
-      <Card class="summary-card min-w-0">
-        <CardHeader class="gap-1 pb-2">
-          <CardTitle
-            role="heading"
-            aria-level="2"
-            class="text-sm font-medium text-muted-foreground"
-          >
-            Estimated tax benefit
-          </CardTitle>
-        </CardHeader>
-        <CardContent class="grid gap-1">
-          <p
-            class="m-0! text-2xl font-semibold tracking-tight tabular-nums"
-            :class="
-              usdTone(overviewHasSelectedBasket ? overviewRun?.estimated_tax_benefit_usd : null)
-            "
-          >
-            {{ overviewTaxBenefitLabel }}
-          </p>
-          <CardDescription>{{ overviewTaxBenefitExplanation }}</CardDescription>
-        </CardContent>
-      </Card>
-      <Card class="summary-card min-w-0">
-        <CardHeader class="gap-1 pb-2">
-          <CardTitle
-            role="heading"
-            aria-level="2"
-            class="text-sm font-medium text-muted-foreground"
-          >
-            ST / LT realized P/L
-          </CardTitle>
-        </CardHeader>
-        <CardContent class="grid gap-1">
-          <p class="m-0! text-base font-medium tabular-nums">
-            <span
-              :class="
-                usdTone(overviewHasSelectedBasket ? overviewRun?.estimated_realized_st_usd : null)
-              "
-              >ST {{ overviewRealizedStLabel }}</span
-            >
-            <span class="text-muted-foreground"> / </span>
-            <span
-              :class="
-                usdTone(overviewHasSelectedBasket ? overviewRun?.estimated_realized_lt_usd : null)
-              "
-              >LT {{ overviewRealizedLtLabel }}</span
-            >
-          </p>
-          <CardDescription>Signed run estimates for the selected current basket</CardDescription>
-        </CardContent>
-      </Card>
       <Card class="summary-card min-w-0">
         <CardHeader class="gap-1 pb-2">
           <CardTitle
@@ -211,28 +119,27 @@
     >
       <USAllocationTransition
         :transition="usTransition"
-        :review="Boolean(overviewRun)"
         :allowed-etf-tickers="transitionEtfTickers"
       />
     </section>
 
     <section
-      class="content-grid grid items-start gap-4 grid-cols-1 lg:grid-cols-[345px_minmax(0,1fr)]"
+      class="content-grid grid grid-cols-1 items-start gap-4 lg:grid-cols-[minmax(0,1fr)_345px]"
     >
+      <Card class="workspace-card allocation-card min-w-0">
+        <CardContent class="pt-4">
+          <AllocationTargets
+            :allocation="allocation"
+            :labels="policyLabels"
+            :exposure-cache="exposureCache"
+            :exposure-pending="exposurePending"
+            :exposure-error="exposureError"
+            :exposure-load-error="exposureLoadError"
+            @refresh="refreshExposure"
+          />
+        </CardContent>
+      </Card>
       <div class="grid min-w-0 content-start gap-4">
-        <Card class="workspace-card allocation-card min-w-0">
-          <CardContent class="pt-4">
-            <AllocationTargets
-              :allocation="allocation"
-              :labels="effectLabels"
-              :exposure-cache="exposureCache"
-              :exposure-pending="exposurePending"
-              :exposure-error="exposureError"
-              :exposure-load-error="exposureLoadError"
-              @refresh="refreshExposure"
-            />
-          </CardContent>
-        </Card>
         <Card class="workspace-card policy-card min-w-0">
           <CardHeader class="flex flex-row items-center justify-between gap-2 pb-2">
             <h2 class="m-0! text-base! font-semibold!">Allowed ETF Sets</h2>
@@ -270,20 +177,20 @@
           <CardContent>
             <ul class="m-0! grid gap-1 p-0! text-sm tabular-nums">
               <li class="list-none">
-                ✓ Gain budget: {{ activeSettings ? gainBudgetLabel : 'unavailable' }}
+                Gross gains allowed: {{ activeSettings ? gainBudgetLabel : 'Unavailable' }}
               </li>
               <li class="list-none">
-                ✓ Maximum added tax:
+                Maximum added tax:
                 {{
                   !activeSettings
                     ? 'unavailable'
                     : activeSettings.max_incremental_tax_cost_usd == null
                       ? 'Uncapped'
-                      : formatUsd(activeSettings.max_incremental_tax_cost_usd)
+                      : formatUsdDetail(activeSettings.max_incremental_tax_cost_usd)
                 }}
               </li>
               <li class="list-none">
-                ✓ Individual stock exit:
+                Individual stock exit:
                 {{
                   !activeSettings
                     ? 'unavailable'
@@ -296,46 +203,27 @@
           </CardContent>
         </Card>
       </div>
-      <OverviewRecommendations
-        :run="overviewReviewRun"
-        :pending="overviewPending"
-        class="min-w-0"
-      />
     </section>
   </section>
 </template>
 
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue';
-
+import { RouterLink } from 'vue-router';
+import { LoaderCircle, RefreshCw } from '@lucide/vue';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import OptimizerOperationNotice from '@/components/OptimizerOperationNotice.vue';
-import OptimizerStartControls from '@/components/OptimizerStartControls.vue';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
-import { LoaderCircle, RefreshCw } from '@lucide/vue';
-import { RouterLink } from 'vue-router';
 import AllocationTargets from '@/components/AllocationTargets.vue';
-
-import OverviewRecommendations from './OverviewRecommendations.vue';
-import ReviewTradesModal from '@/components/ReviewTradesModal.vue';
-import WorkspacePageHeader from '@/components/WorkspacePageHeader.vue';
-import { formatPercent, formatSignedUsd, formatUsd } from '@/utils/display-values';
-import { isNegativeExactUsd, isZeroExactUsd } from '@/utils/exact-usd';
+import OptimizerStartControls from '@/components/OptimizerStartControls.vue';
 import USAllocationTransition from '@/components/USAllocationTransition.vue';
+import WorkspacePageHeader from '@/components/WorkspacePageHeader.vue';
 import { useWorkspaceStore } from '@/stores/workspace-store';
-import {
-  canonicalLegs,
-  selectedSellGrossLossUsd,
-  selectionFromRun,
-  hasValidRunLinkage,
-} from './recommendations-state';
+import { formatPercent, formatUsdDetail } from '@/utils/display-values';
+import { isZeroExactUsd } from '@/utils/exact-usd';
+import OverviewRecommendations from './OverviewRecommendations.vue';
 import { api } from '@/services/api';
-import { completeFrozenRunSleeveLabels } from './run-context';
-import {
-  selectWorkspaceRunPresentation,
-  selectWorkspaceReadiness,
-} from '@/stores/workspace-selectors';
+import { selectWorkspaceReadiness } from '@/stores/workspace-selectors';
 import OverviewStatusAlert from './OverviewStatusAlert.vue';
 import OverviewSyncStatus from './OverviewSyncStatus.vue';
 import EtradeOAuthPanel from '@/components/EtradeOAuthPanel.vue';
@@ -379,90 +267,13 @@ async function refreshExposure(): Promise<void> {
 }
 const portfolio = computed(() => store.portfolio);
 const activePolicy = computed(() => store.activePolicy);
-const runPresentation = computed(() => selectWorkspaceRunPresentation(store, store.currentRun));
-const runDisplayContext = computed(() => runPresentation.value.displayContext);
-const currentRunMatches = computed(() => runPresentation.value.currentRunMatches);
-
-const overviewPending = computed(
-  () =>
-    store.workspaceResourceLoadPending ||
-    store.actionState.syncPortfolio.pending ||
-    store.actionState.runOptimizer.pending ||
-    store.optimizerOperationPending,
-);
-const overviewRun = computed(() => {
-  const run = store.currentRun;
-  if (!run || !currentRunMatches.value) return null;
-  return hasValidRunLinkage(run) ? run : null;
-});
-const overviewReviewRun = computed(() => {
-  const run = store.currentRun;
-  if (store.optimizerOperationPending && run && hasValidRunLinkage(run)) return run;
-  return overviewRun.value;
-});
-const overviewSelection = computed(() => {
-  const run = overviewRun.value;
-  if (!run) return null;
-  try {
-    return selectionFromRun(run);
-  } catch {
-    return null;
-  }
-});
-const overviewSelectedGroupIds = computed(() => overviewSelection.value?.selected_group_ids ?? []);
-const overviewHasSelectedBasket = computed(() => overviewSelectedGroupIds.value.length > 0);
-const overviewGrossLossUsd = computed(() => {
-  const run = overviewRun.value;
-  if (!run || !overviewHasSelectedBasket.value) return null;
-  try {
-    return selectedSellGrossLossUsd(canonicalLegs(run));
-  } catch {
-    return null;
-  }
-});
-const overviewTaxBenefitLabel = computed(() => {
-  const run = overviewRun.value;
-  if (!run || !overviewHasSelectedBasket.value || run.estimated_tax_benefit_usd === null) {
-    return 'Unavailable';
-  }
-  return formatUsd(run.estimated_tax_benefit_usd);
-});
-const overviewTaxBenefitExplanation = computed(() => {
-  const run = overviewRun.value;
-  if (!run || !overviewHasSelectedBasket.value) return 'No selected current recommendation basket';
-  if (run.estimated_tax_benefit_usd === null) {
-    return `Estimate unavailable · ${run.estimated_tax_benefit_status.replaceAll('_', ' ')}`;
-  }
-  return 'API estimate for the selected current basket';
-});
-const overviewRealizedStLabel = computed(() =>
-  overviewRun.value && overviewHasSelectedBasket.value
-    ? formatSignedUsd(overviewRun.value.estimated_realized_st_usd)
-    : 'Unavailable',
-);
-const overviewRealizedLtLabel = computed(() =>
-  overviewRun.value && overviewHasSelectedBasket.value
-    ? formatSignedUsd(overviewRun.value.estimated_realized_lt_usd)
-    : 'Unavailable',
-);
 const policyLabels = computed(() =>
   Object.fromEntries(
     (activePolicy.value?.sleeves ?? []).map((sleeve) => [sleeve.sleeve_key, sleeve.display_name]),
   ),
 );
-const runAllocation = computed(() => overviewRun.value?.portfolio_effects?.allocation ?? null);
-const allocation = computed(() => runAllocation.value ?? portfolio.value?.allocation ?? null);
-const effectLabels = computed(() => {
-  if (!runAllocation.value) return policyLabels.value;
-  const sleeveKeys = [
-    ...Object.keys(runAllocation.value.current?.sleeve_weights_pct ?? {}),
-    ...Object.keys(runAllocation.value.proposed?.sleeve_weights_pct ?? {}),
-    ...Object.keys(runAllocation.value.target?.sleeve_weights_pct ?? {}),
-  ];
-  return completeFrozenRunSleeveLabels(runDisplayContext.value, sleeveKeys);
-});
+const allocation = computed(() => portfolio.value?.allocation ?? null);
 const usTransition = computed(() => {
-  if (overviewRun.value) return overviewRun.value.portfolio_effects?.us_transition ?? null;
   return workspaceReadiness.value.dataReady &&
     !store.workspaceResourceLoadPending &&
     !store.actionState.syncPortfolio.pending
@@ -471,12 +282,6 @@ const usTransition = computed(() => {
 });
 const transitionEtfTickers = computed(() => {
   const key = usTransition.value?.sleeve_key;
-  if (overviewRun.value) {
-    return runDisplayContext.value?.allowed_securities
-      ?.filter((item) => item.sleeve_key === key)
-      .sort((a, b) => a.priority - b.priority)
-      .map((item) => item.ticker);
-  }
   if (store.resourceFreshness.policy.status !== 'fresh') return;
   return activePolicy.value?.sleeves.find((sleeve) => sleeve.sleeve_key === key)?.etfs;
 });
@@ -487,7 +292,7 @@ const gainBudgetLabel = computed(() => {
   if (budget == null) return 'Uncapped';
   const isZero = isZeroExactUsd(budget);
   if (isZero === null) return 'Unavailable';
-  return isZero ? 'Blocks appreciated gains' : `${formatUsd(budget)} cap`;
+  return isZero ? `${formatUsdDetail(budget)} (blocks appreciated gains)` : formatUsdDetail(budget);
 });
 const pricesPending = computed(() => !!store.actionState.refreshPrices?.pending);
 const workspaceReadiness = computed(() =>
@@ -500,6 +305,7 @@ const workspaceReadiness = computed(() =>
     resourceReadsPending: store.workspaceResourceLoadPending,
     syncPending: store.actionState.syncPortfolio.pending || pricesPending.value,
     runPending: store.actionState.runOptimizer.pending,
+    openSavedRunPending: store.actionState.openSavedRun.pending,
   }),
 );
 const accountCounts = computed(() => {
@@ -543,9 +349,4 @@ onMounted(() => {
     { immediate: true },
   );
 });
-
-function usdTone(value: string | null | undefined): string {
-  if (isZeroExactUsd(value) !== false) return '';
-  return isNegativeExactUsd(value) ? 'text-negative' : 'text-positive';
-}
 </script>

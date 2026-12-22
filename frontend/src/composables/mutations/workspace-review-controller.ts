@@ -423,22 +423,39 @@ export function createWorkspaceReviewController({
     return start('runOptimizer', (request_id) => client.createRun({ ...input, request_id }));
   }
 
-  function openSavedRun(runId: string): Promise<OptimizerRecommendationsResponse> {
+  function openSavedRun(
+    runId: string,
+    options: { expectedRevision?: number; isStillRequested?: () => boolean } = {},
+  ): Promise<OptimizerRecommendationsResponse | null> {
     const sequence = ++savedReadSequence;
+    const previousRun = currentRun.value;
+    const stillRequested = () =>
+      sequence === savedReadSequence &&
+      currentRun.value === previousRun &&
+      (options.isStillRequested?.() ?? true);
     return perform('openSavedRun', async () => {
-      const recommendations = await client.getRecommendations(runId);
-      if (recommendations.run_id !== runId) {
-        throw new ApiError(
-          'run_id_mismatch',
-          'The API returned recommendations for a different run',
-        );
-      }
-      if (sequence === savedReadSequence) {
+      try {
+        const recommendations = await client.getRecommendations(runId, options.expectedRevision);
+        if (!stillRequested()) return null;
+        if (recommendations.run_id !== runId) {
+          throw new ApiError('run_id_mismatch', 'The API returned a different saved run');
+        }
+        const revision = recommendations.basket_revision;
+        if (
+          !Number.isSafeInteger(revision) ||
+          revision < 1 ||
+          (options.expectedRevision !== undefined && revision !== options.expectedRevision)
+        ) {
+          throw new ApiError('saved_revision_mismatch', 'The saved revision could not be verified');
+        }
         showOperationResult = false;
         currentRun.value = recommendations;
         state.currentRunView = 'saved';
+        return recommendations;
+      } catch (error) {
+        if (!stillRequested()) return null;
+        throw error;
       }
-      return recommendations;
     });
   }
 

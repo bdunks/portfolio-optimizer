@@ -16,7 +16,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Checkbox } from '@/components/ui/checkbox';
 import { Field, FieldLabel } from '@/components/ui/field';
 import { useWorkspaceStore } from '@/stores/workspace-store';
-import { formatPercent } from '@/utils/display-values';
+import { formatPercentDetail } from '@/utils/display-values';
 import { fractionToPercentString } from '@/utils/exact-usd';
 import { easternTaxYear, transitionUsd } from '@/utils/transition-display';
 
@@ -65,7 +65,7 @@ function finish() {
 }
 
 function rate(value: string | null) {
-  return value === null ? 'Unavailable' : formatPercent(fractionToPercentString(value));
+  return value === null ? 'Unavailable' : formatPercentDetail(fractionToPercentString(value));
 }
 </script>
 

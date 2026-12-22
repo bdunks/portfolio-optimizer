@@ -9,6 +9,7 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import type { TransitionBudgetResponse, TransitionEstimatePreviewResponse } from '@/types/api';
+import { formatUsdDetail } from '@/utils/display-values';
 import { grossLimitStatus, transitionUsd } from '@/utils/transition-display';
 
 const props = defineProps<{
@@ -59,7 +60,7 @@ const columns = computed(() => [
       >
         <TableHead scope="row">{{ label }}</TableHead>
         <TableCell v-for="column in columns" :key="column.label">{{
-          transitionUsd(column.totals[field])
+          formatUsdDetail(column.totals[field], undefined, field !== 'gross_gain_usd')
         }}</TableCell>
       </TableRow>
       <TableRow>
@@ -82,7 +83,7 @@ const columns = computed(() => [
                   column.budget.remaining_gain_budget_usd,
                   column.budget.effective_gain_cap_usd === null ? 'Uncapped' : 'Unavailable',
                 )
-              : '—'
+              : 'Not applicable'
           }}
           <div v-if="column.budget">{{ grossLimitStatus(column.budget) }}</div>
         </TableCell>
@@ -98,7 +99,7 @@ const columns = computed(() => [
                     ? 'Uncapped'
                     : 'Unavailable',
                 )
-              : '—'
+              : 'Not applicable'
           }}
         </TableCell>
       </TableRow>

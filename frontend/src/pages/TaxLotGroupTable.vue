@@ -11,7 +11,7 @@ import {
 } from '@/components/ui/table';
 import BrokerLotIdentity from '@/components/BrokerLotIdentity.vue';
 import type { LotResponse } from '@/types/api';
-import { formatPercent, formatUsd } from '@/utils/display-values';
+import { formatPercentDetail, formatUsdDetail } from '@/utils/display-values';
 import { isNegativeExactUsd, isZeroExactUsd } from '@/utils/exact-usd';
 
 const { ticker, lots, confirmedSellLotIds } = defineProps<{
@@ -76,11 +76,11 @@ function qualityFlagLabel(flag: string): string {
         <TableCell>{{ lot.remaining_shares }}</TableCell>
         <TableCell class="whitespace-normal">
           <span class="block"
-            >{{ formatUsd(lot.adjusted_unit_basis_usd) }} /
-            {{ formatUsd(lot.adjusted_total_basis_usd) }}</span
+            >{{ formatUsdDetail(lot.adjusted_unit_basis_usd) }} /
+            {{ formatUsdDetail(lot.adjusted_total_basis_usd) }}</span
           >
         </TableCell>
-        <TableCell>{{ formatUsd(lot.current_price_usd) }}</TableCell>
+        <TableCell>{{ formatUsdDetail(lot.current_price_usd) }}</TableCell>
         <TableCell class="whitespace-normal">
           <span
             class="block font-semibold"
@@ -90,8 +90,8 @@ function qualityFlagLabel(flag: string): string {
                 lot.quality_flags.includes('position_value_mark_estimated'),
               )
             "
-            >{{ formatUsd(lot.unrealized_pl_usd) }} /
-            {{ formatPercent(lot.unrealized_pl_pct) }}</span
+            >{{ formatUsdDetail(lot.unrealized_pl_usd, undefined, true) }} /
+            {{ formatPercentDetail(lot.unrealized_pl_pct) }}</span
           >
           <span class="mt-1! block text-xs text-muted-foreground">
             {{

@@ -32,6 +32,7 @@ it.each([
     };
     const html = await renderToString(createSSRApp(OverviewSyncStatus));
     expect(html).toContain(label);
+    expect(html).toContain('Portfolio as of Dec 31, 2025, 7:00 PM ET');
     expect(html).toContain(quoteLabel);
   },
 );

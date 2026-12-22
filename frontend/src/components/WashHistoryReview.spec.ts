@@ -3,10 +3,12 @@ import { createPinia } from 'pinia';
 import { createSSRApp, h, type Component, type Slots } from 'vue';
 import { createMemoryHistory, createRouter } from 'vue-router';
 import { expect, it, vi } from 'vitest';
-import ReviewTradesModal from '@/components/ReviewTradesModal.vue';
-import OverviewRecommendations from '@/pages/OverviewRecommendations.vue';
+import AllocationReview from '@/components/AllocationReview.vue';
+import RecommendationOutcome from '@/components/RecommendationOutcome.vue';
+import TradeGroup from '@/components/TradeGroup.vue';
 import RecommendationsPage from '@/pages/RecommendationsPage.vue';
 import { api, type ApiClient } from '@/services/api';
+import { recommendationReviewFixture } from '@/test-utils/recommendation-review-fixture';
 import { createWorkspaceStore } from '@/stores/workspace-store';
 import { estimatePreview } from '@/test-utils/transition-fixture';
 import type {
@@ -16,13 +18,13 @@ import type {
   WashHistoryReviewResponse,
 } from '@/types/api';
 
-// Render the dialog body without the closed browser portal, using the real review content.
-vi.mock('@/components/ui/dialog/DialogContent.vue', async () => {
+// Include the expanded lot text in SSR; connected tests exercise the disclosure interaction.
+vi.mock('@/components/ui/collapsible/CollapsibleContent.vue', async () => {
   const { h, inject } = await import('vue');
   return {
     default: {
       setup(_: unknown, { slots }: { slots: Slots }) {
-        const show = inject('showDialogContent', false);
+        const show = inject('showOrderDetails', false);
         return () => (show ? h('div', slots.default?.()) : null);
       },
     },
@@ -183,26 +185,20 @@ function setup(client: Partial<ApiClient> = {}) {
     getRecommendations: () => Promise.resolve(fixture()),
     ...client,
   })(pinia);
-  function render(component: Component, props = {}, showDialogContent = false) {
+  function render(component: Component, props = {}, showOrderDetails = false) {
     const app = createSSRApp({ render: () => h(component, props) });
     app.use(pinia);
     app.use(createRouter({ history: createMemoryHistory(), routes: [] }));
-    app.provide('showDialogContent', showDialogContent);
+    app.provide('showOrderDetails', showOrderDetails);
     return renderToString(app).then((html) => html.replaceAll(/<!--[^>]*-->/g, ''));
   }
   return { store, render };
 }
 
-it.each([
-  ['Recommendations', RecommendationsPage],
-  ['Overview', OverviewRecommendations],
-] as const)('shows grouped, non-blocking review evidence on %s', async (_, page) => {
+it('shows grouped, non-blocking review evidence on Recommendations', async () => {
   const { store, render } = setup();
   await store.openSavedRun('test-run');
-  const html = await render(
-    page,
-    page === OverviewRecommendations ? { run: store.currentRun, pending: false } : {},
-  );
+  const html = await render(RecommendationsPage);
   expect(html.match(/Manual wash history review/g)).toHaveLength(2);
   expect(html).toMatch(
     /role="region" aria-labelledby="([^"]+)"[^>]*>\s*<div[^>]*id="\1"[^>]*>Group #1 · Manual wash history review/,
@@ -220,45 +216,22 @@ it.each([
   expect(group1).toContain('Verified coverage: 2025-01-03 through 2025-01-30');
   expect(group1).toContain('Uncovered dates: 2025-01-01 through 2025-01-02; 2025-01-31');
   expect(group1).toContain('Informational planning check');
-  if (page === RecommendationsPage) {
-    expect(html.split('Ranked trade groups')[0]).toContain('Synthetic run-wide warning');
-    expect(html.split('Ranked trade groups')[0]).not.toContain('Manual wash history review');
-  }
+  expect(html.split('Ranked trade groups')[0]).toContain('Synthetic run-wide warning');
+  expect(html.split('Ranked trade groups')[0]).not.toContain('Manual wash history review');
 });
 
-it('shows the confirmed Overview basket with disabled SELL controls during another operation', async () => {
-  const { store, render } = setup({
-    getActiveOptimizerOperation: () =>
-      Promise.resolve({ starts_available: false, operation: null }),
-  });
-  await store.openSavedRun('test-run');
-  await store.observeOptimizer();
-  const html = await render(OverviewRecommendations, { run: store.currentRun, pending: true });
-  const control = html.match(
-    /<button[^>]*aria-label="Select SELL group rank 1 for run test-run"[^>]*>/,
-  )?.[0];
-  expect(control).toMatch(/\bdisabled\b/);
-  expect(html).toContain('the last confirmed basket remains read-only');
-  expect(html).toContain('TESTA');
-  expect(html).toContain('20 orders · 4 orders · 4 SELL lots');
-});
-
-it('renders initially unchecked reminders per SELL lot and once per shared BUY', async () => {
+it('offers an optional checklist on a frozen transition plan without pre-opening it', async () => {
   const run = fixture();
   run.frozen_display_context.provisional_transition = estimatePreview.before;
   run.frozen_display_context.transition_revision = 4;
-  const { render, store } = setup();
+  const { render, store } = setup({ getRecommendations: () => Promise.resolve(run) });
   try {
-    const html = await render(ReviewTradesModal, { run, presentationState: 'saved' }, true);
-    expect(html).toContain('not optimizer group selections');
-    const reminders = [...html.matchAll(/<label for="([^"]+)">Reminder for (SELL|BUY)/g)];
-    expect(reminders.map((match) => match[2])).toEqual(['SELL', 'SELL', 'SELL', 'SELL', 'BUY']);
-    for (const [, id] of reminders) {
-      const checkbox = html
-        .match(/<button[^>]*role="checkbox"[^>]*>/g)
-        ?.find((tag) => tag.includes(`id="${id}"`));
-      expect(checkbox).toContain('aria-checked="false"');
-    }
+    await store.openSavedRun(run.run_id);
+    const html = await render(RecommendationsPage, {}, true);
+    expect(html).toContain('Start trade checklist');
+    expect(html).not.toContain('Temporary trade checklist');
+    expect(html).not.toContain('role="checkbox"');
+    expect(html).toContain('#4 · BUY TESTF');
   } finally {
     store.$dispose();
   }
@@ -320,39 +293,86 @@ it('distinguishes frozen stock retirement, sleeve flows and fund composition in 
       },
     },
   };
+  saved.positions_exited_count = 1;
   const { store, render } = setup({ getRecommendations: () => Promise.resolve(saved) });
   await store.openSavedRun(saved.run_id);
   const html = await render(RecommendationsPage);
-  expect(html).toContain('25% of opening stock value');
+  expect(html).toContain('25.00% of opening stock value');
   expect(html).toContain('No gain-enabled alternative was selected.');
   expect(html).toContain('Strongest loss-first');
   expect(html).toContain('Direct stocks vs IVV');
   expect(html).toContain('2025-01-30');
   expect(html).toContain('Technology');
-  expect(html).toContain('-3.5 pp');
-  expect(html).toContain('0.93 pp');
-  expect(html).toContain('Remaining: 150 USD');
+  expect(html).toContain('−3.50 pp');
+  expect(html).toContain('+0.93 pp');
+  expect(html).toContain('Remaining: $150.00');
   expect(html).toContain('Names fully exited: 1');
-  expect(html).toContain('60% of US sleeve');
-  expect(html).toContain('Completion ETFs: 50 USD');
-  expect(html).toContain('Net out of US equities (negative means inflow): 0 USD');
+  expect(html).toContain('Full position exits: <strong>1</strong>.');
+  expect(html).toContain('Individual stocks: TESTA.');
+  expect(html).toContain('60.00% of US sleeve');
+  expect(html).toContain('Completion ETFs: $50.00');
+  expect(html).toContain('No net movement into or out of US equities');
   expect(html).toContain('not executed trades');
 
   delete saved.portfolio_effects.us_transition!.stock_exit;
-  const historical = await render(
-    ReviewTradesModal,
-    { run: saved, presentationState: 'saved' },
-    true,
-  );
+  const historical = await render(RecommendationOutcome, { run: saved });
   expect(historical).toContain('Stock exit metrics unavailable');
   expect(historical).not.toContain('Proposed retirement');
 });
 
+it.each([false, true])(
+  'keeps rejected gains in diagnostics, with a genuine unknown warning present: %s',
+  async (withUnknown) => {
+    const saved = fixture();
+    const rejected = 'gain_candidate_not_selected:insufficient_additional_stock_retirement';
+    const unknown = 'synthetic_unrecognized_warning';
+    saved.warnings = withUnknown ? [rejected, unknown] : [rejected];
+    const { store, render } = setup({ getRecommendations: () => Promise.resolve(saved) });
+    await store.openSavedRun(saved.run_id);
+    const [visible, technical] = (await render(RecommendationsPage)).split(
+      '>Technical details</summary>',
+    );
+    expect(visible).not.toContain(rejected);
+    expect(visible).not.toContain(unknown);
+    expect(visible?.includes('The optimizer returned an additional warning.')).toBe(withUnknown);
+    expect(technical).toContain(`<li>${rejected}</li>`);
+    if (withUnknown) expect(technical).toContain(`<li>${unknown}</li>`);
+    store.$dispose();
+  },
+);
+
+it.each([
+  ['tax_profile_incomplete', 'Unavailable (saved tax profile is incomplete)'],
+  ['optimizer_unavailable', 'Unavailable (the optimizer did not provide a tax estimate)'],
+  ['synthetic_unknown_tax_status', 'Unavailable'],
+])(
+  'explains a missing tax estimate without exposing status code %s in the summary',
+  async (status, copy) => {
+    const saved = fixture();
+    saved.estimated_tax_benefit_status = status;
+    const { store, render } = setup({ getRecommendations: () => Promise.resolve(saved) });
+    await store.openSavedRun(saved.run_id);
+    const [visible, technical] = (await render(RecommendationsPage)).split(
+      '>Technical details</summary>',
+    );
+    const tax = visible?.split('Estimated tax benefit (modeled)</dt>')[1]?.split('</dd>')[0];
+    expect(tax).toMatch(/<dd\b/);
+    expect(tax?.trim().endsWith(`>${copy}`)).toBe(true);
+    expect(visible).not.toContain(status);
+    expect(technical).toContain(`>${status}</dd>`);
+    store.$dispose();
+  },
+);
+
 it('shows the saved cash comparison separately from search limits, DI deferral and dependencies', async () => {
   const saved = fixture();
+  saved.estimated_realized_st_usd = '-3.7654';
+  saved.cash_after_usd = '5.1234';
   saved.warnings = [
     'Individual stocks are on hold. Full exit has not been enabled in Policy.',
     'etf_harvest_variants_truncated',
+    'synthetic_unrecognized_warning',
+    'incomplete_acquisition_history:TESTA',
   ];
   saved.optimizer_metrics = {
     optimizer_status: 'search_incomplete',
@@ -379,34 +399,55 @@ it('shows the saved cash comparison separately from search limits, DI deferral a
   const { store, render } = setup({ getRecommendations: () => Promise.resolve(saved) });
   await store.openSavedRun(saved.run_id);
   const html = await render(RecommendationsPage);
-  expect(html).toContain('best validated basket found');
-  expect(html).toContain('skipped at the search limit');
+  expect(html).toContain('This plan passed validation');
+  expect(html).toContain('etf_harvest_variants_truncated');
+  expect(html).toContain('The optimizer returned an additional warning.');
+  const [visible, technical] = html.split('>Technical details</summary>');
+  expect(visible).not.toContain('synthetic_unrecognized_warning');
+  expect(visible).not.toContain('incomplete_acquisition_history:TESTA');
+  expect(technical).toContain('synthetic_unrecognized_warning');
+  expect(technical).toContain('incomplete_acquisition_history:TESTA');
   expect(html).toContain('Individual stocks are on hold');
   expect(html).toContain('Completion funds are protected.');
-  expect(html).toContain('12.123456789123456789 USD');
-  expect(html).toContain('-4 USD outside band');
-  expect(html).toContain('TESTA 0.25 USD');
-  expect(html).toContain('0.65 USD');
-  expect(html).toContain('Depends on: #1 · SELL TESTA, #2 · SELL TESTB');
+  expect(html).toContain('$12.12');
+  expect(html).not.toMatch(/\(source: [^)]* USD\)/);
+  expect(html).toMatch(/Estimated net gain \/ loss<\/dt><dd[^>]*>−\$3\.77<\/dd>/);
+  expect(html).toMatch(/Cash after<\/dt><dd[^>]*>\$5\.12<\/dd>/);
+  expect(html).toContain('−$4.00 outside band');
+  expect(html).toContain('TESTA $0.25');
+  expect(html).toContain('Net outflow from US equities: $30.00');
+  expect(html).toContain('$0.65');
+  expect(html).toMatch(
+    /<summary[^>]*>Depends on 2 sales<\/summary>\s*<ul[^>]*>\s*<li[^>]*>#1 · SELL TESTA<\/li>\s*<li[^>]*>#2 · SELL TESTB<\/li>/,
+  );
+  expect(html).toContain('Check that required sale proceeds have settled before buying.');
   expect(html).not.toMatch(/<button[^>]*>\s*(Approve|Submit|Place|Preview)/i);
 });
 
 it('reopens saved group notices verbatim in selected basket review, with export still available', async () => {
   const saved = fixture();
+  saved.consolidated_legs[0]!.selected_lots[0]!.adjusted_basis_usd = '11.000000000000000001';
+  saved.optimizer_metrics = { approximate_unit_basis_lot_ids: ['loss-lot-1', 'loss-lot-2'] };
   const { store, render } = setup({ getRecommendations: () => Promise.resolve(saved) });
   await store.openSavedRun(saved.run_id);
-  const page = await render(RecommendationsPage);
-  expect(page).toContain('No validated allocation review was returned for this basket.');
-  expect(page).not.toContain('The planned search finished');
-  const html = await render(
-    ReviewTradesModal,
-    { run: store.currentRun, presentationState: store.currentRunView },
-    true,
-  );
+  const html = await render(RecommendationsPage, {}, true);
+  expect(html).toContain('No validated allocation review was returned for this basket.');
+  expect(html).not.toContain('The planned search finished');
   expect(html).toContain('Historical saved run');
-  expect(html).toContain('20 orders · 4 orders · 4 SELL lots');
-  expect(html).toContain('Depends on: #1 · SELL TESTA, #2 · SELL TESTB');
-  expect(html).toContain('acquired 2023-01-01 · adjusted basis per share 11 USD');
+  expect(html).toContain('20-order maximum · 4 orders · 4 SELL lots');
+  expect(html).toMatch(
+    /<summary[^>]*>Depends on 2 sales<\/summary>\s*<ul[^>]*>\s*<li[^>]*>#1 · SELL TESTA<\/li>\s*<li[^>]*>#2 · SELL TESTB<\/li>/,
+  );
+  expect(html).toContain('Check that required sale proceeds have settled before buying.');
+  expect(html).toContain('Adjusted basis per share');
+  expect(html).toContain('>2023-01-01</dd>');
+  expect(html).toContain('$11.00 · Approximate');
+  expect(html).not.toContain('11.000000000000000001');
+  expect(html.match(/ · Approximate/g)).toHaveLength(2);
+  expect(
+    html.match(/Reported unit basis is approximate; broker total cost is authoritative\./g),
+  ).toHaveLength(1);
+  expect(html).toContain('#4 · BUY TESTF');
   expect(html).toContain('Group #1 · Manual wash history review');
   expect(html).toContain('Group #2 · Manual wash history review');
   expect(html).not.toContain('Group #3 · Manual wash history review');
@@ -416,6 +457,218 @@ it('reopens saved group notices verbatim in selected basket review, with export 
   const exportButton = html.match(/<button\b[^>]*>\s*Export CSV/);
   expect(exportButton?.[0]).toBeTruthy();
   expect(exportButton?.[0]).not.toMatch(/\sdisabled(?:=|\s|>)/);
+});
+
+it('shows newer local data separately from the frozen snapshot and quotes of a saved run', async () => {
+  const { run } = recommendationReviewFixture('orders-20');
+  const { portfolio, policy } = recommendationReviewFixture('shared-buy');
+  const refreshPrices = vi.fn<ApiClient['refreshPrices']>();
+  const syncPortfolio = vi.fn<ApiClient['syncPortfolio']>();
+  const { store, render } = setup({
+    getRecommendations: () => Promise.resolve(run),
+    getPortfolio: () => Promise.resolve(portfolio),
+    getPolicy: () =>
+      Promise.resolve({ policy, defaults: policy, policy_revision_id: run.policy_revision_id }),
+    getHealth: () =>
+      Promise.resolve({
+        status: 'ok',
+        schema_ready: true,
+        broker_mode: 'synthetic',
+        live_broker_enabled: false,
+        order_submission_enabled: false,
+      }),
+    refreshPrices,
+    syncPortfolio,
+  });
+  await store.ensureInitialWorkspace();
+  await store.openSavedRun(run.run_id);
+
+  const page = await render(RecommendationsPage);
+  expect(page).toContain('Local synced snapshot: Jul 5, 2026, 10:30 AM ET');
+  expect(page).toContain('Local prices updated: Jul 5, 2026, 10:29 AM ET');
+  expect(page).toContain('Frozen portfolio snapshot: Apr 6, 2026, 10:30 AM ET');
+  expect(page).toContain('Frozen prices updated: Apr 6, 2026, 10:29 AM ET');
+  expect(page).toContain('Proposed trade date: 2026-04-06');
+  expect(page).toMatch(
+    /<details[^>]*>\s*<summary[^>]*>\s*Frozen source timestamps\s*<\/summary>[\s\S]*?2026-04-06T14:29:12Z[\s\S]*?<\/details>/,
+  );
+
+  expect(refreshPrices).not.toHaveBeenCalled();
+  expect(syncPortfolio).not.toHaveBeenCalled();
+  store.$dispose();
+});
+
+it('shows the plus sign on a positive realized group badge', async () => {
+  const sale = leg('sell-positive', 'TESTA', 1, ['group-1'], ['loss-lot-1', 'gain-lot-2']);
+  sale.selected_lots[0]!.st_lt = 'ST';
+  sale.selected_lots[1]!.adjusted_basis_usd = '4.80';
+  sale.selected_lots[1]!.realized_pl_usd = '5.20';
+  sale.net_st_realized_usd = '-1';
+  sale.net_lt_realized_usd = '5.20';
+  const { render } = setup();
+  const html = await render(TradeGroup, {
+    group: {
+      ...group(1, [sale.leg_id]),
+      impact: {
+        wash_status: 'validated',
+        selected_sell_lots_count: 2,
+        sell_proceeds_usd: sale.estimated_notional_usd,
+        realized_st_usd: sale.net_st_realized_usd,
+        realized_lt_usd: sale.net_lt_realized_usd,
+        replacement_buy_shares: null,
+        replacement_buy_cost_usd: null,
+        cash_after_usd: null,
+        portfolio_effects: null,
+      },
+    } satisfies RecommendationGroupResponse,
+    legs: [sale],
+    allLegs: [sale],
+    sleeveLabel: 'US equities',
+  });
+  expect(html.match(/Realized P\/L [^<]+/)?.[0]).toBe('Realized P/L +$4.20');
+});
+
+it('does not present placeholder figures when the saved search never validated a plan', async () => {
+  const saved = fixture();
+  saved.optimizer_metrics = {
+    optimizer_status: 'search_incomplete',
+    search_evidence: { feasibility_proven: false },
+  };
+  saved.constraints_satisfied = false;
+  saved.estimated_tax_benefit_usd = null;
+  saved.orders_count = 0;
+  saved.lots_sold_count = 0;
+  saved.consolidated_legs = [];
+  saved.groups = [];
+  const { store, render } = setup({ getRecommendations: () => Promise.resolve(saved) });
+  await store.openSavedRun(saved.run_id);
+
+  const html = await render(RecommendationsPage);
+  expect(html).toContain(
+    'The search was inconclusive. It did not validate a plan or rule one out.',
+  );
+  expect(html).not.toContain('This plan passed validation');
+  expect(html).not.toContain('Estimated net gain / loss');
+  expect(html).not.toContain('Estimated tax benefit (modeled)');
+  expect(html).not.toContain('0 orders · 0 SELL lots');
+  store.$dispose();
+});
+
+it('keeps conditional dates, history windows and blocking evidence tied to their exact sale lots', async () => {
+  const saved = fixture();
+  const sale = saved.consolidated_legs[0]!;
+  const other = saved.consolidated_legs[1]!;
+  sale.selected_lots.push(
+    ...['loss-dates', 'loss-history', 'loss-source', 'loss-blocked'].map((broker_lot_id) => ({
+      ...sale.selected_lots[0]!,
+      broker_lot_id,
+    })),
+  );
+  other.selected_lots[0] = { ...sale.selected_lots[0]! };
+  saved.groups[0]!.wash_history_reviews!.push({
+    ...sellReview,
+    broker_lot_ids: ['loss-history'],
+    verified_interval: ['2025-01-10', '2025-01-30'],
+    missing_intervals: [
+      ['2025-01-01', '2025-01-09'],
+      ['2025-01-31', '2025-01-31'],
+    ],
+  });
+  const assessment = {
+    ticker: 'TESTA',
+    planning_eligible: true,
+    trade_group_id: 'sale-source-a',
+    no_buy_through: '2025-03-02',
+    next_eligible_purchase_date: '2025-03-03',
+  };
+  saved.optimizer_metrics = {
+    sale_wash_assessments: [
+      { ...assessment, broker_lot_id: 'loss-lot-1' },
+      { ...assessment, broker_lot_id: 'loss-lot-2' },
+      {
+        ...assessment,
+        broker_lot_id: 'loss-dates',
+        no_buy_through: '2025-03-03',
+        next_eligible_purchase_date: '2025-03-04',
+      },
+      { ...assessment, broker_lot_id: 'loss-history' },
+      { ...assessment, broker_lot_id: 'loss-source', trade_group_id: 'sale-source-b' },
+      {
+        ...assessment,
+        broker_lot_id: 'loss-blocked',
+        planning_eligible: false,
+        blocking_reasons: ['recent_buy'],
+        conflicting_transaction_keys: ['transaction-ref'],
+      },
+      {
+        ...assessment,
+        broker_lot_id: 'loss-lot-1',
+        ticker: 'TESTB',
+        no_buy_through: '2025-03-05',
+        next_eligible_purchase_date: '2025-03-06',
+      },
+    ],
+  };
+  const { store, render } = setup({ getRecommendations: () => Promise.resolve(saved) });
+  await store.openSavedRun(saved.run_id);
+  const collapsed = await render(RecommendationsPage);
+  expect(collapsed).not.toContain('Conditional repurchase restriction');
+  expect(collapsed).toContain('Blocking wash-sale evidence reported');
+  expect(collapsed).toContain('2025-01-01 through 2025-01-09; 2025-01-31');
+
+  const html = await render(RecommendationsPage, {}, true);
+  expect(html).not.toMatch(/<summary[^>]*>Conditional repurchase restriction/);
+  expect(html.match(/Conditional repurchase restriction/g)).toHaveLength(5);
+  expect(html).toMatch(
+    /Conditional repurchase restriction · 2 lots[\s\S]*?avoid buying TESTA through 2025-03-02\.[\s\S]*?2025-03-03\.[\s\S]*?Affected SELL lots: loss-lot-1, loss-lot-2</,
+  );
+  expect(html).toMatch(
+    /avoid buying TESTA through 2025-03-03\.[\s\S]*?2025-03-04\.[\s\S]*?Affected SELL lots: loss-dates</,
+  );
+  expect(html).toMatch(
+    /avoid buying TESTB through 2025-03-05\.[\s\S]*?2025-03-06\.[\s\S]*?Affected SELL lots: loss-lot-1</,
+  );
+  expect(html).toMatch(
+    /Blocking wash-sale evidence reported · 1 lot[\s\S]*?Affected SELL lots: loss-blocked[\s\S]*?Conflicting transaction references: transaction-ref/,
+  );
+  expect(html).toContain('Order reference: sell-a');
+  expect(html).toContain('2025-01-01 through 2025-01-09; 2025-01-31');
+  store.$dispose();
+});
+
+it.each([
+  [['missing-sale'], 'Unresolved funding SELL ID: missing-sale'],
+  [[], 'Funding source unavailable; settled cash funding is not verified.'],
+] as const)(
+  'does not turn missing funding evidence into a cash-funded BUY (%j)',
+  async (ids, message) => {
+    const saved = fixture();
+    saved.consolidated_legs.find((leg) => leg.side === 'BUY')!.dependencies = [...ids];
+    const { store, render } = setup({ getRecommendations: () => Promise.resolve(saved) });
+    await store.openSavedRun(saved.run_id);
+    const html = await render(RecommendationsPage);
+    expect(html).toContain(message);
+    expect(html).not.toContain('Funded from the plan’s opening settled cash');
+    store.$dispose();
+  },
+);
+
+it('withholds plan metrics and trade review when saved basket links cannot be verified', async () => {
+  const saved = fixture();
+  saved.consolidated_legs.shift();
+  const { store, render } = setup({ getRecommendations: () => Promise.resolve(saved) });
+  await store.openSavedRun(saved.run_id);
+
+  const html = await render(RecommendationsPage);
+  expect(html).toContain('Unverified plan');
+  expect(html).toContain('Totals, order review and adjustments are unavailable');
+  expect(html).not.toContain('Confirmed plan scope:');
+  expect(html).not.toContain('Realized ST / LT');
+  expect(html).not.toContain('Ranked trade groups');
+  expect(html).not.toContain('Proposed orders');
+  expect(html).not.toContain('Export CSV');
+  expect(html).not.toContain('Review budget impact');
+  store.$dispose();
 });
 
 it.each([1, 2])('shows a discretionary cash-funded BUY at revision %i', async (revision) => {
@@ -466,12 +719,19 @@ it.each([1, 2])('shows a discretionary cash-funded BUY at revision %i', async (r
   const { store, render } = setup({ getRecommendations: () => Promise.resolve(saved) });
   await store.openSavedRun(saved.run_id);
   const html = await render(RecommendationsPage);
-  expect(html).toContain('1 orders · 0 SELL lots');
+  expect(html).toContain('1 order · 0 SELL lots');
   expect(html).toMatch(/Short-term tax rate<\/dt><dd[^>]*>Unavailable/);
   expect(html).toContain('Fund an underweight sleeve · Bonds');
-  expect(html).toContain('Attributed BUY cost: 10 USD');
+  expect(html).toContain(
+    'Funded from the plan’s opening settled cash; no proposed sale dependencies.',
+  );
+  expect(html).toContain(
+    'Opening settled buying power: $10.00 · Proposed sale proceeds: $0.00 · Proposed purchases: $10.00',
+  );
+  expect(html).toMatch(/Estimated tax benefit \(modeled\)<\/dt><dd[^>]*>Unavailable<\/dd>/);
+  expect(html).toContain('Attributed BUY cost: $10.00');
   expect(html).not.toContain('Replacement purchase:');
-  const cashRow = /<td[^>]*>Cash only<\/td>/;
+  const cashRow = /<th[^>]*scope="row"[^>]*>Cash only<\/th>/;
   if (revision === 2) {
     expect(html).toContain('No SELL groups selected. Only available cash can fund BUYs.');
     expect(html).toContain(
@@ -482,6 +742,81 @@ it.each([1, 2])('shows a discretionary cash-funded BUY at revision %i', async (r
   } else {
     expect(html).toMatch(cashRow);
   }
+});
+
+it('groups equal economic measures, not values that only look equal to cents', async () => {
+  const run = fixture();
+  const lossFirst = { cash_after_usd: '10.001', retired_usd: '100', orders: 2, lots: 1 };
+  run.optimizer_metrics = {
+    comparisons: { cash_only: 'omitted', loss_first: 'validated', funded_no_gain: 'validated' },
+    allocation_review: {
+      stock_exit: 'full',
+      loss_first: lossFirst,
+      funded_no_gain: { ...lossFirst, cash_after_usd: '10001/1000', retired_usd: '100.00' },
+      proposed: { ...lossFirst, cash_after_usd: '10.002' },
+    },
+  };
+  const { render } = setup();
+  const html = await render(AllocationReview, { run, condensed: true });
+  expect(html).toContain('Strongest loss-first / Funded no-gain');
+  expect(html).not.toContain('Funded no-gain / Confirmed basket');
+  const [comparison, exact] = html.split('>Exact reported comparison amounts</summary>');
+  expect(comparison).toContain('$10.00');
+  expect(comparison).not.toMatch(/10\.001|10\.002|10001\/1000/);
+  expect(exact).toContain('Strongest loss-first: 10.001');
+  expect(exact).toContain('Funded no-gain: 10001/1000');
+  expect(exact).toContain('Confirmed basket: 10.002');
+  expect(html).not.toMatch(/\(source: [^)]* USD\)/);
+  expect(html).toMatch(/Cash only<\/th><td[^>]*>Unavailable<\/td>/);
+  expect(html).toContain('Show all original comparison rows');
+  expect(html).toContain('>Funded no-gain</th>');
+  expect(html).toContain('This does not mean the trades are identical.');
+});
+
+it('describes an already-exited stock book without suggesting another stock sale', async () => {
+  const run = fixture();
+  const fundsOnly = {
+    us_sleeve_value_usd: '100',
+    us_sleeve_whole_portfolio_pct: '100',
+    etf_value_usd: '100',
+    etf_pct: '100',
+    direct_index_value_usd: '0',
+    direct_index_pct: '0',
+  };
+  run.optimizer_metrics = {
+    allocation_review: { decision: 'No validated alternative in this search improved on holding.' },
+  };
+  run.portfolio_effects = {
+    allocation: { current: null, proposed: null, target: null },
+    us_transition: {
+      sleeve_key: 'us',
+      label: 'US equities',
+      current: fundsOnly,
+      proposed_basket: fundsOnly,
+      target: { us_sleeve_whole_portfolio_pct: '100' },
+      direct_equity_count: 0,
+      completion_etf_tickers: [],
+      stock_exit: {
+        opening_usd: '0',
+        remaining_usd: '0',
+        retired_usd: '0',
+        retired_pct: null,
+        already_exited: true,
+        exited_tickers: [],
+      },
+    },
+  };
+  run.orders_count = 0;
+  run.lots_sold_count = 0;
+  run.consolidated_legs = [];
+  run.groups = [];
+  const { render } = setup();
+  const html = await render(RecommendationOutcome, { run });
+  expect(html).toContain(
+    'Individual stocks are already exited; there were no opening stock holdings.',
+  );
+  expect(html).toContain('No validated alternative in this search improved on holding.');
+  expect(html).not.toContain('Proposed individual stock reduction');
 });
 
 it('shows each pooled BUY destination and purpose instead of inheriting the SELL sleeve', async () => {
@@ -501,15 +836,15 @@ it('shows each pooled BUY destination and purpose instead of inheriting the SELL
   saved.consolidated_legs = [sell, bonds, us];
   saved.orders_count = 3;
   saved.lots_sold_count = 2;
-  const { render } = setup();
-  const html = await render(OverviewRecommendations, { run: saved, pending: true });
+  const { store, render } = setup({ getRecommendations: () => Promise.resolve(saved) });
+  await store.openSavedRun(saved.run_id);
+  const html = await render(RecommendationsPage);
   const buyRow = (ticker: string) =>
-    html.match(new RegExp(`<tr[^>]*>(?:(?!</tr>).)*>${ticker}</td>(?:(?!</tr>).)*</tr>`))?.[0];
-  expect(buyRow('ALT')).toContain('>Bonds</td>');
-  expect(buyRow('ALT')).toContain('Fund an underweight sleeve');
-  expect(buyRow('ALT')).toContain('Depends on: #1 · SELL TESTA');
-  expect(buyRow('ITOT')).toContain('>US equities</td>');
-  expect(buyRow('ITOT')).toContain('Reinvest pooled proceeds in US equities');
+    html.split(/(?=<li class="min-w-0 py-2)/).find((row) => row.includes(`BUY ${ticker}`));
+  expect(buyRow('ALT')).toContain('Fund an underweight sleeve · Bonds');
+  expect(buyRow('ALT')).toContain('#1 · SELL TESTA');
+  expect(buyRow('ITOT')).toContain('Reinvest pooled proceeds in US equities · US equities');
+  store.$dispose();
 });
 
 it.each(['other run', 'newer revision'] as const)(
@@ -562,7 +897,7 @@ it.each(['other run', 'newer revision'] as const)(
       expect(html).toContain('Saved basket explanation');
       expect(html).not.toContain('Confirmed best-found basket ready');
       expect(html).not.toContain('Cash only: skipped or incomplete');
-      expect(html).toContain('Optimizer starts and selection changes are unavailable');
+      expect(html).toContain('Optimizer starts and plan adjustments are unavailable');
     } finally {
       store.$dispose();
       vi.unstubAllGlobals();

@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Synthetic recommendation review</title>
+  </head>
+  <body>
+    <nav aria-label="Synthetic review cases" class="flex flex-wrap gap-4 border-b px-4 py-2">
+      <a href="?case=orders-20">19 orders / 92 lots</a>
+      <a href="?case=full-portfolio">46 orders / 155 lots</a>
+      <a href="?case=shared-buy">Two groups / shared buy</a>
+      <a href="?case=shared-buy&amp;checklist">Shared BUY checklist</a>
+      <a href="?case=full-portfolio&amp;view=saved">Saved full-portfolio plan</a>
+      <a href="?case=full-portfolio&amp;compare">Compare saved plans</a>
+    </nav>
+    <div id="app"></div>
+    <script type="module">
+      import { createApp } from 'vue';
+      import RecommendationsPage from '@/pages/RecommendationsPage.vue';
+      import { reviewCase } from './recommendation-review-fixture';
+      import { prepareRecommendationReview } from './recommendation-review-workspace';
+      import '@/styles/globals.css';
+
+      if (import.meta.env.DEV) {
+        const params = new URLSearchParams(location.search);
+        const example = reviewCase(params.get('case'));
+        const { pinia, router } = await prepareRecommendationReview(
+          example,
+          params.get('view') === 'saved' ? 'saved' : 'current',
+          params.has('checklist'),
+          params.has('compare'),
+        );
+        createApp(RecommendationsPage).use(pinia).use(router).mount('#app');
+      }
+    </script>
+  </body>
+</html>

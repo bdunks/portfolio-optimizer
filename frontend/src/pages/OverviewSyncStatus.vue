@@ -3,6 +3,7 @@ import { computed } from 'vue';
 import { PopoverContent, PopoverPortal, PopoverRoot, PopoverTrigger } from 'reka-ui';
 import { useWorkspaceStore } from '@/stores/workspace-store';
 import { formatUsd } from '@/utils/display-values';
+import { formatEasternInstant } from '@/utils/date-display';
 
 import { Button } from '@/components/ui/button';
 
@@ -66,7 +67,7 @@ const label = computed(() =>
         ></span>
         <span class="min-w-0 break-all">{{
           portfolio?.status === 'ready'
-            ? `Portfolio as of ${portfolio.as_of}`
+            ? `Portfolio as of ${formatEasternInstant(portfolio.as_of)}`
             : portfolio
               ? 'Not synced'
               : 'Loading'
@@ -82,7 +83,7 @@ const label = computed(() =>
             !portfolio.positions.length
               ? 'No holdings to price'
               : oldestQuote
-                ? `Oldest held quote: ${oldestQuote}`
+                ? `Oldest held quote: ${formatEasternInstant(oldestQuote)}`
                 : 'Held quotes unavailable'
           }}
         </span>
@@ -135,9 +136,19 @@ const label = computed(() =>
             >
               <dt class="text-muted-foreground">E*TRADE held prices</dt>
               <dd>Last trade, not an executable price</dd>
-              <dd>Oldest broker quote: {{ oldestQuote ?? 'Unavailable' }}</dd>
+              <dd>Oldest broker quote: {{ formatEasternInstant(oldestQuote) }}</dd>
               <dd>Broker status: {{ quoteStatuses.join(', ') || 'Not reported' }}</dd>
-              <dd>Prices updated locally: {{ portfolio.prices_updated_at ?? 'Not reported' }}</dd>
+              <dd>
+                Prices updated locally: {{ formatEasternInstant(portfolio.prices_updated_at) }}
+              </dd>
+            </div>
+            <div v-if="portfolio?.status === 'ready'">
+              <dt class="text-muted-foreground">Source timestamps</dt>
+              <dd class="break-words">Snapshot: {{ portfolio.as_of || 'Unavailable' }}</dd>
+              <dd class="break-words">
+                Local prices updated: {{ portfolio.prices_updated_at || 'Unavailable' }}
+              </dd>
+              <dd v-if="oldestQuote" class="break-words">Oldest held quote: {{ oldestQuote }}</dd>
             </div>
           </dl>
           <section aria-label="Data coverage">

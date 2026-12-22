@@ -2,6 +2,7 @@
 import { computed, onMounted, useId } from 'vue';
 import { LoaderCircle, Play } from '@lucide/vue';
 import { ToggleGroupItem, ToggleGroupRoot } from 'reka-ui';
+import PortfolioDataTimes from '@/components/PortfolioDataTimes.vue';
 import { Button } from '@/components/ui/button';
 import { useWorkspaceStore } from '@/stores/workspace-store';
 import { optimizerModeLabel } from '@/utils/optimizer-mode';
@@ -87,11 +88,14 @@ async function runOptimizer(): Promise<void> {
       }}
       Plans use local holdings and prices; other account activity may be missing. No sync or price
       refresh is started.
-      <template v-if="store.portfolio?.status === 'ready'">
-        Portfolio sync as of {{ store.portfolio.as_of }} · Prices updated
-        {{ store.portfolio.prices_updated_at ?? 'not reported' }}.
-      </template>
     </p>
+    <PortfolioDataTimes
+      v-if="store.portfolio?.status === 'ready'"
+      class="text-xs text-muted-foreground"
+      source="local"
+      :snapshot-at="store.portfolio.as_of"
+      :prices-updated-at="store.portfolio.prices_updated_at"
+    />
     <p v-if="active && store.transitionPlanningAvailable" class="m-0 text-xs text-muted-foreground">
       Replanning uses current local inputs and the transition's latest counted estimates. Without
       changes the same plan may return. After external trades, sync before planning again to refresh

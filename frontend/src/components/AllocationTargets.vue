@@ -21,15 +21,14 @@
         class="allocation-content grid min-w-0 items-center gap-4 @min-[36rem]:grid-cols-[minmax(0,1fr)_auto]"
       >
         <WorkspaceTableFrame label="Portfolio allocation weights">
-          <Table class="min-w-[440px]">
+          <Table class="min-w-[285px]">
             <TableCaption class="sr-only">
-              Current, proposed basket, and policy target allocation weights
+              Current and policy target allocation weights
             </TableCaption>
             <TableHeader>
               <TableRow>
                 <TableHead scope="col">Sleeve</TableHead>
                 <TableHead scope="col" class="text-right">Current (%)</TableHead>
-                <TableHead scope="col" class="text-right">Proposed basket (%)</TableHead>
                 <TableHead scope="col" class="text-right">Policy target (%)</TableHead>
               </TableRow>
             </TableHeader>
@@ -46,9 +45,6 @@
                 </TableHead>
                 <TableCell class="text-right tabular-nums">{{
                   value(allocation.current?.sleeve_weights_pct[key])
-                }}</TableCell>
-                <TableCell class="text-right tabular-nums">{{
-                  value(allocation.proposed?.sleeve_weights_pct[key])
                 }}</TableCell>
                 <TableCell class="text-right tabular-nums">{{
                   value(allocation.target?.sleeve_weights_pct[key])
@@ -123,7 +119,10 @@
               }}
             </template>
             <template v-if="item.last_attempted_at">
-              · last attempted {{ item.last_attempted_at }}
+              · last attempted
+              <time :datetime="item.last_attempted_at" :title="item.last_attempted_at">{{
+                formatEasternInstant(item.last_attempted_at)
+              }}</time>
             </template>
             <template v-if="item.last_attempt_status === 'failure'">
               · latest refresh failed
@@ -138,6 +137,7 @@
 
 <script setup lang="ts">
 import { computed } from 'vue';
+import { formatEasternInstant } from '@/utils/date-display';
 import type { AllocationResponse, ExposureCacheTickerResponse } from '@/types/api';
 import {
   Table,
@@ -167,7 +167,6 @@ const allocation = computed(() => props.allocation);
 const sleeveKeys = computed(() => [
   ...new Set([
     ...Object.keys(props.allocation?.current?.sleeve_weights_pct ?? {}),
-    ...Object.keys(props.allocation?.proposed?.sleeve_weights_pct ?? {}),
     ...Object.keys(props.allocation?.target?.sleeve_weights_pct ?? {}),
   ]),
 ]);

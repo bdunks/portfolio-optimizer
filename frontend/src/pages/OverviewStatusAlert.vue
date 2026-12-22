@@ -6,7 +6,7 @@
   >
     <AlertDescription>
       <p v-if="!dataReady">
-        Recommendations are not ready. Confirm the portfolio and policy data before relying on them.
+        Confirm portfolio and policy data before starting a new plan. Saved plans use frozen inputs.
       </p>
       <ul v-if="actionErrors.length">
         <li v-for="item in actionErrors" :key="item.name">
@@ -62,7 +62,7 @@ const actionLabels: Record<(typeof names)[number], string> = {
   syncPortfolio: 'Sync portfolio',
   refreshPrices: 'Refresh prices',
   runOptimizer: 'Run optimizer',
-  recalculateSelection: 'Recalculate selection',
+  recalculateSelection: 'Adjust plan',
 };
 const actionErrors = computed(() =>
   names.flatMap((name) => {

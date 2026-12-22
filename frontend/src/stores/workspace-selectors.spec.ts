@@ -249,7 +249,7 @@ describe('shared workspace lifecycle selectors', () => {
         policy: { status: 'error', confirmedAt: null },
       }),
     ).toEqual([
-      'The latest portfolio request failed; cached data is being shown. Last confirmed 2026-01-01T00:00:00Z.',
+      'The latest portfolio request failed; cached data is being shown. Last confirmed Dec 31, 2025, 7:00 PM ET.',
       'active policy data is unavailable because the latest request failed.',
     ]);
   });

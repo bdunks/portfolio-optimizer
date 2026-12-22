@@ -1,0 +1,33 @@
+export const easternTimeZone = 'America/New_York';
+
+const easternInstant = new Intl.DateTimeFormat('en-US', {
+  timeZone: easternTimeZone,
+  year: 'numeric',
+  month: 'short',
+  day: 'numeric',
+  hour: 'numeric',
+  minute: '2-digit',
+  hour12: true,
+});
+const calendarDatePattern = /^\d{4}-\d{2}-\d{2}$/;
+const offsetInstantPattern =
+  /^(\d{4}-\d{2}-\d{2})T(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?(?:Z|[+-](?:[01]\d|2[0-3]):?[0-5]\d)$/;
+
+function isCalendarDate(value: string): boolean {
+  if (!calendarDatePattern.test(value)) return false;
+  const midnight = new Date(`${value}T00:00:00Z`);
+  // Date accepts some impossible days by normalizing into the next month.
+  return Number.isFinite(midnight.getTime()) && midnight.toISOString().startsWith(`${value}T`);
+}
+
+export function formatCalendarDate(value: string | null | undefined): string {
+  return value && isCalendarDate(value) ? value : 'Unavailable';
+}
+
+export function formatEasternInstant(value: string | null | undefined): string {
+  if (!value) return 'Unavailable';
+  const date = offsetInstantPattern.exec(value)?.[1];
+  if (!date || !isCalendarDate(date)) return 'Unavailable';
+  const instant = Date.parse(value.replace(/\.\d+/, ''));
+  return Number.isFinite(instant) ? `${easternInstant.format(instant)} ET` : 'Unavailable';
+}

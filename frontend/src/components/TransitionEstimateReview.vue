@@ -1,18 +1,40 @@
 <script setup lang="ts">
-import { computed, onMounted, onScopeDispose, useId } from 'vue';
+import {
+  computed,
+  nextTick,
+  onMounted,
+  onScopeDispose,
+  shallowRef,
+  useId,
+  useTemplateRef,
+} from 'vue';
 import ApiActionError from '@/components/ApiActionError.vue';
 import TransitionBudgetTable from '@/components/TransitionBudgetTable.vue';
 import { Alert, AlertDescription } from '@/components/ui/alert';
+import {
+  AlertDialog,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogTitle,
+  AlertDialogTrigger,
+} from '@/components/ui/alert-dialog';
 import { Button } from '@/components/ui/button';
 import { useWorkspaceStore } from '@/stores/workspace-store';
-import type { TransitionEstimatePreviewInput } from '@/types/api';
+import type {
+  TransitionEstimatePreviewInput,
+  TransitionEstimatePreviewResponse,
+} from '@/types/api';
 import { transitionUsd } from '@/utils/transition-display';
+import PortfolioDataTimes from '@/components/PortfolioDataTimes.vue';
+import { formatCalendarDate } from '@/utils/date-display';
 
 const props = defineProps<{ identity: TransitionEstimatePreviewInput }>();
 const store = useWorkspaceStore();
 const transition = store.transition;
 const state = transition.state;
 const headingId = useId();
+const heading = useTemplateRef<HTMLHeadingElement>('heading');
 function sameIdentity(identity: TransitionEstimatePreviewInput) {
   return (
     identity.run_id === props.identity.run_id &&
@@ -21,6 +43,17 @@ function sameIdentity(identity: TransitionEstimatePreviewInput) {
     identity.expected_transition_revision === props.identity.expected_transition_revision
   );
 }
+const frozenRun = computed(() => {
+  const run = store.currentRun;
+  const context = run?.frozen_display_context;
+  return run &&
+    run.run_id === props.identity.run_id &&
+    run.basket_revision === props.identity.basket_revision &&
+    context?.provisional_transition?.budget.transition_id === props.identity.transition_id &&
+    context.transition_revision === props.identity.expected_transition_revision
+    ? run
+    : null;
+});
 const syncPending = computed(() => store.actionState.syncPortfolio.pending);
 const preview = computed(() => {
   const result = state.preview;
@@ -36,6 +69,21 @@ const counted = computed(() => {
   return receipt && sameIdentity(receipt.identity) ? receipt : null;
 });
 const evidenceBlock = computed(transition.evidenceBlockReason);
+const transitionStatus = computed(() =>
+  state.ready && !state.loading && !state.writing ? state.value : null,
+);
+const planningBlock = computed(() => {
+  switch (transitionStatus.value?.planning_block_reason) {
+    case 'paused':
+      return 'The transition is paused. Resume it in Policy before counting.';
+    case 'tax_year_changed':
+      return 'The tax year changed. Finish the transition and review saved tax facts in Policy before starting another.';
+    case 'tax_facts_changed':
+      return 'Saved tax assumptions changed. Finish the transition and review saved tax facts in Policy before starting another.';
+    default:
+      return null;
+  }
+});
 const liveBudget = computed(() => {
   const budget = transition.currentBudget();
   return state.value?.status !== 'finished' &&
@@ -44,7 +92,7 @@ const liveBudget = computed(() => {
     : null;
 });
 const missingLiveBudget = computed(() => {
-  const value = state.ready && !state.loading && !state.writing ? state.value : null;
+  const value = transitionStatus.value;
   if (value?.provisional && value.provisional.budget.transition_id !== props.identity.transition_id)
     return 'A different transition is now open. This acknowledgment does not describe its headroom.';
   if (value?.status === 'finished')
@@ -60,25 +108,47 @@ const actualTax = computed(() =>
   store.resourceFreshness.policy.status === 'fresh' ? store.policy?.policy?.settings : null,
 );
 const reviewable = computed(() => transition.canReview(props.identity));
-const confirmable = computed(() => transition.canConfirm(props.identity));
+const confirmable = computed(
+  () => frozenRun.value !== null && transition.canConfirm(props.identity),
+);
+const confirmation = shallowRef<TransitionEstimatePreviewResponse | null>(null);
+const confirmationValid = computed(
+  () => confirmation.value !== null && confirmation.value === preview.value && confirmable.value,
+);
+function setConfirmation(open: boolean) {
+  confirmation.value = open && confirmable.value ? preview.value : null;
+}
 onMounted(() => void store.loadTransition());
 onScopeDispose(transition.clearPreview);
 
-function count() {
-  if (!confirmable.value) return;
-  void transition.count(props.identity);
+async function count() {
+  if (!confirmationValid.value) return;
+  setConfirmation(false);
+  await transition.count(props.identity);
+  await nextTick();
+  // The preview trigger can disappear after counting. Do not override a user's new focus.
+  if (document.activeElement === document.body) heading.value?.focus();
 }
 </script>
 
 <template>
-  <section class="grid gap-3" :aria-labelledby="headingId">
-    <h3 :id="headingId" class="m-0 text-base font-semibold">
+  <section class="grid min-w-0 gap-3" :aria-labelledby="headingId">
+    <h3 :id="headingId" ref="heading" tabindex="-1" class="m-0 text-base font-semibold">
       Advance with the frozen basket estimate
     </h3>
-    <p class="m-0 text-sm">
-      Run {{ identity.run_id }} · basket revision {{ identity.basket_revision }}. Review and count
-      the frozen estimate without syncing. Counting does not verify execution.
-    </p>
+    <div class="grid gap-1 text-sm">
+      <h4 class="m-0 text-sm font-semibold">Frozen plan evidence</h4>
+      <p class="m-0">
+        Basket revision {{ identity.basket_revision }}. Review and count the frozen estimate without
+        syncing. Counting does not verify execution.
+      </p>
+      <PortfolioDataTimes
+        v-if="frozenRun"
+        source="frozen"
+        :snapshot-at="frozenRun.as_of"
+        :prices-updated-at="frozenRun.prices_updated_at"
+      />
+    </div>
     <Alert variant="warning">
       <AlertDescription>
         The whole estimate is counted, even if you skipped trades, filled only part of the basket,
@@ -90,13 +160,16 @@ function count() {
       <h4 class="m-0 text-sm font-semibold">Broker-synced holdings and cash</h4>
       <p class="m-0">
         {{ portfolio.position_count }} positions · Cash {{ transitionUsd(portfolio.cash_usd) }} ·
-        Settled buying power {{ transitionUsd(portfolio.settled_buying_power_usd) }}. Full-sync as
-        of {{ portfolio.as_of }} · Prices updated
-        {{ portfolio.prices_updated_at ?? 'Unavailable' }}.
+        Settled buying power {{ transitionUsd(portfolio.settled_buying_power_usd) }}.
         <span v-if="store.resourceFreshness.portfolio.status !== 'fresh'"
           >Last known data; current status is unverified.</span
         >
       </p>
+      <PortfolioDataTimes
+        source="local"
+        :snapshot-at="portfolio.as_of"
+        :prices-updated-at="portfolio.prices_updated_at"
+      />
       <details v-if="portfolio.positions.length">
         <summary>Show synced holdings</summary>
         <ul class="m-0 list-disc pl-5">
@@ -128,6 +201,14 @@ function count() {
       evidence again before deciding whether to confirm.
     </p>
     <p v-if="evidenceBlock" role="status" class="m-0 text-sm">{{ evidenceBlock }}</p>
+    <Alert v-if="planningBlock" variant="warning" role="status">
+      <AlertDescription>
+        {{ planningBlock }}
+        <template v-if="transitionStatus?.provisional"
+          >Transition tax year: {{ transitionStatus.provisional.budget.tax_year }}.</template
+        >
+      </AlertDescription>
+    </Alert>
     <Button
       v-if="evidenceBlock || state.previewError"
       type="button"
@@ -159,10 +240,13 @@ function count() {
         <TransitionBudgetTable :budget="liveBudget" />
       </template>
       <p v-else class="m-0 text-sm">{{ missingLiveBudget }}</p>
+      <p class="m-0 text-sm">
+        After external trades, we recommend Sync Portfolio in Overview before planning again.
+        Refresh Prices alone does not update holdings, lots, cash or wash history. You can continue
+        without syncing.
+      </p>
       <p v-if="canPlanAfterCount" class="m-0 text-sm">
-        Close this review to use Plan Next Batch. After external trades, we recommend Sync Portfolio
-        in Overview first. You can continue without syncing, but holdings, lots, and cash may be out
-        of date.
+        When you’re ready, use Plan Next Batch under New plan.
       </p>
     </template>
     <template v-else>
@@ -177,7 +261,7 @@ function count() {
         >Review frozen estimate</Button
       >
       <p
-        v-if="!reviewable && !syncPending && !state.loading && !state.writing"
+        v-if="!reviewable && !planningBlock && !syncPending && !state.loading && !state.writing"
         class="m-0 text-sm"
         role="status"
       >
@@ -186,11 +270,11 @@ function count() {
       </p>
       <template v-if="preview">
         <p class="m-0 text-sm" role="status">
-          {{ preview.proposed_trade_date }} · {{ preview.order_count }} consolidated orders ·
-          {{ preview.sell_lots.length }} SELL lots.
+          Proposed trade date: {{ formatCalendarDate(preview.proposed_trade_date) }} ·
+          {{ preview.order_count }} consolidated orders · {{ preview.sell_lots.length }} SELL lots.
         </p>
         <p class="m-0 text-sm">
-          Current per-basket ceilings:
+          Tax year {{ preview.before.budget.tax_year }} · Current per-basket ceilings:
           {{ transitionUsd(preview.current_per_basket_gain_cap_usd, 'Uncapped') }} gross gains ·
           {{ transitionUsd(preview.current_per_basket_tax_cap_usd, 'Uncapped') }} incremental tax.
         </p>
@@ -203,15 +287,42 @@ function count() {
         </Alert>
         <TransitionBudgetTable :budget="preview.before" :preview="preview" />
       </template>
-      <Button
-        type="button"
-        class="justify-self-start"
-        v-if="preview"
-        :disabled="!confirmable"
-        :aria-busy="state.writing"
-        @click="count"
-        >Confirm counting the whole estimate</Button
-      >
+      <AlertDialog :open="confirmation !== null" @update:open="setConfirmation">
+        <AlertDialogTrigger v-if="preview" as-child>
+          <Button type="button" class="justify-self-start" :disabled="!confirmable">
+            Continue to confirmation
+          </Button>
+        </AlertDialogTrigger>
+        <AlertDialogContent>
+          <AlertDialogTitle class="text-lg font-semibold"
+            >Count the whole estimate?</AlertDialogTitle
+          >
+          <AlertDialogDescription class="text-sm">
+            <template v-if="confirmation">
+              Basket revision {{ confirmation.basket_revision }} ·
+              {{ confirmation.order_count }} orders · {{ confirmation.sell_lots.length }} SELL lots.
+            </template>
+            Count the entire frozen plan once against provisional limits, even if trades were
+            skipped, partially filled, or left unchecked. This does not change actual YTD or synced
+            holdings.
+          </AlertDialogDescription>
+          <p class="m-0 text-sm">
+            Skipped losses, different fills and unrelated trades can leave you with less headroom
+            than the estimate shows.
+          </p>
+          <p v-if="!confirmationValid" role="status" class="m-0 text-sm text-warning">
+            The reviewed evidence changed or is unavailable. Go back and review the estimate again.
+          </p>
+          <div class="flex flex-wrap justify-end gap-2">
+            <AlertDialogCancel as-child>
+              <Button type="button" variant="outline">Back without counting</Button>
+            </AlertDialogCancel>
+            <Button type="button" :disabled="!confirmationValid" @click="count">
+              Confirm counting the whole estimate
+            </Button>
+          </div>
+        </AlertDialogContent>
+      </AlertDialog>
     </template>
   </section>
 </template>

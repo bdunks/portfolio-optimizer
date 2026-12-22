@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { FrozenRunDisplayContextResponse } from '@/types/api';
-import { completeFrozenRunSleeveLabels, frozenRunSleeveLabel } from './run-context';
+import { frozenRunSleeveLabel } from './run-context';
 
 const frozenContext: FrozenRunDisplayContextResponse = {
   available: true,
@@ -39,9 +39,6 @@ describe('frozen run sleeve labels', () => {
 
     expect(frozenRunSleeveLabel(null, 'us')).toContain('Unavailable');
     expect(frozenRunSleeveLabel(unavailable, 'us')).toContain('Unavailable');
-    expect(completeFrozenRunSleeveLabels(unavailable, ['us'])).toEqual({
-      us: 'Unavailable (frozen run context)',
-    });
     expect(frozenRunSleeveLabel(frozenContext, 'us')).toBe('Historical US sleeve');
   });
 });

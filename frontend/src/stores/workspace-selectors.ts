@@ -10,6 +10,7 @@ import type {
   WorkspaceResourceFreshness,
   WorkspaceResourceKey,
 } from '../types/workspace-resources';
+import { formatEasternInstant } from '../utils/date-display';
 
 type RunView = 'current' | 'saved' | 'stale' | null;
 type ActivePolicy = PolicyDocument & { id: string };
@@ -261,7 +262,9 @@ export function selectResourceFreshnessNotices(
     const state: ResourceFreshness | undefined = freshness[key];
     if (!state || (state.status !== 'stale' && state.status !== 'error')) return [];
     if (state.status === 'stale') {
-      const confirmed = state.confirmedAt ? ` Last confirmed ${state.confirmedAt}.` : '';
+      const confirmed = state.confirmedAt
+        ? ` Last confirmed ${formatEasternInstant(state.confirmedAt)}.`
+        : '';
       return [`The latest ${label} request failed; cached data is being shown.${confirmed}`];
     }
     return [`${label} data is unavailable because the latest request failed.`];

@@ -231,7 +231,7 @@ it('offers an optional checklist on a frozen transition plan without pre-opening
     expect(html).toContain('Start trade checklist');
     expect(html).not.toContain('Temporary trade checklist');
     expect(html).not.toContain('role="checkbox"');
-    expect(html).toContain('#4 · BUY TESTF');
+    expect(html).toMatch(/>#4<\/span>\s*BUY<\/span>\s*<strong[^>]*>TESTF</);
   } finally {
     store.$dispose();
   }
@@ -439,15 +439,15 @@ it('reopens saved group notices verbatim in selected basket review, with export 
     /<summary[^>]*>Depends on 2 sales<\/summary>\s*<ul[^>]*>\s*<li[^>]*>#1 · SELL TESTA<\/li>\s*<li[^>]*>#2 · SELL TESTB<\/li>/,
   );
   expect(html).toContain('Check that required sale proceeds have settled before buying.');
-  expect(html).toContain('Adjusted basis per share');
-  expect(html).toContain('>2023-01-01</dd>');
+  expect(html).toContain('Adjusted basis / share');
+  expect(html).toContain('>2023-01-01</td>');
   expect(html).toContain('$11.00 · Approximate');
   expect(html).not.toContain('11.000000000000000001');
   expect(html.match(/ · Approximate/g)).toHaveLength(2);
   expect(
     html.match(/Reported unit basis is approximate; broker total cost is authoritative\./g),
   ).toHaveLength(1);
-  expect(html).toContain('#4 · BUY TESTF');
+  expect(html).toMatch(/>#4<\/span>\s*BUY<\/span>\s*<strong[^>]*>TESTF</);
   expect(html).toContain('Group #1 · Manual wash history review');
   expect(html).toContain('Group #2 · Manual wash history review');
   expect(html).not.toContain('Group #3 · Manual wash history review');
@@ -860,7 +860,11 @@ it('shows each pooled BUY destination and purpose instead of inheriting the SELL
   await store.openSavedRun(saved.run_id);
   const html = await render(RecommendationsPage);
   const buyRow = (ticker: string) =>
-    html.split(/(?=<li class="min-w-0 py-2)/).find((row) => row.includes(`BUY ${ticker}`));
+    html
+      .split(/(?=<div class="order-grid order-row)/)
+      .find(
+        (row) => /BUY<\/span>\s*<strong[^>]*>/.test(row) && row.includes(`>${ticker}</strong>`),
+      );
   expect(buyRow('ALT')).toContain('Fund an underweight sleeve · Bonds');
   expect(buyRow('ALT')).toContain('#1 · SELL TESTA');
   expect(buyRow('ITOT')).toContain('Reinvest pooled proceeds in US equities · US equities');

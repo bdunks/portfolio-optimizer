@@ -1,7 +1,9 @@
 <template>
   <div class="my-1 text-xs text-muted-foreground [overflow-wrap:anywhere]">
     <details v-if="links.length">
-      <summary class="cursor-pointer">
+      <summary
+        class="w-fit cursor-pointer rounded-sm py-1 font-medium text-primary hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-card"
+      >
         {{
           missingLinks
             ? 'Funding links incomplete'

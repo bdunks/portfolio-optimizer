@@ -1,7 +1,7 @@
 <template>
   <div class="@container">
     <section
-      class="mx-auto grid min-w-0 max-w-[1200px] grid-cols-[minmax(0,1fr)] gap-4 bg-card px-4 py-4 text-card-foreground @min-[680px]:my-4 @min-[680px]:w-[calc(100%-2rem)] @min-[680px]:rounded-lg @min-[680px]:border @min-[680px]:px-6 @min-[680px]:py-5 @min-[1024px]:px-8"
+      class="mx-auto grid min-w-0 max-w-[1200px] grid-cols-[minmax(0,1fr)] gap-3 @min-[680px]:gap-4 bg-card px-4 py-4 text-card-foreground @min-[680px]:my-4 @min-[680px]:w-[calc(100%-2rem)] @min-[680px]:rounded-lg @min-[680px]:border @min-[680px]:px-6 @min-[680px]:py-5 @min-[1024px]:px-8"
       data-recommendations-root
       aria-labelledby="recommendations-title"
     >
@@ -121,6 +121,7 @@
         v-if="currentRun"
         class="flex min-w-0 flex-wrap items-start gap-y-1 text-sm @min-[680px]:gap-x-5"
         aria-label="Run summary"
+        @toggle.capture="keepAnalysisSummaryInView"
       >
         <RecommendationOutcome v-if="showConfirmedMetrics" :run="currentRun" :result="result">
           <template #cautions>
@@ -133,12 +134,11 @@
             </p>
             <Alert
               v-if="planWarnings.length || (result && !result.noPlan && currentRun.orders_count)"
-              variant="warning"
               role="region"
               aria-label="Plan cautions"
-              class="my-1 min-w-0 basis-full rounded-sm"
+              class="my-1 min-w-0 basis-full rounded-none border-0 border-s-3 border-warning bg-transparent py-0 ps-3 pe-0"
             >
-              <AlertDescription class="grid gap-1 wrap-anywhere">
+              <AlertDescription class="grid gap-1 wrap-anywhere text-warning">
                 <div v-if="result && !result.noPlan && currentRun.orders_count" role="status">
                   {{ result.message }}
                 </div>
@@ -671,6 +671,18 @@ const filteredGroups = computed(() => {
     .filter((group) => activeSleeve.value === null || group.sleeve_key === activeSleeve.value)
     .sort((left, right) => left.rank - right.rank);
 });
+function keepAnalysisSummaryInView(event: Event): void {
+  const summary = document.activeElement;
+  if (!summary?.matches('.analysis-disclosure > summary') || summary.parentElement !== event.target)
+    return;
+
+  // The toggle can wrap the summary onto a different line. Leave room for its focus ring.
+  const { top, bottom } = summary.getBoundingClientRect();
+  const ring = 4; // 2px outline plus 2px offset
+  const height = document.documentElement.clientHeight;
+  const delta = top < ring ? Math.floor(top - ring) : Math.ceil(bottom + ring - height);
+  if (top < ring || delta > 0) window.scrollBy({ top: delta, behavior: 'instant' });
+}
 async function openAdjustment(): Promise<void> {
   beginAdjustment();
   await nextTick();
@@ -716,7 +728,7 @@ onMounted(async () => {
 }
 
 :deep(.analysis-disclosure > summary) {
-  padding-block: 0.75rem;
+  padding-block: 0.375rem;
   color: var(--primary);
   cursor: pointer;
   font-weight: 500;
@@ -729,10 +741,6 @@ onMounted(async () => {
 @container (width >= 680px) {
   :deep(.analysis-disclosure:not([open])) {
     width: auto;
-  }
-
-  :deep(.analysis-disclosure > summary) {
-    padding-block: 0.375rem;
   }
 }
 </style>

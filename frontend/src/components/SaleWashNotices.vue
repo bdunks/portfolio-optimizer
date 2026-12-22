@@ -1,31 +1,33 @@
 <template>
-  <ul
-    v-if="notices.size"
-    class="my-1 grid list-none gap-1 p-0 text-xs text-muted-foreground [overflow-wrap:anywhere]"
-  >
-    <li v-for="[key, notice] in notices" :key="key">
+  <ul v-if="notices.size" class="my-2 grid list-none gap-2 p-0 text-xs wrap-anywhere">
+    <li
+      v-for="[key, notice] in notices"
+      :key="key"
+      class="border-s-2 ps-2"
+      :class="kind === 'blocking' ? 'border-negative text-negative' : 'border-warning text-warning'"
+    >
       <component :is="kind === 'blocking' ? 'details' : 'div'">
-        <summary v-if="kind === 'blocking'" class="cursor-pointer font-medium text-warning">
+        <summary v-if="kind === 'blocking'" class="cursor-pointer font-semibold">
           Blocking wash-sale evidence reported · {{ notice.lotIds.size }}
           {{ notice.lotIds.size === 1 ? 'lot' : 'lots' }}
         </summary>
-        <p v-else class="my-1 font-medium">
+        <p v-else class="m-0 font-semibold">
           Conditional repurchase restriction · {{ notice.lotIds.size }}
           {{ notice.lotIds.size === 1 ? 'lot' : 'lots' }}
         </p>
-        <p v-if="kind === 'blocking'" class="my-1">
+        <p v-if="kind === 'blocking'" class="mt-1 mb-0">
           The frozen assessment reported a blocker, not a manual history check.
         </p>
-        <p v-else class="my-1">
+        <p v-else class="mt-1 mb-0">
           Only if this proposed sale is executed: avoid buying {{ leg.ticker }} through
           {{ notice.through }}. Next eligible purchase date under this restriction:
           {{ notice.next }}.
         </p>
-        <p class="my-1">Affected SELL lots: {{ [...notice.lotIds].join(', ') }}</p>
-        <p v-if="notice.reasons.length" class="my-1">
+        <p class="mt-1 mb-0">Affected SELL lots: {{ [...notice.lotIds].join(', ') }}</p>
+        <p v-if="notice.reasons.length" class="mt-1 mb-0">
           Reported reasons: {{ notice.reasons.join(', ') }}
         </p>
-        <p v-if="notice.conflicts.length" class="my-1">
+        <p v-if="notice.conflicts.length" class="mt-1 mb-0">
           Conflicting transaction references: {{ notice.conflicts.join(', ') }}
         </p>
       </component>

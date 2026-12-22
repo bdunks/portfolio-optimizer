@@ -1,5 +1,11 @@
 <template>
-  <Alert v-if="notices.size" variant="info" role="region" :aria-labelledby="titleId">
+  <Alert
+    v-if="notices.size"
+    variant="info"
+    role="region"
+    :aria-labelledby="titleId"
+    class="rounded-none border-0 border-s-3 border-info bg-transparent py-0 ps-3 pe-0"
+  >
     <AlertTitle :id="titleId">Group #{{ group.rank }} · Manual wash history review</AlertTitle>
     <AlertDescription>
       <p class="m-0!">

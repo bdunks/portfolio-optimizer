@@ -33,9 +33,14 @@ it.each([
     expect(html).toMatch(/Estimated tax benefit \(modeled\)<\/dt><dd[^>]*>\$0\.00<\/dd>/);
     expect(html).toContain('Strongest loss-first / Funded no-gain / Confirmed basket');
     expect(html).toContain(`${orders} orders · ${orders - 2} SELL · 2 BUY · ${lots} SELL lots`);
-    expect(html.match(/<span[^>]*>#\d+ · (?:BUY|SELL) QX[A-Z]{2}</g)).toHaveLength(orders);
-    expect(html).toContain('Show 13 SELL lots for QXAA (#1)');
-    expect(html).not.toContain('Broker lot ID: REVIEW-QXAA-13');
+    const sequence = [
+      ...html.matchAll(/class="order-side"[^>]*>[^<]*<span[^>]*>#(\d+)<\/span>\s*(?:BUY|SELL)/g),
+    ].map(([, number]) => Number(number));
+    expect(sequence).toEqual(Array.from({ length: orders }, (_, index) => index + 1));
+    expect(html).toMatch(
+      /aria-expanded="false"[^>]*aria-label="Show 13 SELL lots for QXAA \(#1\)"/,
+    );
+    expect(html).not.toContain('QXAA SELL lots for order #1');
     const fundingLists = [
       ...html.matchAll(/<summary[^>]*>Depends on (\d+) sales<\/summary>\s*<ul[^>]*>(.*?)<\/ul>/g),
     ];
@@ -78,7 +83,7 @@ it('renders two selectable groups with a shared purchase and distinct wash evide
   expect(html).toContain('3 orders · 2 SELL · 1 BUY · 3 SELL lots');
   expect(html).not.toContain('Start trade checklist');
   expect(html).not.toContain('role="checkbox"');
-  expect(html.match(/>#3 · BUY QXFU</g)).toHaveLength(1);
+  expect(html.match(/>#3<\/span>\s*BUY<\/span>\s*<strong[^>]*>QXFU</g)).toHaveLength(1);
   const orders = html.split('aria-labelledby="orders-title"')[1]?.split('</section>')[0];
   expect(orders).toMatch(/<button[^>]*id="adjust-plan"[^>]*>\s*Adjust plan\s*<\/button>/);
   expect(orders).toContain('Shared by group priorities: 1, 2');

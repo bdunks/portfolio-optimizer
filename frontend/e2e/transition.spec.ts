@@ -64,7 +64,7 @@ test('an applied sale-group revision clears temporary reminders without changing
   await page.keyboard.press('Space');
   await expect(editor.getByRole('status')).toContainText('1 unapplied change');
   const orders = page.getByRole('region', { name: 'Proposed orders' });
-  await expect(orders).toContainText('SELL AAPL');
+  await expect(orders.getByRole('button', { name: /Show 2 SELL lots for AAPL/ })).toBeVisible();
   const startChecklist = orders.getByRole('button', { name: 'Start trade checklist' });
   const lotReminder = orders.getByRole('checkbox', {
     name: /Reminder for SELL AAPL lot opening-one/,
@@ -92,7 +92,7 @@ test('an applied sale-group revision clears temporary reminders without changing
   await expect(
     page.getByRole('region', { name: 'Order tools' }).getByRole('button', { name: 'Adjust plan' }),
   ).toBeEnabled();
-  await expect(orders.getByText(/SELL AAPL/)).toHaveCount(0);
+  await expect(orders.getByRole('button', { name: /SELL lots for AAPL/ })).toHaveCount(0);
   await entry.click();
   await expect(choice).not.toBeChecked();
   await expect(editor.getByText(/Include to request its saved sales again/)).toBeVisible();
@@ -217,6 +217,33 @@ test('two local planning modes share one explicitly advanced provisional transit
   await page.keyboard.press('Escape');
   await expect(exportMenu).toBeHidden();
   await expect(exportTrigger).toBeFocused();
+
+  const technical = page.getByText('Technical details', { exact: true });
+  const viewport = page.viewportSize()!;
+  await technical.focus();
+  // Leave room for the closed trigger at the bottom but not for its wrapped open position.
+  const bottom = await technical.evaluate((summary) => summary.getBoundingClientRect().bottom);
+  await page.setViewportSize({ ...viewport, height: Math.ceil(bottom) + 4 });
+  await expect(technical).toBeInViewport({ ratio: 1 });
+  await page.keyboard.press('Enter');
+  await expect(technical.locator('..')).toHaveAttribute('open', '');
+  await expect(technical).toBeInViewport({ ratio: 1 });
+  await expect(technical).toBeFocused();
+  await expect(technical).toHaveCSS('outline-style', 'solid');
+
+  // Closing pulls the same trigger up into the compact row.
+  await technical.evaluate((summary) =>
+    window.scrollBy(0, summary.getBoundingClientRect().top - 4),
+  );
+  await expect(technical).toBeInViewport({ ratio: 1 });
+  await page.keyboard.press('Space');
+  await expect(technical.locator('..')).not.toHaveAttribute('open', '');
+  await expect(technical).toBeInViewport({ ratio: 1 });
+  await expect(technical).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(budgetToggle).toBeFocused();
+  await page.setViewportSize(viewport);
+  await exportTrigger.focus();
   expect(downloads).toEqual([]);
 
   // A second local client publishes a newer selection while this review still shows the old one.
@@ -282,12 +309,12 @@ test('two local planning modes share one explicitly advanced provisional transit
   await page.keyboard.press('Space');
   const hideLots = orders.getByRole('button', { name: /Hide 2 SELL lots for AAPL/ });
   await expect(hideLots).toBeFocused();
-  await expect(orders.getByText('Broker lot ID: opening-one')).toBeVisible();
-  await expect(orders.getByText('Broker lot ID: opening-two')).toBeVisible();
+  await expect(orders.getByRole('rowheader', { name: 'opening-one', exact: true })).toBeVisible();
+  await expect(orders.getByRole('rowheader', { name: 'opening-two', exact: true })).toBeVisible();
   await orders.getByRole('button', { name: 'Collapse visible lots' }).click();
-  await expect(orders.getByText('Broker lot ID: opening-one')).toBeHidden();
+  await expect(orders.getByRole('rowheader', { name: 'opening-one', exact: true })).toBeHidden();
   await orders.getByRole('button', { name: 'Expand visible lots' }).click();
-  await expect(orders.getByText('Broker lot ID: opening-one')).toBeVisible();
+  await expect(orders.getByRole('rowheader', { name: 'opening-one', exact: true })).toBeVisible();
   const csvResponse = page.waitForResponse((response) => {
     const url = new URL(response.url());
     return url.pathname === `${path}/export` && url.searchParams.get('format') === 'csv';
@@ -342,7 +369,7 @@ test('two local planning modes share one explicitly advanced provisional transit
   await expect(recent).toBeFocused();
   await expect(identity.getByRole('heading', { name: 'Current plan' })).toBeVisible();
   await expect(identity).toContainText('Confirmed plan scope: Full portfolio');
-  await expect(orders.getByText('Broker lot ID: opening-one')).toBeVisible();
+  await expect(orders.getByRole('rowheader', { name: 'opening-one', exact: true })).toBeVisible();
   expect(writes).toEqual([`${transition}/start`, runs, runs]);
   const startChecklist = orders.getByRole('button', { name: 'Start trade checklist' });
   const endChecklist = orders.getByRole('button', { name: 'End trade checklist' });

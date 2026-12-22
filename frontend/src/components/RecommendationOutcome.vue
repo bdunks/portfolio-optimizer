@@ -157,7 +157,7 @@ function ceiling(value: JSONValue | undefined): string {
         :class="
           compact
             ? 'grid-cols-1 sm:grid-cols-3'
-            : 'my-1 grid-cols-2 border-y py-2 @min-[1024px]:grid-cols-4 [&>div]:min-w-0 [&_dt]:text-xs [&_dd]:mt-1 [&_dd]:text-lg/6 [&_dd]:font-semibold @min-[1024px]:[&_dd]:text-xl/7'
+            : 'my-1 grid-cols-2 border-y py-2 @min-[1024px]:grid-cols-4 [&>div]:row-span-2 [&>div]:grid [&>div]:min-w-0 [&>div]:grid-rows-subgrid [&>div]:gap-1 [&_dt]:text-xs [&_dd]:text-lg/6 [&_dd]:font-semibold @min-[1024px]:[&_dd]:text-xl/7'
         "
       >
         <div v-if="!compact">

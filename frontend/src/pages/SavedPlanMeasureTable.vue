@@ -36,7 +36,7 @@ const columns = ['A · Reference', 'B', 'B − A'];
         v-for="row in rows"
         :key="row.label"
         role="row"
-        class="grid grid-cols-3 py-1 tabular-nums @min-[36rem]:table-row"
+        class="grid grid-cols-1 @min-[17rem]:grid-cols-3 py-1 tabular-nums @min-[36rem]:table-row"
       >
         <TableHead
           role="rowheader"

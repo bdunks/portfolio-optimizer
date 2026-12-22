@@ -364,6 +364,80 @@ it('uses each saved sleeve target and does not subtract dollar gaps defined by d
   expect(result.allocation[0]?.values).toEqual(['$16,000.00', '$0.00', '—']);
 });
 
+it('keeps confirmed outcomes but withholds unsupported targets and gaps when a plan contradicts itself', () => {
+  const [a, b] = recommendationPolicyComparisonPlans();
+  a!.portfolio_effects!.allocation.target!.sleeve_weights_pct.us = '59';
+  const forward = savedPlanMeasures(a!, b!);
+  const reverse = savedPlanMeasures(b!, a!);
+  expect(forward.inputs).toMatchObject({
+    compatible: false,
+    matched: false,
+    differenceLimit: expect.stringContaining('Conflicting saved targets'),
+  });
+  expect(forward.summary).toBe('Saved proposal outcomes');
+  expect(forward.changedSettings.some(({ label }) => label === 'US equities target')).toBe(false);
+  expect(forward.rows[0]?.values).toEqual(['$32,000.00', '$50,000.00', '—']);
+  expect(reverse.rows[0]?.values).toEqual(['$50,000.00', '$32,000.00', '—']);
+  expect(forward.sleeves.find(({ label }) => label === 'US equities')).toMatchObject({
+    values: ['63.60%', '60.00%', '—'],
+    detail: [
+      ['Conflicting saved targets'],
+      expect.arrayContaining(['Target 60.00% · gap 0.00 pp']),
+    ],
+  });
+  expect(reverse.sleeves.find(({ label }) => label === 'US equities')?.detail?.[1]).toEqual([
+    'Conflicting saved targets',
+  ]);
+  expect(forward.allocation[0]?.values).toEqual(['Unavailable', '$0.00', '—']);
+});
+
+it('does not treat conflicting target-only sleeve keys as changed policy when the source matches', () => {
+  const [a, b] = comparisonPair();
+  b.portfolio_effects = {
+    allocation: { current: null, proposed: null, target: { sleeve_weights_pct: { extra: '1' } } },
+    us_transition: null,
+  };
+  const missing = savedPlanMeasures(a, b);
+  expect(missing.inputs).toMatchObject({ scopeOnly: true, compatible: true });
+  expect(missing.savedSettings.find(({ label }) => label === 'extra target')?.values).toEqual([
+    'Not provided',
+    '1.00%',
+    '—',
+  ]);
+  a.portfolio_effects = {
+    allocation: { current: null, proposed: null, target: { sleeve_weights_pct: { extra: '2' } } },
+    us_transition: null,
+  };
+  for (const [left, right] of [
+    [a, b],
+    [b, a],
+  ] as const) {
+    const result = savedPlanMeasures(left, right);
+    expect(result.inputs).toMatchObject({ status: 'Unknown', scopeOnly: false, compatible: false });
+    expect(result.share).toBeNull();
+    expect(result.changedSettings).toEqual([]);
+    expect(result.savedSettings.find(({ label }) => label === 'extra target')?.values).toEqual([
+      left === a ? '2.00%' : '1.00%',
+      right === b ? '1.00%' : '2.00%',
+      '—',
+    ]);
+  }
+});
+
+it('matches equivalent targets by sleeve key across frozen policy and allocation', () => {
+  const [a, b] = comparisonPair();
+  b.frozen_display_context.sleeves = b.frozen_display_context.sleeves!.toReversed();
+  b.frozen_display_context.sleeves.find(({ sleeve_key }) => sleeve_key === 'us')!.target_pct =
+    '60.00';
+  b.portfolio_effects = {
+    allocation: { current: null, proposed: null, target: { sleeve_weights_pct: { us: '60.0' } } },
+    us_transition: null,
+  };
+  const result = savedPlanMeasures(a, b);
+  expect(result.inputs).toMatchObject({ status: 'Matching', scopeOnly: true, compatible: true });
+  expect(result.changedSettings).toEqual([]);
+  expect(result.share).toBe(savedPlanMeasures(...comparisonPair()).share);
+});
 it('withholds unsupported differences without inventing settings or hiding a shared BUY count', () => {
   const a = recommendationReviewFixture('shared-buy').run;
   const b = { ...a, run_id: 'different', basket_revision: 2, policy_revision_id: 'other' };

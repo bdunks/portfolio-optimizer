@@ -59,7 +59,12 @@ function openingAmounts(plan: Plan) {
     ['opening portfolio value', plan.portfolio_effects?.allocation.current?.total_portfolio_usd],
   ] as const;
 }
-export function frozenPlanComparison(reference: Plan, compared: Plan) {
+export function frozenPlanComparison(
+  reference: Plan,
+  compared: Plan,
+  leftSleeves = sleeveEvidence(reference),
+  rightSleeves = sleeveEvidence(compared),
+) {
   const a = reference.frozen_display_context;
   const b = compared.frozen_display_context;
   const aReview = review(reference);
@@ -98,14 +103,12 @@ export function frozenPlanComparison(reference: Plan, compared: Plan) {
           a.policy_revision_id,
           a.revision_number ?? undefined,
           a.settings ?? undefined,
-          a.sleeves ?? undefined,
           a.allowed_securities ?? undefined,
         ],
         [
           b.policy_revision_id,
           b.revision_number ?? undefined,
           b.settings ?? undefined,
-          b.sleeves ?? undefined,
           b.allowed_securities ?? undefined,
         ],
       ],
@@ -132,26 +135,51 @@ export function frozenPlanComparison(reference: Plan, compared: Plan) {
   const leftSource = reportedText(reference.source_checksum);
   const rightSource = reportedText(compared.source_checksum);
   const matched = !!leftSource && leftSource === rightSource;
+  const conflictingTargets = new Set<string>();
+  let differentTargets = false;
+  let differentSleeves = false;
+  for (const key of new Set([...leftSleeves.keys(), ...rightSleeves.keys()])) {
+    const left = leftSleeves.get(key);
+    const right = rightSleeves.get(key);
+    const order = compareReportedUsd(left?.target, right?.target);
+    const different = order === -1 || order === 1;
+    differentTargets ||= different;
+    differentSleeves ||= conflicts(left?.policy, right?.policy);
+    if (left?.conflicting || right?.conflicting || (matched && different)) {
+      conflictingTargets.add(key);
+    }
+  }
+  if (differentSleeves) differences.push('frozen sleeves');
+  if (differentTargets) differences.push('saved sleeve targets');
   // This identifies a usable opening baseline, not equality of all frozen inputs.
-  const compatible = matched
-    ? differences.length === 0
-    : !!leftSource &&
-      !!rightSource &&
-      !differentOpening &&
-      opening.every(([, left, right]) => left !== undefined && left === right) &&
-      amounts.slice(0, 3).every(([, order]) => order === 0);
-  const differenceLimit = compatible
-    ? null
-    : differentOpening
-      ? 'The opening snapshots differ. Outcome differences are withheld.'
-      : 'There is not enough consistent evidence to show outcome differences.';
-  const compatibility = { compatible, differenceLimit, matched: matched && compatible };
+  const compatible =
+    !conflictingTargets.size &&
+    (matched
+      ? differences.length === 0
+      : !!leftSource &&
+        !!rightSource &&
+        !differentOpening &&
+        opening.every(([, left, right]) => left !== undefined && left === right) &&
+        amounts.slice(0, 3).every(([, order]) => order === 0));
+  const differenceLimit = conflictingTargets.size
+    ? 'Conflicting saved targets prevent a reliable comparison. Outcome differences are withheld.'
+    : compatible
+      ? null
+      : differentOpening
+        ? 'The opening snapshots differ. Outcome differences are withheld.'
+        : 'There is not enough consistent evidence to show outcome differences.';
+  const compatibility = {
+    compatible,
+    differenceLimit,
+    matched: matched && compatible,
+    conflictingTargets,
+  };
   const adjusted = reference.basket_revision > 1 || compared.basket_revision > 1;
   const revisionReason = adjusted
     ? ' At least one revision was adjusted for a fixed selection of SELL lots, not planned fresh for its scope.'
     : '';
   const visible = differences.length ? ` Reported differences: ${differences.join('; ')}.` : '';
-  if (matched && differences.length) {
+  if (matched && (differences.length || conflictingTargets.size)) {
     return {
       status: 'Unknown',
       reason: `The reported frozen inputs contradict the matching source identity.${visible}${revisionReason}`,
@@ -389,18 +417,45 @@ function numericAssumption(
   return { row, changed, supplied: valid(a) || valid(b) };
 }
 
-function sleevePolicy(plan: Plan | null) {
+const conflictingTargetLabel = 'Conflicting saved targets';
+
+function sleeveEvidence(plan: Plan | null) {
   const context = plan?.frozen_display_context;
+  const allocation = plan?.portfolio_effects?.allocation;
+  const policies = new Map(
+    (context?.available ? (context.sleeves ?? []) : []).map(
+      ({ sleeve_key, target_pct, ...policy }) => [sleeve_key, { target_pct, policy }],
+    ),
+  );
+  const targets = new Map(Object.entries(allocation?.target?.sleeve_weights_pct ?? {}));
+  const weights = new Map(Object.entries(allocation?.proposed?.sleeve_weights_pct ?? {}));
+  const keys = new Set([...policies.keys(), ...targets.keys(), ...weights.keys()]);
   return new Map(
-    (context?.available ? (context.sleeves ?? []) : []).map((sleeve) => [
-      sleeve.sleeve_key,
-      sleeve,
-    ]),
+    [...keys].map((key) => {
+      const frozen = policies.get(key);
+      const projected = targets.get(key);
+      const order = compareReportedUsd(frozen?.target_pct, projected);
+      const conflicting = order === -1 || order === 1;
+      return [
+        key,
+        {
+          policy: frozen?.policy,
+          target: conflicting ? undefined : (frozen?.target_pct ?? projected),
+          weight: weights.get(key),
+          conflicting,
+        },
+      ];
+    }),
   );
 }
 
 export function savedPlanMeasures(reference: Plan | null, compared: Plan | null) {
-  const inputs = reference && compared ? frozenPlanComparison(reference, compared) : null;
+  const leftSleeves = sleeveEvidence(reference);
+  const rightSleeves = sleeveEvidence(compared);
+  const inputs =
+    reference && compared
+      ? frozenPlanComparison(reference, compared, leftSleeves, rightSleeves)
+      : null;
   const compatible = inputs?.compatible === true;
   const a = comparisonValues(reference);
   const b = comparisonValues(compared);
@@ -501,38 +556,41 @@ export function savedPlanMeasures(reference: Plan | null, compared: Plan | null)
       numericAssumption(label, aBudget?.[key], bBudget?.[key], formatUsd, formatSignedUsd, true),
     );
   }
-  const leftSleeves = sleevePolicy(reference);
-  const rightSleeves = sleevePolicy(compared);
-  const leftAllocation = reference?.portfolio_effects?.allocation;
-  const rightAllocation = compared?.portfolio_effects?.allocation;
-  const sleeveKeys = new Set([
-    ...leftSleeves.keys(),
-    ...rightSleeves.keys(),
-    ...Object.keys(leftAllocation?.proposed?.sleeve_weights_pct ?? {}),
-    ...Object.keys(rightAllocation?.proposed?.sleeve_weights_pct ?? {}),
-  ]);
+  const sleeveKeys = new Set([...leftSleeves.keys(), ...rightSleeves.keys()]);
   let sameBands = sleeveKeys.size > 0;
   const sleeves = [...sleeveKeys].map((key): ComparisonRow => {
-    const left = leftSleeves.get(key);
-    const right = rightSleeves.get(key);
+    const leftEvidence = leftSleeves.get(key);
+    const rightEvidence = rightSleeves.get(key);
+    const left = leftEvidence?.policy;
+    const right = rightEvidence?.policy;
     const label =
       left && right && left.display_name !== right.display_name
         ? `${left.display_name} / ${right.display_name}`
         : (left?.display_name ?? right?.display_name ?? key);
-    const leftWeight = leftAllocation?.proposed?.sleeve_weights_pct[key];
-    const rightWeight = rightAllocation?.proposed?.sleeve_weights_pct[key];
-    const leftTarget = leftAllocation?.target?.sleeve_weights_pct[key] ?? left?.target_pct;
-    const rightTarget = rightAllocation?.target?.sleeve_weights_pct[key] ?? right?.target_pct;
+    const leftWeight = leftEvidence?.weight;
+    const rightWeight = rightEvidence?.weight;
+    const leftTarget = leftEvidence?.target;
+    const rightTarget = rightEvidence?.target;
     const leftBand = left?.drift_band_pp;
     const rightBand = right?.drift_band_pp;
     sameBands &&=
       compareReportedUsd(leftTarget, rightTarget) === 0 &&
       compareReportedUsd(leftBand, rightBand) === 0;
-    addSetting(
-      numericAssumption(`${label} target`, leftTarget, rightTarget, formatPercent, (amount) =>
-        formatPercentagePoints(amount, true),
-      ),
+    const targetSetting = numericAssumption(
+      `${label} target`,
+      leftTarget,
+      rightTarget,
+      formatPercent,
+      (amount) => formatPercentagePoints(amount, true),
     );
+    if (inputs?.conflictingTargets.has(key)) {
+      targetSetting.changed = false;
+      targetSetting.row.values[2] = '—';
+    }
+    if (leftEvidence?.conflicting) targetSetting.row.values[0] = conflictingTargetLabel;
+    if (rightEvidence?.conflicting) targetSetting.row.values[1] = conflictingTargetLabel;
+    targetSetting.supplied ||= !!leftEvidence?.conflicting || !!rightEvidence?.conflicting;
+    addSetting(targetSetting);
     addSetting(
       numericAssumption(
         `${label} band`,
@@ -567,8 +625,11 @@ export function savedPlanMeasures(reference: Plan | null, compared: Plan | null)
         supplied: x !== null || y !== null,
       });
     }
-    const detail = (plan: Plan | null, weight: Amount, target: Amount, band: Amount) => {
-      if (!plan || (weight == null && target == null && band == null)) return [];
+    const detail = (plan: Plan | null, evidence: typeof leftEvidence) => {
+      if (!plan || !evidence) return [];
+      if (evidence.conflicting) return [conflictingTargetLabel];
+      const { weight, target } = evidence;
+      const band = evidence.policy?.drift_band_pp;
       const gap = delta(target ?? null, weight ?? null);
       const reported = reportedRecord(reportedRecord(review(plan)?.sleeves)?.[key]);
       const outside = reportedText(reported?.outside_band_usd);
@@ -600,13 +661,12 @@ export function savedPlanMeasures(reference: Plan | null, compared: Plan | null)
           ? formatPercentagePoints(delta(leftWeight, rightWeight), true)
           : '—',
       ],
-      detail: [
-        detail(reference, leftWeight, leftTarget, leftBand),
-        detail(compared, rightWeight, rightTarget, rightBand),
-      ],
+      detail: [detail(reference, leftEvidence), detail(compared, rightEvidence)],
     };
   });
   const comparableBands = compatible && sameBands;
+  const leftBandGapUnavailable = [...leftSleeves.values()].some(({ conflicting }) => conflicting);
+  const rightBandGapUnavailable = [...rightSleeves.values()].some(({ conflicting }) => conflicting);
   const onlyTickers = (left: string[] | null, right: string[] | null) =>
     left && right
       ? left.filter((ticker) => !right.includes(ticker)).join(', ') || 'None'
@@ -680,15 +740,15 @@ export function savedPlanMeasures(reference: Plan | null, compared: Plan | null)
     allocation: [
       dollars(
         'Total dollars outside allocation bands',
-        a.bandGap,
-        b.bandGap,
+        leftBandGapUnavailable ? null : a.bandGap,
+        rightBandGapUnavailable ? null : b.bandGap,
         false,
         comparableBands,
       ),
       dollars(
         'Cash needed to reach lower bands',
-        a.cashNeeded,
-        b.cashNeeded,
+        leftBandGapUnavailable ? null : a.cashNeeded,
+        rightBandGapUnavailable ? null : b.cashNeeded,
         false,
         comparableBands,
       ),

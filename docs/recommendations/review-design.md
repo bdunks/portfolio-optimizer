@@ -2,6 +2,8 @@
 
 **Design reference · m-022 / A1 · t-0266** — proposed experience, not a description of the shipped UI. The primary question is **“What would this plan change, and what do I need to check?”** A person should not have to open another report to find their first order.
 
+For appearance and density, see the [app-wide visual conventions](../design/README.md) and [responsive results reference](../design/recommendations.html). This guide and the annotated studies describe the workflow.
+
 Open [the six annotated studies](review-mockups.html) in a browser directly from disk. No server, build, data file or network connection is needed. If a Markdown viewer shows source, open the HTML file itself. The dark index, captions and margin notes are for reviewers, not the app. Expand the disclosures and try the reminder boxes; other controls are drawings. All dates, identifiers, securities and amounts are fictional. Excerpts are not a proposal to truncate real orders.
 
 | Study | What to inspect | Delivery |

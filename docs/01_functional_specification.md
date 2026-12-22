@@ -1,6 +1,7 @@
 # Portfolio Optimizer — Functional Specification
 
 **Scope:** Local, single-user, single-account decision-support app for one managed E\*TRADE brokerage account.
+**Visual design:** [App-wide conventions and layouts](design/README.md).
 **UI reference:** `docs/portfolio_tax_optimizer_reference.html` (visual/layout reference only; illustrative numbers never override this spec).
 
 **Recommendations:** Start with [how the optimizer chooses trades](optimizer/README.md). The [optimizer financial rules](optimizer/functional_specification.md) are part of this specification. This app plans trades; it does not account for fills or submit orders.

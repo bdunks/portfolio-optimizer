@@ -1,0 +1,246 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Compare saved plans · Layout reference · Synthetic outcomes</title>
+  <style>
+    * { box-sizing: border-box }
+    :root {
+      --frame: #edf3f6;
+      --paper: #fff;
+      --ink: #172f3e;
+      --quiet: #526773;
+      --rule: #d9e2e6;
+      --input: #788d99;
+      --teal: #00635b;
+      --on-teal: #fff;
+        --detail: #f5f9f9;
+      --warning: #745018;
+      --marker: #b57c25;
+    }
+    :root:has(#dark:checked) {
+      color-scheme: dark;
+      --frame: #091421;
+      --paper: #102031;
+      --ink: #eef6fa;
+      --quiet: #b5c9d5;
+      --rule: #2d4556;
+      --input: #809aaa;
+      --teal: #67d5bf;
+      --on-teal: #07221e;
+        --detail: #132c35;
+      --warning: #ffd489;
+      --marker: #e1ab4c;
+    }
+    body {
+      margin: 0;
+      padding: 24px 32px;
+      font: 0.875rem/1.43 system-ui, sans-serif;
+      font-variant-numeric: tabular-nums;
+      background: var(--frame);
+      color: var(--ink);
+    }
+    main, footer { max-width: 1024px; margin: auto }
+    main { background: var(--paper); border: 1px solid var(--rule); border-radius: 10px; padding: 24px 32px }
+    h1, h2, p { margin: 0 }
+    h1 { font-size: 1.5rem; line-height: 1.25; font-weight: 650; letter-spacing: -.03em }
+    h2 { font-size: 1.75rem; line-height: 1.22; font-weight: 600; letter-spacing: -.03em; text-wrap: pretty }
+    header, footer, .plans, .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px }
+    header, footer, .plans { justify-content: space-between }
+    header { border-bottom: 1px solid var(--rule); padding-bottom: 16px }
+    .actions { color: var(--teal); font-weight: 550 }
+    .button { color: var(--ink); border: 1px solid var(--input); padding: 7px 12px; border-radius: 6px }
+    .plans, small, footer, thead th { color: var(--quiet); font-size: .8125rem }
+    .plans { margin: 20px 0 12px }
+    .plans b { display: block; font-size: .875rem; font-weight: 650; color: var(--ink) }
+    .note { color: var(--warning); border-left: 3px solid var(--marker); padding-left: 12px; margin: 16px 0 }
+    table { width: 100%; border-collapse: collapse; line-height: 1.4 }
+    th, td { padding: 9px 8px; text-align: right; font-weight: 400 }
+    th:first-child { text-align: left; padding-left: 0; width: 36% }
+    tr > :last-child { padding-right: 0 }
+    thead th { font-weight: 500; vertical-align: bottom }
+    tbody tr { border-top: 1px solid var(--rule) }
+    td { white-space: nowrap }
+    main > table { margin-bottom: 12px }
+    main > table td:last-child, main > table tbody tr:nth-child(-n+2) th { font-weight: 600 }
+    details { border-top: 1px solid var(--rule) }
+    summary {
+      color: var(--teal);
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 4px 12px;
+      font-weight: 550;
+      cursor: pointer;
+      padding: 14px 0;
+      list-style: none;
+    }
+    summary::-webkit-details-marker { display: none }
+    summary::before {
+      content: '';
+      width: 7px;
+      height: 7px;
+      border: solid currentColor;
+      border-width: 0 1.5px 1.5px 0;
+      transform: rotate(-45deg);
+      margin-left: 2px;
+    }
+    details[open] summary::before { transform: rotate(45deg); margin-bottom: 3px }
+    summary small { margin-left: auto; font-weight: 400 }
+    summary:hover { text-decoration: underline }
+    :focus-visible { outline: 2px solid var(--ink); outline-offset: 2px }
+    .detail { background: var(--detail); padding: 8px 16px 16px; font-size: .8125rem; margin-bottom: 12px }
+    .detail p { margin-top: 8px }
+    td small { display: block }
+    .limits { padding-top: 12px; border-top: 1px solid var(--rule); color: var(--quiet); font-size: .8125rem }
+    footer { padding: 12px 4px }
+    footer label { display: flex; align-items: center; gap: 8px; min-height: 44px; cursor: pointer }
+    input { accent-color: var(--teal); width: 16px; height: 16px; margin: 0 }
+    @media (max-width: 1023px) {
+      body { padding: 12px }
+      main { padding: 20px }
+      h2 { font-size: 1.5rem }
+      .detail { padding-inline: 12px }
+    }
+    @media (max-width: 679px) {
+      body { padding: 0 }
+      main { border: 0; border-radius: 0; padding: 16px }
+      h1 { font-size: 1.25rem }
+      h2 { font-size: 1.375rem; line-height: 1.27 }
+      .actions { font-size: .8125rem; gap: 8px 12px }
+      .plans { margin-top: 14px }
+      summary small { width: 100%; margin-left: 21px }
+      .detail { padding: 4px 8px 12px }
+      table, tbody { display: block }
+      thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden }
+      tbody tr { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; padding: 10px 0 }
+      tbody th:first-child { grid-column: 1 / -1; width: 100%; padding: 0; font-weight: 550 }
+      td, td small { padding: 0; font-size: .8125rem; white-space: normal; overflow-wrap: anywhere }
+      td:nth-child(2) { text-align: left }
+      td:nth-child(3) { text-align: center }
+      td::before { content: attr(data-label); display: block; color: var(--quiet); font-size: .75rem; font-weight: 400 }
+      footer { padding: 16px }
+    }
+    @media (max-width: 360px) {
+      td, td small { font-size: .75rem }
+      .detail { padding-inline: 4px }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>Compare saved plans</h1>
+      <div class="actions">
+        <span>Back to review</span><span>Choose another plan</span><span class="button">Swap reference</span>
+      </div>
+    </header>
+    <div class="plans">
+      <div><b>A · Full portfolio · Reference</b>Saved Apr 6, 2026, 9:10 AM ET · Revision 1</div>
+      <div><b>B · Full portfolio</b>Saved Apr 6, 2026, 9:18 AM ET · Revision 1</div>
+    </div>
+    <h2>Plan B proposes $18,000.00 more in stock sales, with $375.00 more in modeled tax and 8 more orders than A.</h2>
+    <p class="note"><b>Different policies.</b> A allows $4,500.00 in gross gains; B allows $8,000.00.
+      The differences describe the proposals, not the effect of changing that limit alone.</p>
+    <table aria-label="Proposed outcome">
+      <thead>
+        <tr><th scope="col">Proposed outcome</th><th scope="col">A · Reference</th><th scope="col">B</th><th scope="col">B − A</th></tr>
+      </thead>
+      <tbody>
+        <tr><th scope="row">Individual stock sales</th><td data-label="A">$32,000.00</td><td data-label="B">$50,000.00</td><td data-label="B − A">+$18,000.00</td></tr>
+        <tr><th scope="row">Modeled tax change</th><td data-label="A">+$150.00</td><td data-label="B">+$525.00</td><td data-label="B − A">+$375.00</td></tr>
+        <tr><th scope="row">Net realized gain</th><td data-label="A">+$1,000.00</td><td data-label="B">+$3,500.00</td><td data-label="B − A">+$2,500.00</td></tr>
+        <tr><th scope="row">Gross gains</th><td data-label="A">$4,200.00</td><td data-label="B">$7,500.00</td><td data-label="B − A">+$3,300.00</td></tr>
+        <tr><th scope="row">Individual stocks remaining</th><td data-label="A">$168,000.00</td><td data-label="B">$150,000.00</td><td data-label="B − A">−$18,000.00</td></tr>
+        <tr><th scope="row">Positions fully exited</th><td data-label="A">7</td><td data-label="B">12</td><td data-label="B − A">+5</td></tr>
+        <tr><th scope="row">Orders</th><td data-label="A">23</td><td data-label="B">31</td><td data-label="B − A">+8</td></tr>
+        <tr><th scope="row">Sell lots</th><td data-label="A">64</td><td data-label="B">91</td><td data-label="B − A">+27</td></tr>
+      </tbody>
+    </table>
+    <details>
+      <summary>Tax and realized gains <small>Short-term, long-term and gross amounts</small></summary>
+      <div class="detail">
+        <table aria-label="Tax estimate">
+          <thead>
+            <tr><th scope="col">Tax estimate</th><th scope="col">A · Reference</th><th scope="col">B</th><th scope="col">B − A</th></tr>
+          </thead>
+          <tbody>
+            <tr><th scope="row">Gross gains</th><td data-label="A">+$4,200.00</td><td data-label="B">+$7,500.00</td><td data-label="B − A">+$3,300.00</td></tr>
+            <tr><th scope="row">Gross losses</th><td data-label="A">−$3,200.00</td><td data-label="B">−$4,000.00</td><td data-label="B − A">−$800.00</td></tr>
+            <tr><th scope="row">Net short-term</th><td data-label="A">−$600.00</td><td data-label="B">−$800.00</td><td data-label="B − A">−$200.00</td></tr>
+            <tr><th scope="row">Net long-term</th><td data-label="A">+$1,600.00</td><td data-label="B">+$4,300.00</td><td data-label="B − A">+$2,700.00</td></tr>
+            <tr><th scope="row">Net realized gain</th><td data-label="A">+$1,000.00</td><td data-label="B">+$3,500.00</td><td data-label="B − A">+$2,500.00</td></tr>
+            <tr><th scope="row">Modeled tax change</th><td data-label="A">+$150.00</td><td data-label="B">+$525.00</td><td data-label="B − A">+$375.00</td></tr>
+            <tr><th scope="row">Unused gross gain limit</th><td data-label="A">$300.00</td><td data-label="B">$500.00</td><td data-label="B − A">+$200.00</td></tr>
+          </tbody>
+        </table>
+        <p>Gross gains use the limit before losses. Net short- and long-term results are another breakdown of the same realization.</p>
+        <p>Positive tax change means added tax. Negative means a modeled saving. Neither proposal counts toward a transition by being compared.</p>
+      </div>
+    </details>
+    <details>
+      <summary>Orders and cash <small>22 vs 30 sells · 1 buy each</small></summary>
+      <div class="detail">
+        <table aria-label="Trading activity">
+          <thead>
+            <tr><th scope="col">Trading activity</th><th scope="col">A · Reference</th><th scope="col">B</th><th scope="col">B − A</th></tr>
+          </thead>
+          <tbody>
+            <tr><th scope="row">Sell orders</th><td data-label="A">22</td><td data-label="B">30</td><td data-label="B − A">+8</td></tr>
+            <tr><th scope="row">Buy orders</th><td data-label="A">1</td><td data-label="B">1</td><td data-label="B − A">0</td></tr>
+            <tr><th scope="row">Positions trimmed</th><td data-label="A">15</td><td data-label="B">18</td><td data-label="B − A">+3</td></tr>
+            <tr><th scope="row">Sell proceeds</th><td data-label="A">$32,000.00</td><td data-label="B">$50,000.00</td><td data-label="B − A">+$18,000.00</td></tr>
+            <tr><th scope="row">Purchases</th><td data-label="A">$32,000.00</td><td data-label="B">$50,000.00</td><td data-label="B − A">+$18,000.00</td></tr>
+            <tr><th scope="row">Cash after</th><td data-label="A">$0.00</td><td data-label="B">$0.00</td><td data-label="B − A">$0.00</td></tr>
+          </tbody>
+        </table>
+        <p><b>Sell only in A:</b> QXAA, QXAB.</p>
+        <p><b>Sell only in B:</b> QXAC, QXAD, QXAE, QXAF, QXAG, QXAH, QXAI, QXAJ, QXAK, QXAL.</p>
+        <p>Both propose sales in 20 other stocks and a purchase of QXFI. Quantities and lots can differ. These are independent proposals, not consecutive batches.</p>
+      </div>
+    </details>
+    <details open>
+      <summary>Allocation after trades <small>2 sleeves outside their bands in A · 0 in B</small></summary>
+      <div class="detail">
+        <table aria-label="Sleeve">
+          <thead>
+            <tr><th scope="col">Sleeve</th><th scope="col">Target</th><th scope="col">A · Weight / gap</th><th scope="col">B · Weight / gap</th></tr>
+          </thead>
+          <tbody>
+            <tr><th scope="row">US equities</th><td data-label="Target">60.00%</td><td data-label="A · Weight">63.60%<small>+3.60 pp</small></td><td data-label="B · Weight">60.00%<small>0.00 pp</small></td></tr>
+            <tr><th scope="row">International equities</th><td data-label="Target">30.00%</td><td data-label="A · Weight">26.40%<small>−3.60 pp</small></td><td data-label="B · Weight">30.00%<small>0.00 pp</small></td></tr>
+            <tr><th scope="row">Bonds</th><td data-label="Target">10.00%</td><td data-label="A · Weight">10.00%<small>0.00 pp</small></td><td data-label="B · Weight">10.00%<small>0.00 pp</small></td></tr>
+          </tbody>
+        </table>
+        <p>Each gap is the proposed weight minus its target. Both policies use the same targets and ±2.00 percentage point bands.</p>
+        <p>In A, US equities are $8,000.00 above their upper band and international equities are $8,000.00 below their lower band. B is within both bands.</p>
+      </div>
+    </details>
+    <details>
+      <summary>Saved assumptions and sources <small>Policy, portfolio and price dates</small></summary>
+      <div class="detail">
+        <table aria-label="Saved setting">
+          <thead>
+            <tr><th scope="col">Saved setting</th><th scope="col">A · Reference</th><th scope="col">B</th><th scope="col">B − A</th></tr>
+          </thead>
+          <tbody>
+            <tr><th scope="row">Gross gain limit</th><td data-label="A">$4,500.00</td><td data-label="B">$8,000.00</td><td data-label="B − A">+$3,500.00</td></tr>
+            <tr><th scope="row">Short-term rate</th><td data-label="A">32.00%</td><td data-label="B">32.00%</td><td data-label="B − A">0.00 pp</td></tr>
+            <tr><th scope="row">Long-term rate</th><td data-label="A">15.00%</td><td data-label="B">15.00%</td><td data-label="B − A">0.00 pp</td></tr>
+            <tr><th scope="row">Opening stocks</th><td data-label="A">$200,000.00</td><td data-label="B">$200,000.00</td><td data-label="B − A">$0.00</td></tr>
+            <tr><th scope="row">Portfolio value</th><td data-label="A">$500,000.00</td><td data-label="B">$500,000.00</td><td data-label="B − A">$0.00</td></tr>
+          </tbody>
+        </table>
+        <p>Both proposed for 2026-04-06. No opening realized gains, losses or carryforwards. No maximum added tax in either policy.</p>
+        <p>Portfolio as of Apr 6, 2026, 8:45 AM ET. Prices published Apr 6, 2026, 8:50 AM ET. Matching times alone do not establish identical inputs.</p>
+      </div>
+    </details>
+    <p class="limits">Both plans passed validation. Some alternatives were not fully evaluated. The IVV comparison is unavailable for both; the sleeve weights use the saved portfolio allocations.</p>
+  </main>
+  <footer>
+    <span>Layout reference · Synthetic proposals. Sections expand; header actions are illustrations.</span>
+    <label><input id="dark" type="checkbox"> Dark theme</label>
+  </footer>
+</body>
+</html>

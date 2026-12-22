@@ -13,7 +13,8 @@ Open [the six annotated studies](review-mockups.html) in a browser directly from
 | [03 · Adjust plan](review-mockups.html#adjust) | Multiple groups, a shared purchase, a local change, recalculation and rejection. | E1 |
 | [04 · Checklist and counting](review-mockups.html#checklist) | Temporary reminders, a separate estimate decision and the receipt. | F1–F2 |
 | [05 · Narrow layouts](review-mockups.html#narrow) | Initial result and expanded lot as two moments in a single scrolling page. | D1–D4, H2 |
-| [06 · Recent plans and comparison](review-mockups.html#compare) | Choose, open or compare two results. See the fallback for different inputs. | G1–G3 |
+| [06 · Recent plans and comparison](review-mockups.html#compare) | Choose, open or compare results. See the verified cross-scope case and different snapshots. | G1–G3 |
+| [Saved outcomes · two Full portfolio plans](../design/saved-plan-comparison.html) | Compare financial outcomes across saved policies. See [evidence and examples](#saved-outcomes). | V5b |
 
 ## Read the page from top to bottom
 
@@ -125,6 +126,26 @@ For a scope-only interpretation, there must be two confirmed distinct fresh resu
 **Synthetic reproduction:** from `frontend/`, run `npm test -- src/stores/workspace-store.spec.ts -t 'cross-scope frozen evidence'`. Two fresh revision-1 results keep the same illustrative displayed amounts, dates and policy, but different modes and scope fingerprints. With source tokens `a/a`, the serialized frozen source matches; `a/b` means it differs (for example, a different exposure publication can retain the same IVV date); `a/null` leaves equality unknown. The null case is a typed synthetic response: the current backend rejects missing or invalid frozen provenance as `stale_run_source` rather than returning a trusted plan. The test verifies the read passes each case through without making a UI eligibility decision. The same spec exercises a repeated selection read pinned to revision 4 returning a revision-5 conflict, and late reads across navigation, disposal and reset.
 
 **G3:** Select two plans in Recent plans; the first choice is the reference. Compare plans rechecks both selected revisions and swaps to a dedicated comparison within the read-only browser. **Swap reference** changes the displayed direction, not the results; **Back to review** leaves the original plan, disclosures and scroll in place. Different, adjusted or unverified inputs leave the individual views available without scope-only deltas. The focused comparison spec includes the fictional $7,810 / $10,000 ratio, which is 78.1% of the larger proposed reduction, not of the portfolio.
+
+### Saved outcomes
+
+[Two Full portfolio proposals](../design/saved-plan-comparison.html) illustrate the distinction in `d-0108`: **what each plan proposes** is a different question from **what changing the order limit explains**. Both plans can have useful financial results even if neither is a suitable control for the other. This comparison uses saved results, not the alternatives evaluated during a single optimization.
+
+| Evidence | Display |
+| --- | --- |
+| Confirmed revisions, same scope, different policies or adjusted selections | Show both columns, with saved time, scope and revision. Label adjustments. Show **B − A** for supported like measures, with a plain description of known changes. Two different policies do not by themselves disqualify a subtraction. Never attribute the difference to a single setting. |
+| Different starting portfolios, contradictory evidence or insufficient basis for comparison | Keep each supported result visible with a short explanation. Omit misleading differences and the corresponding headline claims. Matching times alone do not establish common inputs. |
+| Incomplete metric, different units, missing sleeve or different target | Handle the affected row, not the whole report. Show known values, including actual zeros. Do not subtract a missing value or compare gaps to an invented common target. |
+| Missing, replaced or unverified revision | Name the failed side and explain how to reselect. No figures from that side, paired arithmetic or substitution. Keep the other confirmed column. |
+| Verified fresh cross-scope pair meeting the G3 evidence rule above | Also show the scope comparison and, where defined, the smaller proposal's share of the larger stock reduction. This is not a share of the portfolio. |
+
+**Reading order.** Lead with a factual sentence about stock sales, tax and orders when supported. A is the reference; swap changes labels, differences and wording together. Keep plan-specific limitations, manual checks and visible policy differences near the finding. Put unchanged settings, source times, version IDs and detailed evidence behind disclosures. A policy ID change alone supports “Different policy revisions,” not a guessed change in tax rates or limits.
+
+- **Tax.** Show gross gains before offsets, gross losses, net short- and long-term realization and their net total. Display modeled incremental tax as the negative of the saved benefit (positive means added tax), not as tax on gross gains. A missing estimate does not suppress realization. Use only reported or exactly supported allowance figures and distinguish plan ceilings from shared transition room.
+- **Trading.** Compare individual stock sold and remaining, exits and trims, selected orders by side, SELL lots, proceeds, purchases and cash after. Compare ticker membership by side, counting a shared BUY once. A ticker appearing in both plans need not have the same quantity or lots. Never turn a difference into an order.
+- **Allocation.** Match corresponding sleeves by stable identity, not row position. Use each saved proposed weight minus its own target in percentage points. A nonzero gap inside the band is not a breach. Show reported dollars outside bands separately from cash needed to reach lower bands. If targets differ, repeat the target, weight and gap for each plan. Missing IVV evidence does not erase independently reported sleeve weights.
+
+**Synthetic check.** Both plans start with $200,000.00 of individual stocks in a $500,000.00 portfolio. The gross-gain limits are $4,500.00 and $8,000.00. With no opening gains, losses or carryforwards, A nets −$600.00 short-term against +$1,600.00 long-term; B nets −$800.00 against +$4,300.00. At the illustrated 15% long-term rate, the saved tax changes are +$150.00 and +$525.00. The app uses the saved estimates, not a new local tax calculation. B minus A is **+$18,000.00 stock sold, +$375.00 modeled tax, +8 orders and +27 SELL lots**. A's US equity gap is +3.60 pp: 1.60 pp outside its ±2.00 pp band. The two snapshots in [study 06](review-mockups.html#compare) illustrate the separate-baseline fallback.
 
 ## Reproduce the review examples locally (A2 · `t-0267`)
 

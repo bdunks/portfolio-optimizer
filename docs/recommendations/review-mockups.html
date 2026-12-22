@@ -749,10 +749,18 @@
       </div>
     </figure>
     <figure>
-      <figcaption>Different or unverified inputs · replace the comparison, not the saved reviews</figcaption>
+      <figcaption>Different portfolio snapshots · keep confirmed values, omit misleading differences</figcaption>
       <div class="screen flow">
-        <h2>These plans use different holdings</h2>
-        <p>The Apr 3 and Apr 6 plans use different portfolio snapshots. You can open either plan, but the change in stock sales would not be a like-for-like comparison.</p>
+        <h2>These plans start from different holdings</h2>
+        <p>The Apr 3 and Apr 6 plans use different portfolio snapshots. Compare each proposal with its own starting point, not as a test of the order limit.</p>
+        <table class="dense" aria-label="Outcomes from different snapshots">
+          <thead><tr><th scope="col">20-order limit</th><th scope="col">A · Apr 3</th><th scope="col">B · Apr 6</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">Orders</th><td data-label="A · Apr 3">12</td><td data-label="B · Apr 6">19</td></tr>
+            <tr><th scope="row">Sell lots</th><td data-label="A · Apr 3">54</td><td data-label="B · Apr 6">92</td></tr>
+            <tr><th scope="row">Positions fully exited</th><td data-label="A · Apr 3">4</td><td data-label="B · Apr 6">7</td></tr>
+          </tbody>
+        </table>
         <div class="actions"><span class="action">Choose another plan</span><span class="action plain">Back to review</span></div>
       </div>
     </figure>
@@ -763,7 +771,7 @@
     <p><b>Browse safely.</b> Selection here is for comparison only. Do not replace the current review until Open is chosen.</p>
     <p><b>Direction matters.</b> The last column is right minus left. Reversing the reference must update labels, signs and copy. The percentage denominator is the larger proposal, not account value.</p>
     <p><b>Do not rank a winner.</b> These are already saved results. Comparing never runs the optimizer, merges orders, exports a difference or counts an estimate.</p>
-    <p><b>Unknown inputs.</b> Explain which evidence is missing instead of claiming the plans differ. Keep the separate reviews available.</p>
+    <p><b>Verify each result.</b> An unverified revision contributes no figures. Different policies do not hide confirmed outcomes. See <a href="../design/saved-plan-comparison.html">two Full portfolio plans</a> for the financial comparison.</p>
   </aside>
 </section>
 </main>

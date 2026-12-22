@@ -307,8 +307,8 @@ it('distinguishes frozen stock retirement, sleeve flows and fund composition in 
   expect(html).toContain('+0.93 pp');
   expect(html).toContain('Remaining: $150.00');
   expect(html).toContain('Names fully exited: 1');
-  expect(html).toContain('Full position exits: <strong>1</strong>.');
-  expect(html).toContain('Individual stocks: TESTA.');
+  expect(html).toContain('1 position would fully close.');
+  expect(html).toContain('· TESTA');
   expect(html).toContain('60.00% of US sleeve');
   expect(html).toContain('Completion ETFs: $50.00');
   expect(html).toContain('No net movement into or out of US equities');
@@ -335,8 +335,8 @@ it.each([false, true])(
     expect(visible).not.toContain(rejected);
     expect(visible).not.toContain(unknown);
     expect(visible?.includes('The optimizer returned an additional warning.')).toBe(withUnknown);
-    expect(technical).toContain(`<li>${rejected}</li>`);
-    if (withUnknown) expect(technical).toContain(`<li>${unknown}</li>`);
+    expect(technical).toMatch(new RegExp(`<li[^>]*>${rejected}</li>`));
+    if (withUnknown) expect(technical).toMatch(new RegExp(`<li[^>]*>${unknown}</li>`));
     store.$dispose();
   },
 );
@@ -462,6 +462,8 @@ it('reopens saved group notices verbatim in selected basket review, with export 
 it('shows newer local data separately from the frozen snapshot and quotes of a saved run', async () => {
   const { run } = recommendationReviewFixture('orders-20');
   const { portfolio, policy } = recommendationReviewFixture('shared-buy');
+  portfolio.sync.generation += 1;
+  portfolio.sync.omitted_tickers = ['TESTOMIT'];
   const refreshPrices = vi.fn<ApiClient['refreshPrices']>();
   const syncPortfolio = vi.fn<ApiClient['syncPortfolio']>();
   const { store, render } = setup({
@@ -489,6 +491,7 @@ it('shows newer local data separately from the frozen snapshot and quotes of a s
   expect(page).toContain('Frozen portfolio snapshot: Apr 6, 2026, 10:30 AM ET');
   expect(page).toContain('Frozen prices updated: Apr 6, 2026, 10:29 AM ET');
   expect(page).toContain('Proposed trade date: 2026-04-06');
+  expect(page).not.toContain('TESTOMIT');
   expect(page).toMatch(
     /<details[^>]*>\s*<summary[^>]*>\s*Frozen source timestamps\s*<\/summary>[\s\S]*?2026-04-06T14:29:12Z[\s\S]*?<\/details>/,
   );
@@ -726,7 +729,7 @@ it.each([1, 2])('shows a discretionary cash-funded BUY at revision %i', async (r
     'Funded from the plan’s opening settled cash; no proposed sale dependencies.',
   );
   expect(html).toContain(
-    'Opening settled buying power: $10.00 · Proposed sale proceeds: $0.00 · Proposed purchases: $10.00',
+    'Opening settled buying power: $10.00 · Sale proceeds: $0.00 · Purchases: $10.00',
   );
   expect(html).toMatch(/Estimated tax benefit \(modeled\)<\/dt><dd[^>]*>Unavailable<\/dd>/);
   expect(html).toContain('Attributed BUY cost: $10.00');
@@ -773,6 +776,19 @@ it('groups equal economic measures, not values that only look equal to cents', a
   expect(html).toContain('This does not mean the trades are identical.');
 });
 
+it('keeps projected gross gains distinct from an estimated net loss in the finding', async () => {
+  const run = fixture();
+  run.estimated_realized_lt_usd = '-1';
+  run.optimizer_metrics = {
+    allocation_review: { sale_proceeds_usd: '40', proposed: { gross_gain_usd: '2' } },
+  };
+  const { render } = setup();
+  const html = await render(RecommendationOutcome, { run });
+  expect(html).toContain('$40.00 in proposed sales.</h2>');
+  expect(html).toContain('Proposed gross gains: $2.00.');
+  expect(html).toContain('>−$1.00</dd>');
+  expect(html).not.toContain('no projected gross gains');
+});
 it('describes an already-exited stock book without suggesting another stock sale', async () => {
   const run = fixture();
   const fundsOnly = {
@@ -784,6 +800,7 @@ it('describes an already-exited stock book without suggesting another stock sale
     direct_index_pct: '0',
   };
   run.optimizer_metrics = {
+    optimizer_status: 'no_trade',
     allocation_review: { decision: 'No validated alternative in this search improved on holding.' },
   };
   run.portfolio_effects = {
@@ -810,13 +827,16 @@ it('describes an already-exited stock book without suggesting another stock sale
   run.lots_sold_count = 0;
   run.consolidated_legs = [];
   run.groups = [];
-  const { render } = setup();
-  const html = await render(RecommendationOutcome, { run });
+  const { store, render } = setup({ getRecommendations: () => Promise.resolve(run) });
+  await store.openSavedRun(run.run_id);
+  const html = await render(RecommendationsPage);
   expect(html).toContain(
     'Individual stocks are already exited; there were no opening stock holdings.',
   );
   expect(html).toContain('No validated alternative in this search improved on holding.');
-  expect(html).not.toContain('Proposed individual stock reduction');
+  expect(html).toContain('No proposed orders</h2>');
+  expect(html).toContain('No trades were recommended.');
+  expect(html).not.toContain('id="orders-title"');
 });
 
 it('shows each pooled BUY destination and purpose instead of inheriting the SELL sleeve', async () => {

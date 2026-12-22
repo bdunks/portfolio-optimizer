@@ -20,9 +20,15 @@ it.each([
     expect(html).toContain('Current API-confirmed plan');
     expect(html).toContain(example === 'orders-20' ? '20-order maximum' : 'Full portfolio');
     expect(html).toContain(
-      `Proposed individual stock reduction: <strong>${stockReduction}</strong>`,
+      `${stockReduction} proposed reduction in individual stocks, with no projected gross gains.</h2>`,
     );
-    expect(html).toContain(`Full position exits: <strong>${exits}</strong>`);
+    expect(html).toContain(`${exits} positions would fully close.`);
+    expect(html).toMatch(/Verify settlement before using sale proceeds to fund\s+2\s+purchases\./);
+    expect(html).toMatch(
+      new RegExp(
+        `Proposed orders</dt><dd[^>]*>${example === 'orders-20' ? '19 of 20' : '46'}</dd>`,
+      ),
+    );
     expect(html).toContain(`>${loss}</dd>`);
     expect(html).toMatch(/Estimated tax benefit \(modeled\)<\/dt><dd[^>]*>\$0\.00<\/dd>/);
     expect(html).toContain('Strongest loss-first / Funded no-gain / Confirmed basket');

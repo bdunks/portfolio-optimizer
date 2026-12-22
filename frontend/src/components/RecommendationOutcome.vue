@@ -13,11 +13,15 @@ import {
 } from '@/pages/recommendations-state';
 import { frozenRunSleeveLabel } from '@/pages/run-context';
 import type { JSONValue, OptimizerRecommendationsResponse } from '@/types/api';
-import { formatPercentDetail, formatUsd, formatUsdDetail } from '@/utils/display-values';
+import { formatPercentDetail, formatUsdDetail } from '@/utils/display-values';
 import { sumExactUsd } from '@/utils/exact-usd';
 import { grossLimitStatus } from '@/utils/transition-display';
 
-const props = defineProps<{ run: OptimizerRecommendationsResponse; compact?: boolean }>();
+const props = defineProps<{
+  run: OptimizerRecommendationsResponse;
+  compact?: boolean;
+  result?: { message: string; noPlan: boolean } | null;
+}>();
 const review = computed(() => reportedRecord(props.run.optimizer_metrics?.allocation_review));
 const requiresSettlementCheck = computed(
   () =>
@@ -52,6 +56,40 @@ const grossGain = computed(
   () =>
     reportedText(proposed.value?.gross_gain_usd) ?? selectedSellGainUsd(legs.value) ?? undefined,
 );
+const selectedSells = computed(() =>
+  legs.value.filter((leg) => leg.selected && leg.side === 'SELL'),
+);
+const selectedBuys = computed(() => legs.value.filter((leg) => leg.selected && leg.side === 'BUY'));
+const grossGainSign = computed(() => compareReportedUsd(grossGain.value, '0'));
+const settlementCaution = computed(
+  () => requiresSettlementCheck.value || selectedBuys.value.some((leg) => leg.dependencies.length),
+);
+const finding = computed(() => {
+  if (!props.run.orders_count) return 'No proposed orders';
+  const noGains =
+    selectedSells.value.length > 0 && grossGainSign.value === 0
+      ? ', with no projected gross gains'
+      : '';
+  if (compareReportedUsd(retired.value, '0') === 1)
+    return `${formatUsdDetail(retired.value)} proposed reduction in individual stocks${noGains}.`;
+  const proceeds = reportedText(review.value?.sale_proceeds_usd);
+  if (compareReportedUsd(proceeds, '0') === 1)
+    return `${formatUsdDetail(proceeds)} in proposed sales${noGains}.`;
+  const purchases = reportedText(review.value?.buy_cost_usd);
+  if (!selectedSells.value.length && compareReportedUsd(purchases, '0') === 1)
+    return `${formatUsdDetail(purchases)} in proposed purchases.`;
+  if (selectedSells.value.length && selectedBuys.value.length)
+    return 'The plan proposes sales and purchases.';
+  if (selectedSells.value.length) return 'The plan proposes sales.';
+  if (selectedBuys.value.length) return 'The plan proposes purchases.';
+  return 'The confirmed basket proposes orders.';
+});
+const orders = computed(() => {
+  const limit = props.run.batch_settings?.order_limit;
+  return props.run.mode === 'orders_20' && typeof limit === 'number' && limit > 0
+    ? `${props.run.orders_count} of ${limit}`
+    : String(props.run.orders_count);
+});
 const grossLoss = computed(() => selectedSellGrossLossUsd(legs.value));
 const postTradeLoss = computed(() => postTradeNetLossUsd(props.run.optimizer_metrics));
 const grossCap = computed(() => context.value?.settings?.gain_budget_usd);
@@ -76,72 +114,105 @@ function ceiling(value: JSONValue | undefined): string {
 </script>
 
 <template>
-  <div class="grid min-w-0 gap-2 text-sm wrap-anywhere">
-    <h2 v-if="!compact" class="m-0 text-lg font-semibold">What this plan changes</h2>
-    <p v-if="reportedText(review?.decision)" class="m-0">{{ review?.decision }}</p>
-    <p v-if="stock?.already_exited" class="m-0">
-      Individual stocks are already exited; there were no opening stock holdings.
-    </p>
-    <p v-else-if="compareReportedUsd(retired, '0') === 1" class="m-0">
-      Proposed individual stock reduction: <strong>{{ formatUsdDetail(retired) }}</strong>.
-    </p>
-    <p v-if="run.positions_exited_count > 0" class="m-0">
-      Full position exits: <strong>{{ run.positions_exited_count }}</strong>.
-      <template v-if="!compact && stock?.exited_tickers.length"
-        >Individual stocks: {{ stock.exited_tickers.join(', ') }}.</template
+  <div :class="compact ? 'min-w-0' : 'contents'">
+    <div v-if="!result?.noPlan" class="grid min-w-0 basis-full gap-2 text-sm wrap-anywhere">
+      <template v-if="compact">
+        <p v-if="reportedText(review?.decision)" class="m-0">{{ review?.decision }}</p>
+        <p v-if="stock?.already_exited" class="m-0">
+          Individual stocks are already exited; there were no opening stock holdings.
+        </p>
+        <p v-else-if="compareReportedUsd(retired, '0') === 1" class="m-0">
+          Proposed individual stock reduction: <strong>{{ formatUsdDetail(retired) }}</strong>.
+        </p>
+        <p v-if="run.positions_exited_count > 0" class="m-0">
+          Full position exits: <strong>{{ run.positions_exited_count }}</strong>.
+        </p>
+      </template>
+      <template v-else>
+        <h2
+          class="m-0 text-[1.375rem]/[1.75rem] font-semibold tracking-tight @min-[680px]:text-2xl @min-[1024px]:text-[1.75rem]/[2.125rem]"
+        >
+          {{ finding }}
+        </h2>
+        <p
+          v-if="stock?.already_exited || run.positions_exited_count > 0 || settlementCaution"
+          class="m-0"
+        >
+          <template v-if="stock?.already_exited">
+            Individual stocks are already exited; there were no opening stock holdings.
+          </template>
+          <template v-if="run.positions_exited_count > 0">
+            {{ run.positions_exited_count }}
+            {{ run.positions_exited_count === 1 ? 'position' : 'positions' }} would fully close.
+          </template>
+          <template v-if="settlementCaution">
+            Verify settlement before using sale proceeds to fund
+            {{ selectedBuys.length || '' }}
+            {{ selectedBuys.length === 1 ? 'purchase' : 'purchases' }}.
+          </template>
+        </p>
+      </template>
+      <dl
+        class="m-0 grid gap-2"
+        :class="
+          compact
+            ? 'grid-cols-1 sm:grid-cols-3'
+            : 'my-1 grid-cols-2 border-y py-2 @min-[1024px]:grid-cols-4 [&>div]:min-w-0 [&_dt]:text-xs [&_dd]:mt-1 [&_dd]:text-lg/6 [&_dd]:font-semibold @min-[1024px]:[&_dd]:text-xl/7'
+        "
       >
-    </p>
-    <dl class="m-0 grid grid-cols-1 gap-2 sm:grid-cols-3">
-      <div>
-        <dt class="text-muted-foreground">Estimated net gain / loss</dt>
-        <dd class="m-0 font-medium tabular-nums">{{ formatUsdDetail(net, undefined, true) }}</dd>
-      </div>
-      <div>
-        <dt class="text-muted-foreground">Estimated tax benefit (modeled)</dt>
-        <dd class="m-0 font-medium tabular-nums">
-          {{ formatUsdDetail(run.estimated_tax_benefit_usd, unavailableTaxBenefit) }}
-        </dd>
-      </div>
-      <div>
-        <dt class="text-muted-foreground">Cash after</dt>
-        <dd class="m-0 font-medium tabular-nums">{{ formatUsdDetail(run.cash_after_usd) }}</dd>
-      </div>
-    </dl>
-    <p v-if="review && (!compact || requiresSettlementCheck)" class="m-0">
-      <template v-if="!compact">
-        Opening settled buying power:
-        {{ formatUsd(reportedText(review.settled_buying_power_usd)) }} · Proposed sale proceeds:
-        {{ formatUsd(reportedText(review.sale_proceeds_usd)) }} · Proposed purchases:
-        {{ formatUsd(reportedText(review.buy_cost_usd)) }}.
-      </template>
-      <template v-if="requiresSettlementCheck">
+        <div v-if="!compact">
+          <dt class="text-muted-foreground">Proposed orders</dt>
+          <dd class="m-0 tabular-nums">{{ orders }}</dd>
+        </div>
+        <div>
+          <dt class="text-muted-foreground">Estimated net gain / loss</dt>
+          <dd class="m-0 font-medium tabular-nums">{{ formatUsdDetail(net, undefined, true) }}</dd>
+        </div>
+        <div>
+          <dt class="text-muted-foreground">Estimated tax benefit (modeled)</dt>
+          <dd class="m-0 font-medium tabular-nums">
+            {{ formatUsdDetail(run.estimated_tax_benefit_usd, unavailableTaxBenefit) }}
+          </dd>
+        </div>
+        <div>
+          <dt class="text-muted-foreground">Cash after</dt>
+          <dd class="m-0 font-medium tabular-nums">{{ formatUsdDetail(run.cash_after_usd) }}</dd>
+        </div>
+      </dl>
+      <p v-if="compact && requiresSettlementCheck" class="m-0">
         Verify settlement before using sale proceeds to fund purchases.
-      </template>
-    </p>
-    <p
-      v-if="
-        compareReportedUsd(proposed?.band_gap_usd, '0') === 1 ||
-        compareReportedUsd(proposed?.cash_needed_usd, '0') === 1
-      "
-      class="m-0"
-    >
-      After this plan: {{ formatUsdDetail(reportedText(proposed?.band_gap_usd)) }} total outside
-      bands · {{ formatUsdDetail(reportedText(proposed?.cash_needed_usd)) }} cash needed to reach
-      lower bands.
-    </p>
-    <p v-if="grossCapStatus" class="m-0">{{ grossCapStatus }}</p>
-    <p v-if="budget && grossLimitStatus(budget)" class="m-0">
-      At planning time: {{ grossLimitStatus(budget) }}.
-    </p>
-    <p v-if="compareReportedUsd(budget?.remaining_cumulative_tax_usd, '0') === -1" class="m-0">
-      The frozen transition estimate was over its cumulative modeled tax ceiling at planning time.
-    </p>
-    <p v-if="compact && budget" class="m-0 text-muted-foreground">
-      These are estimates, not trades or counted amounts. Review any provisional budget impact in
-      Recommendations.
-    </p>
-    <details v-if="!compact" class="rounded-md border border-border px-3 py-2">
-      <summary class="cursor-pointer font-medium">Funding, tax and allocation changes</summary>
+      </p>
+      <p v-if="!compact && grossGainSign === 1 && run.orders_count > 0" class="m-0">
+        Proposed gross gains: {{ formatUsdDetail(grossGain) }}.
+      </p>
+      <p
+        v-if="
+          compareReportedUsd(proposed?.band_gap_usd, '0') === 1 ||
+          compareReportedUsd(proposed?.cash_needed_usd, '0') === 1
+        "
+        class="m-0"
+      >
+        After this plan: {{ formatUsdDetail(reportedText(proposed?.band_gap_usd)) }} total outside
+        bands · {{ formatUsdDetail(reportedText(proposed?.cash_needed_usd)) }} cash needed to reach
+        lower bands.
+      </p>
+      <p v-if="grossCapStatus" class="m-0">{{ grossCapStatus }}</p>
+      <p v-if="budget && grossLimitStatus(budget)" class="m-0">
+        At planning time: {{ grossLimitStatus(budget) }}.
+      </p>
+      <p v-if="compareReportedUsd(budget?.remaining_cumulative_tax_usd, '0') === -1" class="m-0">
+        The frozen transition estimate was over its cumulative modeled tax ceiling at planning time.
+      </p>
+      <p v-if="compact && budget" class="m-0 text-muted-foreground">
+        These are estimates, not trades or counted amounts. Review any provisional budget impact in
+        Recommendations.
+      </p>
+    </div>
+    <h2 v-else class="m-0 basis-full text-xl font-semibold">No confirmed proposal</h2>
+    <slot name="cautions" />
+    <slot name="rationale" />
+    <details v-if="!compact && !result?.noPlan" class="analysis-disclosure">
+      <summary>Funding, tax and allocation changes</summary>
       <div class="mt-2 grid min-w-0 gap-2">
         <p class="m-0">
           Cash before / after: {{ formatUsdDetail(run.cash_before_usd) }} /

@@ -5,7 +5,7 @@
     aria-label="Allocation review"
   >
     <h3 v-if="!condensed" class="m-0 font-semibold">Why this basket</h3>
-    <p v-if="!condensed" class="m-0">{{ review.decision }}</p>
+    <p v-if="review.decision" class="m-0">{{ review.decision }}</p>
     <p v-if="comparisonSummary" class="m-0 text-muted-foreground">{{ comparisonSummary }}</p>
     <p v-if="review.protection" class="m-0">{{ review.protection }}</p>
     <p v-if="!condensed" class="m-0">

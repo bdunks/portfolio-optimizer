@@ -118,99 +118,107 @@
       <OptimizerOperationNotice :result-presented="showConfirmedMetrics" />
 
       <section
-        v-if="currentRun && showConfirmedMetrics"
-        class="grid min-w-0 gap-2"
+        v-if="currentRun"
+        class="flex min-w-0 flex-wrap items-start gap-y-1 text-sm @min-[680px]:gap-x-5"
         aria-label="Run summary"
       >
-        <RecommendationOutcome v-if="!result?.noPlan" :run="currentRun" />
-        <p v-if="result" class="m-0 text-sm" role="status">{{ result.message }}</p>
-        <ul
-          v-if="planWarnings.length"
-          class="m-0 list-disc pl-5 text-sm text-warning wrap-anywhere"
-        >
-          <li v-for="warning in planWarnings" :key="warning">
-            {{ warning }}
-          </li>
-        </ul>
-        <div class="grid min-w-0 gap-2 xl:grid-cols-2 xl:has-[>details[open]]:grid-cols-1">
-          <details v-if="!result?.noPlan" class="rounded-md border border-border px-3 py-2">
-            <summary class="cursor-pointer font-medium">Why this plan?</summary>
-            <AllocationReview class="mt-2" :run="currentRun" condensed />
-          </details>
-          <details class="rounded-md border border-border px-3 py-2">
-            <summary class="cursor-pointer font-medium">Frozen run assumptions</summary>
-            <PortfolioDataTimes
-              class="mt-2 text-sm"
-              source="frozen"
-              :snapshot-at="currentRun.as_of"
-              :prices-updated-at="currentRun.prices_updated_at"
-            />
+        <RecommendationOutcome v-if="showConfirmedMetrics" :run="currentRun" :result="result">
+          <template #cautions>
+            <p
+              v-if="result?.noPlan || (result && !currentRun.orders_count)"
+              class="m-0 basis-full"
+              role="status"
+            >
+              {{ result.message }}
+            </p>
+            <Alert
+              v-if="planWarnings.length || (result && !result.noPlan && currentRun.orders_count)"
+              variant="warning"
+              role="region"
+              aria-label="Plan cautions"
+              class="my-1 min-w-0 basis-full rounded-sm"
+            >
+              <AlertDescription class="grid gap-1 wrap-anywhere">
+                <div v-if="result && !result.noPlan && currentRun.orders_count" role="status">
+                  {{ result.message }}
+                </div>
+                <ul v-if="planWarnings.length" class="m-0 grid list-none gap-1 p-0">
+                  <li v-for="warning in planWarnings" :key="warning">{{ warning }}</li>
+                </ul>
+              </AlertDescription>
+            </Alert>
+          </template>
+          <template #rationale>
+            <details v-if="!result?.noPlan" class="analysis-disclosure">
+              <summary>Why this plan?</summary>
+              <AllocationReview class="mt-2" :run="currentRun" condensed />
+            </details>
+          </template>
+        </RecommendationOutcome>
+        <details v-if="showConfirmedMetrics" class="analysis-disclosure">
+          <summary>Plan assumptions and data times</summary>
+          <PortfolioDataTimes
+            class="mt-2 text-sm"
+            source="frozen"
+            :snapshot-at="currentRun.as_of"
+            :prices-updated-at="currentRun.prices_updated_at"
+          />
+          <dl
+            class="m-0 grid grid-cols-2 wrap-anywhere sm:grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1"
+          >
+            <template
+              v-for="[key, value] in assumptionEntries(currentRun.batch_settings)"
+              :key="key"
+            >
+              <dt class="text-muted-foreground">{{ assumptionLabels[key] }}</dt>
+              <dd class="m-0 break-words">{{ displayJsonValue(key, value) }}</dd>
+            </template>
+          </dl>
+          <p v-if="!runDisplayContext?.available" class="mb-0 mt-2 text-sm">
+            Frozen policy settings unavailable. Active policy is not used to reconstruct this
+            historical run.
+          </p>
+          <div v-else class="mt-2 grid gap-2 text-sm">
+            <p v-if="runDisplayContext.settings === null" class="m-0">
+              Frozen policy settings: Unavailable
+            </p>
             <dl
+              v-else
               class="m-0 grid grid-cols-2 wrap-anywhere sm:grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1"
             >
               <template
-                v-for="[key, value] in assumptionEntries(currentRun.batch_settings)"
-                :key="key"
+                v-for="[key, value] in assumptionEntries(runDisplayContext.settings)"
+                :key="`setting-${key}`"
               >
                 <dt class="text-muted-foreground">{{ assumptionLabels[key] }}</dt>
                 <dd class="m-0 break-words">{{ displayJsonValue(key, value) }}</dd>
               </template>
             </dl>
-            <p v-if="!runDisplayContext?.available" class="mb-0 mt-2 text-sm">
-              Frozen policy settings unavailable. Active policy is not used to reconstruct this
-              historical run.
+            <p class="m-0" v-if="runDisplayContext.allowed_securities === null">
+              Allowed securities: Unavailable
             </p>
-            <div v-else class="mt-2 grid gap-2 text-sm">
-              <p v-if="runDisplayContext.settings === null" class="m-0">
-                Frozen policy settings: Unavailable
-              </p>
-              <dl
-                v-else
-                class="m-0 grid grid-cols-2 wrap-anywhere sm:grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1"
+            <ul v-else class="m-0 list-disc pl-5">
+              <li
+                v-for="security in runDisplayContext.allowed_securities"
+                :key="`${security.ticker}-${security.sleeve_key}-${security.priority}`"
               >
-                <template
-                  v-for="[key, value] in assumptionEntries(runDisplayContext.settings)"
-                  :key="`setting-${key}`"
-                >
-                  <dt class="text-muted-foreground">{{ assumptionLabels[key] }}</dt>
-                  <dd class="m-0 break-words">{{ displayJsonValue(key, value) }}</dd>
-                </template>
-              </dl>
-              <p class="m-0" v-if="runDisplayContext.allowed_securities === null">
-                Allowed securities: Unavailable
-              </p>
-              <ul v-else class="m-0 list-disc pl-5">
-                <li
-                  v-for="security in runDisplayContext.allowed_securities"
-                  :key="`${security.ticker}-${security.sleeve_key}-${security.priority}`"
-                >
-                  {{ security.ticker }} · {{ sleeveLabel(security.sleeve_key) }} · priority
-                  {{ security.priority }}
-                </li>
-              </ul>
-              <p class="m-0" v-if="runDisplayContext.sleeves === null">
-                Frozen sleeves and targets: Unavailable
-              </p>
-              <ul v-else class="m-0 list-disc pl-5">
-                <li v-for="sleeve in runDisplayContext.sleeves" :key="sleeve.sleeve_key">
-                  {{ sleeve.display_name }} · target
-                  {{ formatPercentDetail(sleeve.target_pct) }}
-                </li>
-              </ul>
-            </div>
-          </details>
-        </div>
-      </section>
-      <WorkspaceEmptyState
-        v-if="!currentRun"
-        :title="planBusy ? 'Loading recommendations' : 'No recommendation run loaded'"
-      >
-        <template v-if="planBusy">The local API is preparing or reopening a run.</template>
-      </WorkspaceEmptyState>
-
-      <template v-else>
-        <details class="text-sm wrap-anywhere">
-          <summary class="cursor-pointer font-medium">Technical details</summary>
+                {{ security.ticker }} · {{ sleeveLabel(security.sleeve_key) }} · priority
+                {{ security.priority }}
+              </li>
+            </ul>
+            <p class="m-0" v-if="runDisplayContext.sleeves === null">
+              Frozen sleeves and targets: Unavailable
+            </p>
+            <ul v-else class="m-0 list-disc pl-5">
+              <li v-for="sleeve in runDisplayContext.sleeves" :key="sleeve.sleeve_key">
+                {{ sleeve.display_name }} · target
+                {{ formatPercentDetail(sleeve.target_pct) }}
+              </li>
+            </ul>
+          </div>
+        </details>
+        <details class="analysis-disclosure">
+          <summary>Technical details</summary>
           <dl class="my-2 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
             <dt>Run ID</dt>
             <dd class="m-0">{{ currentRun.run_id || 'Unavailable' }}</dd>
@@ -261,7 +269,16 @@
             }}</pre>
           </template>
         </details>
+      </section>
 
+      <WorkspaceEmptyState
+        v-if="!currentRun"
+        :title="planBusy ? 'Loading recommendations' : 'No recommendation run loaded'"
+      >
+        <template v-if="planBusy">The local API is preparing or reopening a run.</template>
+      </WorkspaceEmptyState>
+
+      <template v-else>
         <Collapsible v-if="transitionIdentity" :key="planKey" class="min-w-0">
           <CollapsibleTrigger as-child>
             <Button type="button" variant="outline" size="sm">Review budget impact</Button>
@@ -614,9 +631,18 @@ const transitionIdentity = computed<TransitionEstimatePreviewInput | null>(() =>
     expected_transition_revision: context.transition_revision,
   };
 });
-const planWarnings = computed(() =>
-  currentRun.value ? recommendationWarnings(currentRun.value) : [],
-);
+const planWarnings = computed(() => {
+  const run = currentRun.value;
+  if (!run) return [];
+  const warnings = recommendationWarnings(run);
+  const sync = store.portfolio?.sync;
+  if (sync?.omitted_tickers?.length && run.source_generation === sync.generation) {
+    warnings.unshift(
+      `The source snapshot excludes holdings without tax lots: ${sync.omitted_tickers.join(', ')}.`,
+    );
+  }
+  return warnings;
+});
 const returnedSleeves = computed(() =>
   [
     ...new Set(
@@ -681,3 +707,32 @@ onMounted(async () => {
   followAdjustmentLink.value = route?.path === '/recommendations' && route.hash === '#adjust-plan';
 });
 </script>
+
+<style scoped>
+:deep(.analysis-disclosure) {
+  width: 100%;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+:deep(.analysis-disclosure > summary) {
+  padding-block: 0.75rem;
+  color: var(--primary);
+  cursor: pointer;
+  font-weight: 500;
+}
+
+:deep(.analysis-disclosure > summary:hover) {
+  text-decoration: underline;
+}
+
+@container (width >= 680px) {
+  :deep(.analysis-disclosure:not([open])) {
+    width: auto;
+  }
+
+  :deep(.analysis-disclosure > summary) {
+    padding-block: 0.375rem;
+  }
+}
+</style>

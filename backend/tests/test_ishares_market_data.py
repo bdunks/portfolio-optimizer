@@ -69,8 +69,10 @@ def test_captured_itot_excerpt_uses_market_values_and_exact_normalized_basket() 
     assert exact_sum(row.weight for row in result.holdings) == Decimal(1)
     assert _weights(result, "security")["AAPL"] == Decimal("0.577057580191699446449064")
     assert _weights(result, "security")["NVDA"] == Decimal("0.422787939539272534451059")
-    assert "SOC" not in _weights(result, "security")
-    assert "TGLS" not in _weights(result, "security")
+    assert _weights(result, "security")["SOC"] == exact_sum(
+        row.weight for row in result.holdings if row.ticker == "SOC"
+    )
+    assert _weights(result, "security")["TGLS"] == result.holdings[-1].weight
     assert _weights(result, "country")["Colombia"] > 0
     assert result.holdings[-1].market_value == Decimal("1620449.58")
     assert result.holdings[-1].weight > 0
@@ -98,7 +100,25 @@ def test_positive_equity_rounded_zero_weight_foreign_and_placeholders_count_in_d
     assert tgls.weight.quantize(Decimal("1e-12")) == Decimal("0.000138876331")
     assert next(row for row in eligible if row.ticker == "-").weight > 0
     assert result.coverage[0].scope_item_count == 6
-    assert result.coverage[0].observed_item_count == 2
+    assert result.coverage[0].observed_item_count == 5
+
+
+def test_us_listing_matches_stock_but_not_cvr_escrow_or_warrant() -> None:
+    body = b"\n".join(
+        (
+            b'Fund Holdings as of,"Nov 17, 2026"',
+            b"Ticker,Name,Sector,Asset Class,Market Value,Location,Exchange",
+            b"CVI,CVR ENERGY INC,Energy,Equity,60,,NYSE",
+            b"AKE,AKERO THERAPEUTICS CVR,Health Care,Equity,10,United States,NASDAQ",
+            b"BOWL,BOWL AMERICA INC ESCROW,Consumer Discretionary,Equity,10,United States,NYSE",
+            b"SKYDW,SKYDANCE WARRANTS,Communication,Equity,10,United States,NYSE",
+            b"AAA,TSX STOCK,Energy,Equity,10,United States,TSX",
+            b'"The content contained herein is owned or licensed by BlackRock"',
+        )
+    )
+    result = _run(body)
+    assert _weights(result, "security") == {"CVI": Decimal("0.6")}
+    assert exact_sum(_weights(result, "sector").values()) == Decimal(1)
 
 
 def test_zero_market_value_equity_is_retained_diagnostically_but_excluded() -> None:
@@ -173,7 +193,8 @@ def test_bad_dates_header_rows_duplicates_and_shape_fail(mutation: str) -> None:
     elif mutation == "partial":
         body = body.replace(b'"AAPL","APPLE"', b'"AAPL",""')
     elif mutation == "duplicate":
-        body = body.replace(b'"NVDA","NVIDIA"', b'"AAPL","APPLE"')
+        line = next(line for line in body.splitlines(keepends=True) if line.startswith(b'"AAPL",'))
+        body = body.replace(line, line + line, 1)
     elif mutation == "tail":
         body += b"\nlate,unknown,record\n"
     else:

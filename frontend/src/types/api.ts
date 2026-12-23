@@ -102,6 +102,7 @@ export type ExposureCacheTickerResponse = {
   "last_error_summary": string | null;
   "publication_revision": number;
   "dimensions": Array<ExposureDimensionCoverageResponse>;
+  "unmatched_holdings"?: Array<UnmatchedExposureHoldingResponse>;
 };
 
 export type ExposureDimensionCoverageResponse = {
@@ -669,6 +670,11 @@ export type USTransitionResponse = {
   "completion_etf_tickers": Array<string>;
   "stock_exit"?: StockExitResponse | null;
   "net_out_of_us_usd"?: string | null;
+};
+
+export type UnmatchedExposureHoldingResponse = {
+  "ticker": string | null;
+  "name": string | null;
 };
 
 export type WashAcquisitionResponse = {

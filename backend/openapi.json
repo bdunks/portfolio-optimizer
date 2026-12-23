@@ -606,6 +606,13 @@
           "ticker": {
             "title": "Ticker",
             "type": "string"
+          },
+          "unmatched_holdings": {
+            "items": {
+              "$ref": "#/components/schemas/UnmatchedExposureHoldingResponse"
+            },
+            "title": "Unmatched Holdings",
+            "type": "array"
           }
         },
         "required": [
@@ -4203,6 +4210,39 @@
           "completion_etf_tickers"
         ],
         "title": "USTransitionResponse",
+        "type": "object"
+      },
+      "UnmatchedExposureHoldingResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "ticker": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ticker"
+          }
+        },
+        "required": [
+          "ticker",
+          "name"
+        ],
+        "title": "UnmatchedExposureHoldingResponse",
         "type": "object"
       },
       "WashAcquisitionResponse": {

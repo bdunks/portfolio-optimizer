@@ -48,7 +48,7 @@ from app.domain.financial_inputs import (
     TransactionInput,
 )
 from app.services.errors import AppError
-from app.services.ishares_market_data import us_equity_ticker
+from app.services.ishares_market_data import share_class_ticker_key, us_listed_equity_ticker
 
 
 def _fingerprint(value: object) -> str:
@@ -210,6 +210,20 @@ def load_financial_inputs(
         if include_transactions
         else []
     )
+    security_by_id = {row.id: row for row in securities}
+    held_tickers_by_key: dict[str, set[str]] = {}
+    for position in positions:
+        security = security_by_id.get(position.security_id)
+        if security is not None and security.asset_type == "EQUITY":
+            held_tickers_by_key.setdefault(share_class_ticker_key(security.ticker), set()).add(
+                security.ticker
+            )
+    held_aliases = {
+        key: ticker
+        for key, tickers in held_tickers_by_key.items()
+        if len(tickers) == 1
+        for ticker in tickers
+    }
     exposures = session.execute(
         select(SecurityExposure, Security.ticker)
         .join(Security, Security.id == SecurityExposure.security_id)
@@ -225,7 +239,11 @@ def load_financial_inputs(
         LookThroughExposureInput(
             ticker=ticker,
             dimension=row.dimension,
-            exposure_key=row.exposure_key,
+            exposure_key=(
+                held_aliases.get(row.exposure_key, row.exposure_key)
+                if row.provider == "ishares" and row.dimension == "security"
+                else row.exposure_key
+            ),
             weight=row.weight,
             provider=row.provider,
             as_of_date=row.as_of_date,
@@ -283,21 +301,32 @@ def load_financial_inputs(
         else PolicyInput("", AllocationPolicy((), ()), PolicySettings())
     )
     benchmark = policy.stock_exit_limits.benchmark
-    # Published security keys already exclude ambiguous US listings.
     benchmark_tickers = {
         row.exposure_key
         for row in exposure_inputs
         if row.ticker == benchmark and row.dimension == "security"
     }
-    sectors: list[tuple[str, str]] = []
-    for symbol, country, sector in session.execute(
-        select(ExposureListing.ticker, ExposureListing.country, ExposureListing.sector).where(
-            ExposureListing.fund_ticker == benchmark
-        )
+    sectors: dict[str, set[str | None]] = {}
+    for symbol, exchange, name, sector in session.execute(
+        select(
+            ExposureListing.ticker,
+            ExposureListing.exchange,
+            ExposureListing.name,
+            ExposureListing.sector,
+        ).where(ExposureListing.fund_ticker == benchmark)
     ):
-        key = us_equity_ticker(symbol, country)
-        if key and key in benchmark_tickers and sector:
-            sectors.append((key, sector))
+        key = us_listed_equity_ticker(symbol, exchange, name)
+        if key and successful_cache_states.get(benchmark, (None,))[0] == "ishares":
+            key = held_aliases.get(key, key)
+        if key and key in benchmark_tickers:
+            sectors.setdefault(key, set()).add(sector if sector not in {"", "-", "—"} else None)
+    benchmark_sectors = tuple(
+        (key, sector)
+        for key, labels in sorted(sectors.items())
+        if len(labels) == 1
+        for sector in labels
+        if sector is not None
+    )
     exposure_cache_inputs = tuple(
         ExposureCacheInput(
             ticker=ticker,
@@ -305,13 +334,12 @@ def load_financial_inputs(
             as_of_date=as_of_date,
             dimensions=tuple(cache_dimensions.get(ticker, ())),
             publication_revision=publication_revision,
-            sector_by_ticker=tuple(sorted(sectors)) if ticker == benchmark else (),
+            sector_by_ticker=benchmark_sectors if ticker == benchmark else (),
         )
         for ticker, (provider, as_of_date, publication_revision) in sorted(
             successful_cache_states.items()
         )
     )
-    security_by_id = {row.id: row for row in securities}
 
     assignment_by_id: dict[int, SleeveAssignment | None] = {}
     for position in positions:

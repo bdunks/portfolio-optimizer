@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import csv
 import io
+import logging
 import re
 from collections import defaultdict
 from collections.abc import Callable, Iterator, Sequence
@@ -44,12 +45,15 @@ from app.services.ishares_market_data import (
     IsharesFundConfig,
     IsharesMarketDataError,
     fetch_ishares_exposures,
+    us_listed_equity_ticker,
 )
 from app.services.market_data import (
     VanguardFundConfig,
     VanguardMarketDataError,
     fetch_vanguard_exposures,
 )
+
+logger = logging.getLogger("uvicorn.error.exposure_cache")
 
 MAX_LOCAL_CSV_BYTES = 8 * 1024 * 1024
 _PROVIDER_VALUES = ("vanguard", "ishares", "manual_csv")
@@ -93,6 +97,12 @@ class ExposureDimensionCoverageStatus:
 
 
 @dataclass(frozen=True, slots=True)
+class UnmatchedExposureHolding:
+    ticker: str | None
+    name: str | None
+
+
+@dataclass(frozen=True, slots=True)
 class ExposureCacheTickerStatus:
     ticker: str
     freshness: Freshness
@@ -107,6 +117,7 @@ class ExposureCacheTickerStatus:
     last_error_summary: str | None
     publication_revision: int
     dimensions: tuple[ExposureDimensionCoverageStatus, ...]
+    unmatched_holdings: tuple[UnmatchedExposureHolding, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -318,8 +329,20 @@ def refresh_exposure_cache(
             staged[ticker] = value
         except _StageFailure as exc:
             failures[ticker] = exc.code
-        except Exception:  # noqa: BLE001 - source failures are reported without provider details
+            cause = exc.__cause__
+            reason = exc.code if cause is None else type(cause).__name__
+            if isinstance(
+                cause, (VanguardMarketDataError, IsharesMarketDataError, LocalExposureCsvError)
+            ):
+                reason = str(cause)
+            if cause is not None and cause.__cause__ is not None:
+                reason += f" ({type(cause.__cause__).__name__})"
+            logger.warning("Exposure refresh failed for %s (%s): %s", ticker, provider, reason)
+        except Exception as exc:  # noqa: BLE001 - keep unexpected details out of the API
             failures[ticker] = "exposure_source_invalid"
+            logger.warning(
+                "Exposure refresh failed for %s (%s): %s", ticker, provider, type(exc).__name__
+            )
 
     if failures:
         codes = dict.fromkeys(tickers, "exposure_batch_aborted")
@@ -393,6 +416,39 @@ def get_exposure_cache_status(
             )
         )
 
+    incomplete_ishares = {
+        row.ticker
+        for row in coverage_rows
+        if row.dimension == "security"
+        and not row.complete
+        and states[row.ticker].provider == "ishares"
+    }
+    unmatched: dict[str, list[UnmatchedExposureHolding]] = defaultdict(list)
+    if incomplete_ishares:
+        keys = {
+            (ticker, key)
+            for ticker, key in session.execute(
+                select(Security.ticker, SecurityExposure.exposure_key)
+                .join(SecurityExposure, SecurityExposure.security_id == Security.id)
+                .join(ExposureCacheState, ExposureCacheState.ticker == Security.ticker)
+                .where(
+                    Security.ticker.in_(incomplete_ishares),
+                    SecurityExposure.dimension == "security",
+                    SecurityExposure.provider == "ishares",
+                    SecurityExposure.as_of_date == ExposureCacheState.as_of_date,
+                )
+            )
+        }
+        for listing in session.scalars(
+            select(ExposureListing)
+            .where(ExposureListing.fund_ticker.in_(incomplete_ishares))
+            .order_by(ExposureListing.fund_ticker, ExposureListing.ordinal)
+        ):
+            key = us_listed_equity_ticker(listing.ticker, listing.exchange, listing.name)
+            if key is None or (listing.fund_ticker, key) not in keys:
+                unmatched[listing.fund_ticker].append(
+                    UnmatchedExposureHolding(listing.ticker, listing.name)
+                )
     statuses: list[ExposureCacheTickerStatus] = []
     for ticker, _, configured_provider in configured:
         state = states.get(ticker)
@@ -423,6 +479,7 @@ def get_exposure_cache_status(
                 last_error_summary=state.last_error_summary if state is not None else None,
                 publication_revision=(state.publication_revision if state is not None else 0),
                 dimensions=tuple(coverage_by_ticker.get(ticker, ())),
+                unmatched_holdings=tuple(unmatched.get(ticker, ())),
             )
         )
     return tuple(statuses)
@@ -539,12 +596,10 @@ def _fetch_source(
         )
     except _StageFailure:
         raise
-    except VanguardMarketDataError, IsharesMarketDataError, LocalExposureCsvError:
-        raise _StageFailure("exposure_source_invalid") from None
-    except ValidationError, ValueError, TypeError, ArithmeticError, OSError, csv.Error:
-        raise _StageFailure("exposure_source_invalid") from None
-    except Exception:  # noqa: BLE001 - provider and local failures are sanitized at this boundary
-        raise _StageFailure("exposure_source_failed") from None
+    except (ValueError, TypeError, ArithmeticError, OSError, csv.Error) as exc:
+        raise _StageFailure("exposure_source_invalid") from exc
+    except Exception as exc:
+        raise _StageFailure("exposure_source_failed") from exc
 
 
 def _persisted_exposure_dates(session: Session, tickers: tuple[str, ...]) -> dict[str, date]:

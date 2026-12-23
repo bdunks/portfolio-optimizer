@@ -5,7 +5,6 @@ from __future__ import annotations
 import csv
 import io
 import re
-from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
@@ -29,6 +28,8 @@ _ALLOWED_ASSET_CLASSES = {
     "Money Market",
     "Futures",
 }
+_US_EXCHANGES = {"nasdaq", "nyse", "nyse mkt llc", "cboe bzx", "txe"}
+_NON_STOCK_NAME = re.compile(r"\b(?:ESCROW|WARRANTS?)\b|\b(?:CVR|PRVT)$", re.IGNORECASE)
 _FOOTER_START = "The content contained herein is owned or licensed by BlackRock"
 
 
@@ -124,7 +125,7 @@ def _parse_csv(text: str) -> tuple[date, tuple[IsharesHolding, ...]]:
 
     reader = csv.reader(io.StringIO("".join(lines[header_index + 1 :])), strict=True)
     rows: list[IsharesHolding] = []
-    seen: set[tuple[str, str, str, str, str]] = set()
+    seen: dict[tuple[str, ...], int] = {}
     footer_seen = False
     for row_number, fields in enumerate(reader, start=header_index + 2):
         if not fields or (len(fields) == 1 and not fields[0].strip()):
@@ -149,16 +150,12 @@ def _parse_csv(text: str) -> tuple[date, tuple[IsharesHolding, ...]]:
         market_value = _market_value(
             record["Market Value"], f"iShares row {row_number}", asset_class
         )
-        identity = (
-            ticker.upper(),
-            name.upper(),
-            asset_class.upper(),
-            location.upper(),
-            exchange.upper(),
-        )
+        identity = tuple(fields)
         if identity in seen:
-            raise IsharesMarketDataError(f"duplicate iShares listing at row {row_number}")
-        seen.add(identity)
+            raise IsharesMarketDataError(
+                f"duplicate iShares holdings rows {seen[identity]} and {row_number}"
+            )
+        seen[identity] = row_number
         rows.append(
             IsharesHolding(
                 ticker, name, sector, asset_class, location, exchange, market_value, Decimal(0)
@@ -198,10 +195,22 @@ def _normalized_weights(
     return tuple(values)
 
 
-def us_equity_ticker(ticker: str | None, location: str | None) -> str | None:
-    if not ticker or not location or location.casefold() != "united states":
+def share_class_ticker_key(ticker: str) -> str:
+    return re.sub(r"^([A-Z]{1,8})[ /-]([A-Z])$", r"\1.\2", ticker.strip().upper())
+
+
+def us_listed_equity_ticker(
+    ticker: str | None, exchange: str | None, name: str | None
+) -> str | None:
+    if (
+        not ticker
+        or not exchange
+        or exchange.strip().casefold() not in _US_EXCHANGES
+        or not name
+        or _NON_STOCK_NAME.search(name.strip())
+    ):
         return None
-    key = ticker.strip().upper()
+    key = share_class_ticker_key(ticker)
     return key if re.fullmatch(r"[A-Z][A-Z0-9.]{0,9}", key) else None
 
 
@@ -222,13 +231,12 @@ def fetch_ishares_exposures(
             headers={"Accept-Encoding": "identity"},
             follow_redirects=False,
         ) as response:
-            if (
-                response.status_code != 200
-                or str(response.request.url) != config.url
-                or response.history
-                or response.headers.get("content-range") is not None
-            ):
-                raise IsharesMarketDataError("iShares response status or request identity changed")
+            if response.status_code != 200:
+                raise IsharesMarketDataError(f"iShares response HTTP {response.status_code}")
+            if str(response.request.url) != config.url or response.history:
+                raise IsharesMarketDataError("iShares response request identity changed")
+            if response.headers.get("content-range") is not None:
+                raise IsharesMarketDataError("iShares response contains a partial content range")
 
             encoding = response.headers.get("content-encoding", "identity").strip().casefold()
             if encoding not in {"", "identity"}:
@@ -263,11 +271,10 @@ def fetch_ishares_exposures(
     eligible = [
         row for row in holdings if row.asset_class.casefold() == "equity" and row.market_value > 0
     ]
-    ticker_counts = Counter(us_equity_ticker(row.ticker, row.location) for row in eligible)
     dimensions: dict[tuple[str, str], list[Decimal]] = {}
     for row in eligible:
-        ticker = us_equity_ticker(row.ticker, row.location)
-        if ticker and ticker_counts[ticker] == 1:
+        ticker = us_listed_equity_ticker(row.ticker, row.exchange, row.name)
+        if ticker:
             dimensions.setdefault(("security", ticker), []).append(row.weight)
         if row.sector not in {"", "-", "—"}:
             dimensions.setdefault(("sector", row.sector), []).append(row.weight)

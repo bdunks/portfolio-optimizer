@@ -39,7 +39,13 @@ def _holdings(count: int) -> str:
     for i in range(count):
         sector = "Technology" if i < 10 else sectors[i % len(sectors)]
         value = 5000 if i == 0 else 2000 if i < 10 else 500 if i < 100 else 80 if i < 500 else 10
-        rows.append(f"EQ{i:04},Stock {i},{sector},Equity,{value},0.00,United States,NYSE")
+        # The largest ticker keeps its sector; the next one has conflicting sector labels.
+        parts = ((4500, sector), (500, sector)) if i == 0 else ((value, sector),)
+        if i == 1:
+            parts = ((1000, sector), (1000, "Energy"))
+        ticker = "BRK B" if i == 0 else f"EQ{i:04}"
+        for market_value, label in parts:
+            rows.append(f"{ticker},Stock {i},{label},Equity,{market_value},0.00,United States,NYSE")
     rows.append('"The content contained herein is owned or licensed by BlackRock"')
     return "\n".join(rows)
 
@@ -51,7 +57,7 @@ def _snapshot() -> BrokerSnapshot:
     quotes = [QuoteInput(ticker="VTI", last_usd=Decimal("287.25"), source="ETRADE", as_of=AS_OF)]
     amounts = [100_000] + [30_000] * 9 + [3750] * 90 + [975] * 300 + [120_000]
     for i, amount in enumerate(amounts):
-        ticker = "VB" if i == 400 else "OTHER" if i == 399 else f"EQ{i:04}"
+        ticker = "VB" if i == 400 else "OTHER" if i == 399 else "BRK/B" if i == 0 else f"EQ{i:04}"
         price = Decimal((50, 80, 100, 125)[i % 4])
         shares = Decimal(amount) / price
         quotes.append(QuoteInput(ticker=ticker, last_usd=price, source="ETRADE", as_of=AS_OF))
@@ -146,17 +152,17 @@ def test_ivv_guides_a_realistic_stock_exit_from_the_published_cache(
             review = saved["optimizer_metrics"]["allocation_review"]
             assert review["ivv_as_of_date"] == "2026-11-04"
             before = review["no_trade"]
-            assert (before["largest_ticker"], Decimal(before["ticker_gap_pp"])) == ("EQ0000", 5)
+            assert (before["largest_ticker"], Decimal(before["ticker_gap_pp"])) == ("BRK/B", 5)
             assert (before["largest_sector"], Decimal(before["sector_gap_pp"])) == (
                 "Technology",
-                14,
+                12,
             )
-            assert Decimal(before["unclassified_usd"]) == 975
+            assert Decimal(before["unclassified_usd"]) == 30_975
             after = review["proposed"]
             assert (
                 Decimal(after["direct_usd"])
                 == 1_000_000 - Decimal(after["retired_usd"])
                 < 1_000_000
             )
-            assert abs(Decimal(after["sector_gap_pp"])) < 14
+            assert abs(Decimal(after["sector_gap_pp"])) < 12
         app.state.runtime.engine.dispose()

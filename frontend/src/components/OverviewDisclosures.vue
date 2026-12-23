@@ -12,7 +12,7 @@ import type {
 } from '@/types/api';
 import { formatEasternInstant } from '@/utils/date-display';
 import { formatPercent, formatUsd } from '@/utils/display-values';
-import { fractionToPercentString, isZeroExactUsd } from '@/utils/exact-usd';
+import { exactUsdRatio, fractionToPercentString, isZeroExactUsd } from '@/utils/exact-usd';
 import { shareOf } from './overview-values';
 
 const props = defineProps<{
@@ -122,7 +122,13 @@ const failed = computed(
 function coverage(item: ExposureCacheTickerResponse, key: string) {
   const dimension = item.dimensions.find((entry) => entry.dimension === key);
   if (!dimension) return 'Not reported';
-  return `${formatPercent(fractionToPercentString(dimension.covered_weight))}${dimension.complete ? '' : ' (partial)'}`;
+  const ratio = exactUsdRatio(dimension.covered_weight);
+  const unmapped = ratio ? ratio.denominator - ratio.numerator : 0n;
+  const mapped =
+    ratio && unmapped > 0n && unmapped * 10_000n < ratio.denominator
+      ? '>99.99%'
+      : formatPercent(fractionToPercentString(dimension.covered_weight));
+  return `${mapped}${dimension.complete ? '' : ' (partial)'}`;
 }
 </script>
 
@@ -304,7 +310,15 @@ function coverage(item: ExposureCacheTickerResponse, key: string) {
                 >
                 <ul v-if="item.dimensions.length" class="mt-1 list-disc pl-5">
                   <li v-for="dimension in item.dimensions" :key="dimension.dimension">
-                    {{ dimension.dimension }}: {{ coverage(item, dimension.dimension) }} ·
+                    <template v-if="dimension.dimension === 'security'">
+                      {{ item.provider === 'ishares' ? 'Equity' : 'Holdings' }} value mapped: by
+                      ticker
+                      {{ coverage(item, dimension.dimension) }}
+                    </template>
+                    <template v-else>
+                      {{ dimension.dimension }}: {{ coverage(item, dimension.dimension) }}
+                    </template>
+                    ·
                     {{ dimension.observed_item_count }} of {{ dimension.scope_item_count }} source
                     items ·
                     {{
@@ -314,6 +328,15 @@ function coverage(item: ExposureCacheTickerResponse, key: string) {
                     }}
                   </li>
                 </ul>
+                <div v-if="item.unmatched_holdings?.length" class="mt-1">
+                  Not mapped by ticker:
+                  <ul class="list-disc pl-5">
+                    <li v-for="(holding, index) in item.unmatched_holdings" :key="index">
+                      {{ holding.ticker && holding.ticker !== '-' ? holding.ticker : 'No ticker' }}
+                      <template v-if="holding.name"> — {{ holding.name }}</template>
+                    </li>
+                  </ul>
+                </div>
               </li>
             </ul>
           </details>

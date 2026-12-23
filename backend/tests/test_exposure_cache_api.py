@@ -22,7 +22,7 @@ VANGUARD_URL = f"{VANGUARD_BASE_URL}/0970/holdings/latest"
 
 
 def test_exposure_cache_api_persists_reads_and_preserves_success(
-    app_factory: AppFactory, tmp_path: Path
+    app_factory: AppFactory, tmp_path: Path, capfd: pytest.CaptureFixture[str]
 ) -> None:
     database_url = f"sqlite:///{tmp_path / 'exposures.sqlite3'}"
     local_path = tmp_path / "schd.csv"
@@ -40,7 +40,11 @@ def test_exposure_cache_api_persists_reads_and_preserves_success(
     vanguard_body = (ROOT / "fixtures/vanguard/vti.json").read_bytes()
     # This representative captured excerpt is served through a fake HTTP client; it is not a full fund universe.
     ishares_body = (ROOT / "fixtures/ishares/itot_excerpt.csv").read_bytes()
+    escrow = next(line for line in ishares_body.splitlines() if line.startswith(b'"-","BOWL'))
+    warrant = escrow.replace(b'"-","BOWL AMERICA INC ESCROW"', b'"SKYD/WS US","SKYDANCE WARRANTS"')
+    ishares_body = ishares_body.replace(escrow, escrow + b"\n" + warrant)
     calls: list[str] = []
+    ishares_status = 200
 
     def handler(request: httpx.Request) -> httpx.Response:
         calls.append(str(request.url))
@@ -49,7 +53,8 @@ def test_exposure_cache_api_persists_reads_and_preserves_success(
         if url not in responses:
             raise AssertionError(f"Unexpected URL: {url}")
         content = responses[url]
-        return httpx.Response(200, content=content, request=request)
+        status = ishares_status if url == ITOT_URL else 200
+        return httpx.Response(status, content=content, request=request)
 
     transport_client = httpx.Client(transport=httpx.MockTransport(handler))
     clock_value = FETCHED_AT
@@ -75,6 +80,7 @@ def test_exposure_cache_api_persists_reads_and_preserves_success(
                 "last_error_summary": None,
                 "publication_revision": 0,
                 "dimensions": [],
+                "unmatched_holdings": [],
             }
             for ticker, provider in (
                 ("VTI", "vanguard"),
@@ -91,6 +97,7 @@ def test_exposure_cache_api_persists_reads_and_preserves_success(
         assert status[1].cached_at == FETCHED_AT
         assert status[1].publication_revision == 1
         assert status[1].dimensions
+        assert {row.ticker for row in status[1].unmatched_holdings} == {"-", "SKYD/WS US"}
         assert all(
             isinstance(row.covered_weight, str) for item in status for row in item.dimensions
         )
@@ -112,6 +119,7 @@ def test_exposure_cache_api_persists_reads_and_preserves_success(
             )
 
         # Cache reads never request any provider; failed staged refresh leaves the successful rows intact.
+        ishares_status = 503
         prior_vti_rows = None
         with application.state.runtime.session_factory() as session:
             prior_vti_rows = session.scalar(
@@ -121,7 +129,16 @@ def test_exposure_cache_api_persists_reads_and_preserves_success(
         failed = client.post("/api/v1/market-data/exposures/refresh")
         assert failed.status_code == 422
         assert failed.json()["code"] == "exposure_refresh_failed"
-        assert "invalid header" not in failed.text
+        assert "HTTP 503" not in failed.text
+        assert "configured local exposure CSV header is invalid" not in failed.text
+        backend_log = capfd.readouterr().err
+        assert (
+            "Exposure refresh failed for ITOT (ishares): iShares response HTTP 503" in backend_log
+        )
+        assert (
+            "Exposure refresh failed for SCHD (manual_csv): configured local exposure CSV header is invalid"
+            in backend_log
+        )
         after_failure = client.get("/api/v1/market-data/exposures/cache")
         assert after_failure.status_code == 200
         assert after_failure.json()[1]["publication_revision"] == 1

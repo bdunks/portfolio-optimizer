@@ -565,6 +565,11 @@ class ExposureDimensionCoverageResponse(StrictModel):
     provider_universe_verified: bool
 
 
+class UnmatchedExposureHoldingResponse(StrictModel):
+    ticker: str | None
+    name: str | None
+
+
 class ExposureCacheTickerResponse(StrictModel):
     ticker: str
     freshness: Literal["configured_missing", "current", "stale"]
@@ -579,6 +584,7 @@ class ExposureCacheTickerResponse(StrictModel):
     last_error_summary: str | None
     publication_revision: int
     dimensions: list[ExposureDimensionCoverageResponse]
+    unmatched_holdings: list[UnmatchedExposureHoldingResponse] = Field(default_factory=list)
 
 
 ExposureCacheResponse = list[ExposureCacheTickerResponse]

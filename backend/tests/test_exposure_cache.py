@@ -827,7 +827,7 @@ def test_ivv_freezes_only_unambiguous_us_sectors_in_either_listing_order(tmp_pat
     engine, factory = _database(tmp_path)
     source = IsharesFundConfig("IVV", IVV_URL)
     rows = [
-        "AAA,US Stock,Technology,Equity,40,United States,NYSE",
+        "AAA,US-listed Stock,Technology,Equity,40,Canada,NYSE",
         "AAA,Canadian Stock,Energy,Equity,30,Canada,TSX",
         "BBB,First,Energy,Equity,20,United States,NYSE",
         "BBB,Second,Technology,Equity,10,United States,NASDAQ",
@@ -931,7 +931,7 @@ def test_itot_cache_evidence_loads_and_freezes_after_restart(tmp_path: Path) -> 
             assert evidence.publication_revision == 2
             security = next(row for row in evidence.dimensions if row.dimension == "security")
             assert not security.provider_universe_verified
-            assert security.observed_item_count == 2
+            assert security.observed_item_count == 5
             listings = session.scalars(select(ExposureListing)).all()
             assert security.scope_item_count == len(listings) == 6
             assert {(row.exchange, row.sector) for row in listings if row.ticker == "SOC"} == {

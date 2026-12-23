@@ -8,9 +8,9 @@ import type {
 } from '@/types/api';
 
 const cases = {
-  'orders-20': { sells: 17, lots: 92, exits: 7, buys: 2 },
-  'full-portfolio': { sells: 44, lots: 155, exits: 15, buys: 2 },
-  'shared-buy': { sells: 2, lots: 3, exits: 1, buys: 1 },
+  'orders-20': { sells: 17, lots: 92, exits: 7 },
+  'full-portfolio': { sells: 44, lots: 155, exits: 15 },
+  'shared-buy': { sells: 2, lots: 3, exits: 1 },
 } as const;
 
 export function reviewCase(value: string | null): keyof typeof cases {
@@ -40,7 +40,7 @@ export function recommendationReviewFixture(name: keyof typeof cases, comparison
   const asOf = `${snapshotDate}T14:30:25Z`;
   const verified: [string, string] = [shared ? '2026-06-05' : '2026-03-07', snapshotDate];
   const groupIds = shared ? ['review-1', 'review-2'] : ['review-1'];
-  const groupFor = (index: number) => (shared && index === 1 ? 'review-2' : 'review-1');
+  const groupFor = (index: number) => groupIds[shared ? index : 0]!;
   const sleeves = [
     {
       sleeve_key: 'us',
@@ -118,12 +118,10 @@ export function recommendationReviewFixture(name: keyof typeof cases, comparison
       }));
       const sold = sum(lots.map(({ eighths }) => eighths));
       const holding = sold + Number(index >= spec.exits); // One extra eighth remains in the first lot of each trimmed position.
-      const st =
-        -lossPerEighth *
-        sum(lots.filter(({ term }) => term === 'ST').map(({ eighths }) => eighths));
-      const lt =
-        -lossPerEighth *
-        sum(lots.filter(({ term }) => term === 'LT').map(({ eighths }) => eighths));
+      const realized = (term: 'ST' | 'LT') =>
+        -lossPerEighth * sum(lots.filter((lot) => lot.term === term).map((lot) => lot.eighths));
+      const st = realized('ST');
+      const lt = realized('LT');
       const leg: RecommendationLegResponse = {
         leg_id: `sell-${ticker}`,
         ticker,
@@ -155,12 +153,11 @@ export function recommendationReviewFixture(name: keyof typeof cases, comparison
   const paired = comparison && !shared;
   const fullOffset = cases['orders-20'].sells;
   const sales = buildSales(name, paired && incomplete ? fullOffset : 0);
-  const opening = paired
-    ? [
-        ...(incomplete ? buildSales('orders-20') : sales),
-        ...(incomplete ? sales : buildSales('full-portfolio', fullOffset)),
-      ]
-    : sales;
+  const opening = !paired
+    ? sales
+    : incomplete
+      ? [...buildSales('orders-20'), ...sales]
+      : [...sales, ...buildSales('full-portfolio', fullOffset)];
   const proceeds = sum(sales.map(({ sold }) => sold * 5));
   const openingValue = sum(opening.map(({ holding }) => holding * 5));
   const remainingValue = openingValue - proceeds;
@@ -206,35 +203,35 @@ export function recommendationReviewFixture(name: keyof typeof cases, comparison
     );
   const groups = groupIds.map((group_id, index): RecommendationGroupResponse => {
     const owned = sales.filter(({ groupId }) => groupId === group_id);
-    const wash_history_reviews: WashHistoryReviewResponse[] = shared
-      ? [
-          ...owned
-            .filter(({ lossPerEighth }) => lossPerEighth > 0)
-            .map(({ leg, ticker }) => ({
-              leg_id: leg.leg_id,
-              ticker,
-              side: 'SELL' as const,
-              reason: 'incomplete_acquisition_history' as const,
-              broker_lot_ids: leg.selected_lots.map(({ broker_lot_id }) => broker_lot_id),
-              verification_instruction:
-                'Check for purchases of this security on the uncovered dates.',
-            })),
-          ...buys.map((leg) => ({
-            leg_id: leg.leg_id,
-            ticker: leg.ticker!,
-            side: 'BUY' as const,
-            reason: 'incomplete_executed_loss_history' as const,
-            broker_lot_ids: [],
-            verification_instruction:
-              'Check for executed loss sales of this security on the uncovered dates.',
-          })),
-        ].map((notice) => ({
-          ...notice,
-          proposed_trade_date: date,
-          verified_interval: verified,
-          missing_intervals: [['2026-07-06', '2026-07-10']],
-        }))
-      : [];
+    const wash_history_reviews: WashHistoryReviewResponse[] = [];
+    if (shared) {
+      const history = {
+        proposed_trade_date: date,
+        verified_interval: verified,
+        missing_intervals: [['2026-07-06', '2026-07-10']] as [string, string][],
+      };
+      const { leg, ticker, lossPerEighth } = owned[0]!;
+      if (lossPerEighth)
+        wash_history_reviews.push({
+          ...history,
+          leg_id: leg.leg_id,
+          ticker,
+          side: 'SELL',
+          reason: 'incomplete_acquisition_history',
+          broker_lot_ids: leg.selected_lots.map((lot) => lot.broker_lot_id),
+          verification_instruction: 'Check for purchases of this security on the uncovered dates.',
+        });
+      wash_history_reviews.push({
+        ...history,
+        leg_id: buys[0]!.leg_id,
+        ticker: buys[0]!.ticker!,
+        side: 'BUY',
+        reason: 'incomplete_executed_loss_history',
+        broker_lot_ids: [],
+        verification_instruction:
+          'Check for executed loss sales of this security on the uncovered dates.',
+      });
+    }
     return {
       group_id,
       rank: index + 1,
@@ -425,45 +422,41 @@ export function recommendationReviewFixture(name: keyof typeof cases, comparison
 export function recommendationPolicyComparisonPlans() {
   return ([false, true] as const).map((higher): OptimizerRecommendationsResponse => {
     const { run } = recommendationReviewFixture('full-portfolio');
-    const groupId = 'policy-comparison';
-    const commonCount = 20;
-    const uniqueCount = higher ? 10 : 2;
+    // Per-lot P/L in whole dollars. The first 20 sales are identical in both plans.
+    const gains: Record<number, number[]> = {
+      0: [460, 470, 470],
+      1: [460, 470, 470],
+      2: [460, 470, 470],
+      4: [-600, -520, -520],
+      5: [-520, -520, -520],
+    };
+    if (higher)
+      Object.assign(gains, {
+        20: [300, 300, 300, 300],
+        21: [300, 300, 300],
+        22: [300, 300, 300],
+        23: [300, 0, 0],
+        24: [-200, -300, -300],
+      });
     const proceeds = higher ? 50_000 : 32_000;
-    const lots = higher ? 91 : 64;
-    const st = higher ? -800 : -600;
-    const lt = higher ? 4300 : 1600;
-    const gross = higher ? 7500 : 4200;
     const tax = higher ? 525 : 150;
     const sells = Array.from(
-      { length: commonCount + uniqueCount },
+      { length: higher ? 30 : 22 },
       (_, index): RecommendationLegResponse => {
-        const common = index < commonCount;
-        const ticker = tickerFor(common ? index + 12 : index - commonCount + (higher ? 2 : 0));
-        const value = common ? 1500 : higher ? 2000 : 1000;
-        const lotCount = common ? 3 : higher ? (index === commonCount ? 4 : 3) : 2;
-        const selected_lots = Array.from({ length: lotCount }, (_, lot) => {
-          const shares =
-            !common && higher && lotCount === 3 ? (lot === 2 ? 80 : 60) : value / 10 / lotCount;
-          const isShort =
-            (common && index === 4 && lot === 0) ||
-            (!common && higher && index === 24 && lot === 0);
-          const gain = common
-            ? index < 3
-              ? lot === 0
-                ? 460
-                : 470
-              : isShort
-                ? -600
-                : index < 6 && index >= 4
-                  ? -520
-                  : 0
-            : higher && index < 24 && (index < 23 || lot < 1)
-              ? 300
-              : higher && index === 24
-                ? isShort
-                  ? -200
-                  : -300
-                : 0;
+        const ticker = tickerFor(index < 20 ? index + 12 : index - 20 + (higher ? 2 : 0));
+        const quantities =
+          index < 20
+            ? [50, 50, 50]
+            : !higher
+              ? [50, 50]
+              : index === 20
+                ? [50, 50, 50, 50]
+                : [60, 60, 80];
+        const amounts = gains[index] ?? [];
+        const short = index === 4 || index === 24 ? amounts[0]! : 0;
+        const selected_lots = quantities.map((shares, lot) => {
+          const isShort = lot === 0 && short !== 0;
+          const gain = amounts[lot] ?? 0;
           return {
             broker_lot_id: `POLICY-${ticker}-${lot + 1}`,
             shares: String(shares),
@@ -474,47 +467,33 @@ export function recommendationPolicyComparisonPlans() {
             selected: true,
           };
         });
-        const term = (value: 'ST' | 'LT') =>
-          String(
-            sum(
-              selected_lots
-                .filter((lot) => lot.st_lt === value)
-                .map((lot) => Number(lot.realized_pl_usd)),
-            ),
-          );
         return {
+          ...run.consolidated_legs[index]!,
           leg_id: `sell-${ticker}`,
           ticker,
-          side: 'SELL',
-          sequence: index + 1,
-          group_ids: [groupId],
-          selected: true,
-          dependencies: [],
-          shares: String(value / 10),
+          shares: String(sum(quantities)),
           estimated_unit_price_usd: '10',
-          estimated_notional_usd: String(value),
-          net_st_realized_usd: term('ST'),
-          net_lt_realized_usd: term('LT'),
+          estimated_notional_usd: String(sum(quantities) * 10),
+          net_st_realized_usd: String(short),
+          net_lt_realized_usd: String(sum(amounts) - short),
           selected_lots,
-          details: { sleeve_label: 'US equities', purpose },
         };
       },
     );
+    const lots = sum(sells.map((leg) => leg.selected_lots.length));
+    const st = sum(sells.map((leg) => Number(leg.net_st_realized_usd)));
+    const lt = sum(sells.map((leg) => Number(leg.net_lt_realized_usd)));
+    const gross = sum(
+      Object.values(gains)
+        .flat()
+        .filter((gain) => gain > 0),
+    );
     const buy: RecommendationLegResponse = {
-      leg_id: 'buy-QXFI',
-      ticker: 'QXFI',
-      side: 'BUY',
+      ...run.consolidated_legs.find((leg) => leg.ticker === 'QXFI')!,
       sequence: sells.length + 1,
-      group_ids: [groupId],
-      selected: true,
       dependencies: sells.map((leg) => leg.leg_id),
       shares: buyShares(proceeds),
-      estimated_unit_price_usd: '50',
       estimated_notional_usd: String(proceeds),
-      net_st_realized_usd: '0',
-      net_lt_realized_usd: '0',
-      selected_lots: [],
-      details: { sleeve_label: 'International equities', purpose: 'Fund an underweight sleeve' },
     };
     const policy_revision_id = `synthetic-policy-${higher ? 'higher' : 'lower'}-ceiling`;
     const settings = {
@@ -592,7 +571,7 @@ export function recommendationPolicyComparisonPlans() {
           settled_buying_power_usd: '0',
           sale_proceeds_usd: String(proceeds),
           buy_cost_usd: String(proceeds),
-          gains_matched_by_basket_losses_usd: higher ? '4000' : '3200',
+          gains_matched_by_basket_losses_usd: String(gross - st - lt),
           no_trade: { direct_usd: '200000' },
           proposed: {
             direct_usd: String(200_000 - proceeds),
@@ -612,20 +591,17 @@ export function recommendationPolicyComparisonPlans() {
       groups: [
         {
           ...run.groups[0]!,
-          group_id: groupId,
           estimated_benefit_usd: String(-tax),
           dependencies: buy.dependencies,
           leg_ids: [...buy.dependencies, buy.leg_id],
           impact: {
-            wash_status: 'validated',
+            ...run.groups[0]!.impact!,
             selected_sell_lots_count: lots,
             sell_proceeds_usd: String(proceeds),
             realized_st_usd: String(st),
             realized_lt_usd: String(lt),
             replacement_buy_shares: buy.shares,
             replacement_buy_cost_usd: String(proceeds),
-            cash_after_usd: '0',
-            portfolio_effects: null,
           },
         },
       ],

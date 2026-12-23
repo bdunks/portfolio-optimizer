@@ -104,6 +104,14 @@ it.each([
     comparisons: {},
     expected: ['Inputs changed while planning.'],
   },
+  {
+    status: 'completed',
+    outcome: 'no_beneficial_trades',
+    comparisons: {},
+    expected: ['no improvement'],
+  },
+  { status: 'cancelled', outcome: null, comparisons: {}, expected: ['cancelled'] },
+  { status: 'failed', outcome: null, comparisons: {}, expected: ['failed'] },
 ] as const)(
   'preserves request diagnostics for $status / $comparisons',
   async ({ status, outcome, comparisons, expected }) => {
@@ -130,69 +138,15 @@ it.each([
               result_run_id: null,
               basket_revision: null,
               outcome,
-              reason: null,
+              reason: 'synthetic_reason',
               message: null,
               details: { comparisons },
             }),
         },
       );
       for (const text of expected) expect(html).toContain(text);
-      expect(html).toContain('Optimizer request: Selection re-solve');
-      expect(html.split('<details')[0]).not.toContain('variant:');
-    } finally {
-      vi.unstubAllGlobals();
-    }
-  },
-);
-
-it.each([
-  [
-    'completed',
-    'inconclusive',
-    'The search was inconclusive. It did not validate a plan or rule one out.',
-  ],
-  ['completed', 'infeasible', 'No feasible plan met the constraints.'],
-  ['completed', 'no_beneficial_trades', 'The completed search found no improvement over holding.'],
-  ['cancelled', null, 'The optimizer request was cancelled.'],
-  ['stale', null, 'Inputs changed while planning.'],
-  ['failed', null, 'The optimizer request failed.'],
-] as const)(
-  'explains %s / %s on Recommendations without inventing a result',
-  async (status, outcome, copy) => {
-    let remembered: string | null = 'remembered-request';
-    vi.stubGlobal('localStorage', {
-      getItem: () => remembered,
-      removeItem: () => {
-        remembered = null;
-      },
-    });
-    try {
-      const html = await notice(
-        { starts_available: true, operation: null },
-        {
-          getOptimizerOperation: () =>
-            Promise.resolve({
-              operation_id: 'remembered-request',
-              status_url: '/operations/remembered',
-              kind: 'fresh',
-              status,
-              stage: null,
-              mode: 'orders_20',
-              proposed_trade_date: '2026-01-01',
-              source_run_id: null,
-              result_run_id: null,
-              basket_revision: null,
-              outcome,
-              reason: 'synthetic_reason',
-              message: null,
-              details: { comparisons: { sale_search: 'omitted' } },
-            }),
-        },
-      );
-      const [noticeText, diagnostics] = html.split('<details');
-      expect(noticeText).toContain(copy);
-      expect(noticeText).not.toContain('synthetic_reason');
-      expect(noticeText).not.toContain('Confirmed basket ready');
+      const [summary, diagnostics] = html.split('<details');
+      expect(summary).not.toMatch(/variant:|synthetic_reason|Confirmed basket ready/);
       expect(diagnostics).toContain('synthetic_reason');
     } finally {
       vi.unstubAllGlobals();

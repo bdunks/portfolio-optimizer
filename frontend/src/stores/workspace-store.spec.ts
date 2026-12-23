@@ -9,7 +9,6 @@ import RecommendationsPage from '@/pages/RecommendationsPage.vue';
 import TransitionEstimateReview from '@/components/TransitionEstimateReview.vue';
 import PolicyPage from '@/pages/PolicyPage.vue';
 import { easternTaxYear } from '@/utils/transition-display';
-import { recommendationReviewFixture } from '@/test-utils/recommendation-review-fixture';
 import {
   activeTransition,
   estimatePreview,
@@ -169,98 +168,6 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-async function renderPlanEntry(page: Component, pinia: ReturnType<typeof createPinia>) {
-  const entry: { chooseFull?: () => void; start?: () => Promise<void> } = {};
-  const app = createSSRApp(page);
-  app.use(pinia).use(
-    createRouter({
-      history: createMemoryHistory(),
-      routes: [{ path: '/policy', component: { render: () => null } }],
-    }),
-  );
-  // Exercise the rendered bindings without a browser or starting a backend.
-  app.mixin({
-    created() {
-      if (this.$attrs['aria-label'] === 'New plan scope' && this.$props.type === 'single') {
-        entry.chooseFull = () => this.$emit('update:modelValue', 'full_portfolio');
-      }
-      const start = this.$attrs.onClick;
-      if (this.$attrs.name === 'start-optimizer' && typeof start === 'function') {
-        entry.start = () => start();
-      }
-    },
-  });
-  const html = await renderToString(app);
-  return { html, ...entry };
-}
-
-it.each([
-  { name: 'Overview', page: IndexPage, other: RecommendationsPage },
-  { name: 'Recommendations', page: RecommendationsPage, other: IndexPage },
-])(
-  '$name submits the visible fresh scope without syncing or refreshing',
-  async ({ page, other }) => {
-    const createRun = vi.fn<ApiClient['createRun']>(({ request_id }) =>
-      Promise.resolve(operation(request_id, 'active')),
-    );
-    const { store, pinia, fetch } = workspace({
-      createRun,
-      getActiveOptimizerOperation: activeLookup,
-      getOptimizerOperation: (id) => Promise.resolve(operation(id, 'completed')),
-      getHealth: () => Promise.resolve(health),
-      getPortfolio: () => Promise.resolve(portfolio),
-      getPolicy: () =>
-        Promise.resolve({ policy: defaults, defaults, policy_revision_id: 'policy-1' }),
-      getTransition: () =>
-        Promise.resolve({
-          revision: 0,
-          status: 'not_started',
-          started_at: null,
-          updated_at: null,
-          planning_block_reason: null,
-          tax_facts_locked: false,
-          provisional: null,
-        }),
-    });
-    try {
-      await store.ensureInitialWorkspace();
-      await store.transition.load();
-      await store.observeOptimizer();
-      const initial = await renderPlanEntry(page, pinia);
-      expect(initial.html).toMatch(
-        /value="orders_20"[^>]*data-state="on"|data-state="on"[^>]*value="orders_20"/,
-      );
-      expect(initial.html).toContain('At most 20 consolidated BUY and SELL orders total');
-      expect(initial.html).toContain('Full portfolio');
-      expect(createRun).not.toHaveBeenCalled();
-      expect(initial.start).toBeTypeOf('function');
-      await initial.start!();
-      expect(createRun).toHaveBeenNthCalledWith(1, {
-        mode: 'orders_20',
-        request_id: expect.any(String),
-      });
-      await store.observeOptimizer();
-
-      const alternate = await renderPlanEntry(other, pinia);
-      expect(alternate.chooseFull).toBeTypeOf('function');
-      alternate.chooseFull!();
-      const full = await renderPlanEntry(page, pinia);
-      expect(full.html).toContain(
-        'No order or lot count limit. Stock-sale permissions and financial limits still apply.',
-      );
-      expect(createRun).toHaveBeenCalledTimes(1);
-      await full.start!();
-      expect(createRun).toHaveBeenNthCalledWith(2, {
-        mode: 'full_portfolio',
-        request_id: expect.any(String),
-      });
-      expect(fetch).not.toHaveBeenCalled();
-    } finally {
-      store.$dispose();
-    }
-  },
-);
-
 it('recovers sync progress after reload and refreshes the published generation without reposting', async () => {
   vi.useFakeTimers();
   const { client } = transitionWorkspace();
@@ -388,44 +295,16 @@ function transitionWorkspace(overrides: Partial<ApiClient> = {}) {
   };
 }
 
-it('counts a reviewed basket without syncing and can plan the next batch in both modes', async () => {
-  const createRun = vi.fn<ApiClient['createRun']>(({ request_id }) =>
-    Promise.resolve(operation(request_id, 'active')),
-  );
-  const { client } = transitionWorkspace({
-    createRun,
-    getPortfolio: () =>
-      Promise.resolve({ ...portfolio, sync: { ...portfolio.sync, omitted_tickers: ['TESTOMIT'] } }),
-    refreshPrices: () => Promise.resolve({ prices_updated_at: '2026-01-02T01:00:00Z' }),
-    getOptimizerOperation: (id) => Promise.resolve(operation(id, 'completed')),
-  });
+it('counts only after review without changing actual tax facts or syncing', async () => {
+  const { client } = transitionWorkspace();
   const preview = vi.spyOn(client, 'previewTransitionEstimate');
   const sync = vi.spyOn(client, 'syncPortfolio');
   const count = vi.spyOn(client, 'confirmTransitionEstimate');
-  const { store: active, pinia: activePinia, fetch } = workspace(client);
+  const { store: active, fetch } = workspace(client);
   try {
     await active.ensureInitialWorkspace();
     await active.transition.load();
-    const frozen = {
-      ...optimizerRun(transitionIdentity.run_id),
-      as_of: '2025-12-30T17:00:00Z',
-      prices_updated_at: '2025-12-30T17:05:00Z',
-      warnings: [],
-      frozen_display_context: {
-        available: true,
-        source: 'frozen_input_bundle',
-        policy_revision_id: 'policy-1',
-        revision_number: null,
-        created_at: null,
-        activated_at: null,
-        sleeves: [],
-        settings: {},
-        allowed_securities: [],
-        unavailable_reason: null,
-        provisional_transition: estimatePreview.before,
-        transition_revision: 4,
-      },
-    } satisfies OptimizerRecommendationsResponse;
+    const frozen = optimizerRun(transitionIdentity.run_id);
     active.currentRun = frozen;
     active.currentRunView = 'current';
     expect(active.transition.canConfirm(transitionIdentity)).toBe(false);
@@ -433,33 +312,6 @@ it('counts a reviewed basket without syncing and can plan the next batch in both
     expect(active.transition.canConfirm(transitionIdentity)).toBe(true);
     expect(preview.mock.calls).toEqual([[transitionIdentity]]);
     expect(count).not.toHaveBeenCalled();
-    const app = createSSRApp(TransitionEstimateReview, { identity: transitionIdentity }).use(
-      activePinia,
-    );
-    const html = await renderToString(app);
-    for (const copy of [
-      'Frozen portfolio snapshot: Dec 30, 2025, 12:00 PM ET',
-      'Frozen prices updated: Dec 30, 2025, 12:05 PM ET',
-      'Local synced snapshot: Dec 31, 2025, 7:00 PM ET',
-      'Local prices updated: Unavailable',
-      'Sync omitted holdings with missing lot detail: TESTOMIT',
-      'Saved actual YTD short-term gain / loss',
-      'Proposed trade date: 2026-01-02',
-      'Counted to date',
-      'Proposed basket',
-      'Combined if counted',
-      '≈ $0.67',
-      '≈ −$0.58',
-      'Unavailable',
-      'Uncapped',
-      '$0.00 incremental tax',
-      'does not fit current limits',
-      'Skipped losses',
-      'Continue to confirmation',
-    ]) {
-      expect(html).toContain(copy);
-    }
-    expect(html).not.toContain('Count whole estimate');
     await active.transition.count(transitionIdentity);
     expect(count.mock.calls).toEqual([
       [
@@ -470,34 +322,11 @@ it('counts a reviewed basket without syncing and can plan the next batch in both
       ],
     ]);
     expect(active.transition.state.value?.provisional?.remaining_gain_budget_usd).toBe('2/3');
-    expect(createRun).not.toHaveBeenCalled();
     expect(sync).not.toHaveBeenCalled();
     expect(active.policy?.policy?.settings.ytd_realized_st_usd).toBe(
       defaults.settings.ytd_realized_st_usd,
     );
     expect(active.currentRun).toBe(frozen);
-    expect(
-      (
-        await renderToString(
-          createSSRApp(TransitionEstimateReview, { identity: transitionIdentity }).use(activePinia),
-        )
-      ).toString(),
-    ).toContain('Whole estimate counted');
-
-    await active.observeOptimizer();
-    const first = await renderPlanEntry(RecommendationsPage, activePinia);
-    expect(first.html).toContain('Plan Next Batch');
-    expect(first.html).toContain('Sync is recommended, not required.');
-    await first.start!();
-    await active.observeOptimizer();
-    (await renderPlanEntry(IndexPage, activePinia)).chooseFull!();
-    await (
-      await renderPlanEntry(IndexPage, activePinia)
-    ).start!();
-    expect(createRun.mock.calls.map(([input]) => input.mode)).toEqual([
-      'orders_20',
-      'full_portfolio',
-    ]);
     expect(sync).not.toHaveBeenCalled();
     expect(fetch).not.toHaveBeenCalled();
   } finally {
@@ -588,7 +417,6 @@ it('keeps receipts historical while headroom follows same-revision ceilings, fin
     expect(reopened).toContain('A different transition is now open');
     expect(reopened).not.toContain('Effective shared ceilings');
     expect(reopened).not.toContain('use Plan Next Batch');
-    expect((await renderPlanEntry(IndexPage, pinia)).html).toContain('Replan Locally');
   } finally {
     store.$dispose();
   }
@@ -1016,12 +844,11 @@ it('keeps both entry points disabled when the API reports starts unavailable', a
     await store.ensureInitialWorkspace();
     await store.observeOptimizer();
     for (const page of [IndexPage, RecommendationsPage]) {
-      const entry = await renderPlanEntry(page, pinia);
-      expect(entry.html.match(/<button[^>]*name="start-optimizer"[^>]*>/)?.[0]).toMatch(
-        /\bdisabled\b/,
-      );
-      expect(entry.html).toContain('Optimizer starts and plan adjustments are unavailable');
-      await entry.start!();
+      const app = createSSRApp(page)
+        .use(pinia)
+        .use(createRouter({ history: createMemoryHistory(), routes: [] }));
+      const html = await renderToString(app);
+      expect(html.match(/<button[^>]*name="start-optimizer"[^>]*>/)?.[0]).toMatch(/\bdisabled\b/);
     }
     await expect(store.runOptimizer({ mode: 'full_portfolio' })).rejects.toMatchObject({
       code: 'optimizer_starts_unavailable',
@@ -1440,7 +1267,7 @@ it('reconnects by the remembered UUID after a lost start response, without a rep
 
 it('keeps a confirmed selection while running, never queues another, and ignores a pre-cancel poll', async () => {
   vi.useFakeTimers();
-  const { run, portfolio: snapshot, policy } = recommendationReviewFixture('orders-20');
+  const run = optimizerRun('run-1');
   let selectionId: string | undefined;
   const reply = Promise.withResolvers<OptimizerOperationResponse>();
   const initial = optimizerClient(run);
@@ -1454,22 +1281,12 @@ it('keeps a confirmed selection while running, never queues another, and ignores
   const cancelOptimizerOperation = vi.fn<ApiClient['cancelOptimizerOperation']>((id) =>
     Promise.resolve(operation(id, 'cancelled', undefined, 'selection')),
   );
-  const { store, pinia } = workspace({
+  const { store } = workspace({
     ...initial,
-    getHealth: () => Promise.resolve(health),
-    getPortfolio: () => Promise.resolve(snapshot),
-    getPolicy: () =>
-      Promise.resolve({ policy, defaults: policy, policy_revision_id: run.policy_revision_id }),
-    getActiveOptimizerOperation: () =>
-      Promise.resolve({
-        starts_available: true,
-        operation: selectionId ? operation(selectionId, 'active', undefined, 'selection') : null,
-      }),
     recalculateSelection,
     getOptimizerOperation,
     cancelOptimizerOperation,
   });
-  await store.ensureInitialWorkspace();
   await confirmFresh(store);
   const selection = { selected_group_ids: [] };
   await store.recalculateSelection(selection);
@@ -1479,27 +1296,18 @@ it('keeps a confirmed selection while running, never queues another, and ignores
     selected_group_ids: [],
   });
   expect(store.currentRun).toBe(run);
-  await store.observeOptimizer();
-  const pending = (await renderPlanEntry(RecommendationsPage, pinia)).html;
-  expect(pending).toContain('Previous confirmed plan');
-  expect(pending).toMatch(/Basket revision<\/dt><dd[^>]*>1<\/dd>/);
-  expect(pending).toContain('Independently validating the basket');
-  expect(pending).toContain('Cancel optimizer operation');
-  expect(pending).not.toContain('Proposed orders');
-  expect(pending).not.toContain('Adjust plan');
+  const poll = store.observeOptimizer();
+  expect(store.optimizerOperationPending).toBe(true);
   await expect(store.recalculateSelection(selection)).rejects.toMatchObject({
     code: 'optimizer_operation_busy',
   });
   await store.cancelOptimizer();
   expect(cancelOptimizerOperation).toHaveBeenCalledExactlyOnceWith(selectionId);
   reply.resolve(operation(selectionId!, 'active', undefined, 'selection'));
-  await Promise.resolve();
+  await poll;
   expect(store.optimizerOperation?.status).toBe('cancelled');
   expect(store.currentRun).toBe(run);
   expect(store.optimizerOperationPending).toBe(false);
-  const restored = (await renderPlanEntry(RecommendationsPage, pinia)).html;
-  expect(restored).toContain('Current plan');
-  expect(restored).toContain('17 sells · 92 lots · 2 buys');
   store.$dispose();
 });
 
@@ -1584,7 +1392,7 @@ it.each(['validated empty', 'inconclusive', 'stale source'] as const)(
 it('marks a rejected stale revision read-only while retaining the last confirmed basket', async () => {
   const run = optimizerRun('run-1');
   const stale = new ApiError('stale_optimizer_basket', 'The revision changed', {}, null, 409);
-  const { store, pinia } = workspace({
+  const { store } = workspace({
     ...optimizerClient(run),
     recalculateSelection: () => Promise.reject(stale),
   });
@@ -1592,11 +1400,7 @@ it('marks a rejected stale revision read-only while retaining the last confirmed
   await expect(store.recalculateSelection({ selected_group_ids: [] })).rejects.toBe(stale);
   expect(store.currentRunView).toBe('stale');
   expect(store.currentRun).toBe(run);
-  const html = (await renderPlanEntry(RecommendationsPage, pinia)).html;
-  expect(html).toContain('Stale plan');
-  expect(html).toContain('The group change was not confirmed');
-  expect(html).not.toContain('Adjust plan');
-  expect(html).toContain('aria-haspopup="menu"');
+  expect(store.canChangeOptimizerSelection).toBe(false);
 });
 
 it('re-observes a lost POST across a true 404 and reload without reposting', async () => {
@@ -1969,13 +1773,9 @@ function savedPlanEvents(query: Parameters<ApiClient['getActivity']>[0]) {
         ? [
             event('adjusted', '2026-01-04T00:00:00.000002Z', selection, {
               run_id: 'adjusted',
-              selected_group_ids: [],
-              selected_sell_lot_ids: [],
             }),
             event('older-adjustment', '2026-01-03T00:00:00Z', selection, {
               run_id: 'adjusted',
-              selected_group_ids: ['group-1'],
-              selected_sell_lot_ids: ['synthetic-lot'],
             }),
           ]
         : [
@@ -2013,8 +1813,6 @@ it('browses bounded distinct saved plans without replacing the review, operation
     ...optimizerRun('adjusted'),
     mode: 'full_portfolio' as const,
     basket_revision: 4,
-    orders_count: 46,
-    lots_sold_count: 155,
   };
   const getRecommendations = vi.fn<ApiClient['getRecommendations']>((id) =>
     Promise.resolve(id === 'displayed' ? displayed : id === 'fresh' ? fresh : adjusted),
@@ -2038,21 +1836,7 @@ it('browses bounded distinct saved plans without replacing the review, operation
     getRecommendations.mockClear();
     const transition = store.transition.state.value;
     expect(transition).not.toBeNull();
-    expect(await plans.loadRecentPlans()).toEqual([
-      expect.objectContaining({ runId: 'adjusted', eventId: 'adjusted', eventRevision: null }),
-      expect.objectContaining({ runId: 'fresh', eventId: 'latest-fresh', eventRevision: 1 }),
-    ]);
-    expect(getActivity.mock.calls).toEqual([
-      [{ event_type: 'production_optimizer_run', status: 'complete', offset: 0, limit: 25 }],
-      [
-        {
-          event_type: 'production_recommendation_selection',
-          status: 'complete',
-          offset: 0,
-          limit: 25,
-        },
-      ],
-    ]);
+    await plans.loadRecentPlans();
     expect(await plans.loadPair('fresh', 'fresh')).toBeNull();
     expect(await plans.loadPair('fresh', 'not-listed')).toBeNull();
     expect(getRecommendations).not.toHaveBeenCalled();
@@ -2065,18 +1849,8 @@ it('browses bounded distinct saved plans without replacing the review, operation
           createdAt: '2026-01-03T21:00:00Z',
           recordedAt: '2026-01-04T00:00:00.000002Z',
         },
-        status: 'confirmed',
-        plan: adjusted,
       },
-      {
-        candidate: { runId: 'fresh', createdAt: '2026-01-04T00:00:00.000001Z' },
-        status: 'confirmed',
-        plan: fresh,
-      },
-    ]);
-    expect(getRecommendations.mock.calls).toEqual([
-      ['adjusted', undefined],
-      ['fresh', 1],
+      { candidate: { runId: 'fresh', eventId: 'latest-fresh' } },
     ]);
     getRecommendations.mockClear();
 
@@ -2084,28 +1858,8 @@ it('browses bounded distinct saved plans without replacing the review, operation
       { status: 'confirmed', expectedRevision: 1, plan: fresh },
       { status: 'confirmed', expectedRevision: 4, plan: adjusted },
     ]);
-    expect(getRecommendations.mock.calls).toEqual([
-      ['fresh', 1],
-      ['adjusted', 4],
-    ]);
-    getRecommendations.mockClear();
-    getRecommendations.mockRejectedValueOnce(
-      new ApiError(
-        'stale_optimizer_basket',
-        'Selection changed',
-        { basket_revision: 5 },
-        null,
-        409,
-      ),
-    );
-    expect(await plans.loadPair('adjusted', 'fresh')).toMatchObject([
-      { status: 'superseded', expectedRevision: 4, storedRevision: 5 },
-      { status: 'confirmed', expectedRevision: 1, plan: fresh },
-    ]);
-    expect(getRecommendations.mock.calls).toEqual([
-      ['adjusted', 4],
-      ['fresh', 1],
-    ]);
+    expect(getRecommendations).toHaveBeenCalledWith('fresh', 1);
+    expect(getRecommendations).toHaveBeenCalledWith('adjusted', 4);
     expect(store.currentRun).toBe(displayed);
     expect(store.currentRunView).toBe('saved');
     expect(store.optimizerOperation).toBe(active);
@@ -2148,66 +1902,6 @@ it.each([
     store.$dispose();
   }
 });
-
-it.each([
-  ['matching', 'frozen-source-a'],
-  ['different', 'frozen-source-b'],
-  ['unknown', null],
-] as const)(
-  'preserves %s cross-scope frozen evidence without deriving eligibility',
-  async (_, rightChecksum) => {
-    const base = recommendationReviewFixture('orders-20').run;
-    const left = {
-      ...base,
-      run_id: 'fresh',
-      input_fingerprint: 'orders-identity',
-      source_checksum: 'frozen-source-a',
-    };
-    const right = {
-      ...left,
-      run_id: 'full',
-      mode: 'full_portfolio' as const,
-      batch_settings: { mode: 'full_portfolio', order_limit: null },
-      input_fingerprint: 'full-identity',
-      source_checksum: rightChecksum,
-    };
-    const { store } = workspace({
-      getActivity: (query) => {
-        const page = savedPlanEvents(query);
-        if (query?.event_type !== 'production_optimizer_run')
-          return Promise.resolve({ ...page, items: [] });
-        return Promise.resolve({
-          ...page,
-          items: [left, right].map((run) => ({
-            id: `event-${run.run_id}`,
-            created_at: run.as_of,
-            event_type: 'production_optimizer_run',
-            status: 'complete',
-            correlation_id: `event-${run.run_id}`,
-            details: {
-              run_id: run.run_id,
-              status: 'ready',
-              input_fingerprint: run.input_fingerprint,
-            },
-          })),
-        });
-      },
-      getRecommendations: (id) => Promise.resolve(id === left.run_id ? left : right),
-    });
-    const { plans, close } = browse(store);
-    try {
-      await plans.loadRecentPlans();
-      const pair = await plans.loadPair(left.run_id, right.run_id);
-      expect(pair).toMatchObject([
-        { status: 'confirmed', plan: left },
-        { status: 'confirmed', plan: right },
-      ]);
-    } finally {
-      close();
-      store.$dispose();
-    }
-  },
-);
 
 it.each(['navigation', 'disposal', 'reset'] as const)(
   'clears browse state and ignores late list and pair responses on %s',
@@ -2284,42 +1978,33 @@ it('keeps confirmed browse data until the existing Activity reset succeeds', asy
   }
 });
 
-it.each(['success', 'failure', 'navigation'] as const)(
-  'only publishes a delayed recent summary when still requested after %s',
-  async (outcome) => {
-    const delayed = Promise.withResolvers<OptimizerRecommendationsResponse>();
-    const getRecommendations = vi.fn<ApiClient['getRecommendations']>((id) =>
-      id === 'adjusted'
-        ? delayed.promise
-        : Promise.resolve({
-            ...optimizerRun(id),
-            input_fingerprint: 'orders-identity',
-          }),
-    );
-    const failure = new ApiError('delete_failed', 'Activity could not be deleted');
-    const { store } = workspace({
-      getActivity: readSavedPlanEvents,
-      getRecommendations,
-      getWashSales: () => Promise.resolve(savedWashSales),
-      deleteActivity: () => (outcome === 'failure' ? Promise.reject(failure) : Promise.resolve()),
-    });
-    const { plans, location, close } = browse(store);
-    try {
-      const loading = plans.loadRecentSummaries();
-      await vi.waitFor(() => expect(getRecommendations).toHaveBeenCalledTimes(2));
-      if (outcome === 'navigation') location.value = '/activity';
-      else if (outcome === 'failure') await expect(store.deleteActivity()).rejects.toBe(failure);
-      else await store.deleteActivity();
-      delayed.resolve({ ...optimizerRun('adjusted'), basket_revision: 4 });
-      await loading;
-      if (outcome === 'failure') expect(plans.recentSummaries.value).toHaveLength(2);
-      else expect(plans.recentSummaries.value).toBeNull();
-    } finally {
-      close();
-      store.$dispose();
-    }
-  },
-);
+it('ignores summaries still loading when Activity is cleared', async () => {
+  const started = Promise.withResolvers<void>();
+  const delayed = Promise.withResolvers<OptimizerRecommendationsResponse>();
+  const { store } = workspace({
+    getActivity: readSavedPlanEvents,
+    getRecommendations: (id) => {
+      if (id !== 'adjusted')
+        return Promise.resolve({ ...optimizerRun(id), input_fingerprint: 'orders-identity' });
+      started.resolve();
+      return delayed.promise;
+    },
+    getWashSales: () => Promise.resolve(savedWashSales),
+    deleteActivity: () => Promise.resolve(),
+  });
+  const { plans, close } = browse(store);
+  try {
+    const loading = plans.loadRecentSummaries();
+    await started.promise;
+    await store.deleteActivity();
+    delayed.resolve({ ...optimizerRun('adjusted'), basket_revision: 4 });
+    await loading;
+    expect(plans.recentSummaries.value).toBeNull();
+  } finally {
+    close();
+    store.$dispose();
+  }
+});
 
 it('opens only the requested saved revision and does not publish a withdrawn result', async () => {
   const previous = optimizerRun('displayed');

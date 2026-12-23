@@ -45,7 +45,7 @@
             of account) · Approved ETFs: {{ formatUsd(state.etf_value_usd) }} ({{
               formatPercent(state.etf_pct)
             }}
-            of US sleeve) · Completion ETFs: {{ formatUsd(state.completion_etf_value_usd) }}
+            of US sleeve) · Completion ETFs: {{ formatUsdDetail(state.completion_etf_value_usd) }}
           </p>
           <p v-if="transition.completion_etf_tickers.length" class="m-0!">
             {{ review ? 'Opening' : 'Current' }} completion funds:
@@ -58,8 +58,7 @@
       </div>
       <p v-if="review" class="m-0! text-muted-foreground">
         <template v-if="transition.net_out_of_us_usd != null">
-          Net out of US equities (negative means inflow):
-          {{ formatUsd(transition.net_out_of_us_usd) }}.
+          {{ formatUsEquityFlow(transition.net_out_of_us_usd) }}.
         </template>
         Proposed changes use frozen prices. They are not executed trades.
       </p>
@@ -70,7 +69,8 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import { Badge } from '@/components/ui/badge';
-import { formatPercent, formatUsd } from '@/utils/display-values';
+import { formatUsEquityFlow } from '@/pages/recommendations-state';
+import { formatPercent, formatUsd, formatUsdDetail } from '@/utils/display-values';
 import type { USTransitionResponse } from '@/types/api';
 
 const props = defineProps<{

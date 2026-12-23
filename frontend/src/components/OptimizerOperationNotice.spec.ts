@@ -28,8 +28,8 @@ async function notice(
 
 it('explains unavailable starts without suggesting saved reads are disabled', async () => {
   const rendered = await notice({ starts_available: false, operation: null });
-  expect(rendered).toContain('Optimizer starts and selection changes are unavailable');
-  expect(rendered).toContain('Saved baskets can still be opened and exported');
+  expect(rendered).toContain('Optimizer starts and plan adjustments are unavailable');
+  expect(rendered).toContain('Saved plans can still be opened and exported');
 });
 
 it('announces the active stage and offers explicit cancellation', async () => {
@@ -81,7 +81,7 @@ it.each([
     outcome: 'inconclusive',
     comparisons: { 'variant:2': 'omitted', 'variant:3': 'rejected' },
     expected: [
-      'the search was inconclusive',
+      'The search was inconclusive',
       'Basket choices skipped or incomplete: 1',
       'Basket choices not eligible: 1',
     ],
@@ -90,28 +90,30 @@ it.each([
     status: 'completed',
     outcome: 'infeasible',
     comparisons: { no_trade: 'rejected', sale_search: 'omitted' },
-    expected: [
-      'No feasible result within the requested scope',
-      'Sale search: skipped or incomplete',
-    ],
+    expected: ['No feasible plan met the constraints.', 'Sale search: skipped or incomplete'],
   },
   {
     status: 'completed',
     outcome: 'infeasible',
     comparisons: { screening: 'rejected' },
-    expected: [
-      'No feasible result within the requested scope',
-      'Eligibility screening: not eligible',
-    ],
+    expected: ['No feasible plan met the constraints.', 'Eligibility screening: not eligible'],
   },
   {
     status: 'stale',
     outcome: null,
     comparisons: {},
-    expected: ['Optimizer inputs changed; no basket was applied.'],
+    expected: ['Inputs changed while planning.'],
   },
+  {
+    status: 'completed',
+    outcome: 'no_beneficial_trades',
+    comparisons: {},
+    expected: ['no improvement'],
+  },
+  { status: 'cancelled', outcome: null, comparisons: {}, expected: ['cancelled'] },
+  { status: 'failed', outcome: null, comparisons: {}, expected: ['failed'] },
 ] as const)(
-  'keeps standalone warnings for $status / $comparisons',
+  'preserves request diagnostics for $status / $comparisons',
   async ({ status, outcome, comparisons, expected }) => {
     const operationId = 'remembered-operation';
     const map = new Map([['portfolio-optimizer-operation-id', operationId]]);
@@ -136,15 +138,16 @@ it.each([
               result_run_id: null,
               basket_revision: null,
               outcome,
-              reason: null,
+              reason: 'synthetic_reason',
               message: null,
               details: { comparisons },
             }),
         },
       );
       for (const text of expected) expect(html).toContain(text);
-      expect(html).toContain('Optimizer request: Selection re-solve');
-      expect(html).not.toContain('variant:');
+      const [summary, diagnostics] = html.split('<details');
+      expect(summary).not.toMatch(/variant:|synthetic_reason|Confirmed basket ready/);
+      expect(diagnostics).toContain('synthetic_reason');
     } finally {
       vi.unstubAllGlobals();
     }

@@ -36,6 +36,7 @@ import {
   type WorkspaceReviewState,
 } from '../composables/mutations/workspace-review-controller';
 import { createWorkspacePolicyEditor } from './workspace-policy-editor';
+import { createSavedPlanReads } from '../composables/useSavedPlans';
 import { createWorkspaceTransition } from './workspace-transition';
 import { selectWorkspaceReadiness } from './workspace-selectors';
 
@@ -113,6 +114,8 @@ export function createWorkspaceStore(client: ApiClient = api) {
     const pendingCounts = new Map<WorkspaceAction, number>();
     const lotFilters = ref<LotQuery>({});
     const activityFilters = ref<ActivityQuery>({});
+    const activityHistoryRevision = ref(0);
+    const savedPlanReads = createSavedPlanReads(client);
     const currentRun = shallowRef<OptimizerRecommendationsResponse | null>(null);
     const optimizerMode = ref<NonNullable<OptimizerRunInput['mode']>>('orders_20');
     const etradeAuthStatus = shallowRef<EtradeAuthStatusResponse | null>(null);
@@ -381,6 +384,7 @@ export function createWorkspaceStore(client: ApiClient = api) {
       if (pendingActivityDeletion) return pendingActivityDeletion;
       const request = perform('deleteActivity', async () => {
         await client.deleteActivity();
+        ++activityHistoryRevision.value;
         for (const action of [
           'loadActivity',
           'loadWashSales',
@@ -629,6 +633,8 @@ export function createWorkspaceStore(client: ApiClient = api) {
       loadWashSales,
       loadActivity,
       deleteActivity,
+      activityHistoryRevision: readonly(activityHistoryRevision),
+      savedPlanReads,
       loadOverviewLotCount,
       ensureInitialWorkspace,
       refreshWorkspace,

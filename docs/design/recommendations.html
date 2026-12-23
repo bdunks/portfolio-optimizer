@@ -1,0 +1,277 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Recommendations · Layout reference · Synthetic plan</title>
+  <style>
+    * { box-sizing: border-box }
+    :root {
+      --frame: #edf3f6;
+      --paper: #fff;
+      --ink: #172f3e;
+      --quiet: #526773;
+      --rule: #d9e2e6;
+      --input: #788d99;
+      --teal: #00635b;
+      --on-teal: #fff;
+      --inspect: #e5f2ef;
+      --detail: #f5f9f9;
+      --warning: #745018;
+      --marker: #b57c25;
+    }
+    :root:has(#dark:checked) {
+      color-scheme: dark;
+      --frame: #091421;
+      --paper: #102031;
+      --ink: #eef6fa;
+      --quiet: #b5c9d5;
+      --rule: #2d4556;
+      --input: #809aaa;
+      --teal: #67d5bf;
+      --on-teal: #07221e;
+      --inspect: #17413e;
+      --detail: #132c35;
+      --warning: #ffd489;
+      --marker: #e1ab4c;
+    }
+    body {
+      margin: 0;
+      padding: 24px 32px;
+      font: 0.875rem/1.43 system-ui, sans-serif;
+      font-variant-numeric: tabular-nums;
+      background: var(--frame);
+      color: var(--ink);
+    }
+    main, footer { max-width: 1200px; margin: auto }
+    main { background: var(--paper); border: 1px solid var(--rule); border-radius: 10px; padding: 24px 32px }
+    h1, h2, p, dd { margin: 0 }
+    header, .row, .actions, .links, footer { display: flex; align-items: center; gap: 12px; flex-wrap: wrap }
+    header, .row, footer { justify-content: space-between }
+    header { border-bottom: 1px solid var(--rule); padding-bottom: 16px }
+    h1 { font-size: 1.5rem; letter-spacing: -.03em; line-height: 1.25; font-weight: 650 }
+    .actions, .links, .meta b, .lots { color: var(--teal); font-weight: 550 }
+    .button, .field {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 7px 12px;
+      min-height: 36px;
+      color: var(--ink);
+      border: 1px solid var(--input);
+      border-radius: 6px;
+    }
+    .primary { background: var(--teal); color: var(--on-teal); border-color: var(--teal) }
+    i {
+      display: inline-block;
+      width: 7px;
+      height: 7px;
+      border: solid currentColor;
+      border-width: 0 1.5px 1.5px 0;
+      transform: rotate(45deg);
+      margin: 0 2px 4px;
+    }
+    .links i { transform: rotate(-45deg); margin: 0 12px 1px 0 }
+    .meta, dt, .note, small, .columns, .seq, footer, table { font-size: .8125rem; color: var(--quiet) }
+    .meta { margin-top: 20px; gap: 4px 16px }
+    .meta b { margin-right: 12px }
+    .finding { font-size: 1.75rem; font-weight: 600; line-height: 1.22; letter-spacing: -.03em; margin: 8px 0 }
+    .explanation { font-size: .9375rem }
+    dl { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin: 20px 0 }
+    dd { font-size: 1.3125rem; font-weight: 600; line-height: 1.33; letter-spacing: -.02em; margin-top: 4px }
+    .note { padding-left: 12px; border-left: 3px solid var(--marker); color: var(--warning); line-height: 1.5 }
+    .links { padding: 16px 0; gap: 8px 32px; border-bottom: 1px solid var(--rule) }
+    .toolbar { margin: 20px 0 12px }
+    h2 { font-size: 1.125rem; font-weight: 650; letter-spacing: -.02em }
+    .field { width: 176px; font-weight: 400; color: var(--quiet) }
+    .field svg { stroke: currentColor; width: 16px; height: 16px; fill: none; stroke-width: 1.7 }
+    .toolbar .actions { font-size: .8125rem; gap: 16px }
+    .order, .columns {
+      display: grid;
+      grid-template-columns: 1fr 1.1fr .8fr 1fr 1fr 1.15fr;
+      padding: 0 12px;
+      align-items: center;
+      text-align: right;
+      border-bottom: 1px solid var(--rule);
+      min-height: 45px;
+    }
+    .order > :nth-child(-n+2), .columns > :nth-child(-n+2) { text-align: left }
+    .columns { min-height: 36px; position: sticky; top: 0; z-index: 1; background: var(--paper) }
+    .seq { display: inline-block; width: 40px }
+    .order b { font-weight: 650 }
+    .lots i { margin-left: 8px }
+    summary { list-style: none; cursor: pointer; scroll-margin: 48px }
+    summary::-webkit-details-marker { display: none }
+    summary:hover, details[open] summary { background: var(--inspect) }
+    details[open] summary i { transform: rotate(225deg); margin-bottom: 0 }
+    :focus-visible { outline: 2px solid var(--ink); outline-offset: 2px }
+    .detail { background: var(--detail); padding: 16px 20px 12px; border-bottom: 1px solid var(--rule) }
+    .detail .note { margin: 12px 0 }
+    table { width: 100%; color: var(--ink); border-collapse: collapse; text-align: right }
+    th, td { padding: 9px 10px; font-weight: 400 }
+    tr > :nth-child(-n+2) { text-align: left }
+    thead th { font-weight: 600; color: var(--quiet) }
+    tbody tr { border-top: 1px solid var(--rule) }
+    .narrow { display: none }
+    footer { padding: 12px 4px }
+    footer label { display: flex; gap: 8px; align-items: center; cursor: pointer; min-height: 44px }
+    input { accent-color: var(--teal); width: 16px; height: 16px; margin: 0 }
+    @media (max-width: 1023px) {
+      body { padding: 12px }
+      main { padding: 20px }
+      dl { grid-template-columns: repeat(2, minmax(0, 1fr)) }
+      .finding { font-size: 1.5rem }
+      .links { gap: 8px 20px }
+      .detail { padding: 12px }
+      th, td { padding-inline: 4px }
+    }
+    @media (max-width: 679px) {
+      body { padding: 0 }
+      main { padding: 16px; border: 0; border-radius: 0 }
+      header { display: grid; grid-template-columns: 1fr auto; padding-bottom: 12px; gap: 8px }
+      header .actions { display: contents }
+      .primary { grid-column: 2; grid-row: 1 }
+      h1 { font-size: 1.25rem }
+      .meta { margin-top: 16px }
+      .finding { font-size: 1.375rem; line-height: 1.27 }
+      .explanation { font-size: .875rem }
+      dl { margin: 16px 0 }
+      dd { font-size: 1.125rem }
+      .links { padding: 12px 0; display: grid; font-size: .8125rem }
+      .toolbar { margin-top: 16px }
+      .toolbar .row, .toolbar .actions { gap: 8px; width: 100% }
+      .toolbar .actions { justify-content: space-between }
+      .field { width: 124px; padding-inline: 8px }
+      .toolbar .button { padding-inline: 8px }
+      small { font-size: .75rem }
+      h2 { font-size: 1rem }
+      .wide, .columns { display: none }
+      .narrow { display: inline }
+      .order { padding: 12px 0; grid-template-columns: auto 1fr auto; gap: 4px 12px }
+      .order > :nth-child(5) { grid-column: 3; grid-row: 1; font-weight: 600 }
+      .order > :nth-child(4) { grid-column: 1; grid-row: 2; text-align: left }
+      .order > :nth-child(3) { grid-column: 2; grid-row: 2; text-align: left }
+      .order > :nth-child(6) { grid-column: 3; grid-row: 2 }
+      .order > :is(:nth-child(3), :nth-child(4), :nth-child(6)) { font-size: .75rem }
+      .seq { width: 24px }
+      .detail .row { gap: 4px }
+      table, tbody { display: block }
+      thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden }
+      tbody tr { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 8px; padding: 12px 0 }
+      th, td { padding: 0; text-align: left }
+      tbody th { grid-column: span 2; font-weight: 600; overflow-wrap: anywhere }
+      td::before { display: block; color: var(--quiet); font-size: .75rem }
+      td:nth-child(2)::before { content: 'Acquired' }
+      td:nth-child(3)::before { content: 'Shares' }
+      td:nth-child(4)::before { content: 'Term' }
+      td:nth-child(5)::before { content: 'Basis / share' }
+      td:nth-child(6)::before { content: 'Est. gain / loss' }
+      footer { padding: 16px }
+    }
+    @media (max-width: 360px) {
+      header .button { padding-inline: 6px; gap: 4px; font-size: .8125rem }
+      .field { width: 100% }
+      dt { font-size: .75rem }
+      .order { column-gap: 6px }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>Recommendations</h1>
+      <div class="actions">
+        <span>Recent plans</span>
+        <span class="button">New plan <i></i></span>
+        <span class="button primary">Export <i></i></span>
+      </div>
+    </header>
+    <div class="row meta">
+      <span><b>Current plan</b> Proposed 2026-04-06</span>
+      <span>20-order limit &nbsp; · &nbsp; Revision 1</span>
+    </div>
+    <h2 class="finding">$995.00 in proposed stock sales, with no projected gains.</h2>
+    <p class="explanation">This would close 7 positions and fund 2 ETF purchases. Check settlement before buying.</p>
+    <dl>
+      <div><dt>Proposed orders</dt><dd>19 of 20</dd></div>
+      <div><dt>Est. net gain / loss</dt><dd>−$199.00</dd></div>
+      <div><dt>Est. tax benefit</dt><dd>$0.00</dd></div>
+      <div><dt>Cash after</dt><dd>$0.00</dd></div>
+    </dl>
+    <p class="note"><b>IVV comparison unavailable.</b> Refresh ETF look-through in Overview for future plans.</p>
+    <div class="links">
+      <span><i></i>Why this plan?</span>
+      <span><i></i>Funding, tax and allocation</span>
+      <span><i></i>Plan assumptions and data times</span>
+    </div>
+    <section aria-labelledby="orders">
+      <div class="row toolbar">
+        <div class="row"><h2 id="orders">Proposed orders</h2><small>17 sells · 92 lots &nbsp; / &nbsp; 2 buys</small></div>
+        <div class="actions">
+          <span class="field">
+            <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M12 12l6 6"/></svg>
+            Find ticker
+          </span>
+          <span>Expand all<span class="wide"> lots</span></span>
+          <span class="button">Adjust plan</span>
+        </div>
+      </div>
+      <div class="columns">
+        <span>Order</span><span>Security</span><span>Lots</span><span>Shares</span><span>Est. value</span><span>Est. gain / loss</span>
+      </div>
+      <details>
+        <summary class="order" aria-label="Order 1, sell QXAA, 13 lots, 7.125 shares, $285.00, estimated loss $57.00"><span><span class="seq">01</span>Sell</span><b>QXAA</b><span class="lots">13<span class="narrow"> lots</span><i></i></span><span>7.125<span class="narrow"> shares</span></span><span>$285.00</span><span><span class="narrow">P/L </span>−$57.00</span></summary>
+        <div class="detail">
+          <div class="row">
+            <b>QXAA &nbsp; · &nbsp; 13 sell lots</b>
+            <small>Estimated price $40.00 per share &nbsp; · &nbsp; Plan prices Apr 6, 2026, 10:29 AM ET</small>
+          </div>
+          <p class="note"><b>All 13 lots:</b> If sold 2026-04-06, avoid buying QXAA through 2026-05-06. Next eligible date: 2026-05-07.</p>
+          <table aria-label="QXAA sell lots">
+            <thead>
+              <tr><th>Lot ID</th><th>Acquired</th><th>Shares</th><th>Term</th><th>Basis / share</th><th>Est. gain / loss</th></tr>
+            </thead>
+            <tbody>
+                <tr><th scope="row">REVIEW-QXAA-1</th><td>2026-01-05</td><td>4.125</td><td>Short-term</td><td>$48.00</td><td>−$33.00</td></tr>
+                <tr><th scope="row">REVIEW-QXAA-2</th><td>2024-10-07</td><td>0.250</td><td>Long-term</td><td>$48.00</td><td>−$2.00</td></tr>
+                <tr><th scope="row">REVIEW-QXAA-3</th><td>2026-01-05</td><td>0.375</td><td>Short-term</td><td>$48.00</td><td>−$3.00</td></tr>
+                <tr><th scope="row">REVIEW-QXAA-4</th><td>2024-10-07</td><td>0.125</td><td>Long-term</td><td>$48.00</td><td>−$1.00</td></tr>
+                <tr><th scope="row">REVIEW-QXAA-5</th><td>2026-01-05</td><td>0.250</td><td>Short-term</td><td>$48.00</td><td>−$2.00</td></tr>
+                <tr><th scope="row">REVIEW-QXAA-6</th><td>2024-10-07</td><td>0.375</td><td>Long-term</td><td>$48.00</td><td>−$3.00</td></tr>
+                <tr><th scope="row">REVIEW-QXAA-7</th><td>2026-01-05</td><td>0.125</td><td>Short-term</td><td>$48.00</td><td>−$1.00</td></tr>
+                <tr><th scope="row">REVIEW-QXAA-8</th><td>2024-10-07</td><td>0.250</td><td>Long-term</td><td>$48.00</td><td>−$2.00</td></tr>
+                <tr><th scope="row">REVIEW-QXAA-9</th><td>2026-01-05</td><td>0.375</td><td>Short-term</td><td>$48.00</td><td>−$3.00</td></tr>
+                <tr><th scope="row">REVIEW-QXAA-10</th><td>2024-10-07</td><td>0.125</td><td>Long-term</td><td>$48.00</td><td>−$1.00</td></tr>
+                <tr><th scope="row">REVIEW-QXAA-11</th><td>2026-01-05</td><td>0.250</td><td>Short-term</td><td>$48.00</td><td>−$2.00</td></tr>
+                <tr><th scope="row">REVIEW-QXAA-12</th><td>2024-10-07</td><td>0.375</td><td>Long-term</td><td>$48.00</td><td>−$3.00</td></tr>
+                <tr><th scope="row">REVIEW-QXAA-13</th><td>2026-01-05</td><td>0.125</td><td>Short-term</td><td>$48.00</td><td>−$1.00</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </details>
+      <div class="order"><span><span class="seq">02</span>Sell</span><b>QXAB</b><span class="lots">5<span class="narrow"> lots</span><i></i></span><span>1.125<span class="narrow"> shares</span></span><span>$45.00</span><span><span class="narrow">P/L </span>−$9.00</span></div>
+      <div class="order"><span><span class="seq">03</span>Sell</span><b>QXAC</b><span class="lots">5<span class="narrow"> lots</span><i></i></span><span>1.125<span class="narrow"> shares</span></span><span>$45.00</span><span><span class="narrow">P/L </span>−$9.00</span></div>
+      <div class="order"><span><span class="seq">04</span>Sell</span><b>QXAD</b><span class="lots">5<span class="narrow"> lots</span><i></i></span><span>1.125<span class="narrow"> shares</span></span><span>$45.00</span><span><span class="narrow">P/L </span>−$9.00</span></div>
+      <div class="order"><span><span class="seq">05</span>Sell</span><b>QXAE</b><span class="lots">5<span class="narrow"> lots</span><i></i></span><span>1.125<span class="narrow"> shares</span></span><span>$45.00</span><span><span class="narrow">P/L </span>−$9.00</span></div>
+      <div class="order"><span><span class="seq">06</span>Sell</span><b>QXAF</b><span class="lots">5<span class="narrow"> lots</span><i></i></span><span>1.125<span class="narrow"> shares</span></span><span>$45.00</span><span><span class="narrow">P/L </span>−$9.00</span></div>
+      <div class="order"><span><span class="seq">07</span>Sell</span><b>QXAG</b><span class="lots">5<span class="narrow"> lots</span><i></i></span><span>1.125<span class="narrow"> shares</span></span><span>$45.00</span><span><span class="narrow">P/L </span>−$9.00</span></div>
+      <div class="order"><span><span class="seq">08</span>Sell</span><b>QXAH</b><span class="lots">5<span class="narrow"> lots</span><i></i></span><span>1.125<span class="narrow"> shares</span></span><span>$45.00</span><span><span class="narrow">P/L </span>−$9.00</span></div>
+      <div class="order"><span><span class="seq">09</span>Sell</span><b>QXAI</b><span class="lots">5<span class="narrow"> lots</span><i></i></span><span>1.125<span class="narrow"> shares</span></span><span>$45.00</span><span><span class="narrow">P/L </span>−$9.00</span></div>
+      <div class="order"><span><span class="seq">10</span>Sell</span><b>QXAJ</b><span class="lots">5<span class="narrow"> lots</span><i></i></span><span>1.125<span class="narrow"> shares</span></span><span>$45.00</span><span><span class="narrow">P/L </span>−$9.00</span></div>
+      <div class="order"><span><span class="seq">11</span>Sell</span><b>QXAK</b><span class="lots">5<span class="narrow"> lots</span><i></i></span><span>1.125<span class="narrow"> shares</span></span><span>$45.00</span><span><span class="narrow">P/L </span>−$9.00</span></div>
+      <div class="order"><span><span class="seq">12</span>Sell</span><b>QXAL</b><span class="lots">5<span class="narrow"> lots</span><i></i></span><span>1.125<span class="narrow"> shares</span></span><span>$45.00</span><span><span class="narrow">P/L </span>−$9.00</span></div>
+      <div class="order"><span><span class="seq">13</span>Sell</span><b>QXAM</b><span class="lots">5<span class="narrow"> lots</span><i></i></span><span>1.125<span class="narrow"> shares</span></span><span>$45.00</span><span><span class="narrow">P/L </span>−$9.00</span></div>
+      <div class="order"><span><span class="seq">14</span>Sell</span><b>QXAN</b><span class="lots">5<span class="narrow"> lots</span><i></i></span><span>1.125<span class="narrow"> shares</span></span><span>$45.00</span><span><span class="narrow">P/L </span>−$9.00</span></div>
+      <div class="order"><span><span class="seq">15</span>Sell</span><b>QXAO</b><span class="lots">5<span class="narrow"> lots</span><i></i></span><span>1.125<span class="narrow"> shares</span></span><span>$45.00</span><span><span class="narrow">P/L </span>−$9.00</span></div>
+      <div class="order"><span><span class="seq">16</span>Sell</span><b>QXAP</b><span class="lots">5<span class="narrow"> lots</span><i></i></span><span>1.125<span class="narrow"> shares</span></span><span>$45.00</span><span><span class="narrow">P/L </span>−$9.00</span></div>
+      <div class="order"><span><span class="seq">17</span>Sell</span><b>QXAQ</b><span class="lots">4<span class="narrow"> lots</span><i></i></span><span>0.875<span class="narrow"> shares</span></span><span>$35.00</span><span><span class="narrow">P/L </span>−$7.00</span></div>
+      <div class="order"><span><span class="seq">18</span>Buy</span><b>QXFU</b><span class="lots">—</span><span>11.94<span class="narrow"> shares</span></span><span>$597.00</span><span><span class="narrow"></span>—</span></div>
+      <div class="order"><span><span class="seq">19</span>Buy</span><b>QXFI</b><span class="lots">—</span><span>7.96<span class="narrow"> shares</span></span><span>$398.00</span><span><span class="narrow"></span>—</span></div>
+    </section>
+  </main>
+  <footer>
+    <span>Layout reference · Synthetic plan. Only QXAA expands. Other actions are illustrations.</span>
+    <label><input type="checkbox" id="dark"> Dark theme</label>
+  </footer>
+</body>
+</html>

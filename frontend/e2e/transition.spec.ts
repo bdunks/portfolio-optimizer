@@ -35,11 +35,78 @@ test('Overview publishes a full sync through the operation API', async ({
   await page.getByRole('button', { name: /Portfolio as of/ }).click();
   await expect(page.getByText('Sync generation').locator('..')).toContainText('2');
 });
+test('an applied sale-group revision clears temporary reminders without changing sale-group intent', async ({
+  page,
+  transitionApp,
+}) => {
+  const writes: string[] = [];
+  page.on('request', (request) => {
+    const path = new URL(request.url()).pathname;
+    if (path.startsWith(api) && request.method() !== 'GET') writes.push(path);
+  });
+  await page.goto(`${transitionApp.baseUrl}/#/policy`);
+  await page.getByRole('checkbox', { name: /I reviewed saved actual YTD/ }).check();
+  await page.getByRole('button', { name: 'Start managed transition' }).click();
+  await page
+    .getByRole('navigation', { name: 'Primary navigation' })
+    .getByRole('link', { name: /^Overview / })
+    .click();
+  await page.getByRole('button', { name: 'Replan Locally', exact: true }).click();
+  await page.getByRole('link', { name: 'Adjust plan', exact: true }).click();
+  const entry = page.getByRole('button', { name: 'Adjust plan', exact: true });
+  const editor = page.getByRole('region', { name: 'Adjust plan' });
+  await expect(editor.getByRole('heading')).toBeFocused();
+  const choice = editor.getByRole('checkbox', { name: /^Include group/ });
+  const apply = editor.getByRole('button', { name: 'Apply & recalculate' });
+  await choice.uncheck();
+  const orders = page.getByRole('region', { name: 'Proposed orders' });
+  const startChecklist = orders.getByRole('button', { name: 'Start trade checklist' });
+  const lotReminder = orders.getByRole('checkbox', {
+    name: /Reminder for SELL AAPL lot opening-one/,
+  });
+  await startChecklist.click();
+  await orders.getByRole('button', { name: /Show 2 SELL lots for AAPL/ }).click();
+  await lotReminder.check();
+  await expect(
+    orders.getByRole('checkbox', { name: /SELL AAPL lot opening-two/ }),
+  ).not.toBeChecked();
+  const selection = page.waitForResponse(
+    (r) => r.request().method() === 'POST' && new URL(r.url()).pathname.endsWith('/selection'),
+  );
+  await apply.click();
+  const response = await selection;
+  expect(response.status(), await response.text()).toBe(202);
+  expect(response.request().postDataJSON()).toMatchObject({
+    basket_revision: 1,
+    selected_group_ids: [],
+  });
+  await expect(editor).toBeHidden();
+  await expect(entry).toBeEnabled();
+  await expect(orders.getByRole('button', { name: /SELL lots for AAPL/ })).toHaveCount(0);
+  await entry.click();
+  await expect(choice).not.toBeChecked();
+  await choice.click();
+  const restoring = page.waitForResponse(
+    (r) => r.request().method() === 'POST' && r.url() === response.url(),
+  );
+  await apply.click();
+  const restored = await restoring;
+  expect(restored.status(), await restored.text()).toBe(202);
+  expect(restored.request().postDataJSON()).toMatchObject({ basket_revision: 2 });
+  await startChecklist.click();
+  await orders.getByRole('button', { name: /Show 2 SELL lots for AAPL/ }).click();
+  await expect(lotReminder).not.toBeChecked();
+  const selectionPath = new URL(response.url()).pathname;
+  expect(writes).toEqual([`${transition}/start`, runs, selectionPath, selectionPath]);
+});
+
 test('two local planning modes share one explicitly advanced provisional transition', async ({
   page,
   transitionApp,
 }) => {
   const writes: string[] = [];
+  const downloads: string[] = [];
+  page.on('download', (download) => downloads.push(download.suggestedFilename()));
   page.on('request', (request) => {
     const path = new URL(request.url()).pathname;
     if (path.startsWith(api) && request.method() !== 'GET') writes.push(path);
@@ -63,10 +130,18 @@ test('two local planning modes share one explicitly advanced provisional transit
   const start = page.getByRole('button', { name: 'Start managed transition' });
   const reviewed = page.getByRole('checkbox', { name: /I reviewed saved actual YTD/ });
   const ytd = page.getByRole('textbox', { name: 'YTD realized LT gain / loss (USD)' });
-  const dialog = page.getByRole('dialog', { name: 'Review selected trade orders' });
-  const reviewTitle = dialog.getByRole('heading', { name: 'Review selected trade orders' });
+  const identity = page.locator('[aria-labelledby="plan-identity-title"]');
+  const exportTrigger = page.getByRole('button', { name: 'Export', exact: true });
+  const exportMenu = page.getByRole('menu');
+  const newPlan = page.getByRole('button', { name: 'New plan', exact: true });
+  const budgetToggle = page.getByRole('button', { name: 'Review budget impact' });
+  const estimateReview = page.getByRole('region', {
+    name: 'Advance with the frozen basket estimate',
+  });
 
-  async function planned(acceptedResponse: Awaited<ReturnType<typeof post>>) {
+  async function planned(
+    acceptedResponse: Pick<Awaited<ReturnType<typeof post>>, 'status' | 'text' | 'json'>,
+  ) {
     expect(acceptedResponse.status(), await acceptedResponse.text()).toBe(202);
     const accepted = (await acceptedResponse.json()) as OperationAccepted;
     let operation: OptimizerOperationResponse | undefined;
@@ -101,20 +176,34 @@ test('two local planning modes share one explicitly advanced provisional transit
   await replan.click();
   const first = await planned(await firstStart);
   expect(first.basket).toMatchObject({ mode: 'orders_20', orders_count: 2, lots_sold_count: 2 });
-  const overviewReview = page.getByRole('button', { name: 'Review Trades', exact: false });
-  await expect(overviewReview).toBeEnabled();
-  await overviewReview.focus();
-  await page.keyboard.press('Enter');
-  await expect(reviewTitle).toBeFocused();
-  await expect(dialog).toContainText(/20 orders · 2 orders · 2 SELL lots/);
-  await page.keyboard.press('Escape');
-  await expect(dialog).toBeHidden();
-  await expect(overviewReview).toBeFocused();
+  await page.getByRole('link', { name: 'Review plan', exact: true }).click();
+  await expect(identity.getByRole('heading', { name: 'Current plan' })).toBeFocused();
 
-  await nav('Recommendations');
-  const full = page.getByRole('button', { name: 'Full portfolio', exact: true });
-  await full.focus();
-  await page.keyboard.press('Space');
+  // A second local client publishes a newer selection while this review still shows the old one.
+  await planned(
+    await page.request.post(`${transitionApp.apiBaseUrl}${first.path}/selection`, {
+      data: {
+        request_id: crypto.randomUUID(),
+        basket_revision: first.basket.basket_revision,
+        selected_group_ids: [],
+      },
+    }),
+  );
+  const conflicted = page.waitForResponse(
+    (response) => new URL(response.url()).pathname === `${first.path}/export`,
+  );
+  await exportTrigger.click();
+  await exportMenu.getByRole('menuitem', { name: 'Export JSON' }).click();
+  const conflict = await conflicted;
+  expect(conflict.status()).toBe(409);
+  expect(new URL(conflict.url()).searchParams.get('basket_revision')).toBe(
+    String(first.basket.basket_revision),
+  );
+  await expect(page.getByRole('alert')).toContainText('Reopen the plan from Activity');
+  await expect(exportTrigger).toBeFocused();
+  expect(downloads).toEqual([]);
+  await newPlan.click();
+  await page.getByRole('button', { name: 'Full portfolio', exact: true }).click();
   const secondStart = post(runs);
   await replan.click();
   const { basket, path, guard } = await planned(await secondStart);
@@ -127,45 +216,60 @@ test('two local planning modes share one explicitly advanced provisional transit
   });
   expect(basket.run_id).not.toBe(first.basket.run_id);
   expect(writes).toEqual([`${transition}/start`, runs, runs]);
-  const trigger = page.getByRole('button', { name: 'Review Selected Trades' });
-  await trigger.click();
-  await expect(reviewTitle).toBeFocused();
-  await expect(dialog).toContainText(/Full portfolio · 2 orders · 2 SELL lots/);
-  const checkedLot = dialog.getByRole('checkbox', {
-    name: /Reminder for SELL AAPL lot opening-one/,
-  });
-  const uncheckedLot = dialog.getByRole('checkbox', {
-    name: /Reminder for SELL AAPL lot opening-two/,
-  });
-  const buy = dialog.getByRole('checkbox', { name: /Reminder for BUY ITOT/ });
-  await expect(checkedLot).not.toBeChecked();
-  await expect(uncheckedLot).not.toBeChecked();
-  await expect(buy).not.toBeChecked();
-  await checkedLot.focus();
-  await page.keyboard.press('Space');
-  await expect(checkedLot).toBeChecked();
-  await expect(uncheckedLot).not.toBeChecked();
-  await expect(buy).not.toBeChecked();
-  await buy.click();
-  await expect(buy).toBeChecked();
-  await expect(checkedLot).toBeChecked();
-  await expect(uncheckedLot).not.toBeChecked();
-  expect(writes).toEqual([`${transition}/start`, runs, runs]);
-  await page.keyboard.press('Escape');
-  await expect(trigger).toBeFocused();
-
+  const orders = page.getByRole('region', { name: 'Proposed orders' });
+  const tickerSearch = orders.getByLabel('Find ticker');
+  await tickerSearch.fill(' aapl ');
+  await expect(orders.getByText('ITOT', { exact: true })).toHaveCount(0);
+  const csvRequest = page.waitForRequest(
+    (request) => new URL(request.url()).pathname === `${path}/export`,
+  );
+  const csvDownload = page.waitForEvent('download');
+  await exportTrigger.focus();
+  await page.keyboard.press('Enter');
+  await expect(exportMenu.getByRole('menuitem', { name: 'Export CSV' })).toBeFocused();
+  await page.keyboard.press('Enter');
+  const downloadCsv = await csvDownload;
+  expect(new URL((await csvRequest).url()).searchParams.get('basket_revision')).toBe(
+    String(basket.basket_revision),
+  );
+  expect(await readFile((await downloadCsv.path())!, 'utf8')).toContain('ITOT');
+  await orders.getByRole('button', { name: 'Clear search' }).click();
+  const recent = page.getByRole('button', { name: 'Recent plans', exact: true });
+  const history = page.getByRole('dialog', { name: 'Recent plans' });
+  await recent.click();
+  const olderScope = history
+    .getByRole('listitem')
+    .filter({ has: page.getByRole('heading', { name: '20-order maximum', exact: true }) });
+  const fullScope = history
+    .getByRole('listitem')
+    .filter({ has: page.getByRole('heading', { name: 'Full portfolio', exact: true }) });
+  await olderScope.getByRole('checkbox').click();
+  await fullScope.getByRole('checkbox').click();
+  const comparison = page.getByRole('dialog', { name: 'Compare saved plans', exact: true });
+  await history.getByRole('button', { name: 'Compare plans', exact: true }).click();
+  await expect(comparison.getByRole('heading', { name: 'Compare saved plans' })).toBeFocused();
+  const outcomes = comparison.getByRole('table', { name: 'Proposed outcome' });
+  const differences = outcomes
+    .getByRole('row', { name: /^Orders/ })
+    .getByRole('cell')
+    .last();
+  await expect(differences).toContainText('+2');
+  await comparison.getByRole('button', { name: 'Swap reference' }).click();
+  await expect(differences).toContainText('−2');
+  await comparison.getByRole('button', { name: 'Back to review' }).click();
+  await expect(recent).toBeFocused();
   await nav('Overview');
   const refreshing = post(refresh);
   await page.getByRole('button', { name: 'Refresh Prices' }).click();
   expect((await refreshing).ok()).toBe(true);
   await nav('Recommendations');
-  await trigger.click();
-  await expect(checkedLot).not.toBeChecked();
-  await expect(buy).not.toBeChecked();
-  await expect(dialog).toContainText('Skipped losses, different execution and unrelated trades');
-  await checkedLot.click();
-  const confirm = dialog.getByRole('button', { name: 'Confirm counting the whole estimate' });
-  const reviewEstimate = dialog.getByRole('button', { name: 'Review frozen estimate' });
+  await budgetToggle.click();
+  const continueToConfirmation = estimateReview.getByRole('button', {
+    name: 'Continue to confirmation',
+  });
+  const countDialog = page.getByRole('alertdialog', { name: 'Count the whole estimate?' });
+  const confirm = countDialog.getByRole('button', { name: 'Count whole estimate' });
+  const reviewEstimate = estimateReview.getByRole('button', { name: 'Review frozen estimate' });
   const beforeSync = post(preview);
   await reviewEstimate.click();
   const beforeSyncResponse = await beforeSync;
@@ -176,25 +280,40 @@ test('two local planning modes share one explicitly advanced provisional transit
     basket_revision: basket.basket_revision,
     proposed: { gross_gain_usd: '1', realized_st_usd: '0', realized_lt_usd: '1' },
   });
-  await expect(confirm).toBeEnabled();
+  const desktopViewport = page.viewportSize();
+  await page.setViewportSize({ width: 390, height: 844 });
+  const budget = estimateReview.getByRole('table', { name: /Provisional planning estimates/ });
+  const remaining = budget.getByRole('row', { name: /Remaining gross gain limit/ });
+  await expect(remaining.getByRole('cell').last()).toContainText('$0.50');
+  await continueToConfirmation.click();
+  await expect(countDialog).toBeInViewport();
+  const back = countDialog.getByRole('button', { name: 'Back without counting' });
+  await expect(back).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(countDialog).toBeHidden();
+  await expect(continueToConfirmation).toBeFocused();
   expect(await state()).toEqual(opening);
   const writesBeforeAdvance = [`${transition}/start`, runs, runs, refresh, preview];
   expect(writes).toEqual(writesBeforeAdvance);
   const counting = post(confirmation);
+  await continueToConfirmation.click();
   await confirm.click();
   const countedResponse = await counting;
   expect(countedResponse.ok(), await countedResponse.text()).toBe(true);
+  expect(countedResponse.request().postDataJSON()).toMatchObject({
+    run_id: basket.run_id,
+    basket_revision: basket.basket_revision,
+    transition_id: before.transition_id,
+    expected_transition_revision: before.transition_revision,
+    reviewed_policy_save_token: before.policy_save_token,
+  });
   const counted = (await countedResponse.json()) as TransitionEstimateConfirmationResponse;
   expect(counted.provisional).toEqual(before.projected_after);
   expect(counted.provisional.remaining_gain_budget_usd).toBe('1/2');
-  await expect(dialog).toContainText('we recommend Sync Portfolio');
-  await expect(confirm).toBeHidden();
-  expect(writes).toEqual([...writesBeforeAdvance, confirmation]);
+  if (desktopViewport) await page.setViewportSize(desktopViewport);
 
-  await page.keyboard.press('Escape');
-  await expect(trigger).toBeFocused();
+  await newPlan.click();
   await page.getByRole('button', { name: '20 orders', exact: true }).click();
-  await expect(page.getByText(/Sync is recommended, not required/)).toBeVisible();
   const nextStart = post(runs);
   await page.getByRole('button', { name: 'Plan Next Batch' }).click();
   const next = await planned(await nextStart);
@@ -213,22 +332,26 @@ test('two local planning modes share one explicitly advanced provisional transit
   await transitionApp.restartBackend();
   await page.reload();
   expect(await state()).toEqual(advanced);
-  await nav('Activity');
-  const reopen = page.getByRole('button', { name: 'Reopen saved optimizer run' });
+  await recent.click();
+  await history.getByRole('link', { name: 'Older plans in Activity' }).click();
+  const reopen = page.getByRole('button', { name: 'Open saved plan' });
   const row = page
     .locator('li')
     .filter({ has: page.locator('pre').filter({ hasText: basket.run_id }) });
-  await row.getByRole('button', { name: 'Reopen saved optimizer run' }).click();
-  await trigger.click();
-  await expect(dialog).toContainText('Historical saved run');
+  await row.getByRole('button', { name: 'Open saved plan' }).click();
+  const savedIdentity = page.getByRole('region', { name: 'Saved plan' });
+  await expect(savedIdentity.getByRole('heading', { name: 'Saved plan' })).toBeFocused();
+
+  await expect(page.getByRole('button', { name: 'Adjust plan', exact: true })).toHaveCount(0);
+  await tickerSearch.fill('ITOT');
   const downloaded = page.waitForEvent('download');
-  await dialog.getByRole('button', { name: 'Export JSON' }).click();
+  await exportTrigger.click();
+  await exportMenu.getByRole('menuitem', { name: 'Export JSON' }).click();
   const download = await downloaded;
   const exported = JSON.parse(
     await readFile((await download.path())!, 'utf8'),
   ) as OptimizerExportJSONResponse;
   expect(exported.run).toEqual(basket);
-  await page.keyboard.press('Escape');
 
   await nav('Activity');
   await page.getByRole('button', { name: 'Delete all activity', exact: true }).click();
@@ -241,7 +364,6 @@ test('two local planning modes share one explicitly advanced provisional transit
     (await page.request.get(`${transitionApp.apiBaseUrl}${path}/export?${guard}`)).status(),
   ).toBe(404);
   expect(await state()).toEqual(advanced);
-
   await nav('Allocation Policy');
   await expect(ytd).toBeDisabled();
   const actual = await ytd.inputValue();

@@ -52,6 +52,7 @@ it('renders the known Recommendation selection activity category', async () => {
   app.use(router);
   const html = await renderToString(app);
 
+  expect(html).toContain('2026-01-02T12:00:00Z');
   expect(html).toContain('Recommendation selection');
   expect(html).toContain('API event: production_recommendation_selection');
   expect(html).toContain(

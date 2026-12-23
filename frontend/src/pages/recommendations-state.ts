@@ -1,12 +1,58 @@
 import type {
   OptimizerRecommendationsResponse,
-  OptimizerSelectionInput,
   RecommendationGroupResponse,
   RecommendationLegResponse,
   JSONValue,
+  WashHistoryReviewResponse,
 } from '@/types/api';
-import { isNegativeExactUsd, isZeroExactUsd, sumExactUsd } from '@/utils/exact-usd';
+import { exactUsdRatio, isNegativeExactUsd, isZeroExactUsd, sumExactUsd } from '@/utils/exact-usd';
+import { formatUsdDetail } from '@/utils/display-values';
 
+export function reportedRecord(value: JSONValue | undefined): Record<string, JSONValue> | null {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value : null;
+}
+
+export function reportedText(value: JSONValue | undefined): string | undefined {
+  return typeof value === 'string' && value.trim() ? value : undefined;
+}
+
+export function compareReportedUsd(left: JSONValue | undefined, right: JSONValue | undefined) {
+  const a = typeof left === 'string' ? exactUsdRatio(left) : null;
+  const b = typeof right === 'string' ? exactUsdRatio(right) : null;
+  if (!a || !b) return null;
+  const difference = a.numerator * b.denominator - b.numerator * a.denominator;
+  return difference < 0n ? -1 : difference > 0n ? 1 : 0;
+}
+
+export const approximateBasisNote =
+  'Reported unit basis is approximate; broker total cost is authoritative.';
+
+export function approximateBasisLotIds(run: OptimizerRecommendationsResponse | null) {
+  const ids = run?.optimizer_metrics?.approximate_unit_basis_lot_ids;
+  return Array.isArray(ids) ? ids : [];
+}
+
+export function washHistoryEvidence(review: WashHistoryReviewResponse) {
+  return [
+    review.leg_id,
+    review.ticker,
+    review.side,
+    review.reason,
+    review.proposed_trade_date,
+    review.verified_interval,
+    [...new Set(review.missing_intervals.map((range) => JSON.stringify(range)))].sort(),
+    review.verification_instruction,
+  ];
+}
+export function formatUsEquityFlow(value: JSONValue | undefined): string {
+  const direction = compareReportedUsd(value, '0');
+  if (direction === null) return 'Net US equity movement: Unavailable';
+  if (direction === 0) return 'No net movement into or out of US equities';
+  const magnitude = formatUsdDetail(reportedText(value)?.replace(/^-/, ''));
+  return direction < 0
+    ? `Net inflow to US equities: ${magnitude}`
+    : `Net outflow from US equities: ${magnitude}`;
+}
 /** Return meaningful API-provided copy without changing its whitespace. */
 export function extractNoTradeReason(
   reason: OptimizerRecommendationsResponse['no_trade_reason'] | undefined,
@@ -53,57 +99,144 @@ export function optimizerComparisonSummary(
   return (selection ? 'Selected-intent checks — ' : '') + descriptions.join(' · ');
 }
 
-/** Explain optimizer terminal outcomes using its detailed metric code when available. */
-export function optimizerOutcomeMessage(
-  run: Pick<OptimizerRecommendationsResponse, 'status' | 'optimizer_metrics' | 'no_trade_reason'>,
-): string | null {
-  const metricCode = run.optimizer_metrics?.optimizer_status;
-  const code = typeof metricCode === 'string' ? metricCode.toLowerCase() : run.status.toLowerCase();
-  const reason = extractNoTradeReason(run.no_trade_reason)?.trim();
-  switch (code) {
-    case 'no_trade':
-      return `No trade was recommended.${reason ? ` ${reason}` : ''}`;
-    case 'infeasible':
-      return 'The confirmed optimizer run is infeasible.';
-    case 'search_incomplete': {
-      const evidence = run.optimizer_metrics?.search_evidence;
-      if (
-        run.status === 'complete' &&
-        evidence &&
-        typeof evidence === 'object' &&
-        'feasibility_proven' in evidence &&
-        evidence.feasibility_proven === true
-      ) {
-        return 'The optimizer search was incomplete. The best validated basket found is shown below.';
-      }
-      return 'The optimizer search was incomplete; feasibility is not established.';
-    }
-    case 'failed':
-    case 'error':
-      return `The confirmed optimizer run failed (${code}).`;
-    case 'configuration_required':
-      return 'Optimizer configuration is required before recommendations can be generated.';
-    default:
-      return null;
+const coverageWarnings = new Set([
+  'scheduled_comparisons_incomplete',
+  'etf_harvest_variants_truncated',
+  'tax_region_search_incomplete_solver',
+  'share_quantity_grid_search_incomplete_continuous_relaxation_repaired',
+  'search_incomplete_no_feasibility_claim',
+]);
+
+export const recommendationCopy = {
+  no_beneficial_trades:
+    'No trades were recommended. The completed search found no improvement over holding.',
+  inconclusive:
+    'The search was inconclusive. It did not validate a plan or rule one out. Review the search details before trying again.',
+  infeasible:
+    'No feasible plan met the constraints. Review the saved policy before planning again.',
+  unavailable:
+    'The inputs needed to plan were unavailable. Check the saved policy and local data before starting again.',
+  failed:
+    'The optimizer request failed. Review Technical details and check the local inputs before trying again.',
+};
+export function recommendationResult(
+  run: OptimizerRecommendationsResponse,
+  operationOutcome?: string | null,
+) {
+  const code = (reportedText(run.optimizer_metrics?.optimizer_status) ?? run.status).toLowerCase();
+  const search = reportedRecord(run.optimizer_metrics?.search_evidence);
+  const incomplete =
+    code === 'search_incomplete' ||
+    code === 'inconclusive' ||
+    operationOutcome === 'validated_with_omissions' ||
+    run.warnings?.some((warning) => coverageWarnings.has(warning));
+  const validated = run.status === 'complete' && run.constraints_satisfied === true;
+  if (code === 'infeasible' || operationOutcome === 'infeasible')
+    return { message: recommendationCopy.infeasible, noPlan: true };
+  if (code === 'no_trade' || operationOutcome === 'no_beneficial_trades') {
+    const reason = extractNoTradeReason(run.no_trade_reason)?.trim();
+    return {
+      message: reason?.startsWith('No SELL lots or BUY candidates')
+        ? 'No trades were recommended. No eligible sales or purchases remained under the frozen inputs.'
+        : recommendationCopy.no_beneficial_trades,
+      noPlan: false,
+    };
   }
+  if (code === 'configuration_required' || code === 'unavailable')
+    return { message: recommendationCopy.unavailable, noPlan: true };
+  if (code === 'failed' || code === 'error')
+    return { message: recommendationCopy.failed, noPlan: true };
+  if (incomplete) {
+    if (
+      validated &&
+      code !== 'inconclusive' &&
+      search?.feasibility_proven !== false &&
+      !run.warnings?.includes('search_incomplete_no_feasibility_claim')
+    )
+      return {
+        message:
+          'This plan passed validation. Some alternatives weren’t tested or fully evaluated, so a better plan may exist.',
+        noPlan: false,
+      };
+    return { message: recommendationCopy.inconclusive, noPlan: true };
+  }
+  return null;
 }
 
-export function dependencySummary(
-  leg: RecommendationLegResponse,
-  legs: readonly RecommendationLegResponse[],
-): string {
-  const ids = Array.isArray(leg.dependencies) ? leg.dependencies : [''];
-  if (!ids.length) return 'No dependency IDs returned';
-  return ids
-    .map((id) => {
-      const dependency = legs.find((row) => row.leg_id === id);
-      return dependency
-        ? `#${dependency.sequence} · ${dependency.side} ${dependency.ticker ?? 'Ticker unavailable'}`
-        : `Unresolved dependency ID: ${id || 'unavailable ID'}`;
-    })
-    .join(', ');
-}
+const ivvUnavailable = 'IVV comparison unavailable. Refresh ETF look-through.';
+const warningCopy: ReadonlyMap<string, string> = new Map([
+  [
+    'Individual stocks are on hold. Full exit has not been enabled in Policy.',
+    'Individual stocks are on hold. Full exit has not been enabled in Policy.',
+  ],
+  [
+    'IVV holdings are stale. Refresh ETF look-through.',
+    'IVV holdings in this plan were stale. Refresh ETF look-through in Overview for future plans.',
+  ],
+  [
+    'IVV comparison is partial. Stocks with unknown sectors still count in the total.',
+    'The IVV comparison is partial. Stocks with unknown sectors still count in the total.',
+  ],
+  [
+    'tax_profile_incomplete_estimated_benefit_null',
+    'Tax rates are incomplete; modeled tax benefit is unavailable.',
+  ],
+  [
+    'tax_regions_not_enumerated_incomplete_rates',
+    'Some tax comparisons could not be run with incomplete rates.',
+  ],
+  [
+    'nonterminating_lot_realized_pl_reported_to_12_decimal_places',
+    'Some exact lot gains or losses have nonterminating decimals. The reported values are approximate.',
+  ],
+]);
 
+export function recommendationWarnings(
+  run: OptimizerRecommendationsResponse,
+  { includeFutureSteps = true } = {},
+): string[] {
+  const warnings = new Set<string>();
+  const raw = run.warnings ?? [];
+  const review = reportedRecord(run.optimizer_metrics?.allocation_review);
+  const stock = run.portfolio_effects?.us_transition?.stock_exit;
+  const remaining = stock?.remaining_usd ?? reportedRecord(review?.proposed)?.direct_usd;
+  if (
+    !stock?.already_exited &&
+    compareReportedUsd(remaining, '0') !== 0 &&
+    (raw.includes(ivvUnavailable) ||
+      (review?.stock_exit === 'full' && !reportedText(review.ivv_as_of_date)))
+  ) {
+    warnings.add(
+      includeFutureSteps
+        ? 'IVV comparison unavailable. Refresh ETF look-through in Overview for future plans.'
+        : 'IVV comparison unavailable.',
+    );
+  }
+  for (const warning of raw) {
+    if (
+      warning === ivvUnavailable ||
+      coverageWarnings.has(warning) ||
+      warning.startsWith('gain_candidate_not_selected:')
+    )
+      continue;
+    // Lot/candidate diagnostics belong to group review or technical details, not basket-wide warnings.
+    if (
+      /^(?:incomplete_acquisition_history|incomplete_executed_loss_history|[a-z_]+_wash_sale_ineligible)(?::|$)/.test(
+        warning,
+      )
+    )
+      continue;
+    warnings.add(
+      !includeFutureSteps && warning === 'IVV holdings are stale. Refresh ETF look-through.'
+        ? 'The frozen IVV holdings were stale.'
+        : (warningCopy.get(warning) ??
+            (/^IVV (?:ticker|sector) gap widened above /.test(warning)
+              ? warning
+              : 'The optimizer returned an additional warning. Open Technical details to read it before relying on this plan.')),
+    );
+  }
+  return [...warnings];
+}
 /** Return each canonical API leg once, ordered by the API execution sequence. */
 export function canonicalLegs(run: OptimizerRecommendationsResponse): RecommendationLegResponse[] {
   const unique = new Map<string, RecommendationLegResponse>();
@@ -181,28 +314,6 @@ export function postTradeNetLossUsd(optimizerMetrics: unknown): string | null {
   if (isNegative === null || !isNegative) return '0.00';
   return total.slice(1);
 }
-export function groupLegs(
-  run: OptimizerRecommendationsResponse,
-  group: RecommendationGroupResponse,
-): RecommendationLegResponse[] {
-  const legsById = new Map(canonicalLegs(run).map((leg) => [leg.leg_id, leg]));
-  const seen = new Set<string>();
-  return group.leg_ids.flatMap((legId) => {
-    if (seen.has(legId)) return [];
-    seen.add(legId);
-    const leg = legsById.get(legId);
-    return leg ? [leg] : [];
-  });
-}
-
-export function selectionFromRun(
-  run: OptimizerRecommendationsResponse,
-): Pick<OptimizerSelectionInput, 'selected_group_ids'> {
-  return {
-    selected_group_ids: run.groups.filter((group) => group.selected).map((group) => group.group_id),
-  };
-}
-
 /** A cleared SELL group is restorable; an automatic BUY is never a selection input. */
 export function selectableSellGroups(
   run: OptimizerRecommendationsResponse,
@@ -214,23 +325,6 @@ export function selectableSellGroups(
     (group) =>
       (!group.selected && !group.leg_ids.length) || group.leg_ids.some((id) => sellIds.has(id)),
   );
-}
-export function requestGroupSelection(
-  run: OptimizerRecommendationsResponse,
-  groupId: string,
-  selected: boolean,
-): Pick<OptimizerSelectionInput, 'selected_group_ids'> {
-  return {
-    selected_group_ids: selectableSellGroups(run)
-      .filter((group) => (group.group_id === groupId ? selected : group.selected))
-      .map((group) => group.group_id),
-  };
-}
-
-export function requestAllGroupSelection(
-  run: OptimizerRecommendationsResponse,
-): Pick<OptimizerSelectionInput, 'selected_group_ids'> {
-  return { selected_group_ids: selectableSellGroups(run).map((group) => group.group_id) };
 }
 
 export function unlinkedLegs(run: OptimizerRecommendationsResponse): RecommendationLegResponse[] {

@@ -8,7 +8,7 @@
       eyebrow="Workspace history"
       title="Activity"
       title-id="activity-title"
-      subtitle="Timestamped API events, structured details, and saved optimizer-run reopening. Reopening a run does not approve any trade."
+      subtitle="Review local events and open saved plans. Opening a plan does not approve or place trades."
     >
       <template #actions>
         <AlertDialog
@@ -73,7 +73,7 @@
       />
       <ApiActionError
         :error="store.actionState.openSavedRun.error"
-        title="Saved optimizer run could not be reopened"
+        title="Saved plan could not be opened"
       />
       <ApiActionError
         :error="store.actionState.deleteActivity.error"
@@ -83,13 +83,13 @@
 
     <ResourceFreshnessNotice :resources="['activity']" />
 
-    <RunSummary
-      v-if="savedRun || store.actionState.openSavedRun.pending"
-      mode="saved"
-      :run="savedRun"
-      :context="savedRun?.frozen_display_context ?? null"
-      :pending="store.actionState.openSavedRun.pending"
-    />
+    <p
+      v-if="store.actionState.openSavedRun.pending"
+      role="status"
+      class="m-0 text-sm text-muted-foreground"
+    >
+      Opening saved plan…
+    </p>
 
     <form aria-label="Activity filters" class="min-w-0" @submit.prevent="applyFilters">
       <Card class="min-w-0">
@@ -292,7 +292,9 @@
                 </p>
                 <p class="m-0 text-sm leading-relaxed">{{ eventSummary(event) }}</p>
                 <p class="m-0 break-all text-sm text-muted-foreground">
-                  <time :datetime="event.created_at">{{ event.created_at }}</time>
+                  <time :datetime="event.created_at">{{
+                    formatEasternInstant(event.created_at)
+                  }}</time>
                 </p>
               </div>
               <Badge
@@ -321,6 +323,10 @@
                 <summary class="cursor-pointer font-medium">
                   Event details, including any returned error information
                 </summary>
+                <p class="mb-0 mt-2 break-words text-sm">
+                  Source timestamp:
+                  {{ event.created_at?.trim() ? event.created_at : 'Unavailable' }}
+                </p>
                 <pre
                   class="mt-2 max-h-80 min-w-0 overflow-auto rounded-md border bg-muted/50 p-3 text-xs text-foreground whitespace-pre-wrap break-all"
                   >{{ formatJson(event.details) }}</pre>
@@ -336,9 +342,7 @@
                 @click="reopenRun(savedRunId(event)!)"
               >
                 {{
-                  store.actionState.openSavedRun.pending
-                    ? 'Opening saved run…'
-                    : 'Reopen saved optimizer run'
+                  store.actionState.openSavedRun.pending ? 'Opening saved plan…' : 'Open saved plan'
                 }}
               </Button>
             </CardFooter>
@@ -371,7 +375,7 @@ import {
   AlertDialogTrigger,
 } from '@/components/ui/alert-dialog';
 import ApiActionError from '@/components/ApiActionError.vue';
-import RunSummary from '@/components/RunSummary.vue';
+import { formatEasternInstant } from '@/utils/date-display';
 import WorkspacePageHeader from '@/components/WorkspacePageHeader.vue';
 import WorkspacePagination from '@/components/WorkspacePagination.vue';
 import ResourceFreshnessNotice from '@/components/ResourceFreshnessNotice.vue';
@@ -418,7 +422,6 @@ import type { ActivityEventResponse } from '@/types/api';
 const store = useWorkspaceStore();
 const router = useRouter();
 const activity = computed(() => store.activity);
-const savedRun = computed(() => (store.currentRunView === 'saved' ? store.currentRun : null));
 const savedSinceBound = store.activityFilters.since ?? null;
 const savedUntilBound = store.activityFilters.until ?? null;
 const sinceEdited = ref(false);
@@ -474,7 +477,7 @@ function eventSummary(event: ActivityEventResponse): string {
     return `Portfolio sync completed${generation ? ` for generation ${generation}` : ''}${source ? ` from ${source}` : ''}. This records the sync outcome, not a current-state confirmation.`;
   }
   if (event.event_type === 'production_optimizer_run') {
-    return 'An optimizer run was recorded. Recommendations are not orders or evidence of execution.';
+    return 'A plan was saved. It does not place orders or record trades.';
   }
   if (
     event.event_type === 'production_recommendation_selection' &&
@@ -585,9 +588,11 @@ async function deleteAllActivity(): Promise<void> {
 }
 async function reopenRun(runId: string): Promise<void> {
   try {
-    await store.openSavedRun(runId);
-    if (store.currentRunView === 'saved' && store.currentRun?.run_id === runId) {
-      await router.push('/recommendations');
+    const location = router.currentRoute.value;
+    const isStillRequested = () => router.currentRoute.value === location;
+    const opened = await store.openSavedRun(runId, { isStillRequested });
+    if (opened && isStillRequested() && store.currentRun === opened) {
+      await router.push('/recommendations#plan-identity-title');
     }
   } catch {
     // A structured saved-run error is shown above; no order action is initiated.

@@ -1,10 +1,4 @@
 import { describe, expect, it } from 'vitest';
-import { renderToString } from '@vue/server-renderer';
-import { createPinia } from 'pinia';
-import { createSSRApp } from 'vue';
-import { api } from '@/services/api';
-import { createWorkspaceStore } from '@/stores/workspace-store';
-import RecommendationsPage from './RecommendationsPage.vue';
 import type {
   FrozenRunDisplayContextResponse,
   OptimizerRecommendationsResponse,
@@ -12,14 +6,12 @@ import type {
 
 import {
   canonicalLegs,
-  requestGroupSelection,
-  requestAllGroupSelection,
+  selectableSellGroups,
   postTradeNetLossUsd,
   selectedSellGainUsd,
   selectedSellGrossLossUsd,
   extractNoTradeReason,
   hasValidRunLinkage,
-  optimizerOutcomeMessage,
   unlinkedLegs,
 } from './recommendations-state';
 
@@ -319,55 +311,6 @@ describe('recommendations selection state', () => {
     ).toBeNull();
   });
 
-  it('maps detailed optimizer outcomes before top-level statuses without inferring infeasibility', () => {
-    expect(
-      optimizerOutcomeMessage({
-        status: 'complete',
-        optimizer_metrics: { optimizer_status: 'no_trade' },
-        no_trade_reason: { message: '  No candidates.  ' },
-      }),
-    ).toBe('No trade was recommended. No candidates.');
-    expect(optimizerOutcomeMessage({ status: 'no_trade', no_trade_reason: '  ' })).toBe(
-      'No trade was recommended.',
-    );
-    expect(
-      optimizerOutcomeMessage({
-        status: 'failed',
-        optimizer_metrics: { optimizer_status: 'search_incomplete' },
-        no_trade_reason: null,
-      }),
-    ).toContain('feasibility is not established');
-    expect(
-      optimizerOutcomeMessage({
-        status: 'complete',
-        optimizer_metrics: {
-          optimizer_status: 'search_incomplete',
-          search_evidence: { feasibility_proven: true },
-        },
-        no_trade_reason: null,
-      }),
-    ).toBe('The optimizer search was incomplete. The best validated basket found is shown below.');
-    expect(
-      optimizerOutcomeMessage({
-        status: 'infeasible',
-        optimizer_metrics: { optimizer_status: 'infeasible' },
-        no_trade_reason: null,
-      }),
-    ).toBe('The confirmed optimizer run is infeasible.');
-    expect(
-      optimizerOutcomeMessage({
-        status: 'complete',
-        optimizer_metrics: { optimizer_status: 'ready' },
-        no_trade_reason: null,
-      }),
-    ).toBeNull();
-    expect(optimizerOutcomeMessage({ status: 'failed', no_trade_reason: null })).toContain(
-      'failed',
-    );
-    expect(optimizerOutcomeMessage({ status: 'failed', no_trade_reason: null })).toContain(
-      'failed',
-    );
-  });
   it('keeps a canonical shared BUY leg unique and links it from both groups', () => {
     expect(canonicalLegs(run).filter((leg) => leg.leg_id === 'buy-shared')).toHaveLength(1);
   });
@@ -429,139 +372,6 @@ describe('recommendations selection state', () => {
       ],
     };
 
-    expect(requestGroupSelection(cleared, 'group-a', true)).toEqual({
-      selected_group_ids: ['group-a'],
-    });
-    expect(requestAllGroupSelection(cleared)).toEqual({ selected_group_ids: ['group-a'] });
+    expect(selectableSellGroups(cleared).map((group) => group.group_id)).toEqual(['group-a']);
   });
-
-  it('recalculates selection for optimizer-produced groups only', () => {
-    const selectedRun: OptimizerRecommendationsResponse = {
-      ...run,
-      groups: run.groups.map((group) => ({ ...group, selected: true })),
-    };
-
-    expect(requestGroupSelection(selectedRun, 'group-a', false)).toEqual({
-      selected_group_ids: ['group-b'],
-    });
-
-    const cleared: OptimizerRecommendationsResponse = {
-      ...run,
-      groups: run.groups.map((group) => ({ ...group, selected: false, leg_ids: [] })),
-      consolidated_legs: [],
-    };
-    expect(requestGroupSelection(cleared, 'group-a', true)).toEqual({
-      selected_group_ids: ['group-a'],
-    });
-    expect(requestAllGroupSelection(cleared)).toEqual({
-      selected_group_ids: cleared.groups.map((group) => group.group_id),
-    });
-  });
-});
-
-it('reopens frozen Full scope with consolidated counts and the actual loss-first trade-off', async () => {
-  const proposed = {
-    cash_after_usd: '9',
-    retired_usd: '2000',
-    direct_usd: '1000',
-    orders: 3,
-    lots: 2,
-  };
-  const lossFirst = {
-    cash_after_usd: '9',
-    retired_usd: '500',
-    direct_usd: '2500',
-    orders: 2,
-    lots: 1,
-  };
-  const saved: OptimizerRecommendationsResponse = {
-    ...run,
-    mode: 'full_portfolio',
-    batch_settings: { mode: 'full_portfolio', order_limit: null },
-    lots_sold_count: 2,
-    orders_count: 3,
-    constraints_satisfied: true,
-    estimated_realized_st_usd: '0',
-    estimated_realized_lt_usd: '0',
-    estimated_tax_benefit_usd: '0',
-    estimated_tax_benefit_status: 'available',
-    tax_profile_configured: true,
-    groups: run.groups.map((group) => ({ ...group, selected: true, impact: null })),
-    consolidated_legs: run.consolidated_legs.map((leg, index) => {
-      if (leg.side === 'BUY') {
-        return {
-          ...leg,
-          selected: true,
-          shares: '1',
-          estimated_unit_price_usd: '2026',
-          estimated_notional_usd: '2026',
-        };
-      }
-      const price = index === 0 ? '500' : '1500';
-      const pl = index === 0 ? '-100' : '100';
-      return {
-        ...leg,
-        selected: true,
-        net_st_realized_usd: '0',
-        net_lt_realized_usd: pl,
-        estimated_unit_price_usd: price,
-        estimated_notional_usd: price,
-        selected_lots: leg.selected_lots.map((lot) => ({
-          ...lot,
-          selected: true,
-          st_lt: 'LT',
-          adjusted_basis_usd: index === 0 ? '600' : '1400',
-          realized_pl_usd: pl,
-        })),
-      };
-    }),
-    frozen_display_context: {
-      ...frozenDisplayContext,
-      settings: {
-        gain_budget_usd: null,
-        max_incremental_tax_cost_usd: '0',
-        short_term_tax_rate: '0.35',
-        long_term_tax_rate: '0.15',
-        target_retained_net_loss_usd: '0',
-      },
-    },
-    optimizer_metrics: {
-      comparisons: { cash_only: 'omitted', loss_first: 'validated', funded_no_gain: 'validated' },
-      allocation_review: {
-        decision: 'Including gains retires more individual stocks.',
-        stock_exit: 'full',
-        settled_buying_power_usd: '35',
-        sale_proceeds_usd: '2000',
-        buy_cost_usd: '2026',
-        proposed,
-        loss_first: lossFirst,
-        funded_no_gain: lossFirst,
-        loss_first_source: 'funded_no_gain',
-        versus_loss_first: { extra_retired_usd: '1500', extra_tax_usd: '0' },
-        gains_matched_by_basket_losses_usd: '100',
-      },
-    },
-  };
-  const pinia = createPinia();
-  const store = createWorkspaceStore({ ...api, getRecommendations: () => Promise.resolve(saved) })(
-    pinia,
-  );
-  const app = createSSRApp(RecommendationsPage).use(pinia);
-  try {
-    await store.openSavedRun(saved.run_id);
-    const html = await renderToString(app);
-    expect(store.optimizerMode).toBe('orders_20');
-    expect(html).toContain('Full portfolio · 3 orders ·');
-    expect(html).toContain('2 SELL lots');
-    expect(html).toMatch(/Order limit<\/dt><dd[^>]*>Uncapped/);
-    expect(html).toMatch(/Gross gains allowed<\/dt><dd[^>]*>Uncapped/);
-    expect(html).toMatch(/Maximum added tax<\/dt><dd[^>]*>0/);
-    expect(html).toContain('Cash only: skipped or incomplete');
-    expect(html).toContain('Opening settled buying power');
-    expect(html).toContain('Compared with the strongest validated loss-first alternative:');
-    expect(html).toContain('1500 USD more stock retired · 0 USD incremental modeled tax cost.');
-    expect(html).toContain('Source: funded no-gain basket');
-  } finally {
-    store.$dispose();
-  }
 });

@@ -1,0 +1,551 @@
+<template>
+  <section class="min-w-0 border-t pt-3" aria-labelledby="orders-title">
+    <div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+      <div class="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-1">
+        <h2 id="orders-title" class="m-0 text-base font-semibold @min-[680px]:text-lg">
+          {{ showOrders ? 'Proposed orders' : 'Order tools' }}
+        </h2>
+        <p v-if="showOrders" class="m-0 text-xs text-muted-foreground tabular-nums">
+          {{ sellCount }} {{ sellCount === 1 ? 'sell' : 'sells' }} · {{ lotCount }}
+          {{ lotCount === 1 ? 'lot' : 'lots' }} · {{ orders.length - sellCount }}
+          {{ orders.length - sellCount === 1 ? 'buy' : 'buys' }}
+        </p>
+      </div>
+      <div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+        <template v-if="showOrders">
+          <div class="relative min-w-0 max-w-full">
+            <Label for="order-ticker-search" class="sr-only">Find ticker</Label>
+            <Search
+              aria-hidden="true"
+              class="pointer-events-none absolute inset-s-2 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"
+            />
+            <Input
+              id="order-ticker-search"
+              v-model="query"
+              autocomplete="off"
+              placeholder="Find ticker"
+              class="w-32 ps-7 @min-[680px]:w-36"
+            />
+          </div>
+          <Button v-if="query" type="button" size="sm" variant="ghost" @click="clearSearch">
+            <span aria-hidden="true">Clear</span><span class="sr-only">Clear search</span>
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            :disabled="!visibleSales.length"
+            :aria-label="allVisibleOpen ? 'Collapse lots shown' : 'Expand lots shown'"
+            @click="toggleVisibleSales"
+          >
+            {{ allVisibleOpen ? 'Collapse lots' : 'Expand lots' }}
+          </Button>
+        </template>
+        <slot name="actions" />
+        <Button
+          v-if="showOrders && enableReminders"
+          type="button"
+          size="sm"
+          variant="outline"
+          :aria-expanded="checklistActive"
+          :aria-controls="checklistActive ? 'trade-checklist' : undefined"
+          @click="toggleChecklist"
+        >
+          {{ checklistActive ? 'End trade checklist' : 'Start trade checklist' }}
+        </Button>
+      </div>
+    </div>
+    <section
+      v-if="checklistActive"
+      id="trade-checklist"
+      class="my-2 grid gap-1 border-l-2 border-info bg-info-surface px-3 py-2 text-info-foreground"
+      aria-labelledby="trade-checklist-title"
+    >
+      <h3 id="trade-checklist-title" class="m-0 text-sm font-semibold">
+        Temporary trade checklist
+      </h3>
+      <p class="m-0 text-sm">
+        Checks are reminders only. They don’t record fills, approve trades, change groups or count
+        the estimate. They clear when you end the checklist, leave the review, clear Activity or
+        switch plans or revisions.
+      </p>
+    </section>
+    <slot name="before-list" />
+    <template v-if="showOrders">
+      <div class="my-2 flex flex-wrap items-baseline gap-x-3 gap-y-1 text-xs text-muted-foreground">
+        <p :class="run.groups.length > 1 ? 'm-0' : 'sr-only'">
+          Order numbers show funding order<span v-if="run.groups.length > 1"
+            >, not group priority</span
+          >.
+        </p>
+        <p role="status" :class="query.trim() ? 'm-0 font-medium' : 'sr-only'">
+          {{ visibleOrders.length }} of {{ orders.length }} orders shown<template
+            v-if="!visibleOrders.length && query.trim()"
+          >
+            · No matching ticker.</template
+          >
+        </p>
+      </div>
+      <div v-if="visibleOrders.length" class="order-report">
+        <div
+          class="order-head order-grid border-b border-border bg-card text-xs font-medium text-muted-foreground"
+          aria-hidden="true"
+        >
+          <span>Order / side</span>
+          <span>Security</span>
+          <span>Lots</span>
+          <span>Shares</span>
+          <span>Est. value</span>
+          <span>Est. gain / loss</span>
+        </div>
+        <ol role="list" class="m-0 list-none divide-y divide-border border-b border-border p-0">
+          <li
+            v-for="{ leg, lots, priorities } in visibleOrders"
+            :key="leg.leg_id"
+            class="min-w-0 text-sm"
+          >
+            <Collapsible
+              :open="openSales.has(leg.leg_id)"
+              @update:open="setSaleOpen(leg.leg_id, $event)"
+            >
+              <div
+                class="order-grid order-row"
+                :class="{ 'bg-accent/55': openSales.has(leg.leg_id) }"
+              >
+                <span class="order-side">
+                  <span class="me-1 text-xs text-muted-foreground">#{{ leg.sequence }}</span>
+                  {{ leg.side }}
+                </span>
+                <strong class="order-security font-semibold">{{
+                  leg.ticker ?? 'Ticker unavailable'
+                }}</strong>
+                <div class="order-lots">
+                  <CollapsibleTrigger v-if="leg.side === 'SELL' && lots.length" as-child>
+                    <button
+                      type="button"
+                      class="lot-trigger inline-flex cursor-pointer min-h-9 max-w-full items-center gap-1 rounded-sm px-1 text-xs font-medium text-primary hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-card @min-[680px]:min-h-7 @min-[680px]:text-sm"
+                      :aria-label="`${openSales.has(leg.leg_id) ? 'Hide' : 'Show'} ${lotLabel(lots.length)} for ${leg.ticker ?? 'order'} (#${leg.sequence})`"
+                    >
+                      {{ lots.length
+                      }}<span class="@min-[680px]:hidden">{{
+                        lots.length === 1 ? 'lot' : 'lots'
+                      }}</span>
+                      <ChevronDown
+                        aria-hidden="true"
+                        class="size-4 shrink-0"
+                        :class="{ 'rotate-180': openSales.has(leg.leg_id) }"
+                      />
+                    </button>
+                  </CollapsibleTrigger>
+                  <span v-else-if="leg.side === 'SELL'" class="text-xs text-muted-foreground"
+                    >Lots unavailable</span
+                  >
+                  <span v-else aria-hidden="true" class="text-muted-foreground">—</span>
+                </div>
+                <span class="order-shares">
+                  <span class="sr-only">Shares</span>
+                  {{ leg.side === 'BUY' ? formatBuyShares(leg.shares) : leg.shares
+                  }}<span aria-hidden="true" class="narrow-label"> shares</span>
+                </span>
+                <span class="order-value">
+                  <span class="sr-only">Estimated value</span>
+                  {{ formatUsd(leg.estimated_notional_usd) }}
+                </span>
+                <span v-if="leg.side === 'SELL'" class="order-gain">
+                  <span class="sr-only">Estimated gain / loss</span>
+                  <span aria-hidden="true" class="narrow-label">P/L</span>
+                  {{
+                    formatSignedUsd(sumExactUsd([leg.net_st_realized_usd, leg.net_lt_realized_usd]))
+                  }}
+                </span>
+                <span v-else aria-hidden="true" class="order-gain text-muted-foreground">—</span>
+              </div>
+              <div
+                v-if="leg.side === 'BUY' || !lots.length"
+                class="order-evidence px-0 pb-3 @min-[680px]:px-3"
+              >
+                <p
+                  v-if="run.groups.length > 1 && priorities.length"
+                  class="m-0 text-xs text-muted-foreground"
+                >
+                  {{ priorities.length > 1 ? 'Shared by group priorities' : 'Group priority' }}:
+                  {{ priorities.join(', ') }}
+                </p>
+                <template v-if="leg.side === 'BUY'">
+                  <p class="m-0 text-xs text-muted-foreground">
+                    {{
+                      [reportedText(leg.details.purpose), reportedText(leg.details.sleeve_label)]
+                        .filter(Boolean)
+                        .join(' · ')
+                    }}<template
+                      v-if="
+                        reportedText(leg.details.purpose) || reportedText(leg.details.sleeve_label)
+                      "
+                    >
+                      · </template
+                    >Est. price {{ formatUsdDetail(leg.estimated_unit_price_usd) }}/share
+                  </p>
+                  <OrderFunding :leg="leg" :run="run" :selected-legs="selectedLegs" />
+                  <div v-if="checklistActive" class="mt-2 flex items-center gap-2">
+                    <Checkbox
+                      :id="reminderKey(leg.leg_id)"
+                      :aria-label="`Reminder for BUY ${leg.ticker ?? 'ticker unavailable'} · ${formatBuyShares(leg.shares)} shares · order #${leg.sequence}`"
+                      :model-value="reminders.has(reminderKey(leg.leg_id))"
+                      @update:model-value="updateReminder(reminderKey(leg.leg_id), $event)"
+                    />
+                    <Label
+                      class="flex min-h-8 cursor-pointer items-center"
+                      :for="reminderKey(leg.leg_id)"
+                      >Reminder</Label
+                    >
+                  </div>
+                </template>
+              </div>
+              <SaleWashNotices
+                v-if="leg.side === 'SELL'"
+                :leg="leg"
+                :run="run"
+                kind="blocking"
+                class="mx-0 @min-[680px]:mx-3"
+              />
+              <CollapsibleContent
+                v-if="leg.side === 'SELL'"
+                class="order-evidence bg-muted/50 px-3 pt-3 pb-2 @min-[680px]:px-5"
+              >
+                <p v-if="reportedText(leg.details.purpose)" class="m-0 font-medium">
+                  {{ leg.details.purpose }}
+                </p>
+                <div class="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
+                  <p v-if="leg.estimated_unit_price_usd" class="m-0">
+                    Est. price {{ formatUsdDetail(leg.estimated_unit_price_usd) }}/share
+                  </p>
+                  <p v-if="run.prices_updated_at" class="m-0">
+                    Plan prices {{ formatEasternInstant(run.prices_updated_at) }}
+                  </p>
+                  <p v-if="run.groups.length > 1 && priorities.length" class="m-0">
+                    {{ priorities.length > 1 ? 'Shared by group priorities' : 'Group priority' }}:
+                    {{ priorities.join(', ') }}
+                  </p>
+                </div>
+                <SaleWashNotices :leg="leg" :run="run" kind="conditional" />
+                <table
+                  role="table"
+                  :aria-label="`${leg.ticker ?? 'Security'} SELL lots for order #${leg.sequence}`"
+                  class="lot-table mt-2 w-full text-[0.8125rem] tabular-nums"
+                >
+                  <thead role="rowgroup" class="lot-head text-muted-foreground">
+                    <tr role="row">
+                      <th role="columnheader" scope="col">Broker lot ID</th>
+                      <th role="columnheader" scope="col">Acquired</th>
+                      <th role="columnheader" scope="col">Term</th>
+                      <th role="columnheader" scope="col">Shares</th>
+                      <th role="columnheader" scope="col">Adjusted basis / share</th>
+                      <th role="columnheader" scope="col">Est. gain / loss</th>
+                    </tr>
+                  </thead>
+                  <tbody role="rowgroup">
+                    <tr v-for="lot in lots" :key="lot.broker_lot_id" role="row">
+                      <th role="rowheader" scope="row">
+                        <span class="font-mono">{{ lot.broker_lot_id }}</span>
+                        <div v-if="checklistActive" class="mt-2 flex flex-wrap items-center gap-2">
+                          <Checkbox
+                            :id="reminderKey(leg.leg_id, lot.broker_lot_id)"
+                            :aria-label="`Reminder for SELL ${leg.ticker ?? 'ticker unavailable'} lot ${lot.broker_lot_id} · ${lot.shares} shares · order #${leg.sequence}`"
+                            :model-value="reminders.has(reminderKey(leg.leg_id, lot.broker_lot_id))"
+                            @update:model-value="
+                              updateReminder(reminderKey(leg.leg_id, lot.broker_lot_id), $event)
+                            "
+                          />
+                          <Label
+                            class="flex min-h-8 cursor-pointer items-center"
+                            :for="reminderKey(leg.leg_id, lot.broker_lot_id)"
+                            >Reminder</Label
+                          >
+                        </div>
+                      </th>
+                      <td role="cell">
+                        <span aria-hidden="true" class="narrow-label">Acquired</span
+                        >{{ formatCalendarDate(lot.acquired_date) }}
+                      </td>
+                      <td role="cell">
+                        <span aria-hidden="true" class="narrow-label">Term</span
+                        >{{ lot.st_lt === 'ST' ? 'Short-term' : 'Long-term' }}
+                      </td>
+                      <td role="cell">
+                        <span aria-hidden="true" class="narrow-label">Shares</span>{{ lot.shares }}
+                      </td>
+                      <td role="cell">
+                        <span aria-hidden="true" class="narrow-label">Basis / share</span
+                        >{{ formatUsdDetail(lot.adjusted_basis_usd)
+                        }}<template v-if="approximateLotIds.includes(lot.broker_lot_id)">
+                          · Approximate</template
+                        >
+                      </td>
+                      <td role="cell">
+                        <span aria-hidden="true" class="narrow-label">Est. gain / loss</span
+                        >{{ formatUsdDetail(lot.realized_pl_usd, undefined, true) }}
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+                <p
+                  v-if="lots.some((lot) => approximateLotIds.includes(lot.broker_lot_id))"
+                  class="my-1 text-xs text-muted-foreground"
+                >
+                  {{ approximateBasisNote }}
+                </p>
+              </CollapsibleContent>
+            </Collapsible>
+          </li>
+        </ol>
+      </div>
+    </template>
+  </section>
+</template>
+
+<script setup lang="ts">
+import { ChevronDown, Search } from '@lucide/vue';
+import { computed, ref, useId, watch } from 'vue';
+import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/checkbox';
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import OrderFunding from '@/components/OrderFunding.vue';
+import SaleWashNotices from '@/components/SaleWashNotices.vue';
+import {
+  approximateBasisLotIds,
+  approximateBasisNote,
+  canonicalLegs,
+  reportedText,
+} from '@/pages/recommendations-state';
+import type { OptimizerRecommendationsResponse } from '@/types/api';
+import { formatCalendarDate, formatEasternInstant } from '@/utils/date-display';
+import {
+  formatBuyShares,
+  formatSignedUsd,
+  formatUsd,
+  formatUsdDetail,
+} from '@/utils/display-values';
+import { sumExactUsd } from '@/utils/exact-usd';
+
+const props = defineProps<{
+  run: OptimizerRecommendationsResponse;
+  showOrders: boolean;
+  enableReminders?: boolean;
+}>();
+const query = ref('');
+const openSales = ref(new Set<string>());
+const reminders = ref(new Set<string>());
+const checklistActive = ref(false);
+function endChecklist(): void {
+  checklistActive.value = false;
+  reminders.value.clear();
+}
+function toggleChecklist(): void {
+  if (checklistActive.value) endChecklist();
+  else if (props.enableReminders) checklistActive.value = true;
+}
+watch(
+  [() => props.enableReminders, () => props.run.run_id, () => props.run.basket_revision],
+  endChecklist,
+  { flush: 'sync' },
+);
+const reminderId = useId();
+function reminderKey(legId: string, lotId?: string) {
+  return `${reminderId}-${encodeURIComponent(JSON.stringify([legId, lotId]))}`;
+}
+function updateReminder(key: string, value: unknown) {
+  if (!checklistActive.value) return;
+  if (value === true) reminders.value.add(key);
+  else reminders.value.delete(key);
+}
+const ranks = computed(
+  () => new Map(props.run.groups.map((group) => [group.group_id, group.rank])),
+);
+const selectedLegs = computed(() => canonicalLegs(props.run).filter((leg) => leg.selected));
+const orders = computed(() =>
+  selectedLegs.value.map((leg) => ({
+    leg,
+    priorities: leg.group_ids.map((id) => ranks.value.get(id)).filter((rank) => rank !== undefined),
+    lots: leg.side === 'SELL' ? leg.selected_lots.filter((lot) => lot.selected) : [],
+  })),
+);
+const sellCount = computed(() => orders.value.filter(({ leg }) => leg.side === 'SELL').length);
+const lotCount = computed(() => orders.value.reduce((count, { lots }) => count + lots.length, 0));
+const approximateLotIds = computed(() => approximateBasisLotIds(props.run));
+const visibleOrders = computed(() => {
+  const ticker = query.value.trim().toUpperCase();
+  return ticker
+    ? orders.value.filter(({ leg }) => leg.ticker?.toUpperCase().includes(ticker))
+    : orders.value;
+});
+const visibleSales = computed(() => visibleOrders.value.filter(({ lots }) => lots.length));
+const allVisibleOpen = computed(
+  () =>
+    visibleSales.value.length > 0 &&
+    visibleSales.value.every(({ leg }) => openSales.value.has(leg.leg_id)),
+);
+
+function lotLabel(count: number): string {
+  return `${count} SELL ${count === 1 ? 'lot' : 'lots'}`;
+}
+function clearSearch(): void {
+  document.getElementById('order-ticker-search')?.focus();
+  query.value = '';
+}
+function setSaleOpen(id: string, open: boolean): void {
+  if (open) openSales.value.add(id);
+  else openSales.value.delete(id);
+}
+function toggleVisibleSales(): void {
+  const open = !allVisibleOpen.value;
+  for (const { leg } of visibleSales.value) setSaleOpen(leg.leg_id, open);
+}
+</script>
+
+<style scoped>
+.order-grid,
+.order-evidence {
+  overflow-wrap: anywhere;
+}
+
+.order-grid {
+  display: grid;
+  align-items: center;
+  column-gap: 0.5rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.order-head {
+  display: none;
+}
+
+.narrow-label {
+  display: block;
+  color: var(--muted-foreground);
+  font-size: 0.75rem;
+  font-weight: 400;
+}
+
+.lot-table :is(th, td) {
+  font-weight: 400;
+  text-align: start;
+}
+
+.lot-table tbody tr {
+  border-top: 1px solid var(--border);
+}
+
+@container (width >= 680px) {
+  .order-grid {
+    grid-template-columns:
+      minmax(0, 1fr) minmax(0, 1.1fr) minmax(0, 0.8fr) minmax(0, 1fr) minmax(0, 1fr)
+      minmax(0, 1.15fr);
+    padding-inline: 0.75rem;
+  }
+
+  .order-grid > :nth-child(n + 3),
+  .lot-table :is(th, td):nth-child(n + 4) {
+    text-align: end;
+  }
+
+  .order-head {
+    position: sticky;
+    z-index: 1;
+    top: 0;
+    display: grid;
+    min-height: 2.25rem;
+  }
+
+  .order-row {
+    min-height: 2.75rem;
+    padding-block: 0.25rem;
+  }
+
+  .order-report :deep(:focus-visible) {
+    scroll-margin-block: 2.75rem;
+  }
+
+  .lot-table :is(th, td) {
+    padding: 0.5625rem 0.25rem;
+    vertical-align: baseline;
+  }
+
+  .order-shares .narrow-label,
+  .order-gain .narrow-label,
+  .lot-table .narrow-label {
+    display: none;
+  }
+}
+
+@container (width < 680px) {
+  .order-row .narrow-label,
+  .lot-table tbody th .narrow-label {
+    display: inline;
+    margin-inline-end: 0.25rem;
+  }
+
+  .order-row {
+    grid-template-areas: 'side security value' 'shares lots gain';
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.25fr);
+    padding-block: 0.5rem;
+    row-gap: 0.125rem;
+  }
+
+  .order-side {
+    grid-area: side;
+  }
+  .order-security {
+    grid-area: security;
+  }
+  .order-lots {
+    grid-area: lots;
+  }
+  .order-shares {
+    grid-area: shares;
+  }
+  .order-value {
+    grid-area: value;
+    font-weight: 600;
+  }
+  .order-gain {
+    grid-area: gain;
+  }
+
+  .order-value,
+  .order-gain {
+    text-align: end;
+  }
+
+  .order-row > [aria-hidden='true'],
+  .order-lots > [aria-hidden='true'] {
+    display: none;
+  }
+
+  .lot-table,
+  .lot-table tbody {
+    display: block;
+  }
+
+  .lot-head {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .lot-table tbody tr {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.25rem 0.5rem;
+    padding-block: 0.5rem;
+  }
+
+  .lot-table tbody th {
+    grid-column: 1 / -1;
+    font-weight: 600;
+  }
+}
+</style>

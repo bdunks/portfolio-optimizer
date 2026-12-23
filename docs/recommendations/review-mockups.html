@@ -1,0 +1,779 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Recommendations · six review studies</title>
+<style>
+  /* The dark index and margin notes belong to the reference, not the app. */
+  * { box-sizing: border-box }
+  :root {
+    --ink:#182f3d; --muted:#506673; --teal:#00635b; --tint:#edf6f4;
+    --line:#d5dfe2; --soft:#f5f8f9; --amber:#74480c; --red:#922d35;
+    font:14px/1.48 system-ui,sans-serif; color:var(--ink); background:#eaf0f3;
+    scroll-padding-top:74px
+  }
+  body, h1, h2, h3, p, dl, dd, figure { margin:0 }
+  nav { background:#162e3c; color:white; position:sticky; top:0; z-index:1 }
+  nav div, main { max-width:1440px; margin:auto; padding-inline:clamp(12px,3vw,48px) }
+  nav div, .row, .actions, .links, .checks label {
+    display:flex; align-items:center; flex-wrap:wrap; gap:8px 16px
+  }
+  nav div { padding-block:10px; gap:6px 22px }
+  nav strong { margin-right:auto }
+  nav a { text-decoration:none; color:#e0efef; padding:6px 0; font-size:13px }
+  nav a:hover, nav a:focus-visible { text-decoration:underline; text-underline-offset:5px }
+  :focus-visible { outline:3px solid currentColor; outline-offset:3px }
+  section { display:grid; grid-template-columns:minmax(0,1fr) 240px; align-items:start;
+    gap:28px; margin:30px 0 52px; border-top:1px solid #c0cfd5; padding-top:24px }
+  section:first-child { border:none; padding-top:0 }
+  aside { grid-area:1 / 2; font-size:13px; color:#3f5563 }
+  aside h2 { color:var(--ink); font-size:20px; line-height:1.25; letter-spacing:-.5px; margin:8px 0 16px }
+  aside p + p { margin-top:15px }
+  .index, figcaption { font-size:12px; color:var(--teal); font-weight:650 }
+  .index { letter-spacing:1.3px; text-transform:uppercase }
+  .sheet { min-width:0; container-type:inline-size }
+  .screen { padding:clamp(16px,2vw,30px); background:white; border-radius:10px;
+    box-shadow:0 1px 3px #142f4012, 0 0 0 1px var(--line); font-variant-numeric:tabular-nums;
+    overflow-wrap:anywhere }
+  figure + figure { margin-top:20px }
+  figcaption { margin:0 0 8px }
+  .row { justify-content:space-between }
+  .actions { gap:8px }
+  .action, .search { display:inline-block; padding:7px 12px; font-weight:600; font-size:13px;
+    line-height:20px; border-radius:6px; border:1px solid #a7bbbf }
+  .search { min-width:155px; font-weight:400; color:var(--muted); text-align:left }
+  .primary { color:white; background:var(--teal); border-color:var(--teal) }
+  .plain { border-color:transparent; color:var(--teal) }
+  h1 { font-size:23px; line-height:1.25; letter-spacing:-.65px; font-weight:650 }
+  h2 { font-size:17px; letter-spacing:-.3px; font-weight:650 }
+  h3 { font-size:14px; font-weight:650 }
+  small, .small, dt, th { color:var(--muted); font-size:13px }
+  .meta { font-size:13px; color:var(--muted) }
+  .accent, .links { color:var(--teal); font-weight:600 }
+  .headline { font-size:clamp(21px,2.05vw,30px); font-weight:600; letter-spacing:-.8px;
+    line-height:1.2; margin:8px 0; max-width:48ch }
+  .rule { padding-bottom:16px; border-bottom:1px solid var(--line) }
+  .space { margin-top:18px }
+  .gap { margin-top:8px }
+  .metrics { display:grid; grid-template-columns:repeat(4,1fr); gap:12px; margin:20px 0 14px }
+  dd { font-size:20px; letter-spacing:-.5px; line-height:1.4; font-weight:600 }
+  details { font-size:13px }
+  summary { cursor:pointer; color:var(--teal); font-weight:600; padding:6px 0 }
+  summary:hover { text-decoration:underline; text-underline-offset:3px }
+  details p + p { margin-top:5px }
+  details[open] { padding-bottom:8px }
+  .note { font-size:13px; padding-left:12px; border-left:3px solid #b77c2e; color:var(--amber) }
+  .info { border-color:#549490; color:#294e52 }
+  .error { border-color:var(--red); color:var(--red) }
+  .band { background:var(--tint); padding:13px 14px; border-radius:5px }
+  .subtle { background:var(--soft); padding:12px 14px; border-radius:5px }
+  table { border-collapse:collapse; width:100%; font-size:14px; text-align:right }
+  th, td { padding:11px 8px; vertical-align:top; border-bottom:1px solid var(--line) }
+  th { font-weight:500 }
+  :is(th,td):first-child { text-align:left; padding-left:2px }
+  :is(th,td):last-child { padding-right:2px }
+  th[scope=row] { color:var(--ink); font-size:14px }
+  .num { display:inline-block; width:30px; color:var(--muted); font-size:12px }
+  .orders :is(th,td):nth-child(2) { text-align:left }
+  .orders b { margin-left:5px }
+  .dense :is(th,td) { padding-block:8px; font-size:13px }
+  .cut { padding:10px 2px; color:var(--muted); font-size:12px; font-style:italic }
+  .flow > * + * { margin-top:12px }
+  .pair { display:grid; grid-template-columns:1fr 1fr; gap:16px }
+  .choice { display:grid; grid-template-columns:auto 1fr auto; gap:12px; padding:16px 0;
+    border-bottom:1px solid var(--line) }
+  .tick { display:inline-grid; place-items:center; width:18px; height:18px; margin-top:2px;
+    border:1px solid #748998; border-radius:4px; line-height:1; font-size:13px }
+  .on { color:white; background:var(--teal); border-color:var(--teal) }
+  .checks label { min-height:44px; padding:8px 0; border-bottom:1px solid var(--line) }
+  .checks b { margin-left:auto }
+  input { accent-color:var(--teal); width:18px; height:18px; margin:0 }
+  .phones { display:flex; flex-wrap:wrap; gap:24px; justify-content:center }
+  .phones figure { width:min(390px,100%); margin:0; container-type:inline-size }
+  .phone { min-height:844px; padding:18px 16px; font-size:14px }
+  .phone h1 { font-size:20px }
+  .phone .headline { font-size:23px }
+  .phone .action { padding:8px }
+  .phone .space { margin-top:12px }
+  .phone .metrics { grid-template-columns:1fr 1fr; margin:12px 0 10px }
+  .phone dd { font-size:18px }
+  .phone summary { min-height:44px; padding:10px 0 }
+  .line { padding:12px 0; border-bottom:1px solid var(--line) }
+  .phone .line b { font-weight:600 }
+  .phone .line .row { gap:4px 8px }
+  .phone .line small { margin-top:4px; display:block }
+  .phone .line + .note { margin-top:14px }
+  .compare td:last-child, .compare th:last-child { background:var(--soft); padding-right:9px }
+  @container (max-width:800px) {
+    .pair { grid-template-columns:1fr }
+    .metrics { grid-template-columns:1fr 1fr }
+    td, th { padding-inline:4px }
+    .choice { grid-template-columns:auto 1fr }
+    .choice > :last-child { grid-column:2 }
+  }
+  @container (max-width:680px) {
+    table, tbody { display:block }
+    thead { display:none }
+    tr { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px 10px;
+      padding:12px 0; border-bottom:1px solid var(--line) }
+    table tr :is(td,th) { display:block; text-align:left; padding:0 !important; border:0 }
+    tr > :first-child { grid-column:1/-1; font-weight:650 }
+    td[data-label]::before { content:attr(data-label); display:block; font-size:12px; color:var(--muted) }
+    .compare tr td:last-child { background:transparent }
+    .checks b { margin-left:0 }
+    .action { padding:9px 10px }
+  }
+  @media (max-width:1100px) {
+    section { grid-template-columns:minmax(0,1fr); gap:18px }
+    aside { grid-area:auto }
+    nav { position:static }
+    :root { scroll-padding-top:14px }
+    nav strong { width:100% }
+    section { margin-block:20px }
+  }
+  @media print {
+    nav { display:none }
+    section { break-before:page; grid-template-columns:1fr }
+    section:first-child { break-before:auto }
+    aside { grid-area:auto }
+    .screen { break-inside:avoid }
+  }
+</style>
+</head>
+<body>
+<nav aria-label="Design studies">
+  <div>
+    <strong>Recommendations &nbsp; / &nbsp; Fictional examples</strong>
+    <a href="#results">01 Plans</a>
+    <a href="#orders">02 Orders</a>
+    <a href="#adjust">03 Adjust</a>
+    <a href="#checklist">04 Checklist</a>
+    <a href="#narrow">05 Narrow</a>
+    <a href="#compare">06 Compare</a>
+  </div>
+</nav>
+<main>
+<section id="results" aria-label="Current and saved plans">
+  <div class="sheet">
+    <figure>
+      <figcaption>Current plan · desktop at 1440 × 900 · order list excerpt</figcaption>
+      <div class="screen">
+        <div class="row rule">
+          <h1>Recommendations</h1>
+          <div class="actions"><span class="action plain">Recent plans</span><span class="action">New plan ▾</span><span class="action primary">Export ▾</span></div>
+        </div>
+        <div class="row space meta">
+          <span><b class="accent">Current plan</b> &nbsp; / &nbsp; Proposed Apr 6, 2026</span>
+          <span>20-order limit &nbsp; · &nbsp; Revision 1</span>
+        </div>
+        <h2 class="headline">$7,810.00 in proposed stock sales, with no projected gains.</h2>
+        <p>This would close 7 positions. Sale proceeds and available cash would fund 2 ETF purchases.</p>
+        <dl class="metrics">
+          <div><dt>Proposed orders</dt><dd>19 of 20</dd></div>
+          <div><dt>Est. net gain / loss</dt><dd>−$1,245.30</dd></div>
+          <div><dt>Est. tax change</dt><dd>$0.00</dd></div>
+          <div><dt>Cash after</dt><dd>$2,100.40</dd></div>
+        </dl>
+        <div class="flow rule">
+          <div class="note"><b>Plan validated. Search incomplete.</b> Some alternatives and share quantities weren’t tested. A better plan may exist.</div>
+          <p class="small">IVV comparison unavailable. For a future plan, refresh ETF look-through in Overview.</p>
+        </div>
+        <details class="gap">
+          <summary>Why this plan? Compare alternatives</summary>
+          <p>Using only cash would leave all individual stocks in place. Loss-first and funded no-gain match the proposed plan on the figures below.</p>
+        <table class="dense" aria-label="Alternative outcomes">
+        <thead>
+          <tr>
+            <th scope="col">Plan</th>
+            <th scope="col">Stocks sold</th>
+            <th scope="col">Gross gains</th>
+            <th scope="col">Tax change</th>
+            <th scope="col">Orders / lots</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">No trades</th>
+            <td data-label="Stocks sold">$0.00</td>
+            <td data-label="Gross gains">$0.00</td>
+            <td data-label="Tax change">$0.00</td>
+            <td data-label="Orders / lots">0 / 0</td>
+          </tr>
+          <tr>
+            <th scope="row">Cash only</th>
+            <td data-label="Stocks sold">$0.00</td>
+            <td data-label="Gross gains">$0.00</td>
+            <td data-label="Tax change">$0.00</td>
+            <td data-label="Orders / lots">3 / 0</td>
+          </tr>
+          <tr>
+            <th scope="row">Proposed · also loss-first and funded no-gain</th>
+            <td data-label="Stocks sold">$7,810.00</td>
+            <td data-label="Gross gains">$0.00</td>
+            <td data-label="Tax change">$0.00</td>
+            <td data-label="Orders / lots">19 / 92</td>
+          </tr>
+        </tbody>
+        </table>
+          <p class="gap small">One comparison was skipped. Matching figures do not establish identical trades.</p>
+        </details>
+        <details>
+          <summary>Funding, tax and allocation changes</summary>
+          <p><b>Funding:</b> $2,400.40 opening cash + $7,810.00 in sales − $8,110.00 in purchases = $2,100.40 remaining.</p>
+          <p><b>Projected losses:</b> $745.30 short-term and $500.00 long-term. Modeled tax is unchanged. Gross gains: $0.00 of $1,500.00 allowed.</p>
+          <p><b>Individual stocks:</b> $50,000.00 → $42,190.00. The plan would sell 15.62% of the opening stock value.</p>
+          <p><b>US equities:</b> $2,695.00 out of the sleeve. International stocks would remain $300.00 below target, within the allowed band.</p>
+        </details>
+        <details class="rule">
+          <summary>Plan assumptions and data times</summary>
+          <p>Portfolio synced Apr 6, 2026, 9:12 AM ET · Prices updated Apr 6, 2026, 10:35 AM ET.</p>
+          <p>Individual-stock exits permitted. Estimates use the prices saved with this plan, not executable quotes.</p>
+          <details><summary>Technical details</summary><p>Run EXAMPLE-A · Basket revision 1 · Policy EXAMPLE-P · Source generation 9</p></details>
+        </details>
+        <div class="row space">
+          <h2>Proposed orders</h2>
+          <span class="small">17 sells · 92 sell lots &nbsp; / &nbsp; 2 buys</span>
+        </div>
+        <div class="row gap">
+          <span class="search">Find ticker</span>
+          <div class="actions"><span class="action plain">Expand all lots</span><span class="action">Adjust plan</span></div>
+        </div>
+        <table class="orders" aria-label="Proposed orders, first three shown">
+        <thead>
+          <tr>
+            <th scope="col">Order</th>
+            <th scope="col">Security</th>
+            <th scope="col">Lots</th>
+            <th scope="col">Shares</th>
+            <th scope="col">Est. value</th>
+            <th scope="col">Est. gain / loss</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row"><span class="num">01</span>Sell</th>
+            <td data-label="Security"><b>XYZ</b></td>
+            <td data-label="Lots">3 ▾</td>
+            <td data-label="Shares">12.375</td>
+            <td data-label="Est. value">$990.00</td>
+            <td data-label="Est. gain / loss">−$100.25</td>
+          </tr>
+          <tr>
+            <th scope="row"><span class="num">02</span>Sell</th>
+            <td data-label="Security"><b>RIV</b></td>
+            <td data-label="Lots">13 ▾</td>
+            <td data-label="Shares">7.5</td>
+            <td data-label="Est. value">$615.00</td>
+            <td data-label="Est. gain / loss">−$83.20</td>
+          </tr>
+          <tr>
+            <th scope="row"><span class="num">03</span>Sell</th>
+            <td data-label="Security"><b>ELM</b></td>
+            <td data-label="Lots">2 ▾</td>
+            <td data-label="Shares">6</td>
+            <td data-label="Est. value">$282.00</td>
+            <td data-label="Est. gain / loss">−$32.40</td>
+          </tr>
+        </tbody>
+        </table>
+        <p class="cut">Orders 4–19 omitted from this drawing.</p>
+        <div class="row small"><span>Planning only. No orders placed.</span><span>Export uses the entire confirmed revision.</span></div>
+      </div>
+    </figure>
+    <figure>
+      <figcaption>Saved variant · replacement header and summary</figcaption>
+      <div class="screen flow">
+        <div class="row rule">
+          <h1>Recommendations</h1>
+          <div class="actions"><span class="action plain">Recent plans</span><span class="action">New plan ▾</span><span class="action primary">Export ▾</span></div>
+        </div>
+        <div class="row meta"><span><b>Saved plan · Read-only</b> &nbsp; / &nbsp; Proposed Apr 6, 2026</span><span>Full portfolio · Revision 1</span></div>
+        <h2 class="headline">$10,000.00 in proposed stock sales across 44 positions.</h2>
+        <p>46 orders · 44 sells covering 155 lots · 2 buys · 15 positions would close.</p>
+        <p class="note info">These estimates use the saved holdings and prices. This is not a current recommendation.</p>
+        <details><summary>New plan · controls when opened</summary>
+          <div class="row subtle"><span><b>Next plan only:</b> &nbsp; ◉ 20 orders &nbsp; ○ Full portfolio</span><span class="action primary">Run optimizer</span></div>
+          <p class="gap">Current local data · Portfolio synced Apr 7, 9:05 AM ET · Prices updated Apr 7, 10:07 AM ET. No automatic sync.</p>
+        </details>
+      </div>
+    </figure>
+  </div>
+  <aside>
+    <div class="index">01 / Results</div>
+    <h2>Lead with the decision.</h2>
+    <p><b>How to use these studies.</b> The dark index, captions and notes are annotations. Disclosures open examples. Outlined actions are illustrations, not working controls. All data is fictional.</p>
+    <p><b>First screen.</b> Keep the outcome, caveats, export and start of the list visible. A loss is not automatically a tax saving.</p>
+    <p><b>One group.</b> No rank contest, select-all controls or filter with a single option. The proposed orders are the review.</p>
+    <p><b>Saved.</b> Keep the same disclosures, limitations and list below this header. Remove editing, not evidence. Never show the next-run default as the saved scope.</p>
+    <p><b>Export.</b> CSV and JSON act on this revision, not the visible rows. Run identity and support codes stay in details.</p>
+  </aside>
+</section>
+
+<section id="orders" aria-label="Order details">
+  <div class="sheet">
+    <figure>
+      <figcaption>Expanded orders · example with a history gap · excerpts from one group</figcaption>
+      <div class="screen">
+        <div class="row rule"><h1>Proposed orders</h1><span class="meta">Apr 6, 2026 · 17 sells / 2 buys</span></div>
+        <div class="row space"><h2>Reduce individual stocks</h2><span class="small">Group 1 · US equities</span></div>
+        <p class="gap">Sale proceeds join available cash to fund the purchases below.</p>
+        <div class="note gap">
+          <b>Check wash history · Group 1</b>
+          <p>For the Apr 6 XYZ loss sale (EX-101, EX-102, EX-103), check for purchases Mar 7–9. For the WIDE buy, check for executed loss sales on those dates.</p>
+          <p class="gap">Verified Mar 10–Apr 5, 2026 · Unverified Mar 7–9, 2026. This gap is not a clearance or a block.</p>
+        </div>
+        <div class="row band space">
+          <div><h2>01 &nbsp; Sell XYZ</h2><small>12.375 shares · 3 lots · $80.00 per share</small></div>
+          <div><b>$990.00</b> estimated proceeds &nbsp; / &nbsp; <b>−$100.25</b> estimated loss</div>
+        </div>
+        <table class="" aria-label="Sell XYZ, exact lot attribution">
+        <thead>
+          <tr>
+            <th scope="col">Lot ID</th>
+            <th scope="col">Acquired</th>
+            <th scope="col">Shares</th>
+            <th scope="col">Term</th>
+            <th scope="col">Basis / share</th>
+            <th scope="col">Est. gain / loss</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">EX-101</th>
+            <td data-label="Acquired">Jan 5, 2026</td>
+            <td data-label="Shares">4.125</td>
+            <td data-label="Term">Short</td>
+            <td data-label="Basis / share">$90.00</td>
+            <td data-label="Est. gain / loss">−$41.25</td>
+          </tr>
+          <tr>
+            <th scope="row">EX-102</th>
+            <td data-label="Acquired">Mar 4, 2025</td>
+            <td data-label="Shares">2</td>
+            <td data-label="Term">Long</td>
+            <td data-label="Basis / share">$84.50</td>
+            <td data-label="Est. gain / loss">−$9.00</td>
+          </tr>
+          <tr>
+            <th scope="row">EX-103</th>
+            <td data-label="Acquired">Sep 3, 2024</td>
+            <td data-label="Shares">6.25</td>
+            <td data-label="Term">Long</td>
+            <td data-label="Basis / share">$88.00</td>
+            <td data-label="Est. gain / loss">−$50.00</td>
+          </tr>
+        </tbody>
+        </table>
+        <p class="small gap">Estimated price as of Apr 6, 2026, 10:32 AM ET. Unit basis is per share, not the total lot cost.</p>
+        <p class="note space"><b>If sold Apr 6:</b> Do not buy XYZ through May 6. Next eligible date: May 7, 2026. Applies to all three lots above.</p>
+        <p class="cut space">Sales 02–17 omitted from this drawing.</p>
+        <div class="row band">
+          <div><h2>18 &nbsp; Buy WIDE</h2><small>85.25 shares · $60.00 per share</small></div>
+          <b>$5,115.00 estimated cost</b>
+        </div>
+        <p class="gap">Replace individual stocks with broad US equity exposure. Quantity recalculates with the funding plan.</p>
+        <p class="gap"><b>Depends on 17 sales.</b> Check that proceeds have settled before buying.</p>
+        <details><summary>View the 17 funding orders</summary>
+          <p>01 XYZ · 02 RIV · 03 ELM · 04 OAK · 05 NTH · 06 DUNE · 07 WST · 08 PINE · 09 SEA · 10 HILL · 11 ASH · 12 LK · 13 FIELD · 14 CLAY · 15 REED · 16 COVE · 17 WREN</p>
+        </details>
+        <div class="row line"><b>19 &nbsp; Buy INTL</b><span>59.90 shares · $50.00 per share</span><b>$2,995.00 estimated cost</b></div>
+        <p class="small gap">Add to international stocks below target. Same 17 funding sales; verify settlement before buying.</p>
+      </div>
+    </figure>
+  </div>
+  <aside>
+    <div class="index">02 / Order detail</div>
+    <h2>Show the evidence once.</h2>
+    <p><b>Two distinct checks.</b> Missing history belongs to affected groups. A conditional repurchase restriction belongs to the specific sale. Neither is a recorded trade.</p>
+    <p><b>Exact lots.</b> Retain every digit and date. If a unit basis is approximate, flag that cell and explain once below the table that broker total cost is authoritative.</p>
+    <p><b>Sequence, not rank.</b> Buy 18 is one order, even if several groups share it. List every funding sale on demand, not in an unbroken table cell.</p>
+    <p><b>Collapsed state.</b> Keep the group warning visible and identify affected orders. Different restrictions need separate lot lists.</p>
+  </aside>
+</section>
+
+<section id="adjust" aria-label="Group adjustments">
+  <div class="sheet">
+    <figure>
+      <figcaption>Multiple groups · staged change · separate fictional plan</figcaption>
+      <div class="screen">
+        <div class="row rule"><h1>Adjust plan</h1><span class="meta">Apr 6, 2026 · Confirmed revision 3</span></div>
+        <p class="space">Choose which groups of sales to include. Purchases will be recalculated when you apply.</p>
+        <div class="band row space"><b>Confirmed: 4 orders · 3 sells / 1 buy</b><span>Est. net loss $184.15 · Cash after $412.00</span></div>
+        <div class="row space">
+          <h2>Sale groups by priority</h2>
+          <div class="links small"><span>Select all groups</span><span>Clear all groups</span></div>
+        </div>
+        <div class="choice">
+          <span class="tick on">✓</span>
+          <div>
+            <h3>1 &nbsp; Reduce individual stocks</h3>
+            <p class="small">Sell XYZ and RIV · 16 lots · US equities</p>
+            <details><summary>See group effects and exact lots</summary><p>$1,605.00 in proceeds · $0.00 gross gains · Funds WIDE with group 2.</p><p>XYZ: EX-101, EX-102, EX-103. RIV: EX-201, EX-202, EX-203, EX-204, EX-205, EX-206, EX-207, EX-208, EX-209, EX-210, EX-211, EX-212, EX-213.</p></details>
+          </div>
+          <div><b>−$183.45</b><p class="small">Est. loss</p></div>
+        </div>
+        <div class="choice">
+          <span class="tick"></span>
+          <div><h3>2 &nbsp; Close a small remaining position</h3><p class="small">Sell RYE · 1 lot · US equities</p><p class="accent gap">Removal staged</p></div>
+          <div><b>−$0.70</b><p class="small">Est. loss</p></div>
+        </div>
+        <p class="space"><b>Shared purchase:</b> WIDE appears once. Its size may change if you remove a funding group.</p>
+        <div class="row space">
+          <span class="note">1 unapplied change. Totals and exports still use revision 3.</span>
+          <div class="actions"><span class="action">Discard changes</span><span class="action primary">Apply &amp; recalculate</span></div>
+        </div>
+      </div>
+    </figure>
+    <figure>
+      <figcaption>After apply · alternative status areas in the same view</figcaption>
+      <div class="pair">
+        <div class="screen flow">
+          <h2>Recalculating purchases…</h2>
+          <p>Checking funding and limits. Revision 3 is still displayed.</p>
+          <div class="actions"><span class="action">Cancel recalculation</span></div>
+        </div>
+        <div class="screen flow">
+          <h2>Couldn’t apply these changes</h2>
+          <p class="note error">No funded plan was found for this selection. Revision 3 is unchanged.</p>
+          <div class="actions"><span class="action">Review choices</span><span class="action plain">Technical details</span></div>
+        </div>
+      </div>
+    </figure>
+  </div>
+  <aside>
+    <div class="index">03 / Adjustments</div>
+    <h2>Make the cost of a click clear.</h2>
+    <p><b>Draft.</b> Checking groups changes only the draft. Show effects from the confirmed plan, not a speculative total. Do not add per-lot or independent buy controls.</p>
+    <p><b>Clear all.</b> Means no sales, not necessarily no purchases. All-group actions include hidden groups. A removed group can be restored.</p>
+    <p><b>Apply.</b> One request. Prevent another until it settles. Leave only the last confirmed revision available for inspection.</p>
+    <p><b>Outcome.</b> Replace the whole plan on success. Distinguish confirmed rejection from an unknown result or a newer revision. No silent retry.</p>
+  </aside>
+</section>
+
+<section id="checklist" aria-label="Checklist and separate confirmation">
+  <div class="sheet">
+    <figure>
+      <figcaption>Transition plan · temporary checklist excerpt · initial state</figcaption>
+      <div class="screen">
+        <div class="row rule"><h1>Trade checklist</h1><span class="meta">Apr 6, 2026 · Revision 1</span></div>
+        <p class="note info space">For your reference only. Checks clear when you leave this review. They don’t record trades or change the plan or budget.</p>
+        <div class="row space"><h2>01 &nbsp; Sell XYZ</h2><span>12.375 shares · 3 lots</span></div>
+        <div class="checks">
+          <label><input type="checkbox">EX-101 · Jan 5, 2026<b>4.125 shares</b></label>
+          <label><input type="checkbox">EX-102 · Mar 4, 2025<b>2 shares</b></label>
+          <label><input type="checkbox">EX-103 · Sep 3, 2024<b>6.25 shares</b></label>
+          <p class="small gap">If sold Apr 6, avoid buying XYZ through May 6. Next eligible date: May 7.</p>
+          <p class="cut">Orders 02–17 omitted from this drawing.</p>
+          <label><input type="checkbox">18 &nbsp; Buy WIDE<b>85.25 shares</b></label>
+          <label><input type="checkbox">19 &nbsp; Buy INTL<b>59.90 shares</b></label>
+          <p class="small gap">Both buys depend on sales 01–17. Check that proceeds have settled.</p>
+        </div>
+        <div class="row space"><span class="small">Counting is optional and separate from this list.</span><span class="action">Review budget impact</span></div>
+      </div>
+    </figure>
+    <figure>
+      <figcaption>Separate confirmation · after a successful estimate review</figcaption>
+      <div class="screen flow">
+        <div class="row rule"><h1>Count the whole estimate?</h1><span class="meta">Apr 6 · Revision 1 · 19 orders · 92 sell lots</span></div>
+        <p>Count this plan once against your provisional limits. This won’t change synced holdings or actual year-to-date tax figures.</p>
+        <p class="note"><b>Includes every order, even if skipped, partially filled or unchecked.</b> Skipped losses, different fills or unrelated trades could leave you with less room than shown.</p>
+        <table class="dense" aria-label="Provisional transition estimates">
+        <thead>
+          <tr>
+            <th scope="col">Planning estimate</th>
+            <th scope="col">Counted so far</th>
+            <th scope="col">This plan</th>
+            <th scope="col">If counted</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Gross positive lot gains</th>
+            <td data-label="Counted so far">$200.00</td>
+            <td data-label="This plan">$0.00</td>
+            <td data-label="If counted">$200.00</td>
+          </tr>
+          <tr>
+            <th scope="row">Short-term gain / loss</th>
+            <td data-label="Counted so far">−$100.00</td>
+            <td data-label="This plan">−$745.30</td>
+            <td data-label="If counted">−$845.30</td>
+          </tr>
+          <tr>
+            <th scope="row">Long-term gain / loss</th>
+            <td data-label="Counted so far">−$300.00</td>
+            <td data-label="This plan">−$500.00</td>
+            <td data-label="If counted">−$800.00</td>
+          </tr>
+          <tr>
+            <th scope="row">Modeled tax cost</th>
+            <td data-label="Counted so far">$0.00 cumulative</td>
+            <td data-label="This plan">$0.00 incremental</td>
+            <td data-label="If counted">$0.00 cumulative</td>
+          </tr>
+          <tr>
+            <th scope="row">Remaining gain allowance</th>
+            <td data-label="Counted so far">$1,300.00</td>
+            <td data-label="This plan">—</td>
+            <td data-label="If counted">$1,300.00</td>
+          </tr>
+          <tr>
+            <th scope="row">Remaining tax allowance</th>
+            <td data-label="Counted so far">$500.00</td>
+            <td data-label="This plan">—</td>
+            <td data-label="If counted">$500.00</td>
+          </tr>
+        </tbody>
+        </table>
+        <p class="small">Effective shared limits: $1,500.00 gross gains and $500.00 cumulative tax. This plan fits the current limits.</p>
+        <details><summary>Synced portfolio, actual YTD and plan limits</summary>
+          <p>93 positions · $2,400.40 cash, all settled · Synced Apr 6, 9:12 AM ET · Prices updated 10:35 AM ET.</p>
+          <p>Saved actual YTD: −$3,200.00 short-term and −$800.00 long-term. These figures remain unchanged.</p>
+          <p>Current per-plan ceilings: $1,500.00 gross gains and $500.00 added tax.</p>
+        </details>
+        <div class="actions"><span class="action">Back to plan</span><span class="action primary">Confirm counting the whole estimate</span></div>
+      </div>
+    </figure>
+    <figure>
+      <figcaption>After confirmation · replaces the confirmation controls</figcaption>
+      <div class="screen flow">
+        <h2>Estimate counted once · 19 orders</h2>
+        <p>Provisional room remaining: $1,300.00 in gains and $500.00 in tax. No new plan has started.</p>
+        <p class="note">Traded outside the app? We recommend Sync Portfolio before planning again. Refresh Prices alone won’t update lots, cash or wash history. You can continue without syncing.</p>
+        <div class="actions"><span class="action">Go to Overview</span><span class="action primary">Plan Next Batch</span></div>
+      </div>
+    </figure>
+  </div>
+  <aside>
+    <div class="index">04 / Transition</div>
+    <h2>Two independent actions.</h2>
+    <p><b>Reminders.</b> Try checking a box in the illustration. It has no connection to the static confirmation example below. One reminder per sell lot or consolidated buy.</p>
+    <p><b>Review first.</b> Open a separate estimate review, not a second order list. Show all-plan consequences before the explicit decision. Back returns without counting.</p>
+    <p><b>Budget.</b> Use the returned preview for all columns. Do not sum independent tax estimates or calculate headroom from rounded amounts.</p>
+    <p><b>Afterward.</b> The receipt replaces confirmation. Sync and planning are separate manual actions. Unknown write outcomes require a status check, not a retry.</p>
+  </aside>
+</section>
+
+<section id="narrow" aria-label="Narrow results and expanded order">
+  <div class="sheet phones">
+    <figure>
+      <figcaption>390 × 844 · saved result</figcaption>
+      <div class="screen phone">
+        <div class="row rule"><h1>Recommendations</h1><span class="action primary">Export ▾</span></div>
+        <div class="row gap"><span class="accent">Recent plans</span><span class="action">New plan ▾</span></div>
+        <p class="meta space"><b>Saved plan · Read-only</b> &nbsp; / &nbsp; 20-order limit</p>
+        <p class="meta">Proposed Apr 6, 2026 · Revision 1</p>
+        <h2 class="headline">$7,810.00 in proposed stock sales, with no projected gains.</h2>
+        <p>7 positions would close. Sales and cash would fund 2 ETF buys.</p>
+        <dl class="metrics">
+          <div><dt>Orders</dt><dd>19 of 20</dd></div>
+          <div><dt>Est. net gain / loss</dt><dd>−$1,245.30</dd></div>
+          <div><dt>Est. tax change</dt><dd>$0.00</dd></div>
+          <div><dt>Cash after</dt><dd>$2,100.40</dd></div>
+        </dl>
+        <p class="note"><b>Validated at the time of the run.</b> Not all alternatives were tested. IVV comparison unavailable.</p>
+        <details class="space"><summary>Why this plan?</summary><p>Cash alone would not reduce individual stocks. The proposed plan matches the loss-first alternative on the reported measures.</p></details>
+        <details><summary>Funding, tax and allocation</summary><p>Proceeds $7,810.00 · Purchases $8,110.00 · Estimated cash after $2,100.40.</p></details>
+        <details class="rule"><summary>Plan assumptions and data times</summary><p>Synced Apr 6, 9:12 AM ET · Prices updated 10:35 AM ET. Saved estimates only.</p></details>
+        <div class="row space"><h2>19 orders</h2><span class="small">17 sells · 92 lots / 2 buys</span></div>
+        <div class="row gap"><span class="search">Find ticker</span><span class="accent">Expand all</span></div>
+        <div class="line"><div class="row"><b>01 &nbsp; Sell XYZ &nbsp; ▾</b><b>$990.00</b></div>
+          <small>12.375 shares · 3 lots · Est. loss $100.25</small></div>
+        <div class="line"><div class="row"><b>02 &nbsp; Sell RIV &nbsp; ▾</b><b>$615.00</b></div>
+          <small>7.5 shares · 13 lots · Est. loss $83.20</small></div>
+      </div>
+    </figure>
+    <figure>
+      <figcaption>390 × 844 · first order expanded in place</figcaption>
+      <div class="screen phone">
+        <div class="row rule"><h2>19 orders</h2><span class="accent">Collapse all lots</span></div>
+        <div class="band space">
+          <div class="row"><b>01 &nbsp; Sell XYZ &nbsp; ▴</b><b>$990.00</b></div>
+          <p class="gap">12.375 shares · 3 lots · Est. loss $100.25</p>
+          <small>$80.00 per share · Apr 6, 10:32 AM ET</small>
+        </div>
+        <p class="note space"><b>Check purchases Mar 7–9</b> for all three XYZ lots below. Verified Mar 10–Apr 5. Proposed sale Apr 6, 2026.</p>
+        <div class="line space">
+          <div class="row"><b>EX-101</b><b>4.125 shares</b></div>
+          <small>Acquired Jan 5, 2026 · Short-term</small>
+          <div class="row gap"><span>Basis $90.00 / share</span><span>Loss $41.25</span></div>
+        </div>
+        <div class="line">
+          <div class="row"><b>EX-102</b><b>2 shares</b></div>
+          <small>Acquired Mar 4, 2025 · Long-term</small>
+          <div class="row gap"><span>Basis $84.50 / share</span><span>Loss $9.00</span></div>
+        </div>
+        <div class="line">
+          <div class="row"><b>EX-103</b><b>6.25 shares</b></div>
+          <small>Acquired Sep 3, 2024 · Long-term</small>
+          <div class="row gap"><span>Basis $88.00 / share</span><span>Loss $50.00</span></div>
+        </div>
+        <p class="note"><b>If sold Apr 6:</b> Do not buy XYZ through May 6. Next eligible date: May 7, 2026.</p>
+        <div class="line space"><div class="row"><b>02 &nbsp; Sell RIV &nbsp; ▾</b><b>$615.00</b></div>
+          <small>7.5 shares · 13 lots · Est. loss $83.20</small></div>
+        <p class="cut">Remaining orders omitted.</p>
+      </div>
+    </figure>
+  </div>
+  <aside>
+    <div class="index">05 / Narrow</div>
+    <h2>Keep context on a small screen.</h2>
+    <p><b>Two snapshots.</b> Left: the saved plan. Right: a scrolled excerpt of the history-gap example in study 02. Not two screens in the app.</p>
+    <p><b>Reflow.</b> Pair short labels with values. Replace the desktop row with a full-width disclosure and stacked lot lines. Never ellipsize IDs or fractions.</p>
+    <p><b>Touch and keyboard.</b> Keep the order heading in place when opening. Allow natural vertical scrolling, text zoom and wrapping rather than clipping to the illustrated height.</p>
+  </aside>
+</section>
+
+<section id="compare" aria-label="Recent plans and comparison">
+  <div class="sheet">
+    <figure>
+      <figcaption>Recent plans · two chosen for comparison</figcaption>
+      <div class="screen flow">
+        <div class="row rule"><h1>Recent plans</h1><span class="accent">Older plans in Activity →</span></div>
+        <p class="small">Choose two plans to compare, or open one saved result. Dates below show when the plans were saved.</p>
+        <table class="dense" aria-label="Recent saved plans">
+        <thead>
+          <tr>
+            <th scope="col">Saved · ET</th>
+            <th scope="col">Scope</th>
+            <th scope="col">Orders / lots</th>
+            <th scope="col">Outcome</th>
+            <th scope="col">Review</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row"><span class="tick on">✓</span> &nbsp; Apr 6, 2026 · 11:03 AM</th>
+            <td data-label="Scope">Full portfolio</td>
+            <td data-label="Orders / lots">46 / 155</td>
+            <td data-label="Outcome">15 proposed exits</td>
+            <td data-label="Review"><span class="accent">Open</span></td>
+          </tr>
+          <tr>
+            <th scope="row"><span class="tick on">✓</span> &nbsp; Apr 6, 2026 · 10:48 AM</th>
+            <td data-label="Scope">20-order limit</td>
+            <td data-label="Orders / lots">19 / 92</td>
+            <td data-label="Outcome">7 proposed exits</td>
+            <td data-label="Review"><span class="accent">Open</span></td>
+          </tr>
+          <tr>
+            <th scope="row"><span class="tick"></span> &nbsp; Apr 3, 2026 · 2:20 PM</th>
+            <td data-label="Scope">20-order limit</td>
+            <td data-label="Orders / lots">12 / 54</td>
+            <td data-label="Outcome">4 proposed exits</td>
+            <td data-label="Review"><span class="accent">Open</span></td>
+          </tr>
+        </tbody>
+        </table>
+        <div class="row"><span class="small">2 plans selected</span><span class="action primary">Compare plans</span></div>
+      </div>
+    </figure>
+    <figure>
+      <figcaption>Compatible inputs · same proposed date, portfolio, prices, policy and planning context</figcaption>
+      <div class="screen flow">
+        <div class="row rule"><h1>Compare saved plans</h1><span class="accent">Back to review</span></div>
+        <div class="row"><span class="meta">Proposed Apr 6, 2026 · Both revision 1</span><span class="accent">Swap columns ⇄</span></div>
+        <h2 class="headline">The full plan would sell $2,190.00 more in stocks, with 27 more orders and 63 more sell lots.</h2>
+        <p>The smaller plan covers 78.1% of the full plan’s proposed stock sales. Neither plan adds modeled tax.</p>
+        <table class="compare dense" aria-label="Full portfolio minus 20-order plan">
+        <thead>
+          <tr>
+            <th scope="col">Measure</th>
+            <th scope="col">20-order plan</th>
+            <th scope="col">Full portfolio</th>
+            <th scope="col">Full minus 20</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Individual stocks sold</th>
+            <td data-label="20-order plan">$7,810.00</td>
+            <td data-label="Full portfolio">$10,000.00</td>
+            <td data-label="Full minus 20">+$2,190.00</td>
+          </tr>
+          <tr>
+            <th scope="row">Positions fully exited</th>
+            <td data-label="20-order plan">7</td>
+            <td data-label="Full portfolio">15</td>
+            <td data-label="Full minus 20">+8</td>
+          </tr>
+          <tr>
+            <th scope="row">Orders</th>
+            <td data-label="20-order plan">19</td>
+            <td data-label="Full portfolio">46</td>
+            <td data-label="Full minus 20">+27</td>
+          </tr>
+          <tr>
+            <th scope="row">Sells / buys</th>
+            <td data-label="20-order plan">17 / 2</td>
+            <td data-label="Full portfolio">44 / 2</td>
+            <td data-label="Full minus 20">+27 / 0</td>
+          </tr>
+          <tr>
+            <th scope="row">Sell lots</th>
+            <td data-label="20-order plan">92</td>
+            <td data-label="Full portfolio">155</td>
+            <td data-label="Full minus 20">+63</td>
+          </tr>
+          <tr>
+            <th scope="row">Gross gains</th>
+            <td data-label="20-order plan">$0.00</td>
+            <td data-label="Full portfolio">$0.00</td>
+            <td data-label="Full minus 20">$0.00</td>
+          </tr>
+          <tr>
+            <th scope="row">Est. tax change</th>
+            <td data-label="20-order plan">$0.00</td>
+            <td data-label="Full portfolio">$0.00</td>
+            <td data-label="Full minus 20">$0.00</td>
+          </tr>
+          <tr>
+            <th scope="row">Cash after</th>
+            <td data-label="20-order plan">$2,100.40</td>
+            <td data-label="Full portfolio">$2,190.40</td>
+            <td data-label="Full minus 20">+$90.00</td>
+          </tr>
+          <tr>
+            <th scope="row">Total outside bands</th>
+            <td data-label="20-order plan">$300.00</td>
+            <td data-label="Full portfolio">$100.00</td>
+            <td data-label="Full minus 20">−$200.00</td>
+          </tr>
+        </tbody>
+        </table>
+        <p class="note">Both searches were incomplete. IVV comparisons were unavailable. These are independent proposals, not consecutive batches.</p>
+        <details><summary>Why these plans can be compared</summary>
+          <p>Both use the same verified inputs except the order limit. Each plan has its own set of sales and purchases. Neither is a list of trades to add to the other.</p>
+        </details>
+      </div>
+    </figure>
+    <figure>
+      <figcaption>Different portfolio snapshots · keep confirmed values, omit misleading differences</figcaption>
+      <div class="screen flow">
+        <h2>These plans start from different holdings</h2>
+        <p>The Apr 3 and Apr 6 plans use different portfolio snapshots. Compare each proposal with its own starting point, not as a test of the order limit.</p>
+        <table class="dense" aria-label="Outcomes from different snapshots">
+          <thead><tr><th scope="col">20-order limit</th><th scope="col">A · Apr 3</th><th scope="col">B · Apr 6</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">Orders</th><td data-label="A · Apr 3">12</td><td data-label="B · Apr 6">19</td></tr>
+            <tr><th scope="row">Sell lots</th><td data-label="A · Apr 3">54</td><td data-label="B · Apr 6">92</td></tr>
+            <tr><th scope="row">Positions fully exited</th><td data-label="A · Apr 3">4</td><td data-label="B · Apr 6">7</td></tr>
+          </tbody>
+        </table>
+        <div class="actions"><span class="action">Choose another plan</span><span class="action plain">Back to review</span></div>
+      </div>
+    </figure>
+  </div>
+  <aside>
+    <div class="index">06 / Comparison</div>
+    <h2>Show effort beside benefit.</h2>
+    <p><b>Browse safely.</b> Selection here is for comparison only. Do not replace the current review until Open is chosen.</p>
+    <p><b>Direction matters.</b> The last column is right minus left. Reversing the reference must update labels, signs and copy. The percentage denominator is the larger proposal, not account value.</p>
+    <p><b>Do not rank a winner.</b> These are already saved results. Comparing never runs the optimizer, merges orders, exports a difference or counts an estimate.</p>
+    <p><b>Verify each result.</b> An unverified revision contributes no figures. Different policies do not hide confirmed outcomes. See <a href="../design/saved-plan-comparison.html">two Full portfolio plans</a> for the financial comparison.</p>
+  </aside>
+</section>
+</main>
+</body>
+</html>

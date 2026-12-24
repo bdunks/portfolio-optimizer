@@ -2,7 +2,7 @@
 
 **Direction: connect to E*TRADE first, build one working step at a time, and let the owner place several individually approved orders without a full portfolio sync between them.** The optimizer owns quantities. Execution sends the confirmed order unchanged.
 
-**Delivery: Backlog `m-026`.** Start with `t-0309`, then `t-0310`. Only these two read increments are Ready. Later tasks are Draft pending real evidence and owner review. Use [functional §§4–7](01_functional_specification.md), [technical §§4–5, 8, 10–11](02_technical_specification.md), `d-0004` and `d-0115`.
+**Delivery: Backlog `m-026`.** Start with `t-0309`. Use one fresh session per task in the same checkout, following prerequisites rather than numeric IDs. Only the four read tasks are initially Ready. Later tasks start as Draft pending evidence and owner review. See [functional §§4–7](01_functional_specification.md), [technical §§4–11](02_technical_specification.md), `d-0004` and `d-0115`.
 
 The owner authorizes human-operated targeted reads and individual previews for this milestone when implemented and permitted by E*TRADE. **Placement is in scope but not released.** Obtain separate explicit owner release on `t-0314` after verifying actual previews and safeguards, before enabling live submission. No agent or automated test may operate the live account. The owner must also explicitly approve each individual order.
 
@@ -51,13 +51,22 @@ Each new broker interaction requires **human verification against E*TRADE**, not
 
 | Increment | Deliver and verify before moving on |
 | --- | --- |
-| `t-0309` · Inspect orders | Add a manual Activity read through backend OAuth. Compare an existing order with E*TRADE. Verify identity, status, paging, detail access and actual fill/lot evidence. No new trade is needed. |
-| `t-0310` · Targeted checks | Verify the position, balances, quotes and recent history for an existing order. Identify precisely what can support the next ticket or a budget adjustment. Stop for owner review before any Draft work. |
-| `t-0311` · Preview only | Wire the confirmed ticket through `POST /api/v1/orders/{leg_id}/preview`. Verify the real terms, session, lots, fees, warnings and expiry with the owner. Placement remains unavailable. |
-| `t-0312` · Guard submission | Implement the real submission path with dispatch disabled, durable single-use admission, reservations and recovery. Prove the controls locally without real orders. |
-| `t-0313` · Reconcile fills | Verify app-fill accounting and remaining eligibility, including enforcement against double-counting and uncertain evidence. Do not turn on placement. |
-| `t-0314` · Release checkpoint | Require explicit owner release for the reviewed scope. Only then may the owner submit one intended order through `POST /api/v1/orders/{leg_id}/submit` and compare the actual outcome with E*TRADE. |
-| `t-0315` · Verify consecutive orders | Demonstrate independent approvals without intervening syncs or unrelated lot reads, correct funding blocks, recovery and later full-sync reconciliation. Do not expand the release implicitly. |
+| 1. `t-0309` · Inspect orders | Compare an existing order in Activity with E*TRADE. Verify identity, status, quantities, paging and detail access. No new trade is needed. |
+| 2. `t-0310` · Check lots | Inspect the affected position and open orders. Separate remaining shares from verified executable quantities. |
+| 3. `t-0316` · Trace transactions | Verify which identifiers link orders, executions, fees and attributed lots. Record what is unavailable. |
+| 4. `t-0317` · Check funding | Compare investable cash, settled funds, holds and a fresh quote. **Stop for owner review of all four reads.** |
+| 5. `t-0311` · Preview a BUY | Use the inline ticket and `POST /api/v1/orders/{leg_id}/preview` for one eligible, funded BUY. Verify terms and messages. No Place action. |
+| 6. `t-0318` · Preview a SELL | Verify exact allocations and broker warnings. Block possible substitution, including 7086 and 7087. |
+| 7. `t-0319` · Check session and expiry | Validate the next trading date and opening risk. Enforce the three-minute submission deadline and explicit re-preview. |
+| 8. `t-0312` · Persist intent | Keep order evidence and reservations across restart and Activity deletion. No broker dispatch. |
+| 9. `t-0320` · Guard submission | Implement single-use admission and exact placement requests behind the closed release control. Verify races and replay locally. |
+| 10. `t-0321` · Recover uncertainty | Verify lost responses, crashes, restore and the manual disable control. Keep status checks available without resubmitting. |
+| 11. `t-0313` · Reconcile fills | Deduplicate partial, late and corrected executions across targeted reads and full sync. Preserve unresolved holds. |
+| 12. `t-0322` · Update budgets | Apply verified app SELLs once under `d-0115`. Preserve external-only estimate confirmation and saved YTD. |
+| 13. `t-0323` · Recheck remaining orders | Show why independent orders can proceed and dependent orders must wait. No full sync between tickets. |
+| 14. `t-0324` · Verify before release | Check the integrated journey, regressions and safeguards locally. Give the owner the reviewed revision, real preview evidence and remaining blockers. Placement stays disabled. |
+| 15. `t-0314` · Require separate release | Only after explicit owner release for that revision and scope may the owner individually approve one intended order through `POST /api/v1/orders/{leg_id}/submit`. Check the result at E*TRADE. |
+| 16. `t-0315` · Verify consecutive orders | Within authorized scope, confirm separate approvals, funding blocks and later full-sync reconciliation. One-order permission does not extend to subsequent orders. |
 
 **Testing boundary:** automated tests exercise local validation, serialization, state transitions, UI and failure handling with minimal synthetic inputs derived from documented or observed contracts. No network in automated tests, no parallel fake-broker product and no synthetic response accepted as integration evidence. Real sessions and all order interactions are human-operated. Never put credentials, account IDs or live payloads in fixtures, Git or reports.
 

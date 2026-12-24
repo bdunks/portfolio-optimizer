@@ -1,0 +1,471 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Recommendations · One order at a time · Design study</title>
+  <style>
+    * { box-sizing: border-box }
+    body { margin: 0; font: 0.875rem/1.43 system-ui, sans-serif }
+    .tools, .line, .actions, .terms { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px }
+    .tools, .line { justify-content: space-between }
+    .tools { margin: 8px 0 16px; color: var(--foreground, #243a49); font-size: .8125rem }
+    .tools label { display: inline-flex; gap: 8px; align-items: center }
+    select { font: inherit; border-radius: 6px; padding: 6px; color: var(--foreground, #172f3e); background: var(--card, white) }
+    /* Same color roles as frontend/src/styles/globals.css. */
+    .study {
+      --background: oklch(0.965 0.009 224);
+      --foreground: oklch(0.245 0.037 247);
+      --card: oklch(1 0 0);
+      --primary: oklch(0.43 0.077 188);
+      --primary-foreground: oklch(0.99 0.006 183);
+      --muted: oklch(0.933 0.012 233);
+      --muted-foreground: oklch(0.465 0.038 244);
+      --accent: oklch(0.912 0.032 186);
+      --accent-foreground: oklch(0.3 0.052 191);
+      --border: oklch(0.875 0.016 233);
+      --input: oklch(0.565 0.035 242);
+      --ring: oklch(0.205 0.055 245);
+      --overlay-scrim: oklch(0.18 0.03 249);
+      --negative: oklch(0.423 0.15 20);
+      --warning: oklch(0.45 0.091 70);
+    }
+    .study.dark {
+      --background: oklch(0.178 0.025 250);
+      --overlay-scrim: oklch(0.08 0.02 250);
+      --foreground: oklch(0.949 0.011 234);
+      --card: oklch(0.217 0.03 248);
+      --primary: oklch(0.792 0.111 177);
+      --primary-foreground: oklch(0.205 0.041 190);
+      --muted: oklch(0.277 0.025 246);
+      --muted-foreground: oklch(0.895 0.027 239);
+      --accent: oklch(0.325 0.056 195);
+      --accent-foreground: oklch(0.945 0.027 182);
+      --border: oklch(0.327 0.033 245);
+      --input: oklch(0.68 0.043 242);
+      --ring: oklch(0.958 0.034 208);
+      --negative: oklch(0.875 0.063 17);
+      --warning: oklch(0.862 0.133 83);
+    }
+    .study {
+      font-variant-numeric: tabular-nums; overflow-wrap: anywhere;
+      background: var(--background); color: var(--foreground);
+      padding: 24px; border-radius: var(--radius, 10px); color-scheme: light
+    }
+    .dark { color-scheme: dark }
+    main { max-width: 1200px; margin: auto; padding: 24px 28px; border: 1px solid var(--border); border-radius: 10px; background: var(--card) }
+    h1, h2, h3, dl, dd, p { margin: 0 }
+    h1 { font: 650 1.5rem/1.25 system-ui; letter-spacing: -.03em }
+    h2, h3 { font: 650 1.125rem/1.33 system-ui }
+    header { padding-bottom: 16px; border-bottom: 1px solid var(--border) }
+    .context, small, dt, .heads { font-size: .8125rem; color: var(--muted-foreground) }
+    .context { margin: 16px 0 8px }
+    .context strong { color: var(--primary) }
+    .finding { font-size: 1.75rem; font-weight: 600; letter-spacing: -.03em; line-height: 1.22; margin: 8px 0 }
+    .summary { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 16px; margin: 20px 0 }
+    dd { font-weight: 600; margin-top: 4px }
+    .summary dd { font-size: 1.3125rem; line-height: 1.33 }
+    section { border-top: 1px solid var(--border); padding-top: 20px }
+    label { font-size: .8125rem; font-weight: 500; display: grid; gap: 4px }
+    button, .study input {
+      font: inherit; color: inherit; padding: 7px 12px; background: var(--card);
+      border: 1px solid var(--input); border-radius: 6px; min-height: 36px; max-width: 100%
+    }
+    .study input { width: 12rem; font-weight: 400 }
+    button { cursor: pointer; font-weight: 550 }
+    button:hover { background: var(--accent); color: var(--accent-foreground) }
+    .link { color: var(--primary); text-decoration: underline; text-underline-offset: 3px; background: transparent; padding: 4px; border-color: transparent }
+    .primary, .primary:hover { background: var(--primary); border-color: var(--primary); color: var(--primary-foreground) }
+    .primary:hover { text-decoration: underline }
+    :focus-visible { outline: 2px solid var(--ring, currentColor); outline-offset: 3px }
+    :focus { scroll-margin-block: 64px }
+    #history .ticket { margin-block: 16px }
+    summary { color: var(--primary); font-weight: 550; cursor: pointer; padding: 8px 0 }
+    #overview section { margin-top: 24px }
+    .heads, .order {
+      display: grid; align-items: center; gap: 8px 16px; border-bottom: 1px solid var(--border);
+      grid-template-columns: 1.6fr .7fr 1fr 1.1fr minmax(160px,1.6fr) 8.5rem;
+      text-align: right; padding: 8px 0; min-height: 48px
+    }
+    .heads { position: sticky; top: 0; background: var(--card); font-weight: 550; min-height: 40px }
+    :is(.order,.heads) > :is(:first-child,:nth-child(5)) { text-align: left }
+    .order > :last-child { justify-self: end }
+    .order small { display: block }
+    .order.current { background: var(--accent); color: var(--accent-foreground); box-shadow: -8px 0 var(--accent), 8px 0 var(--accent) }
+    .order.current small { color: inherit }
+    .ticket { padding: 16px; border-bottom: 1px solid var(--border); background: color-mix(in oklab,var(--accent) 35%,var(--card)) }
+    .ticket h3 { font-size: 1rem }
+    .terms { align-items: end; justify-content: space-between; margin-top: 16px }
+    .terms dd { font-weight: 500 }
+    table { width: 100%; margin: 12px 0; border-collapse: collapse; text-align: right; font-size: .8125rem }
+    th, td { border-bottom: 1px solid var(--border); padding: 8px 4px }
+    th { color: var(--muted-foreground); font-weight: 550 }
+    :is(th,td):first-child { text-align: left }
+    .notice { color: var(--warning); border-left: 3px solid; padding-left: 12px; margin: 12px 0 }
+    .block { color: var(--negative) }
+    .check { margin-top: 8px; font-size: .8125rem }
+    dialog { color: inherit; background: var(--card); border-radius: 10px; border: 1px solid var(--border); padding: 24px; width: min(520px,calc(100% - 24px)); box-shadow: 0 12px 48px #0003 }
+    dialog::backdrop { background: color-mix(in srgb, var(--overlay-scrim) 55%, transparent) }
+    .facts > div { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 4px 12px; border-bottom: 1px solid var(--border); padding: 8px 0 }
+    .facts dd { text-align: right; margin: 0 0 0 auto }
+    dialog .actions { justify-content: end; margin-top: 20px }
+    [hidden] { display: none !important }
+    @media (max-width: 1023px) {
+      .study { padding: 12px }
+      main { padding: 20px }
+      .summary { grid-template-columns: repeat(2,minmax(0,1fr)) }
+      .heads { display: none }
+      .order { grid-template-columns: 1.2fr 1fr 1fr 1.2fr; padding: 12px 0; gap: 8px }
+      .order > :nth-child(5) { grid-column: 1 / 4 }
+      .order [data-label]::before { content: attr(data-label); display: block; font-size: .75rem; color: var(--muted-foreground) }
+    }
+    @media (max-width: 679px) {
+      .study { padding: 0; border-radius: 0 }
+      main { padding: 16px; border: 0; border-radius: 0 }
+      h1 { font-size: 1.25rem }
+      .finding { font-size: 1.375rem }
+      h2, .summary dd { font-size: 1.125rem }
+      section h2 { font-size: 1rem }
+      .order { grid-template-columns: 1fr 1fr; gap: 8px 12px }
+      .order > :nth-child(3) { grid-row: 1; grid-column: 2; font-weight: 600 }
+      .order > :nth-child(2) { grid-column: 1; text-align: left }
+      .order > :nth-child(5) { grid-column: 1 / -1 }
+      .order > :last-child { justify-self: start; grid-column: 1 / -1 }
+      .ticket, dialog { padding: 16px }
+      table, tbody, tr { display: block }
+      thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden }
+      tr { border-bottom: 1px solid var(--border); padding: 8px 0 }
+      td { display: flex; justify-content: space-between; gap: 8px; border: 0; padding: 2px 0 }
+      td::before { content: attr(data-label); color: var(--muted-foreground); flex-shrink: 0 }
+      .actions { gap: 8px }
+      button, .study input { min-height: 44px }
+    }
+    @media (max-width: 360px) {
+      .summary { grid-template-columns: 1fr }
+      dialog .actions > button { width: 100% }
+    }
+  </style>
+</head>
+<body>
+  <aside class="tools" aria-label="Drawing controls">
+    <strong>Design study · Fictional data · Nothing is sent</strong>
+    <div class="actions">
+      <label>Start from
+        <select id="scene">
+          <option value="overview">Overview · current plan</option>
+          <option value="start">Order list</option>
+          <option value="ticket" selected>Review a sale</option>
+          <option value="only">Preview only</option>
+          <option value="next">Next regular session</option>
+          <option value="fifo">Lot selection at risk</option>
+          <option value="open">First sale open</option>
+          <option value="partial">Partial fill</option>
+          <option value="unknown">Outcome unknown</option>
+          <option value="expired">Expired preview</option>
+          <option value="funded">Buying power checked</option>
+          <option value="history">Activity · order status</option>
+        </select>
+      </label>
+      <label class="actions"><input id="dark" type="checkbox"> Dark theme</label>
+    </div>
+  </aside>
+  <div class="study">
+    <main>
+      <header class="line">
+        <h1 id="page" tabindex="-1">Recommendations</h1>
+        <button class="link" id="view" hidden>View order status</button>
+      </header>
+      <div id="overview" hidden>
+        <p class="context">Personal brokerage · Portfolio as of Apr 6, 2026, 10:15 AM ET</p>
+        <h2 class="finding">Two allocations are outside their policy ranges.</h2>
+        <p>US equities are $1,000.00 above range. Developed markets are $1,000.00 below.</p>
+        <section aria-label="Plan summary">
+          <h2>Current plan</h2>
+          <p class="context">Proposed 2026-04-06 · Revision 1 · 3 of 20 orders · 3 sell lots</p>
+          <div class="line"><p>$1,000.00 in proposed stock sales, with no projected gains.</p>
+            <button id="review">Review plan →</button>
+          </div>
+        </section>
+      </div>
+      <div id="history" hidden>
+        <p class="context">Personal brokerage · E*TRADE orders</p>
+        <h2>Order status</h2>
+        <p>Checking an order does not place it again or sync the portfolio.</p>
+        <div id="events"></div>
+        <button id="return" class="link">Return to current plan</button>
+      </div>
+      <div id="report">
+      <p class="context"><strong>Current plan</strong> · Proposed 2026-04-06 · 20-order limit · Revision 1</p>
+      <h2 class="finding">$1,000.00 in proposed stock sales, with no projected gains.</h2>
+      <p>Two sales would fund one ETF purchase. The purchase needs settled cash.</p>
+      <dl class="summary">
+        <div><dt>Proposed orders</dt><dd>3 of 20</dd></div>
+        <div><dt>Est. net gain / loss</dt><dd>−$112.00</dd></div>
+        <div><dt>Est. tax benefit</dt><dd>$0.00</dd></div>
+        <div><dt>Est. cash after</dt><dd>$0.00</dd></div>
+      </dl>
+      <section aria-labelledby="title">
+        <div class="line">
+          <div class="actions"><h2 id="title">Proposed orders</h2><small>2 sells · 3 lots · 1 buy</small></div>
+          <div class="actions">
+            <label>Find ticker<input id="search" type="search" autocomplete="off"></label>
+            <button class="link" id="clear" hidden>Clear</button>
+          </div>
+        </div>
+        <p class="context">Personal brokerage · E*TRADE · Portfolio synced Apr 6, 2026, 10:15 AM ET</p>
+        <div id="attention" class="notice block" hidden>
+          <strong>QXAA may have been placed. Do not resubmit.</strong> Check the order at E*TRADE.
+          <button class="link" id="show">Show affected orders</button>
+        </div>
+        <p id="count" class="check" role="status"></p>
+        <div class="heads" aria-hidden="true">
+          <span>Order</span><span>Shares</span><span>Est. value</span><span>Est. gain / loss</span><span>Broker status</span><span>Action</span>
+        </div>
+        <div id="orders"></div>
+        <p id="feedback" role="status" class="check"></p>
+      </section>
+      </div>
+    </main>
+    <dialog id="preview" aria-labelledby="decision" aria-describedby="scope">
+      <h2 id="decision" tabindex="-1" autofocus></h2>
+      <p class="context" id="scope">Personal brokerage · This sends one order to E*TRADE.</p>
+      <dl id="facts" class="facts"></dl>
+      <p class="notice" id="notice"></p>
+      <div class="actions">
+        <button id="back">Back to order</button>
+        <button id="place" class="primary"></button>
+      </div>
+    </dialog>
+  </div>
+  <script>
+    // Independent drawings of the same plan, not broker responses or execution logic.
+    const el = id => document.getElementById(id)
+    const tickets = [
+      { ticker: 'QXAA', shares: '12', value: '$600.00', change: '−$72.00',
+        lots: [['810002006782311901', '2024-02-12', '8', 'LT', '$55.00', '−$40.00'],
+               ['810002006782311902', '2025-12-10', '4', 'ST', '$58.00', '−$32.00']] },
+      { ticker: 'QXBB', shares: '8', value: '$400.00', change: '−$40.00',
+        lots: [['810002006782311903', '2023-08-16', '8', 'LT', '$55.00', '−$40.00']] },
+      { ticker: 'QXEF', shares: '20.00', value: '$1,000.00', change: '—', lots: [] }
+    ]
+    const title = t => (t.lots.length ? 'SELL ' : 'BUY ') + t.shares + ' ' + t.ticker
+    const labels = ['Lot ID', 'Acquired', 'Shares', 'Term', 'Basis / share', 'Est. gain / loss']
+    let state, active, time, session, nextSession
+    const wash = t => 'Selling ' + t.ticker + ' at a loss on ' + session +
+      '? Avoid buying it through ' + (nextSession ? '2026-05-07.' : '2026-05-06.')
+    const risk = () => nextSession ? 'The opening price may differ from the last trade.' : 'The fill price may differ from this estimate.'
+
+    function detail(t) {
+      const lots = t.lots.length ? `
+        <table aria-label="${t.ticker} selected lots">
+          <thead><tr>${labels.map(label => '<th scope="col">' + label + '</th>').join('')}</tr></thead>
+          <tbody>${t.lots.map(lot => '<tr>' + lot.map((cell, i) =>
+            '<td data-label="' + labels[i] + '">' + (i ? cell : '<code>' + cell + '</code>') + '</td>'
+          ).join('') + '</tr>').join('')}</tbody>
+        </table>
+        <p class="notice">${wash(t)}</p>` : `
+        <p class="context">Settled cash: $1,000.00 as of ${time}.</p>
+        <p>This check does not reserve cash. We’ll check again before sending the order.</p>`
+      return `<div id="ticket" class="ticket">
+        <div class="line">
+          <h3>Review ${title(t)}</h3>
+          <small>Plan price $50.00 per share · Apr 6, 2026, 10:29 AM ET</small>
+        </div>
+        ${lots}
+        <div class="terms">
+          <dl><dt>Order type</dt><dd>Market</dd></dl>
+          <dl><dt>Regular session</dt><dd>${session}</dd></dl>
+          <dl><dt>Unfilled portion expires</dt><dd>At session close (DAY)</dd></dl>
+          <div class="actions">
+            <button id="close">Close</button>
+            <button id="request" class="primary">Preview with E*TRADE</button>
+          </div>
+        </div>
+        <p class="context">${el('scene').value === 'only' ? 'Preview only · Placement is disabled. ' : ''}${risk()}</p>
+      </div>`
+    }
+
+    function outcome(t, status) {
+      return {
+          ready: 'Not submitted',
+          waiting: 'Waiting for settled cash',
+          received: nextSession ? 'Received for ' + session + ' · Fill not confirmed' : 'Received · Fill not confirmed',
+          open: 'Open · 0 of ' + t.shares + ' filled',
+          partial: 'Partially filled · 8 of 12',
+          unknown: 'Outcome unknown',
+          filled: 'Filled · ' + t.shares + ' at $50.00'
+        }[status]
+    }
+
+    function render() {
+      el('view').hidden = !el('history').hidden || !state.some(s => s !== 'waiting' && s !== 'ready')
+      el('attention').hidden = state[0] !== 'unknown'
+      el('orders').innerHTML = tickets.map((t, i) => {
+        const status = state[i]
+        const observed = outcome(t, status)
+        const action = status === 'ready' ? 'Review order' : status === 'waiting' ? 'Check funding' : 'Check status'
+        const note = status === 'waiting' ? 'Needs orders 1 and 2' : status === 'ready' ? '' :
+          (status === 'partial' ? 'Lot attribution pending · ' : '') + time
+        return `<article aria-label="Order ${i+1}, ${title(t)}">
+          <div class="order ${active === i ? 'current' : ''}">
+            <div><b>0${i+1} · ${t.lots.length ? 'SELL' : 'BUY'} ${t.ticker}</b>
+              <small>${t.lots.length ? t.lots.length === 1 ? '1 lot' : '2 lots' : 'ETF purchase'}</small>
+            </div>
+            <span data-label="Shares">${t.shares}</span>
+            <span data-label="Est. value">${t.value}</span>
+            <span data-label="Est. gain / loss">${t.change}</span>
+            <div class="${status === 'unknown' ? 'block' : status === 'waiting' ? 'notice' : ''}">
+              ${observed}<small>${note}</small>
+            </div>
+            <button id="action${i}" aria-label="${action} · ${t.ticker}"
+              ${status === 'ready' ? 'aria-expanded="' + (active === i) + '"' : 'class="link"'}>
+              ${active === i ? '▴ Review order' : action}
+            </button>
+          </div>
+          ${active === i ? detail(t) : ''}
+        </article>`
+      }).join('')
+      tickets.forEach((t, i) => {
+        el('action' + i).onclick = () => {
+          if (state[i] === 'waiting') {
+            el('feedback').textContent = 'QXEF still needs verified settled cash from orders 1 and 2. No purchase was sent.'
+          } else if (state[i] === 'ready') {
+            active = active === i ? null : i
+            el('feedback').textContent = ''
+            render()
+            el('action' + i).focus()
+          } else {
+            if (state[i] === 'received') state[i] = 'open'
+            render()
+            el('action' + i).focus()
+            el('feedback').textContent = state[i] === 'unknown'
+              ? 'No confirmed match for QXAA. Verify at E*TRADE before taking further action.'
+              : t.ticker + ' status checked. The full portfolio was not refreshed.'
+          }
+        }
+      })
+      if (active !== null) {
+        el('close').onclick = () => el('action' + active).click()
+        el('request').onclick = () => preview(false)
+      }
+      filter()
+    }
+
+    function filter() {
+      const text = el('search').value.trim().toUpperCase()
+      if (active !== null && !tickets[active].ticker.includes(text)) {
+        active = null
+        render()
+        return
+      }
+      let count = 0
+      document.querySelectorAll('#orders article').forEach((row, i) => {
+        row.hidden = !tickets[i].ticker.includes(text)
+        if (!row.hidden) count++
+      })
+      el('count').textContent = !text ? '' : count ? count + ' of 3 orders' : 'No matching orders. Clear the search to see all three.'
+      el('clear').hidden = !text
+    }
+
+    function preview(expired) {
+      const t = tickets[active]
+      const only = el('scene').value === 'only'
+      const fallback = el('scene').value === 'fifo' && active === 0
+      const blocked = expired || only || fallback
+      el('decision').textContent = expired ? 'Preview expired' : fallback ? 'Lot selection at risk' :
+        only ? 'Preview only' : 'Place ' + title(t) + '?'
+      el('scope').textContent = blocked ? 'Personal brokerage · ' + title(t) + ' · No order sent.' :
+        'Personal brokerage · This sends one order to E*TRADE.'
+      const facts = [
+        ['Order type', 'Market'],
+        ['Regular session', session],
+        ['Unfilled portion expires', 'At session close (DAY)'],
+        ['Last trade', '$50.00 · ' + (nextSession ? 'Apr 6, 2026, 4:00 PM ET' : time)],
+        ...t.lots.map(l => ['Lot ' + l[0], l[2] + ' shares']),
+        ['Estimated fees', '$0.00'],
+        [t.lots.length ? 'Estimated credit' : 'Estimated debit', t.value],
+        t.lots.length ? ['Est. gain / loss', t.change] : ['Settled cash', '$1,000.00 as of ' + time],
+        ['Broker messages', fallback ? '7086 · FIFO substitution possible' : nextSession ? 'Next session review' : 'None reported'],
+        ['Submit by', nextSession ? 'Apr 6, 2026, 5:37 PM ET' : 'Apr 6, 2026, 10:37 AM ET']
+      ]
+      el('facts').innerHTML = facts.map(([k,v]) => '<div><dt>' + k + '</dt><dd>' + v + '</dd></div>').join('')
+      el('notice').textContent = expired ? 'Return to the order and request a fresh preview.' :
+        fallback ? 'E*TRADE may sell different lots. This sale is blocked.' :
+        risk() + ' ' + (t.lots.length ? wash(t) : 'Cash is not reserved by this preview. We’ll recheck before sending.')
+      el('place').hidden = blocked
+      el('place').textContent = 'Place ' + title(t)
+      el('preview').showModal()
+    }
+
+    function navigate(view, focus = true) {
+      for (const id of ['overview', 'history', 'report']) el(id).hidden = id !== view
+      el('page').textContent = {overview: 'Overview', history: 'Activity', report: 'Recommendations'}[view]
+      if (view === 'history') {
+        active = null
+        el('events').innerHTML = tickets.map((t, i) => {
+          if (['waiting', 'ready'].includes(state[i])) return ''
+          return `<article class="ticket">
+            <small>${time}</small>
+            <div class="line"><b>${title(t)}</b><span id="result${i}" role="status">${outcome(t, state[i])}</span></div>
+            <details><summary>View order</summary>
+              <p>Market · Regular session ${session} · Any unfilled portion expires at session close (DAY).</p>
+              ${state[i] === 'partial' ? '<p>4 shares still open. Lot attribution pending. No loss credited to the transition budget.</p>' : ''}
+              ${['received', 'open', 'partial', 'unknown'].includes(state[i]) ? '<p>To cancel, use E*TRADE. Then check status here.</p>' : ''}
+              <p>${state[i] === 'unknown' ? 'May have been placed. Do not resubmit. Verify at E*TRADE.' : 'Order reference: Study-0' + (i+1)}</p>
+              <button class="link" id="check${i}">Check status</button>
+            </details>
+          </article>`
+        }).reverse().join('')
+        tickets.forEach((t, i) => {
+          const check = el('check' + i)
+          if (check) check.onclick = () => {
+            if (state[i] === 'received') state[i] = 'open'
+            el('result' + i).textContent = outcome(t, state[i]) + ' · Checked ' + time
+          }
+        })
+      }
+      el('feedback').textContent = ''
+      render()
+      if (focus) el('page').focus()
+    }
+
+    function scene() {
+      const name = el('scene').value
+      nextSession = name === 'next'
+      session = nextSession ? '2026-04-07' : '2026-04-06'
+      time = nextSession ? 'Apr 6, 2026, 5:34 PM ET' : 'Apr 6, 2026, 10:34 AM ET'
+      state = ['ready', 'ready', 'waiting']
+      if (['open', 'partial', 'unknown'].includes(name)) state[0] = name
+      if (name === 'funded') state = ['filled', 'filled', 'ready']
+      active = ['ticket', 'only', 'next', 'fifo', 'expired'].includes(name) ? 0 : name === 'funded' ? 2 : null
+      if (name === 'history') state[0] = 'partial'
+      el('search').value = ''
+      navigate(['overview', 'history'].includes(name) ? name : 'report', false)
+      if (name === 'expired') preview(true)
+    }
+
+    el('review').onclick = el('return').onclick = () => navigate('report')
+    el('view').onclick = () => navigate('history')
+    el('search').oninput = filter
+    el('clear').onclick = el('show').onclick = () => {
+      el('search').value = ''
+      filter()
+      el(el('attention').hidden ? 'search' : 'action0').focus()
+    }
+    el('dark').onchange = e => document.querySelector('.study').classList.toggle('dark', e.target.checked)
+    el('scene').onchange = scene
+    el('back').onclick = () => el('preview').close()
+    el('preview').onclose = () => el('request')?.focus()
+    el('place').onclick = () => {
+      const i = active
+      el('preview').close()
+      state[i] = 'received'
+      active = null
+      render()
+      el('action' + i).focus()
+      el('feedback').textContent = tickets[i].ticker + ' received. A fill has not been confirmed.'
+    }
+    scene()
+  </script>
+</body>
+</html>

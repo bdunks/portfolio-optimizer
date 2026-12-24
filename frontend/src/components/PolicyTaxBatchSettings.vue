@@ -1,306 +1,598 @@
 <template>
-  <section
-    class="workspace-foundation tax-settings-root min-w-0"
-    data-workspace-foundation
-    data-policy-tax-settings-root
-    :aria-labelledby="`${sectionId}-title`"
-  >
-    <Card class="min-w-0">
-      <CardHeader>
-        <CardTitle
-          :id="`${sectionId}-title`"
-          class="text-lg font-semibold tracking-tight leading-7"
-          role="heading"
-          aria-level="2"
+  <div class="policy-settings">
+    <section class="settings-block" aria-labelledby="policy-stock-title">
+      <div class="settings-heading">
+        <h2 id="policy-stock-title">Stock sales and limits</h2>
+        <a
+          href="#policy-transition"
+          class="text-action transition-jump"
+          @click.prevent="emit('jump-transition')"
         >
-          Tax &amp; Transition Settings
-        </CardTitle>
-        <CardDescription class="m-0 text-sm text-muted-foreground">
-          Set the tax facts and protections used to estimate and review proposed trades.
-        </CardDescription>
-      </CardHeader>
-      <CardContent>
-        <Alert
-          v-if="unmatchedSettingsErrors.length"
-          variant="destructive"
-          role="alert"
-          class="mb-4"
-        >
-          <AlertDescription>
-            <ul class="m-0 list-disc space-y-1 pl-5">
-              <li
-                v-for="(issue, index) in unmatchedSettingsErrors"
-                :key="`${index}:${issue.code}:${issue.field}`"
-              >
-                {{ issue.message }}
-              </li>
-            </ul>
-          </AlertDescription>
-        </Alert>
-
-        <p v-if="taxFactsLocked || taxFactsUnverified" class="mb-4 text-sm" role="status">
-          {{
-            taxFactsLocked
-              ? 'Actual YTD, rates, carryforwards and retained-loss assumptions are locked until you finish the transition.'
-              : 'Tax facts are not editable until transition status is confirmed.'
-          }}
-          Other policy settings remain editable.
-        </p>
-        <TooltipProvider>
-          <form
-            :id="`${sectionId}-form`"
-            aria-label="Tax and transition settings"
-            class="flex flex-col gap-6"
-            @submit.prevent
+          {{ transitionStatus }} <span aria-hidden="true">↓</span>
+        </a>
+      </div>
+      <div class="settings-grid stock-grid">
+        <fieldset>
+          <legend>Individual stocks</legend>
+          <div class="stock-options">
+            <label v-for="choice in exitChoices" :key="choice.value">
+              <input
+                :id="
+                  choice.value === 'hold'
+                    ? 'policy-setting-stock_exit'
+                    : 'policy-setting-stock-exit-full'
+                "
+                type="radio"
+                class="dark:[color-scheme:dark]"
+                name="stock_exit"
+                :value="choice.value"
+                :checked="(settings.stock_exit ?? 'hold') === choice.value"
+                :aria-invalid="fieldErrors('stock_exit').length ? 'true' : undefined"
+                :aria-describedby="
+                  fieldErrors('stock_exit').length
+                    ? 'stock-exit-hint stock-exit-error'
+                    : 'stock-exit-hint'
+                "
+                @change="emit('change-setting', 'stock_exit', choice.value)"
+              />
+              {{ choice.label }}
+            </label>
+          </div>
+          <p id="stock-exit-hint" class="hint">
+            {{
+              settings.stock_exit === 'full'
+                ? 'Target zero stocks over time, not necessarily in one plan.'
+                : 'No individual stock sales. ETF targets don’t change this.'
+            }}
+          </p>
+          <p
+            v-if="fieldErrors('stock_exit').length"
+            id="stock-exit-error"
+            class="hint text-negative!"
           >
-            <div
-              v-for="group in visibleFieldGroups"
-              :key="group.key"
-              class="tax-settings-group flex flex-col gap-3 rounded-lg border bg-muted/20 p-3"
-            >
-              <h3 class="m-0 text-sm font-semibold">
-                {{ group.title }}
-              </h3>
-              <FieldDescription v-if="group.helpTop" class="text-sm text-muted-foreground m-0">
-                {{ group.helpTop }}
-              </FieldDescription>
-              <FieldGroup class="tax-fields grid grid-cols-1 gap-4 md:grid-cols-2">
-                <PolicyTaxSettingField
-                  v-for="parameter in group.fields"
-                  :key="parameter.name"
-                  :input-id="`${sectionId}-${parameter.idSuffix}`"
-                  :error-id="`${sectionId}-${parameter.idSuffix}-error`"
-                  :label="parameter.label"
-                  :model-value="settings[parameter.name] ?? ''"
-                  :inputmode="parameter.inputmode"
-                  v-bind="fieldAddonProps(parameter)"
-                  :help="parameter.help"
-                  :disabled="
-                    (taxFactsLocked || taxFactsUnverified) &&
-                    lockedTaxSettings.some((key) => key === parameter.name)
-                  "
-                  :errors="fieldErrorMessages(parameter.name)"
-                  @update:model-value="emit('change-setting', parameter.name, $event)"
-                  @blur="touchedFields.add(parameter.name)"
-                />
-              </FieldGroup>
-            </div>
-          </form>
-        </TooltipProvider>
-      </CardContent>
-    </Card>
-  </section>
+            {{ fieldErrors('stock_exit').join(' ') }}
+          </p>
+        </fieldset>
+        <div v-for="field in ceilingFields" :key="field.name">
+          <PolicyTaxSettingField
+            v-bind="fieldProps(field.name)"
+            :label="field.label"
+            unit="$"
+            placeholder="Uncapped"
+            :described-by="`${field.name}-hint`"
+            :model-value="settings[field.name] ?? ''"
+            @update:model-value="emit('change-setting', field.name, $event)"
+          />
+          <p :id="`${field.name}-hint`" class="hint">{{ field.hint }}</p>
+        </div>
+      </div>
+      <dl class="sale-rules">
+        <div>
+          <dt>Plan limits</dt>
+          <dd>
+            Leave either field blank for no cap. A $0.00 gross gain limit rules out sales at a gain.
+            {{ verifiedLock ? 'Shared limits also apply across plans.' : '' }}
+          </dd>
+        </div>
+        <div v-if="settings.stock_exit === 'full'">
+          <dt>Stock sales at a gain</dt>
+          <dd>
+            {{
+              retirementMinimum
+                ? `Sell at least ${retirementMinimum} more stock than the best validated no-gain plan on the same inputs. A positive smaller increase qualifies only if it finishes the exit.`
+                : 'The minimum extra stock retirement is unavailable.'
+            }}
+            No valid comparison means no stock sales at a gain.
+          </dd>
+        </div>
+        <div>
+          <dt>{{ limits?.benchmark ? `${limits.benchmark} comparison` : 'Stock comparison' }}</dt>
+          <dd>
+            {{ limits?.benchmark ? 'Guides which stocks to trim. ' : ''
+            }}{{
+              limits?.benchmark && tickerWarning && sectorWarning
+                ? `An absolute gap that widens beyond ${tickerWarning} pp per stock or ${sectorWarning} pp per sector triggers a warning, not a block.`
+                : 'Benchmark or warning thresholds unavailable. These warnings do not block sales.'
+            }}
+          </dd>
+        </div>
+        <div>
+          <dt>Always held</dt>
+          <dd>
+            Completion funds such as VB and VXF, and strategic ETF lots at a gain or breakeven, even
+            at a zero target.
+          </dd>
+        </div>
+      </dl>
+      <details>
+        <summary class="text-action">
+          <ChevronRight aria-hidden="true" /> How do the two limits interact?
+        </summary>
+        <p>
+          A $500.00 gain and a $500.00 loss still use $500.00 of the gross gain limit. If modeled
+          tax is unchanged, they use $0.00 of the added tax limit. Both limits must be met.
+        </p>
+      </details>
+    </section>
+
+    <section
+      id="policy-tax-settings"
+      tabindex="-1"
+      class="settings-block"
+      aria-labelledby="policy-tax-title"
+    >
+      <div class="settings-heading">
+        <h2 id="policy-tax-title">Tax facts</h2>
+        <span v-if="verifiedLock" class="small"
+          >Locked{{ lockedYear == null ? '' : ` · ${lockedYear} transition` }}</span
+        >
+      </div>
+      <p v-if="unmatchedErrors.length" class="lock-note text-negative!" role="alert">
+        {{ unmatchedErrors.join(' ') }}
+      </p>
+      <p v-if="taxFactsUnverified" class="lock-note" role="status">
+        Tax facts are not editable until transition status is confirmed. Other policy settings
+        remain editable.
+      </p>
+      <p v-else-if="verifiedLock" class="lock-note">
+        Finish the transition to edit these facts. Pausing keeps them locked.
+      </p>
+      <p v-if="lockedDraftConflict" class="lock-note draft-warning" role="status">
+        Your unsaved tax edits are kept and are not shown below.
+        {{
+          verifiedLock
+            ? 'Finish the transition before saving tax changes.'
+            : 'Refresh local evidence to check whether tax changes can be saved.'
+        }}
+      </p>
+      <div class="tax-facts" :class="{ locked: readOnly }">
+        <span class="fact-column">Actual amounts and rates</span>
+        <span class="fact-column">Short-term</span>
+        <span class="fact-column">Long-term</span>
+        <template v-for="fact in facts" :key="fact.label">
+          <span class="fact-label">{{ fact.label }}</span>
+          <PolicyTaxSettingField
+            v-for="{ name, term } in fact.terms"
+            :key="name"
+            v-bind="fieldProps(name)"
+            :term="term"
+            :label="`${term} ${fact.label.toLowerCase()} (${fact.unit === '%' ? '%' : 'USD'})`"
+            :unit="fact.unit"
+            :signed="fact.signed"
+            :read-only="readOnly"
+            :model-value="factValue(name)"
+            :placeholder="fact.unit === '%' ? 'Not provided' : undefined"
+            @update:model-value="emit('change-setting', name, $event)"
+          />
+        </template>
+      </div>
+      <p
+        v-if="
+          !readOnly ||
+          (opening && (opening.short_term_tax_rate === null || opening.long_term_tax_rate === null))
+        "
+        class="small fact-help"
+      >
+        <template v-if="!readOnly">Enter rates from 0 to 100%. </template>
+        Missing rates make tax estimates unavailable.<template v-if="!readOnly">
+          Use a minus sign for realized losses.</template
+        >
+      </p>
+      <div class="settings-grid retained">
+        <PolicyTaxSettingField
+          v-bind="fieldProps('target_retained_net_loss_usd')"
+          label="Retained-loss target"
+          unit="$"
+          :read-only="readOnly"
+          :model-value="factValue('target_retained_net_loss_usd')"
+          @update:model-value="emit('change-setting', 'target_retained_net_loss_usd', $event)"
+        />
+        <p class="small">
+          Limits how much loss earns discounted credit, not how much you can harvest. The model
+          allows up to $3,000.00 against ordinary income and values carryforwards at half the
+          long-term tax rate.
+        </p>
+      </div>
+    </section>
+
+    <section class="settings-block" aria-labelledby="policy-harvesting-title">
+      <div class="settings-heading"><h2 id="policy-harvesting-title">ETF loss harvesting</h2></div>
+      <div class="settings-grid">
+        <PolicyTaxSettingField
+          v-for="field in harvestFields"
+          :key="field.name"
+          v-bind="fieldProps(field.name)"
+          :label="field.label"
+          :unit="field.unit"
+          :model-value="settings[field.name]"
+          @update:model-value="emit('change-setting', field.name, $event)"
+        />
+      </div>
+      <p class="small fact-help">
+        Each ETF lot must meet both enabled minimums on the shares sold. Zero turns off only that
+        minimum. Neither applies to individual stock exits.
+      </p>
+      <details>
+        <summary class="text-action">
+          <ChevronRight aria-hidden="true" /> When can an ETF be sold?
+        </summary>
+        <p>
+          The loss must reduce modeled tax and pass wash-sale checks. A nonzero target also requires
+          a funded replacement in the same sleeve using the highest eligible saved rank. At a zero
+          target, a qualifying loss sale needs no replacement.
+        </p>
+      </details>
+    </section>
+  </div>
 </template>
 
 <script setup lang="ts">
-import { computed, reactive, useId } from 'vue';
+import { computed } from 'vue';
+import { ChevronRight } from '@lucide/vue';
 import PolicyTaxSettingField from '@/components/PolicyTaxSettingField.vue';
-import { Alert, AlertDescription } from '@/components/ui/alert';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
-import { FieldDescription, FieldGroup } from '@/components/ui/field';
-import { TooltipProvider } from '@/components/ui/tooltip';
-import { policySettingErrors } from '@/pages/policy-form';
-import type { EditablePolicySettings, LoadedTaxRates } from '@/pages/policy-form';
-import type { PolicyValidationErrorResponse } from '@/pages/policy-form';
+import { formatPolicySettingValue } from '@/pages/policy-form';
+import type { EditablePolicySettings, PolicyValidationErrorResponse } from '@/pages/policy-form';
+import type { ManagedTransitionResponse, StockExitLimits } from '@/types/api';
 import { lockedTaxSettings } from '@/utils/transition-display';
+import {
+  fractionToPercentString,
+  isNonnegativePolicyDecimal,
+  normalizeServerDecimalNotation,
+} from '@/utils/exact-usd';
 
-const props = withDefaults(
-  defineProps<{
-    settings: EditablePolicySettings;
-    loadedTaxRates: LoadedTaxRates | undefined;
-    taxFactsLocked?: boolean;
-    taxFactsUnverified?: boolean;
-
-    validationErrors?: readonly PolicyValidationErrorResponse[];
-  }>(),
-  {
-    validationErrors: () => [],
-  },
-);
+const props = defineProps<{
+  settings: EditablePolicySettings;
+  limits?: StockExitLimits | undefined;
+  transition: ManagedTransitionResponse | null;
+  taxFactsLocked: boolean;
+  taxFactsUnverified: boolean;
+  lockedDraftConflict: boolean;
+  validationErrors: readonly PolicyValidationErrorResponse[];
+}>();
 const emit = defineEmits<{
   'change-setting': [key: keyof EditablePolicySettings, value: string];
+  'jump-transition': [];
 }>();
-const sectionId = useId();
-const touchedFields = reactive(new Set<keyof EditablePolicySettings>());
-
-type SettingFieldConfig = {
-  name: keyof EditablePolicySettings;
-  idSuffix: string;
-  label: string;
-  inputmode: 'decimal' | 'numeric';
-  placeholder?: string;
-  prefix?: string;
-  suffix?: string;
-  help: string;
-};
-
-const taxAndCarryforwardFields: readonly SettingFieldConfig[] = [
-  {
-    name: 'short_term_tax_rate',
-    idSuffix: 'short-term-tax-rate',
-    label: 'Short-term marginal tax rate (%, nullable)',
-    inputmode: 'decimal',
-    placeholder: 'Leave blank if unknown',
-    suffix: '%',
-    help: 'Combined federal/state/NIIT marginal rate on short-term gains (0–100%, entered as % and stored as a decimal fraction). Blank leaves tax-benefit estimates unavailable.',
-  },
-  {
-    name: 'long_term_tax_rate',
-    idSuffix: 'long-term-tax-rate',
-    label: 'Long-term marginal tax rate (%, nullable)',
-    inputmode: 'decimal',
-    placeholder: 'Leave blank if unknown',
-    suffix: '%',
-    help: 'Combined marginal rate on long-term capital gains (0–100%, must not exceed the short-term rate). Blank leaves tax-benefit estimates unavailable.',
-  },
-  {
-    name: 'st_loss_carryforward_usd',
-    idSuffix: 'st-loss-carryforward',
-    label: 'ST loss carryforward (USD)',
-    inputmode: 'decimal',
-    prefix: '$',
-    help: 'Prior-year unused short-term capital loss carryforward entering this year’s IRS ST/LT tax netting.',
-  },
-  {
-    name: 'lt_loss_carryforward_usd',
-    idSuffix: 'lt-loss-carryforward',
-    label: 'LT loss carryforward (USD)',
-    inputmode: 'decimal',
-    prefix: '$',
-    help: 'Prior-year unused long-term capital loss carryforward entering this year’s IRS ST/LT tax netting.',
-  },
-  {
-    name: 'ytd_realized_st_usd',
-    idSuffix: 'ytd-realized-st',
-    label: 'YTD realized ST gain / loss (USD)',
-    inputmode: 'decimal',
-    prefix: '$',
-    help: 'Year-to-date net short-term realized gain (positive) or loss (negative) already booked outside this batch.',
-  },
-  {
-    name: 'ytd_realized_lt_usd',
-    idSuffix: 'ytd-realized-lt',
-    label: 'YTD realized LT gain / loss (USD)',
-    inputmode: 'decimal',
-    prefix: '$',
-    help: 'Year-to-date net long-term realized gain (positive) or loss (negative) already booked outside this batch.',
-  },
-];
-
-const tlhAndBudgetFields: readonly SettingFieldConfig[] = [
-  {
-    name: 'target_retained_net_loss_usd',
-    idSuffix: 'target-retained-net-loss',
-    label: 'Retained-loss credit cap (USD)',
-    inputmode: 'decimal',
-    prefix: '$',
-    help: 'Caps the net loss eligible for discounted carryforward credit, not the losses you can realize. The modeled ordinary deduction is still capped at $3,000; carryforward credit is discounted by 50%.',
-  },
+const verifiedLock = computed(() => props.transition?.tax_facts_locked === true);
+const lockedYear = computed(() => props.transition?.provisional?.budget.tax_year);
+const readOnly = computed(() => props.taxFactsLocked || props.taxFactsUnverified);
+const opening = computed(() =>
+  verifiedLock.value ? props.transition?.provisional?.budget.opening.tax : undefined,
+);
+const transitionStatus = computed(() => {
+  switch (props.transition?.status) {
+    case 'not_started':
+      return 'Transition not started';
+    case 'active':
+      return 'Transition active';
+    case 'paused':
+      return 'Transition paused';
+    case 'finished':
+      return 'Transition finished';
+    default:
+      return 'Transition status unavailable';
+  }
+});
+const exitChoices = [
+  { value: 'hold', label: 'Hold' },
+  { value: 'full', label: 'Exit all over time' },
+] as const;
+const ceilingFields = [
   {
     name: 'gain_budget_usd',
-    idSuffix: 'gain-budget',
-    label: 'Gross gains allowed (USD)',
-    inputmode: 'decimal',
-    placeholder: 'No limit',
-    prefix: '$',
-    help: 'Sum of all positive realized lot gains, without loss offsets. Zero bars appreciated-lot sales.',
+    label: 'Gross gains allowed',
+    hint: 'Sum of positive gains by lot. Losses don’t reduce this amount.',
   },
   {
     name: 'max_incremental_tax_cost_usd',
-    idSuffix: 'max-incremental-tax-cost',
-    label: 'Maximum added tax (USD)',
-    inputmode: 'decimal',
-    placeholder: 'No limit',
-    prefix: '$',
-    help: 'Limits the modeled tax increase after netting. A zero tax cap can still allow gains offset by losses.',
+    label: 'Maximum added tax',
+    hint: 'At $0.00, gains can still qualify if modeled tax doesn’t rise.',
   },
-];
-
-const harvestFields: readonly SettingFieldConfig[] = [
+] as const;
+const harvestFields = [
+  { name: 'min_tlh_loss_pct', label: 'Minimum loss as a share of sale value', unit: '%' },
+  { name: 'min_tlh_loss_usd', label: 'Minimum loss per lot', unit: '$' },
+] as const;
+type TaxFact = (typeof lockedTaxSettings)[number];
+const facts = [
   {
-    name: 'min_tlh_loss_pct',
-    idSuffix: 'min-tlh-loss-pct',
-    label: 'Minimum loss per lot (%)',
-    inputmode: 'decimal',
-    suffix: '%',
-    help: 'Minimum ETF loss as a percentage of the amount recommended for sale (0–100; 0 disables). Does not apply to individual stock exits.',
-  },
-  {
-    name: 'min_tlh_loss_usd',
-    idSuffix: 'min-tlh-loss-usd',
-    label: 'Minimum loss per lot (USD)',
-    inputmode: 'decimal',
-    prefix: '$',
-    help: 'Minimum dollar loss on the proposed ETF lot quantity (0 disables). Does not apply to individual stock exits.',
-  },
-];
-
-type VisibleFieldGroup = {
-  key: string;
-  title: string;
-  helpTop?: string;
-  fields: readonly SettingFieldConfig[];
-};
-
-const visibleFieldGroups: readonly VisibleFieldGroup[] = [
-  {
-    key: 'tax-carryforwards',
-    title: 'Tax facts',
-    helpTop:
-      'Enter ST/LT marginal tax rates as percentages (0–100; e.g., 37 means 37% and is saved on the API as 0.37). Blank rates stay null and make tax estimates unavailable.',
-    fields: taxAndCarryforwardFields,
+    label: 'Marginal tax rate',
+    unit: '%',
+    signed: false,
+    terms: [
+      { name: 'short_term_tax_rate', term: 'Short-term' },
+      { name: 'long_term_tax_rate', term: 'Long-term' },
+    ],
   },
   {
-    key: 'ceilings',
-    title: 'Independent ceilings',
-    helpTop:
-      'Blank means uncapped for a proposed basket; zero is binding. An open transition also uses the tighter opening and current ceiling, without resetting prior estimates.',
-    fields: tlhAndBudgetFields.slice(1),
+    label: 'Loss carryforward',
+    unit: '$',
+    signed: false,
+    terms: [
+      { name: 'st_loss_carryforward_usd', term: 'Short-term' },
+      { name: 'lt_loss_carryforward_usd', term: 'Long-term' },
+    ],
   },
   {
-    key: 'retained-loss',
-    title: 'Retained-loss credit',
-    fields: tlhAndBudgetFields.slice(0, 1),
+    label: 'Realized gain or loss this year',
+    unit: '$',
+    signed: true,
+    terms: [
+      { name: 'ytd_realized_st_usd', term: 'Short-term' },
+      { name: 'ytd_realized_lt_usd', term: 'Long-term' },
+    ],
   },
-  {
-    key: 'harvest',
-    title: 'What counts as a harvest?',
-    helpTop: 'Each ETF lot sale must pass both enabled tests. Zero disables only that test.',
-    fields: harvestFields,
-  },
-];
+] as const;
 
-const renderedFieldNames = new Set<string>(
-  visibleFieldGroups.flatMap((group) => group.fields.map((field) => field.name)),
-);
-const settingsSectionErrors = computed(() =>
-  props.validationErrors.filter((error) => error.section === 'settings'),
-);
-const unmatchedSettingsErrors = computed(() =>
-  settingsSectionErrors.value.filter((error) => !renderedFieldNames.has(error.field)),
-);
-
-const localSettingErrors = computed(() =>
-  policySettingErrors(props.settings, props.loadedTaxRates),
-);
-
-function fieldErrorMessages(fieldName: keyof EditablePolicySettings): string[] {
-  const localError = touchedFields.has(fieldName) ? localSettingErrors.value[fieldName] : undefined;
-  const backendErrors = settingsSectionErrors.value
-    .filter((error) => error.field === fieldName)
-    .map((error) => error.message);
-  return [...(localError === undefined ? [] : [localError]), ...backendErrors];
+function factValue(key: TaxFact): string | null {
+  if (!readOnly.value) return props.settings[key] ?? '';
+  if (!opening.value) return null;
+  const value = opening.value[key];
+  return key === 'short_term_tax_rate' || key === 'long_term_tax_rate'
+    ? fractionToPercentString(value)
+    : normalizeServerDecimalNotation(value ?? '');
 }
 
-function fieldAddonProps(parameter: SettingFieldConfig): {
-  placeholder?: string;
-  prefix?: string;
-  suffix?: string;
-} {
-  return {
-    ...(parameter.placeholder === undefined ? {} : { placeholder: parameter.placeholder }),
-    ...(parameter.prefix === undefined ? {} : { prefix: parameter.prefix }),
-    ...(parameter.suffix === undefined ? {} : { suffix: parameter.suffix }),
-  };
+const settingsErrors = computed(() =>
+  props.validationErrors.filter((issue) => issue.section === 'settings'),
+);
+const knownFields = new Set<string>([
+  'stock_exit',
+  ...lockedTaxSettings,
+  ...ceilingFields.map(({ name }) => name),
+  ...harvestFields.map(({ name }) => name),
+]);
+const unmatchedErrors = computed(() =>
+  settingsErrors.value
+    .filter((issue) => !knownFields.has(issue.field))
+    .map(({ message }) => message),
+);
+function fieldErrors(name: keyof EditablePolicySettings) {
+  return [
+    ...new Set(
+      settingsErrors.value.filter((issue) => issue.field === name).map(({ message }) => message),
+    ),
+  ];
 }
+function fieldProps(name: keyof EditablePolicySettings) {
+  return { inputId: `policy-setting-${name}`, errors: fieldErrors(name) };
+}
+
+function policyTerm(value: string | undefined): string {
+  const raw = normalizeServerDecimalNotation(value ?? '').trim();
+  return isNonnegativePolicyDecimal(raw) ? raw : '';
+}
+const retirementMinimum = computed(() =>
+  formatPolicySettingValue(policyTerm(props.limits?.extra_retirement_usd), '$'),
+);
+const tickerWarning = computed(() => policyTerm(props.limits?.ticker_warning_pp));
+const sectorWarning = computed(() => policyTerm(props.limits?.sector_warning_pp));
 </script>
+
+<style scoped>
+.settings-block {
+  border-top: 1px solid var(--border);
+  padding-block: 24px;
+  font-size: 0.875rem;
+  line-height: 20px;
+}
+.settings-block:last-child {
+  border-bottom: 1px solid var(--border);
+}
+.settings-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  margin-bottom: 16px;
+}
+.settings-heading h2 {
+  font-size: 1.125rem;
+  line-height: 24px;
+  font-weight: 650;
+  letter-spacing: -0.018em;
+}
+.settings-grid,
+.tax-facts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+  gap: 16px 28px;
+}
+.stock-grid,
+.tax-facts {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.stock-grid legend {
+  font-weight: 550;
+  margin-bottom: 5px;
+}
+.stock-options {
+  display: flex;
+  gap: 4px 12px;
+  flex-wrap: wrap;
+}
+.stock-options label,
+.text-action {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  cursor: pointer;
+}
+.stock-options input {
+  width: 17px;
+  height: 17px;
+  accent-color: var(--primary);
+}
+.text-action {
+  width: fit-content;
+  color: var(--primary);
+  font-weight: 550;
+}
+.text-action:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.text-action:focus-visible,
+.stock-options input:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 3px;
+}
+.small,
+.hint,
+.sale-rules,
+.transition-jump {
+  color: var(--muted-foreground);
+  font-size: 0.8125rem;
+  line-height: 18px;
+}
+.transition-jump {
+  color: var(--primary);
+}
+.hint {
+  margin-top: 5px;
+  max-width: 74ch;
+}
+.sale-rules {
+  display: grid;
+  gap: 8px;
+  margin-top: 20px;
+}
+.sale-rules > div {
+  display: grid;
+  grid-template-columns: 11.5em minmax(0, 84ch);
+  gap: 4px 16px;
+}
+.sale-rules dt {
+  color: var(--foreground);
+  font-weight: 600;
+}
+details {
+  margin-top: 12px;
+}
+summary {
+  list-style: none;
+}
+summary::-webkit-details-marker {
+  display: none;
+}
+summary svg {
+  width: 14px;
+  height: 14px;
+  flex: none;
+}
+details[open] svg {
+  transform: rotate(90deg);
+}
+details p {
+  max-width: 74ch;
+}
+.tax-facts {
+  align-items: start;
+  row-gap: 12px;
+}
+.fact-column {
+  color: var(--muted-foreground);
+  font-size: 0.8125rem;
+  font-weight: 500;
+  text-align: right;
+}
+.fact-column:first-child {
+  text-align: left;
+}
+.fact-label {
+  font-weight: 500;
+}
+.fact-help,
+.lock-note {
+  margin-block: 12px;
+}
+.fact-help {
+  max-width: 74ch;
+}
+@container policy (width > 705px) {
+  .tax-facts:not(.locked) .fact-label {
+    padding-top: 8px;
+  }
+}
+.draft-warning {
+  border-inline-start: 3px solid currentColor;
+  padding-inline-start: 10px;
+  color: var(--warning);
+}
+.retained {
+  border-top: 1px solid var(--border);
+  margin-top: 16px;
+  padding-top: 16px;
+}
+@container policy (width <= 1023px) {
+  .settings-grid,
+  .tax-facts {
+    column-gap: 20px;
+  }
+  .stock-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    row-gap: 12px;
+  }
+  .stock-grid fieldset {
+    grid-column: 1 / -1;
+  }
+}
+@container policy (width <= 705px) {
+  .sale-rules {
+    gap: 10px;
+  }
+  .sale-rules > div {
+    display: block;
+    max-width: 72ch;
+  }
+  .sale-rules dt,
+  .sale-rules dd {
+    display: inline;
+  }
+  .sale-rules dt::after {
+    content: '. ';
+  }
+  .settings-block {
+    padding-block: 20px;
+  }
+  .settings-heading {
+    margin-bottom: 12px;
+    gap: 8px 12px;
+  }
+  .settings-heading h2 {
+    font-size: 1rem;
+    line-height: 22px;
+  }
+  .stock-options label,
+  .text-action {
+    min-height: 44px;
+  }
+  .tax-facts {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: start;
+    gap: 8px 12px;
+  }
+  .fact-label {
+    grid-column: 1 / -1;
+    margin-top: 6px;
+  }
+  .fact-column {
+    display: none;
+  }
+  .fact-help {
+    margin-top: 16px;
+  }
+  .settings-grid {
+    gap: 12px 16px;
+  }
+}
+@container policy (width <= 520px) {
+  .settings-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 16px;
+  }
+}
+</style>

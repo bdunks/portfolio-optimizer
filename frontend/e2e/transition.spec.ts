@@ -17,6 +17,52 @@ const transition = `${api}/transition`;
 const preview = `${transition}/estimate-preview`;
 const confirmation = `${transition}/estimate-confirmation`;
 
+test('a dirty policy can be saved from the bottom of a managed transition', async ({
+  page,
+  transitionApp,
+}) => {
+  await page.setViewportSize({ width: 390, height: 620 });
+  await page.goto(`${transitionApp.baseUrl}/#/policy`);
+  await page.getByRole('button', { name: 'Review saved facts and limits' }).click();
+  await page.getByRole('checkbox', { name: /I reviewed my saved/ }).check();
+  await page.getByRole('button', { name: 'Start managed transition' }).click();
+  const finish = page.getByRole('button', { name: 'Finish transition…' });
+  await expect(finish).toBeEnabled();
+  await page.getByRole('textbox', { name: 'Gross gains allowed (USD)' }).fill('311');
+  await page.getByRole('link', { name: /Transition active/i }).press('Enter');
+  const region = page.locator('#policy-transition');
+  await expect(region).toBeFocused();
+  expect(
+    await region.evaluate(
+      (node) =>
+        node.getBoundingClientRect().top >=
+        document.querySelector('.policy-heading')!.getBoundingClientRect().bottom,
+    ),
+  ).toBe(true);
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollHeight - window.scrollY - window.innerHeight,
+    ),
+  ).toBeLessThan(2);
+  const save = page.getByRole('button', { name: 'Save policy' });
+  await expect(save).toBeInViewport({ ratio: 1 });
+  await expect(page.locator('#policy-save-status')).toHaveText('Unsaved changes');
+  const writes: string[] = [];
+  page.on('request', (request) => {
+    if (request.method() !== 'GET') writes.push(new URL(request.url()).pathname);
+  });
+  const saved = page.waitForResponse(
+    (response) => response.url().endsWith(`${api}/policy`) && response.request().method() === 'PUT',
+  );
+  await save.click();
+  expect((await saved).status()).toBe(200);
+  await expect(page.locator('#policy-save-status')).toContainText('Policy saved.');
+  await expect(save).toBeFocused();
+  await expect(save).toBeInViewport({ ratio: 1 });
+  expect(writes).toEqual([`${api}/policy`]);
+});
+
 test('Overview publishes a full sync through the operation API', async ({
   page,
   transitionApp,
@@ -59,7 +105,8 @@ test('an applied sale-group revision clears temporary reminders without changing
     if (path.startsWith(api) && request.method() !== 'GET') writes.push(path);
   });
   await page.goto(`${transitionApp.baseUrl}/#/policy`);
-  await page.getByRole('checkbox', { name: /I reviewed saved actual YTD/ }).check();
+  await page.getByRole('button', { name: 'Review saved facts and limits' }).click();
+  await page.getByRole('checkbox', { name: /I reviewed my saved/ }).check();
   await page.getByRole('button', { name: 'Start managed transition' }).click();
   await page
     .getByRole('navigation', { name: 'Primary navigation' })
@@ -142,9 +189,14 @@ test('two local planning modes share one explicitly advanced provisional transit
       .getByRole('link', { name: new RegExp(`^${name} `) })
       .click();
   const replan = page.getByRole('button', { name: 'Replan Locally' });
+  const lifecycle = page.getByRole('region', { name: 'Managed transition' });
+  const reviewOpening = lifecycle.getByRole('button', { name: 'Review saved facts and limits' });
   const start = page.getByRole('button', { name: 'Start managed transition' });
-  const reviewed = page.getByRole('checkbox', { name: /I reviewed saved actual YTD/ });
-  const ytd = page.getByRole('textbox', { name: 'YTD realized LT gain / loss (USD)' });
+  const reviewed = page.getByRole('checkbox', { name: /I reviewed my saved/ });
+  const ytd = page.getByRole('textbox', {
+    name: 'Long-term realized gain or loss this year (USD)',
+  });
+  const lockedYtd = page.locator('#policy-setting-ytd_realized_lt_usd');
   const identity = page.locator('[aria-labelledby="plan-identity-title"]');
   const exportTrigger = page.getByRole('button', { name: 'Export', exact: true });
   const exportMenu = page.getByRole('menu');
@@ -174,14 +226,25 @@ test('two local planning modes share one explicitly advanced provisional transit
   }
 
   await page.goto(`${transitionApp.baseUrl}/#/policy`);
+  await expect(start).toBeHidden();
+  await reviewOpening.press('Enter');
   await expect(reviewed).toBeEnabled();
   await expect(start).toBeDisabled();
   await reviewed.focus();
   await page.keyboard.press('Space');
+  await expect(start).toBeEnabled();
+  await reviewOpening.press('Enter');
+  await expect(start).toBeHidden();
+  await reviewOpening.press('Enter');
+  await expect(reviewed).not.toBeChecked();
+  await reviewed.check();
   const starting = post(`${transition}/start`);
   await start.click();
   expect((await starting).ok()).toBe(true);
-  await expect(ytd).toBeDisabled();
+  await expect(ytd).toHaveCount(0);
+  await expect(lockedYtd).toHaveText('$0.00');
+  await page.getByRole('link', { name: 'Transition active' }).press('Enter');
+  await expect(page.locator('#policy-transition')).toBeFocused();
   const opening = await state();
   expect(opening).toMatchObject({ status: 'active', tax_facts_locked: true });
   expect(writes).toEqual([`${transition}/start`]);
@@ -410,12 +473,12 @@ test('two local planning modes share one explicitly advanced provisional transit
   ).toBe(404);
   expect(await state()).toEqual(advanced);
   await nav('Allocation Policy');
-  await expect(ytd).toBeDisabled();
-  const actual = await ytd.inputValue();
-  expect(Number(actual)).toBe(0);
+  await expect(ytd).toHaveCount(0);
+  await expect(lockedYtd).toHaveText('$0.00');
   await page.getByRole('button', { name: 'Pause transition' }).click();
-  await expect(page.getByRole('button', { name: 'Resume transition' })).toBeVisible();
-  await expect(ytd).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Resume transition' })).toBeFocused();
+  await expect(ytd).toHaveCount(0);
+  await expect(lockedYtd).toHaveText('$0.00');
   expect((await state()).provisional).toEqual(advanced.provisional);
   await nav('Overview');
   await newPlan.click();
@@ -424,20 +487,36 @@ test('two local planning modes share one explicitly advanced provisional transit
   await expect(planner).toContainText('Resume the transition in Policy to plan again.');
   await nav('Allocation Policy');
   await page.getByRole('button', { name: 'Resume transition' }).click();
-  await expect(page.getByRole('button', { name: 'Pause transition' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Pause transition' })).toBeFocused();
   expect((await state()).provisional).toEqual(advanced.provisional);
-  await page.getByRole('button', { name: 'Finish transition' }).click();
+  const finishTrigger = lifecycle.getByRole('button', { name: 'Finish transition…' });
+  await finishTrigger.press('Enter');
   const finish = page.getByRole('alertdialog', { name: 'Finish managed transition?' });
   await expect(finish.getByRole('button', { name: 'Keep transition' })).toBeFocused();
-  await finish.getByRole('button', { name: 'Finish and unlock tax settings' }).click();
+  await page.keyboard.press('Escape');
+  await expect(finishTrigger).toBeFocused();
+  await finishTrigger.press('Enter');
+  await finish.getByRole('button', { name: 'Finish and unlock' }).click();
   await expect(ytd).toBeEditable();
-  await expect(ytd).toHaveValue(actual);
-  await expect(start).toBeDisabled();
+  await expect(ytd).toHaveValue(/^[-+]?0(?:\.0*)?$/);
+  await expect(lifecycle).toBeFocused();
+  await expect(lifecycle.getByText(/Historical estimates/)).toBeVisible();
+  await expect(lifecycle.getByRole('row', { name: /^Remaining/ })).toHaveCount(0);
+  await expect(start).toBeHidden();
+  await reviewOpening.press('Enter');
+  await reviewed.check();
   await ytd.fill('-5');
+  await expect(start).toBeDisabled();
+  await expect(
+    lifecycle.getByRole('row', { name: 'Realized this year $0.00 $0.00' }),
+  ).toBeVisible();
   await page.getByRole('button', { name: 'Save Policy' }).click();
   await expect(reviewed).toBeEnabled();
   await expect(start).toBeDisabled();
-  await reviewed.click();
+  await expect(
+    lifecycle.getByRole('row', { name: 'Realized this year $0.00 −$5.00' }),
+  ).toBeVisible();
+  await reviewed.check();
   const restarting = post(`${transition}/start`);
   await start.click();
   expect((await restarting).ok()).toBe(true);

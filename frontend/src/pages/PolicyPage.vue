@@ -1,308 +1,212 @@
 <template>
-  <section
-    class="workspace-page policy-page mx-auto w-full px-4 py-4"
-    aria-labelledby="policy-title"
-    :inert="saving"
-    :aria-busy="saving"
-  >
-    <WorkspacePageHeader
-      eyebrow="Allocation and tax profile"
-      title="Allocation Policy"
-      title-id="policy-title"
-      subtitle="Configure sleeve targets, approved replacement ETFs, sleeve drift bands, and tax facts and transition protections. Target values remain exact decimal strings."
+  <div class="@container/policy">
+    <section
+      ref="report"
+      class="workspace-report policy-report"
+      aria-labelledby="policy-title"
+      :style="{ '--policy-sticky-top': `${editorState.dirty || saving ? headerHeight : 0}px` }"
+      @focusin="keepFocusVisible($event.target)"
     >
-      <template #actions
-        ><Button
-          type="button"
-          size="sm"
-          class="primary-button"
-          :disabled="!canSave"
+      <header
+        ref="header"
+        class="policy-heading"
+        :class="{ 'is-editing': editorState.dirty || saving, 'is-clean': clean }"
+      >
+        <h1 id="policy-title" tabindex="-1" class="workspace-report-title">Allocation policy</h1>
+        <div class="policy-status">
+          <span
+            id="policy-save-status"
+            role="status"
+            aria-atomic="true"
+            :class="{ 'sr-only': !statusText }"
+          >
+            <Check v-if="clean" aria-hidden="true" class="size-4 text-primary" />
+            <span v-if="announceSaved && clean" class="sr-only">Policy saved.</span>
+            <span :aria-hidden="(announceSaved && clean) || undefined">
+              {{ statusText || statusLinkText }}
+            </span>
+          </span>
+          <a
+            v-if="statusLink"
+            :href="`#${statusLink}`"
+            @click.prevent="focusCorrection(statusLink, statusFallback)"
+          >
+            {{ statusLinkText }} <span aria-hidden="true">↓</span>
+          </a>
+        </div>
+        <Button
+          type="submit"
+          form="allocation-policy-form"
           name="save-policy"
-          @click="savePolicy"
-          >{{ saving ? 'Saving…' : 'Save Policy' }}</Button
-        ></template
-      >
-    </WorkspacePageHeader>
-    <Alert v-if="lockedTaxDraftConflict" variant="warning" role="status">
-      <AlertDescription>
-        Save Policy is paused because your tax draft differs from the saved facts. Your edits are
-        preserved.
-        {{
-          taxFactsLocked
-            ? 'Finish the transition before saving tax changes.'
-            : 'Refresh local evidence to verify whether tax changes can be saved.'
-        }}
-      </AlertDescription>
-    </Alert>
-    <div class="grid gap-2" aria-label="Policy request errors">
-      <ApiActionError
-        :error="store.actionState.loadPortfolio.error"
-        title="Portfolio or allocation policy could not be loaded"
-      />
-      <ApiActionError
-        :error="store.actionState.savePolicy.error"
-        title="Policy could not be saved"
-      />
-    </div>
-    <section
-      v-if="initialized && (formIssues.length || validationErrors.length)"
-      aria-label="Policy validation summary"
-    >
-      <Alert role="alert" variant="destructive"
-        ><AlertTitle>Policy needs attention</AlertTitle
-        ><AlertDescription
-          ><ul class="mt-2 list-disc pl-5">
-            <li v-for="issue in formIssues" :key="`format:${issue}`">{{ issue }}</li>
-            <li
-              v-for="(issue, index) in validationErrors"
-              :key="`${index}:${issue.code ?? ''}:${issue.field ?? ''}`"
-            >
-              <strong>{{ formatValidationContext(issue) }}</strong> — {{ issue.message }}
-            </li>
-          </ul></AlertDescription
-        ></Alert
-      >
-    </section>
-    <ResourceFreshnessNotice :resources="['portfolio', 'policy', 'washSales']" />
-
-    <section
-      v-if="initialized"
-      class="grid min-w-0 grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4"
-      aria-label="Policy summary"
-    >
-      <Card v-for="kpi in policyKpis" :key="kpi.label" class="min-w-0 bg-muted/20">
-        <CardHeader
-          ><CardTitle>{{ kpi.label }}</CardTitle></CardHeader
+          class="policy-save"
+          :aria-disabled="!canSave"
+          aria-describedby="policy-save-status"
+          >Save policy</Button
         >
-        <CardContent class="min-w-0 wrap-anywhere">{{ kpi.value }}</CardContent>
-      </Card>
-    </section>
-    <div class="grid gap-4 grid-cols-1 xl:grid-cols-[1.2fr_1fr] xl:items-start">
-      <div class="grid min-w-0 gap-4">
-        <PolicySleevesEditor
-          v-if="initialized"
-          :draft="editorState.form"
-          :validation-errors="validationErrors"
-          :current-weights="confirmedCurrentWeights"
-          @update:sleeves="updateSleeves"
-        />
-        <Card v-if="initialized" aria-labelledby="us-transition-policy-title">
-          <CardHeader
-            ><CardTitle id="us-transition-policy-title">US Equities Transition Policy</CardTitle
-            ><CardDescription
-              >Full exit means eventually replacing all individual equities, not selling them all in
-              one batch.</CardDescription
-            ></CardHeader
+      </header>
+
+      <form id="allocation-policy-form" @submit.prevent="savePolicy">
+        <div :inert="saving" :aria-busy="saving" class="policy-fields">
+          <div v-if="!saving" class="grid gap-2 empty:hidden" aria-label="Policy request errors">
+            <ApiActionError
+              v-if="unconfirmed"
+              :error="loadError ?? store.actionState.savePolicy.error"
+              title="Policy save not confirmed"
+              :recovery="unconfirmedRecovery"
+            />
+            <ApiActionError
+              v-else
+              :error="loadError"
+              :title="
+                initialized ? 'Local data could not be refreshed' : 'Allocation policy unavailable'
+              "
+              :recovery="
+                initialized ? loadRecovery : 'Retry loading local data before editing your policy.'
+              "
+            />
+            <Button
+              v-if="showRecovery"
+              id="policy-verify-save"
+              type="button"
+              variant="outline"
+              class="justify-self-start"
+              :class="{ 'policy-verify': unconfirmed }"
+              :aria-disabled="store.actionState.refreshWorkspace.pending"
+              @click="retryLocalVerification"
+              >{{ unconfirmed ? 'Verify saved policy' : 'Retry local refresh' }}</Button
+            >
+          </div>
+          <ResourceFreshnessNotice
+            v-if="!unconfirmed && !saving"
+            :resources="['portfolio', 'policy']"
+          />
+
+          <PolicySleevesEditor
+            v-if="initialized"
+            :draft="editorState.form"
+            :validation-errors="validationErrors"
+            :current-sleeves="confirmedCurrentSleeves"
+            :saved-sleeves="activePolicy?.sleeves ?? []"
+            :assignments-edited="assignmentsEdited"
+            :wash-restrictions="currentWashRestrictions"
+            :target-sum="targetSum"
+            :target-correction="editorState.dirty ? targetCorrection : ''"
+            :first-use="firstUse"
+            @update:sleeves="updateSleeves"
+            ref="sleevesEditor"
+            :us-etf-share="currentUsEtfShare === 'Unavailable' ? '' : currentUsEtfShare"
           >
-          <CardContent class="grid gap-4">
-            <Field orientation="horizontal">
-              <Checkbox
-                id="full-stock-exit"
-                :model-value="settings.stock_exit === 'full'"
-                aria-describedby="stock-exit-terms"
-                @update:model-value="
-                  updateSettings('stock_exit', $event === true ? 'full' : 'hold')
-                "
-              />
-              <FieldLabel for="full-stock-exit"
-                >Recommend a full exit from individual stocks</FieldLabel
-              >
-            </Field>
-            <div v-if="limits" id="stock-exit-terms" class="grid gap-1 text-sm">
-              <p>
-                IVV guides which stocks to trim alongside tax cost. We warn when a gap widens beyond
-                {{ limits.ticker_warning_pp }} percentage point per ticker or
-                {{ limits.sector_warning_pp }} per sector. These warnings never block a sale.
-              </p>
-              <p>
-                Gains must retire at least ${{ limits.extra_retirement_usd }} more than loss-first
-                or finish the exit. Loss-first considers only sales at a loss or breakeven.
-              </p>
-              <p>
-                Gross gain cap:
-                {{ ceilingLabel(settings.gain_budget_usd) }} · Added tax cap:
-                {{ ceilingLabel(settings.max_incremental_tax_cost_usd) }}. Review both in Tax &amp;
-                transition settings before saving.
-              </p>
-            </div>
-            <p class="m-0! text-sm">
-              Current approved ETF share: {{ currentUsEtfShare }} of the US sleeve. Individual
-              stocks and completion funds are shown separately in Overview.
+            <p v-if="portfolio?.sync.omitted_tickers?.length" class="policy-wash-note">
+              Tax lots were unavailable for {{ portfolio.sync.omitted_tickers.join(', ') }}. Current
+              allocation excludes these holdings. Sync Portfolio in
+              <RouterLink class="underline" to="/">Overview</RouterLink> to retry.
             </p>
-            <p class="m-0! text-sm">
-              US strategic target:
-              {{
-                usSleeve?.target_pct.trim()
-                  ? `${usSleeve.target_pct.trim()}% of the whole portfolio`
-                  : 'unavailable'
-              }}. Read-only mirror of the US sleeve target above.
+            <p v-if="portfolio?.unpriced_tickers?.length" class="policy-wash-note">
+              Current weights need prices for {{ portfolio.unpriced_tickers.join(', ') }}. Use
+              Refresh Prices in <RouterLink class="underline" to="/">Overview</RouterLink>.
             </p>
-            <div>
-              <h3 class="m-0! text-sm font-semibold">Preferred replacement ETFs</h3>
-              <div v-if="usCandidates.length" class="mt-2 flex flex-wrap gap-2">
-                <Badge
-                  v-for="(candidate, index) in usCandidates"
-                  :key="`${index}:${candidate}`"
-                  variant="secondary"
-                  >{{ candidate.trim() }}</Badge
+            <p v-if="confirmedPortfolio?.unassigned_tickers.length" class="policy-wash-note">
+              Holdings without a sleeve in the saved policy:
+              {{ confirmedPortfolio.unassigned_tickers.join(', ') }}. Priced holdings still count in
+              portfolio value.
+            </p>
+            <p
+              v-if="unassignedIssues.length"
+              id="policy-unresolved-holdings"
+              class="policy-assignment-error"
+              tabindex="-1"
+              role="alert"
+            >
+              Holdings without a sleeve in this draft:
+              {{ unassignedIssues.map((issue) => issue.ticker).join(', ') }}. Check their
+              classifications and assign eligible ETFs to a sleeve.
+            </p>
+            <p v-if="washUnavailable" class="policy-wash-note" role="status">
+              Wash-sale restrictions are unavailable. Check Wash Sales after syncing the portfolio.
+            </p>
+            <p
+              v-else-if="washEvidence && !currentWashRestrictions.length"
+              class="policy-wash-note"
+              role="status"
+            >
+              No current restrictions were reported. Check history in
+              <RouterLink class="underline" to="/wash-sales">Wash Sales</RouterLink>; incomplete
+              history does not establish clearance.
+            </p>
+          </PolicySleevesEditor>
+          <div v-if="saveError" id="policy-save-failure" tabindex="-1">
+            <ApiActionError
+              :error="saveError"
+              title="Policy save not confirmed"
+              :recovery="saveRecovery"
+            />
+          </div>
+          <section
+            v-if="validationErrors.length > 1 || needsSummary"
+            id="policy-corrections"
+            tabindex="-1"
+            aria-labelledby="policy-corrections-title"
+            class="policy-corrections border-s-2 border-negative ps-3 text-sm"
+          >
+            <h2 id="policy-corrections-title" class="font-semibold">Review these corrections</h2>
+            <ul class="m-0 grid gap-1">
+              <li v-for="(issue, index) in validationErrors" :key="`${index}:${issue.field}`">
+                <a
+                  :href="`#${correctionTarget(issue)}`"
+                  @click.prevent="
+                    focusCorrection(correctionTarget(issue), correctionSection(issue))
+                  "
                 >
-              </div>
-              <p v-else class="m-0! mt-2 text-sm text-muted-foreground">
-                No replacement ETF candidates are configured for this US sleeve.
-              </p>
-            </div>
-            <Alert
-              ><AlertDescription
-                >Completion funds (including VB and VXF) are held. Strategic ETFs at a gain or
-                breakeven are held, even outside their bands. A qualifying loss sale needs modeled
-                tax value and, for a nonzero sleeve target, a funded ranked
-                replacement.</AlertDescription
-              ></Alert
-            >
-          </CardContent>
-        </Card>
-      </div>
-      <div class="grid min-w-0 gap-4">
-        <Card
-          v-if="initialized"
-          id="replacement-sets"
-          tabindex="-1"
-          aria-labelledby="replacement-sets-title"
-          class="min-w-0"
-        >
-          <CardHeader>
-            <CardTitle id="replacement-sets-title">Allowed ETF Replacement Sets</CardTitle>
-            <CardDescription
-              >Distinct approved ETFs are user-configured candidate substitutes, not automatic
-              wash-sale safe harbors; same-ticker acquisitions remain restricted under wash-sale
-              rules.</CardDescription
-            >
-          </CardHeader>
-          <CardContent>
-            <div
-              class="overflow-x-auto rounded-lg border"
-              role="region"
-              aria-label="Allowed ETF Replacement Sets"
-            >
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>Sleeve</TableHead>
-                    <TableHead>Strategy</TableHead>
-                    <TableHead>Approved ETF candidates</TableHead>
-                    <TableHead>Edit</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  <TableRow v-for="sleeve in orderedSleeves" :key="sleeve.sleeve_key">
-                    <TableHead scope="row">{{
-                      sleeve.display_name || sleeve.sleeve_key
-                    }}</TableHead>
-                    <TableCell>{{ strategy(sleeve.etfs.length) }}</TableCell>
-                    <TableCell>
-                      <div class="flex flex-wrap items-center gap-2">
-                        <template v-for="ticker in sleeve.etfs" :key="ticker">
-                          <Badge variant="secondary">{{ ticker }}</Badge>
-                          <span
-                            v-if="restrictedTickers.has(ticker.trim().toUpperCase())"
-                            role="status"
-                            class="text-xs text-warning"
-                          >
-                            Currently wash-sale restricted
-                          </span>
-                        </template>
-                        <span v-if="!sleeve.etfs.length" class="text-sm text-muted-foreground"
-                          >No approved candidates</span
-                        >
-                      </div>
-                    </TableCell>
-                    <TableCell>
-                      <PolicyReplacementSetsEditor
-                        :sleeve-name="sleeve.display_name || sleeve.sleeve_key"
-                        :tickers="sleeve.etfs"
-                        :restricted-tickers="restrictedTickers"
-                        @update:tickers="updateSleeveEtfs(sleeve.sleeve_key, $event)"
-                      >
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          :aria-label="`Edit replacement ETFs for ${sleeve.display_name || sleeve.sleeve_key}`"
-                          >Edit</Button
-                        >
-                      </PolicyReplacementSetsEditor>
-                    </TableCell>
-                  </TableRow>
-                </TableBody>
-              </Table>
-            </div>
-          </CardContent>
-        </Card>
-        <Card v-if="initialized" aria-labelledby="validation-notes-title">
-          <CardHeader
-            ><CardTitle id="validation-notes-title"
-              >Validation &amp; Implementation Notes</CardTitle
-            ></CardHeader
-          >
-          <CardContent class="grid gap-3">
-            <p class="m-0! text-sm text-muted-foreground">
-              Targets are gradual destinations, not immediate liquidation instructions.
-              Recommendations remain constrained by tax, wash-sale, gross-gain, added-tax, and
-              funding considerations; a 0% target does not mean sell immediately.
-            </p>
-            <p class="m-0! text-sm">Require individual manual order approval: Always on</p>
-          </CardContent>
-        </Card>
-      </div>
-    </div>
+                  {{ correctionText(issue) }}
+                </a>
+              </li>
+            </ul>
+          </section>
 
-    <TransitionLifecycle />
-    <PolicyTaxBatchSettings
-      v-if="initialized"
-      :settings="settings"
-      :tax-facts-locked="taxFactsLocked"
-      :tax-facts-unverified="taxFactsUnverified"
-      :loaded-tax-rates="editorState.form.loadedTaxRates"
-      :validation-errors="validationErrors"
-      @change-setting="updateSettings"
-    />
-  </section>
+          <PolicyTaxBatchSettings
+            v-if="initialized"
+            :settings="settings"
+            :limits="limits"
+            :transition="verifiedTransition"
+            :tax-facts-locked="taxFactsLocked"
+            :tax-facts-unverified="taxFactsUnverified"
+            :locked-draft-conflict="lockedTaxDraftConflict"
+            :validation-errors="validationErrors"
+            @change-setting="updateSettings"
+            @jump-transition="focusCorrection('policy-transition')"
+          />
+        </div>
+      </form>
+      <TransitionLifecycle v-show="initialized" :inert="saving" class="policy-transition-panel" />
+    </section>
+  </div>
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, watch } from 'vue';
+import { computed, nextTick, onMounted, ref, watch } from 'vue';
 import ApiActionError from '@/components/ApiActionError.vue';
-import WorkspacePageHeader from '@/components/WorkspacePageHeader.vue';
+import { Check } from '@lucide/vue';
 import ResourceFreshnessNotice from '@/components/ResourceFreshnessNotice.vue';
-import PolicyReplacementSetsEditor from '@/components/PolicyReplacementSetsEditor.vue';
 import PolicySleevesEditor from '@/components/PolicySleevesEditor.vue';
 import PolicyTaxBatchSettings from '@/components/PolicyTaxBatchSettings.vue';
 import TransitionLifecycle from '@/components/TransitionLifecycle.vue';
-import { equalPolicyDecimals } from '@/utils/exact-usd';
+import { equalPolicyDecimals, isNonnegativePolicyDecimal } from '@/utils/exact-usd';
+import { formatEasternInstant } from '@/utils/date-display';
+import { formatPercent } from '@/utils/display-values';
+import { useElementSize } from '@vueuse/core';
 import { lockedTaxSettings } from '@/utils/transition-display';
-import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
-import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
-import { Field, FieldLabel } from '@/components/ui/field';
-import { Checkbox } from '@/components/ui/checkbox';
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table';
 import { useWorkspaceStore } from '@/stores/workspace-store';
 import {
-  compareSleeves,
-  decimalWithinBand,
-  isValidDecimalSyntax,
+  normalizePolicyTicker,
   exactHundredComplement,
   editableSettingsFromDocument,
   policyFormToPayload,
+  policyCorrection,
+  policySleeveControlId,
+  policySettingLabel,
   sumExactDecimals,
+  sameSleeveAssignments,
   type EditablePolicySettings,
   type EditableSleeve,
   type PolicyValidationErrorResponse,
@@ -316,6 +220,9 @@ const taxFactsLocked = computed(() => store.transition.state.value?.tax_facts_lo
 const taxFactsUnverified = computed(
   () => !store.transition.state.ready || store.transition.state.loading,
 );
+const verifiedTransition = computed(() =>
+  taxFactsUnverified.value || store.transition.state.writing ? null : store.transition.state.value,
+);
 const taxEditingBlocked = computed(() => taxFactsLocked.value || taxFactsUnverified.value);
 const settings = computed(() => editorState.form.settings);
 const lockedTaxDraftConflict = computed(() => {
@@ -326,62 +233,147 @@ const lockedTaxDraftConflict = computed(() => {
   return lockedTaxSettings.some((key) => !equalPolicyDecimals(settings.value[key], baseline[key]));
 });
 const sleeves = computed(() => editorState.form.sleeves);
-const orderedSleeves = computed(() => [...sleeves.value].sort(compareSleeves));
-const driftBandKpi = computed(() => {
-  if (!sleeves.value.length) return 'Unavailable';
-  const first = sleeves.value[0]?.drift_band_pp ?? '';
-  const comparisons = sleeves.value.map((sleeve) =>
-    decimalWithinBand(first, sleeve.drift_band_pp, '0'),
-  );
-  if (comparisons.some((comparison) => comparison === null)) return 'Unavailable';
-  if (comparisons.some((comparison) => comparison === false)) return 'Mixed';
-  return `±${first.trim().replace(/^[+-]/, '')} pp`;
-});
-function ceilingLabel(value: string | null): string {
-  const raw = value?.trim().replace(/^-(?=0+(?:\.0*)?$|\.0+$)/, '');
-  return !raw
-    ? 'Uncapped'
-    : isValidDecimalSyntax(raw) && !raw.startsWith('-')
-      ? `${raw}`
-      : 'Unavailable';
-}
-const policyKpis = computed(() => {
-  return [
-    { label: 'Total Sleeves', value: String(sleeves.value.length) },
-    { label: 'Default Drift Band', value: driftBandKpi.value },
-    { label: 'Gross Gains Allowed', value: ceilingLabel(settings.value.gain_budget_usd) },
-    {
-      label: 'Maximum Added Tax',
-      value: ceilingLabel(settings.value.max_incremental_tax_cost_usd),
-    },
-  ];
-});
 const initialized = computed(() => editorState.initialized);
 const saving = computed(() => store.actionState.savePolicy.pending);
-const validationErrors = computed(() => editorState.fieldErrors);
 const conversion = computed(() => policyFormToPayload(editorState.form));
-const formIssues = computed(() => conversion.value.issues);
+const validationErrors = computed<PolicyValidationErrorResponse[]>(() => {
+  if (!editorState.dirty || saving.value) return [];
+  const errors = [...conversion.value.issues, ...editorState.fieldErrors.map(policyCorrection)];
+  if (sleeves.value.length && !sleeves.value.some((sleeve) => sleeve.is_direct_index_container))
+    errors.push({
+      section: 'sleeves',
+      field: 'is_direct_index_container',
+      message: 'Choose a US equities sleeve.',
+    });
+  return errors;
+});
+const unassignedIssues = computed(() =>
+  validationErrors.value.filter((issue) => issue.code === 'unassigned_holding' && issue.ticker),
+);
 const targetSum = computed(() =>
-  sumExactDecimals(sleeves.value.map((sleeve) => sleeve.target_pct)),
+  sleeves.value.every((sleeve) => isNonnegativePolicyDecimal(sleeve.target_pct))
+    ? sumExactDecimals(sleeves.value.map((sleeve) => sleeve.target_pct))
+    : null,
 );
-const targetSumMatches = computed(
+const targetDifference = computed(() =>
+  targetSum.value === null ? null : exactHundredComplement(targetSum.value),
+);
+const targetCorrection = computed(() => {
+  const difference = targetDifference.value;
+  if (!sleeves.value.length) return 'Add a sleeve';
+  if (difference === null) return 'Check the target percentages';
+  if (/^0(?:\.0*)?$/.test(difference)) return '';
+  const amount = difference.replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '');
+  return amount.startsWith('-')
+    ? `Remove ${amount.slice(1)} pp to reach 100%.`
+    : `Add ${amount} pp to reach 100%.`;
+});
+const loadError = computed(
+  () => store.actionState.loadPortfolio.error ?? store.actionState.loadHealth?.error,
+);
+const unconfirmed = computed(() => editorState.saveStatus === 'unconfirmed');
+const announceSaved = ref(false);
+const retryingLocalRefresh = ref(false);
+const showRecovery = computed(
+  () => unconfirmed.value || !!loadError.value || retryingLocalRefresh.value,
+);
+const unconfirmedRecovery = computed(() => {
+  const confirmedAt = store.resourceFreshness.policy.confirmedAt;
+  const message =
+    'Current allocation and transition limits can’t be verified until the saved policy is checked. Your edits are kept.';
+  return confirmedAt
+    ? `${message} Last confirmed policy: ${formatEasternInstant(confirmedAt)}.`
+    : message;
+});
+const saveError = computed(() =>
+  editorState.saveStatus === 'failed' && !saving.value ? store.actionState.savePolicy.error : null,
+);
+const lockRejected = computed(() => saveError.value?.code === 'transition_tax_facts_locked');
+const firstUse = computed(() => initialized.value && store.policy?.policy === null);
+const clean = computed(
+  () => initialized.value && !firstUse.value && !editorState.dirty && !saving.value,
+);
+const loadRecovery = computed(() => {
+  if (editorState.saveStatus === 'confirmed' && store.policySaveRefreshFailed)
+    return 'Your policy was saved. Retry the local refresh before relying on current allocation.';
+  return 'Some local data could not be verified. Retry the local refresh; your edits are kept.';
+});
+const saveRecovery = computed(() => {
+  if (lockRejected.value)
+    return 'Your edits are kept. Refresh local evidence. If the transition is active or paused, finish it before saving tax changes.';
+  if (validationErrors.value.length)
+    return 'Your edits are kept. Review the corrections and save again.';
+  return 'Your edits are kept. Check the local connection and try saving again.';
+});
+const onlyIssue = computed(() =>
+  validationErrors.value.length === 1 ? validationErrors.value[0] : undefined,
+);
+const statusFallback = computed(() =>
+  onlyIssue.value ? correctionSection(onlyIssue.value) : statusLink.value,
+);
+const needsSummary = computed(
   () =>
-    targetSum.value !== null &&
-    /^0(?:\.0*)?$/.test(exactHundredComplement(targetSum.value) ?? 'invalid'),
+    !!onlyIssue.value &&
+    ((!onlyIssue.value.sleeve_key &&
+      onlyIssue.value.section === 'allowed_securities' &&
+      onlyIssue.value.code !== 'unassigned_holding') ||
+      ['settings', 'sleeve_key', 'sort_order', 'sleeves'].includes(onlyIssue.value.field)),
 );
+const statusLink = computed(() => {
+  if (unconfirmed.value && !saving.value) return 'policy-verify-save';
+  if (saving.value || !editorState.dirty) return '';
+  if (lockedTaxDraftConflict.value || lockRejected.value) return 'policy-transition';
+  if (validationErrors.value.length)
+    return onlyIssue.value && !needsSummary.value
+      ? correctionTarget(onlyIssue.value)
+      : 'policy-corrections';
+  if (saveError.value) return 'policy-save-failure';
+  if (targetCorrection.value)
+    return sleeves.value.length ? 'policy-target-total' : 'policy-add-sleeve';
+  return '';
+});
+const statusLinkText = computed(() => {
+  if (statusLink.value === 'policy-verify-save') return 'Review recovery';
+  if (statusLink.value === 'policy-transition') return 'Review transition';
+  const count = validationErrors.value.length;
+  if (count) return `${count} field${count === 1 ? '' : 's'} to correct`;
+  if (statusLink.value === 'policy-save-failure') return 'Review recovery';
+  return targetCorrection.value.length > 64 ? 'Review the total target' : targetCorrection.value;
+});
+const statusText = computed(() => {
+  if (saving.value) return 'Saving policy…';
+  if (unconfirmed.value)
+    return store.actionState.refreshWorkspace.pending
+      ? 'Checking saved policy…'
+      : 'Save not confirmed';
+  if (!initialized.value) return loadError.value ? 'Unavailable' : 'Loading policy…';
+  if (lockedTaxDraftConflict.value)
+    return taxFactsLocked.value ? 'Tax changes are locked' : 'Tax changes not yet verified';
+  if (saveError.value) return 'Save not confirmed';
+  if (statusLink.value) return '';
+  if (editorState.dirty)
+    return store.transition.state.writing ? 'Waiting for transition…' : 'Unsaved changes';
+  return firstUse.value ? 'Not yet saved' : 'Saved';
+});
 const canSave = computed(
   () =>
     initialized.value &&
-    !formIssues.value.length &&
-    targetSumMatches.value &&
+    editorState.dirty &&
+    !!conversion.value.payload &&
+    !targetCorrection.value &&
+    sleeves.value.some((sleeve) => sleeve.is_direct_index_container) &&
     !saving.value &&
+    !unconfirmed.value &&
     !lockedTaxDraftConflict.value &&
     !store.transition.state.writing,
 );
 const portfolio = computed(() => (store.portfolio?.status === 'ready' ? store.portfolio : null));
 const activePolicy = computed(() => store.activePolicy);
 
-const confirmedCurrentWeights = computed(() => {
+const assignmentsEdited = computed(
+  () => !!activePolicy.value && !sameSleeveAssignments(activePolicy.value.sleeves, sleeves.value),
+);
+const confirmedPortfolio = computed(() => {
   const freshness = store.resourceFreshness;
   const current = portfolio.value;
   if (
@@ -390,6 +382,7 @@ const confirmedCurrentWeights = computed(() => {
     store.workspaceResourceLoadPending ||
     saving.value ||
     store.actionState.syncPortfolio.pending ||
+    store.actionState.refreshPrices?.pending ||
     store.health?.status !== 'ok' ||
     !store.health.schema_ready ||
     freshness.health.status !== 'fresh' ||
@@ -398,72 +391,162 @@ const confirmedCurrentWeights = computed(() => {
     !current.sync.complete
   )
     return null;
-  return current.allocation.current?.sleeve_weights_pct ?? null;
+  return current;
+});
+const confirmedCurrentSleeves = computed(() => {
+  const current = confirmedPortfolio.value;
+  return assignmentsEdited.value || current?.unpriced_tickers?.length
+    ? null
+    : (current?.current_sleeves ?? null);
 });
 const usSleeve = computed(() => sleeves.value.find((sleeve) => sleeve.is_direct_index_container));
 const currentUsTransition = computed(() => {
   const transition = portfolio.value?.us_transition;
-  return confirmedCurrentWeights.value && transition?.sleeve_key === usSleeve.value?.sleeve_key
+  return confirmedPortfolio.value &&
+    !assignmentsEdited.value &&
+    transition?.sleeve_key === usSleeve.value?.sleeve_key
     ? transition
     : null;
 });
 const currentUsEtfShare = computed(() => {
   const share = currentUsTransition.value?.current.etf_pct;
-  return share == null ? 'Unavailable' : `${share}%`;
+  return formatPercent(share);
 });
-const usCandidates = computed(() => usSleeve.value?.etfs ?? []);
-const restrictedTickers = computed(() => {
-  const freshness = store.resourceFreshness.washSales;
-  if (
-    freshness.status !== 'fresh' ||
+const washLoading = computed(
+  () =>
     store.actionState.loadWashSales.pending ||
     store.workspaceResourceLoadPending ||
-    saving.value
-  )
-    return new Set<string>();
-  return new Set(
-    (store.washSales?.current_restrictions ?? []).map((row) => row.ticker.trim().toUpperCase()),
-  );
-});
-const sectionLabels: Record<string, string> = {
-  sleeves: 'Sleeves',
-  allowed_securities: 'Replacement ETFs',
-  settings: 'Tax & transition settings',
-};
-function formatValidationContext(issue: PolicyValidationErrorResponse): string {
-  return [
-    sectionLabels[issue.section] ?? issue.section,
-    issue.sleeve_key,
+    store.actionState.syncPortfolio.pending ||
+    saving.value,
+);
+const washEvidence = computed(() =>
+  !washLoading.value && store.resourceFreshness.washSales.status === 'fresh'
+    ? store.washSales
+    : null,
+);
+const currentWashRestrictions = computed(() => washEvidence.value?.current_restrictions ?? []);
+const washUnavailable = computed(() => !washLoading.value && !washEvidence.value);
+const report = ref<HTMLElement | null>(null);
+const header = ref<HTMLElement | null>(null);
+const { height: headerHeight } = useElementSize(header, undefined, { box: 'border-box' });
+const sleevesEditor = ref<{ revealControl: (id: string) => void } | null>(null);
+
+function correctionSection(issue: PolicyValidationErrorResponse): string {
+  if (issue.section === 'settings') return 'policy-tax-settings';
+  if (issue.section === 'allowed_securities') return 'replacement-sets';
+  return 'policy-allocation-targets';
+}
+function correctionTarget(issue: PolicyValidationErrorResponse): string {
+  if (issue.code === 'unassigned_holding' && issue.ticker) return 'policy-unresolved-holdings';
+  if (issue.section === 'settings') return `policy-setting-${issue.field}`;
+  if (issue.section === 'allowed_securities' && issue.sleeve_key) {
+    const sleeve = sleeves.value.find((item) => item.sleeve_key === issue.sleeve_key);
+    const ticker = normalizePolicyTicker(issue.ticker ?? '');
+    const rank = sleeve?.etfs.findIndex((item) => normalizePolicyTicker(item) === ticker) ?? -1;
+    return policySleeveControlId(issue.sleeve_key, rank >= 0 ? `etf-${rank}` : 'etfs');
+  }
+  if (issue.field === 'is_direct_index_container') return 'us-equities-sleeve';
+  if (issue.field === 'is_cash_sleeve') return 'cash-sleeve';
+  if (issue.field === 'sleeves') return 'policy-add-sleeve';
+  if (issue.field === 'target_pct' && !issue.sleeve_key) return 'policy-target-total';
+  if (issue.sleeve_key) return policySleeveControlId(issue.sleeve_key, issue.field);
+  return correctionSection(issue);
+}
+function correctionText(issue: PolicyValidationErrorResponse): string {
+  const sleeve = sleeves.value.find((sleeve) => sleeve.sleeve_key === issue.sleeve_key);
+  const subject = [
+    sleeve?.display_name,
     issue.ticker,
-    issue.field,
+    issue.section === 'settings' ? policySettingLabel(issue.field) : undefined,
   ]
     .filter(Boolean)
     .join(' · ');
+  return subject ? `${subject}: ${issue.message}` : issue.message;
+}
+async function focusCorrection(id: string, fallback = id): Promise<void> {
+  sleevesEditor.value?.revealControl(id);
+  await nextTick();
+  const target = document.getElementById(id);
+  const control =
+    target instanceof HTMLElement && !target.matches(':disabled')
+      ? target
+      : document.getElementById(fallback);
+  control?.focus({ preventScroll: true });
+  control?.scrollIntoView({
+    block: control.id === 'policy-transition' ? 'start' : 'center',
+    inline: 'nearest',
+  });
+}
+function keepFocusVisible(target: EventTarget | null): void {
+  const bar = header.value;
+  if (!(target instanceof HTMLElement) || !bar || bar.contains(target)) return;
+  const columns = target.closest('.allocation-book')?.querySelector('.allocation-columns');
+  const stickyBottom = Math.max(
+    editorState.dirty || saving.value ? bar.getBoundingClientRect().bottom : 0,
+    columns?.getBoundingClientRect().bottom ?? 0,
+  );
+  if (target.getBoundingClientRect().top < stickyBottom + 5)
+    target.scrollIntoView({ block: 'center', inline: 'nearest' });
 }
 function markDirty(): void {
   editor.markDirty();
+  if (!editorState.dirty) editor.initialize(store.policy);
 }
 function updateSleeves(value: EditableSleeve[]): void {
+  if (saving.value) return;
   editorState.form.sleeves = value;
   markDirty();
 }
-function updateSleeveEtfs(key: string, etfs: string[]): void {
-  updateSleeves(
-    sleeves.value.map((sleeve) => (sleeve.sleeve_key === key ? { ...sleeve, etfs } : sleeve)),
-  );
-}
-function strategy(count: number): string {
-  return count === 2 ? 'Pair' : count === 3 ? 'Triplet' : `${count} ETF${count === 1 ? '' : 's'}`;
-}
 function updateSettings(key: keyof EditablePolicySettings, value: string): void {
-  if (taxEditingBlocked.value && lockedTaxSettings.some((name) => name === key)) return;
+  if (saving.value || (taxEditingBlocked.value && lockedTaxSettings.some((name) => name === key)))
+    return;
   editorState.form.settings[key] = value;
   markDirty();
 }
 async function savePolicy(): Promise<void> {
   if (!canSave.value || !conversion.value.payload) return;
-  await editor.savePolicy(conversion.value.payload);
+  const save = editor.savePolicy(conversion.value.payload);
+  const button = header.value?.querySelector<HTMLButtonElement>('[name="save-policy"]');
+  // Keep focus outside the temporarily inert editing area during a keyboard submit.
+  if (report.value?.contains(document.activeElement)) button?.focus({ preventScroll: true });
+  if (!(await save)) return;
+  editor.initialize(store.policy);
+  await nextTick();
+  // The confirmed heading is no longer sticky. Reveal it without reclaiming focus.
+  if (button && button === button.ownerDocument.activeElement)
+    header.value?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
 }
+async function retryLocalVerification(): Promise<void> {
+  if (store.actionState.refreshWorkspace.pending) return;
+  // The read clears its previous error at the start, not when recovery succeeds.
+  retryingLocalRefresh.value = !unconfirmed.value;
+  try {
+    await store.refreshWorkspace();
+  } finally {
+    retryingLocalRefresh.value = false;
+  }
+}
+watch(showRecovery, async (visible) => {
+  if (visible || document.activeElement?.id !== 'policy-verify-save') return;
+  await nextTick();
+  if (document.activeElement === document.body) {
+    const title = header.value?.querySelector<HTMLElement>('#policy-title');
+    title?.focus({ preventScroll: true });
+    title?.scrollIntoView({ block: 'center', inline: 'nearest' });
+  }
+});
+watch(
+  () => editorState.saveStatus,
+  (status) => {
+    announceSaved.value = status === 'confirmed';
+  },
+);
+watch(
+  [() => store.actionState.loadPortfolio.pending, () => store.actionState.loadHealth?.pending],
+  ([portfolioPending, healthPending]) => {
+    if (portfolioPending || healthPending) announceSaved.value = false;
+  },
+);
 async function loadInitial(): Promise<void> {
   await store.ensureInitialWorkspace();
   void store.loadWashSales().catch(() => undefined);
@@ -474,20 +557,167 @@ watch(
   (value) => editor.initialize(value),
   { immediate: true },
 );
+watch(
+  () => editorState.dirty,
+  async (dirty) => {
+    if (!dirty) return;
+    await nextTick();
+    if (report.value?.contains(document.activeElement)) keepFocusVisible(document.activeElement);
+  },
+);
 onMounted(() => {
   void loadInitial().then(async () => {
-    if (!window.location.hash.includes('#replacement-sets')) return;
+    if (!window.location.hash.endsWith('#replacement-sets')) return;
     await nextTick();
-    const target = document.getElementById('replacement-sets');
-    if (!target) return;
-    target.focus();
-    target.scrollIntoView();
+    const sleeve = usSleeve.value ?? sleeves.value[0];
+    await focusCorrection(
+      sleeve ? policySleeveControlId(sleeve.sleeve_key, 'etfs') : 'policy-add-sleeve',
+      'replacement-sets',
+    );
   });
 });
 </script>
 
 <style scoped>
-.policy-page :deep(.page-actions) {
+.policy-report {
+  padding-block-start: 0;
+}
+.policy-heading {
+  display: flex;
   flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  padding-block: 20px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--card);
+}
+.policy-heading.is-editing {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+}
+.policy-heading h1 {
+  margin-inline-end: auto;
+}
+.policy-heading h1:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+.policy-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  gap: 4px 8px;
+  color: var(--muted-foreground);
+  font-size: 0.8125rem;
+  line-height: 18px;
+  font-weight: 500;
+}
+.policy-heading.is-editing .policy-status {
+  color: var(--foreground);
+}
+.policy-status [role='status'] {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.policy-verify {
+  min-height: 36px;
+}
+.policy-save {
+  min-height: 36px;
+  padding-inline: 12px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  font-weight: 550;
+}
+.policy-save[aria-disabled='true'] {
+  background: var(--muted);
+  border-color: var(--border);
+  color: var(--muted-foreground);
+  cursor: default;
+}
+.policy-assignment-error,
+.policy-wash-note {
+  margin: 12px 0 0;
+  border-inline-start: 3px solid currentColor;
+  padding-inline-start: 10px;
+  color: var(--warning);
+  font-size: 0.875rem;
+  line-height: 1.45;
+}
+.policy-assignment-error {
+  color: var(--negative);
+}
+.policy-status a {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 20px;
+}
+.policy-status a,
+.policy-corrections a {
+  color: var(--negative);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.policy-fields {
+  overflow-wrap: anywhere;
+  display: grid;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  padding-block: 20px;
+}
+.policy-transition-panel {
+  scroll-margin-block-start: calc(var(--policy-sticky-top) + 8px);
+}
+.policy-fields :deep(:is(input, button, select, summary, a, [tabindex])) {
+  scroll-margin-block-start: 8rem;
+}
+@container (width <= 705px) {
+  .policy-status a {
+    min-height: 22px;
+  }
+  .policy-heading {
+    padding-block: 12px;
+  }
+  .policy-verify,
+  .policy-save {
+    min-height: 44px;
+  }
+  .policy-fields {
+    padding-block-start: 16px;
+  }
+}
+@container (width <= 520px) {
+  .policy-status {
+    flex-basis: 100%;
+    order: 1;
+  }
+  .policy-heading.is-clean .policy-status {
+    flex-basis: auto;
+    min-height: 44px;
+  }
+  .policy-heading.is-clean .policy-save:not(:focus) {
+    display: none;
+  }
+  .policy-save {
+    font-size: 0.8125rem;
+    padding-inline: 9px;
+  }
+}
+@container (width <= 370px) {
+  .policy-heading {
+    gap: 6px;
+  }
+  .policy-heading h1 {
+    font-size: 1.2rem;
+  }
+  .policy-save {
+    padding-inline: 6px;
+  }
 }
 </style>

@@ -22,6 +22,7 @@ export function createWorkspaceTransition(
     policyToken: string | null;
     inputBlockReason: string | null;
     policyDraftDirty: boolean;
+    policySavePending: boolean;
     busy: boolean;
   },
   observeRevision: (revision: number) => void,
@@ -105,8 +106,9 @@ export function createWorkspaceTransition(
   }
 
   function currentBudget() {
-    const policyToken = context().policyToken;
+    const { policyToken, policySavePending } = context();
     if (
+      policySavePending ||
       !state.ready ||
       state.loading ||
       state.writing ||

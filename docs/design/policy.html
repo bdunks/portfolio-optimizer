@@ -1,0 +1,427 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Allocation policy · Interactive study</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:var(--foreground,#122332);background:var(--background,#fff);font:14px/20px system-ui,sans-serif}button,input,select{font:inherit;color:inherit;min-width:0}button,select{cursor:pointer}button:disabled{cursor:default}button{background:none;border:none;padding:0}button,select,input{font-variant-numeric:tabular-nums}[hidden]{display:none!important}
+.tools{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0 0 12px;font:13px/18px system-ui,sans-serif}.tools select,.tools button{background:var(--card,#fff);color:var(--foreground,#14283b);padding:6px 9px;border:1px solid var(--input,#8091a1);border-radius:6px;min-height:36px;max-width:100%}.tools button:hover{background:var(--accent,#e0f1f0);color:var(--accent-foreground,#122332)}.tools label{display:flex;align-items:center;gap:5px}.tools p{margin:0;color:var(--muted-foreground,#465a6b);flex-basis:100%}
+.study {
+  --background: oklch(0.965 0.009 224);
+  --foreground: oklch(0.245 0.037 247);
+  --card: oklch(1 0 0);
+  --card-foreground: var(--foreground);
+  --popover: var(--card);
+  --popover-foreground: var(--foreground);
+  --primary: oklch(0.43 0.077 188);
+  --primary-foreground: oklch(0.99 0.006 183);
+  --secondary: oklch(0.918 0.02 236);
+  --secondary-foreground: var(--foreground);
+  --muted: oklch(0.933 0.012 233);
+  --muted-foreground: oklch(0.465 0.038 244);
+  --accent: oklch(0.912 0.032 186);
+  --accent-foreground: oklch(0.3 0.052 191);
+  --destructive: var(--negative);
+  --destructive-foreground: oklch(0.99 0.005 15);
+  --border: oklch(0.875 0.016 233);
+  --input: oklch(0.565 0.035 242);
+  --ring: oklch(0.205 0.055 245);
+
+  --overlay-scrim: oklch(0.18 0.03 249);
+
+  --positive: oklch(0.423 0.095 157);
+  --positive-surface: oklch(0.947 0.039 158);
+  --positive-foreground: var(--positive);
+  --negative: oklch(0.423 0.15 20);
+  --negative-surface: oklch(0.95 0.024 18);
+  --negative-foreground: var(--negative);
+  --warning: oklch(0.45 0.091 70);
+  --warning-surface: oklch(0.955 0.05 83);
+  --warning-foreground: var(--warning);
+  --info: oklch(0.435 0.113 251);
+  --info-surface: oklch(0.945 0.028 244);
+  --info-foreground: var(--info);
+
+  --chart-1: oklch(0.49 0.084 190);
+  --chart-2: oklch(0.56 0.127 151);
+  --chart-3: oklch(0.55 0.155 255);
+  --chart-4: oklch(0.52 0.165 302);
+  --chart-5: oklch(0.59 0.118 69);
+
+  --sidebar: oklch(0.265 0.047 248);
+  --sidebar-foreground: oklch(0.935 0.02 234);
+  --sidebar-primary: oklch(0.775 0.104 179);
+  --sidebar-primary-foreground: oklch(0.22 0.04 200);
+  --sidebar-accent: oklch(0.355 0.058 244);
+  --sidebar-accent-foreground: oklch(0.98 0.014 194);
+  --sidebar-border: oklch(0.385 0.043 245);
+  --sidebar-ring: oklch(0.845 0.098 185);
+
+  --radius: 0.625rem;
+  --radius-md: calc(var(--radius) * 0.8);
+  --workspace-max-width: 1800px;
+  --font-sans: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --font-mono: ui-monospace, 'SFMono-Regular', Consolas, 'Liberation Mono', monospace;
+}
+
+.study.dark {
+  --background: oklch(0.178 0.025 250);
+  --overlay-scrim: oklch(0.08 0.02 250);
+  --foreground: oklch(0.949 0.011 234);
+  --card: oklch(0.217 0.03 248);
+  --card-foreground: var(--foreground);
+  --popover: oklch(0.253 0.036 248);
+  --popover-foreground: var(--foreground);
+  --primary: oklch(0.792 0.111 177);
+  --primary-foreground: oklch(0.205 0.041 190);
+  --secondary: oklch(0.306 0.039 244);
+  --secondary-foreground: var(--foreground);
+  --muted: oklch(0.277 0.025 246);
+  --muted-foreground: oklch(0.895 0.027 239);
+  --accent: oklch(0.325 0.056 195);
+  --accent-foreground: oklch(0.945 0.027 182);
+  --destructive: var(--negative);
+  --destructive-foreground: oklch(0.205 0.05 18);
+  --border: oklch(0.327 0.033 245);
+  --input: oklch(0.68 0.043 242);
+  --ring: oklch(0.958 0.034 208);
+
+  --positive: oklch(0.819 0.116 157);
+  --positive-surface: oklch(0.29 0.057 162);
+  --positive-foreground: var(--positive);
+  --negative: oklch(0.875 0.063 17);
+  --negative-surface: oklch(0.3 0.069 17);
+  --negative-foreground: var(--negative);
+  --warning: oklch(0.862 0.133 83);
+  --warning-surface: oklch(0.31 0.063 70);
+  --warning-foreground: var(--warning);
+  --info: oklch(0.826 0.092 244);
+  --info-surface: oklch(0.3 0.061 248);
+  --info-foreground: var(--info);
+
+  --chart-1: oklch(0.748 0.113 187);
+  --chart-2: oklch(0.815 0.146 143);
+  --chart-3: oklch(0.729 0.139 253);
+  --chart-4: oklch(0.751 0.15 306);
+  --chart-5: oklch(0.831 0.139 77);
+
+  --sidebar: oklch(0.215 0.045 252);
+  --sidebar-foreground: oklch(0.923 0.025 239);
+  --sidebar-primary: oklch(0.8 0.11 179);
+  --sidebar-primary-foreground: oklch(0.2 0.044 198);
+  --sidebar-accent: oklch(0.315 0.054 245);
+  --sidebar-accent-foreground: oklch(0.972 0.018 193);
+  --sidebar-border: oklch(0.336 0.047 247);
+  --sidebar-ring: oklch(0.86 0.09 185);
+}
+.study{container-type:inline-size;max-width:100%;margin-inline:auto;color:var(--foreground);background:var(--background);font:400 .875rem/1.43 var(--font-sans);font-variant-numeric:tabular-nums;overflow-wrap:anywhere;display:flow-root;color-scheme:light}.study.dark{color-scheme:dark}
+.study :is(input,button,select,summary):focus-visible{outline:2px solid var(--ring);outline-offset:3px}.study :is(button,input,summary){scroll-margin-block:100px 40px}
+.paper{--pad:32px;margin:16px auto;max-width:1200px;width:calc(100% - 32px);background:var(--card);border:1px solid var(--border);border-radius:10px;padding:0 var(--pad) 16px}
+.study h1,.study h2,.study h3,.study p,.study fieldset,.study legend{margin:0;padding:0;min-width:0;border:0}
+.study h1{font:650 1.5rem/1.25 var(--font-sans);letter-spacing:-.03em}.study h2{font:650 1.125rem/1.33 var(--font-sans);letter-spacing:-.018em}.study h3{font:600 .875rem/1.43 var(--font-sans)}
+.study small,.small,.hint,.dim,.status,.subhead,.unit{font-size:.8125rem;line-height:1.385;color:var(--muted-foreground)}
+.study .hint{margin-top:5px;max-width:74ch}.flex,.line,.actions,.text,.btn,.head,.rowtitle,.metric,.option,.tick{display:flex;align-items:center;gap:8px}.line,.head,.rowtitle{justify-content:space-between;gap:8px 16px}.line,.actions,.head,.rowtitle,.flex{flex-wrap:wrap}.flex,.actions{gap:8px 12px}.actions{margin-left:auto}.head{padding:20px 0 12px;border-bottom:1px solid var(--border);background:var(--card);border-radius:9px 9px 0 0}.head.edited{position:sticky;top:0;z-index:5}.head.edited .status{color:var(--foreground)}.status{display:inline-flex;align-items:center;gap:5px}.head .status{font-weight:500}
+.block{border-top:1px solid var(--border);padding:24px 0}.block:first-of-type{border:0;padding-top:20px}.rowtitle{margin-bottom:16px;min-height:24px}.study .txt{max-width:74ch}
+.study button,.study summary{font-weight:550}.study .btn{justify-content:center;border:1px solid var(--input);border-radius:6px;min-height:36px;line-height:1.3;padding:6px 12px;gap:6px;background:var(--card)}.study .text,.study summary{color:var(--primary);min-height:36px;gap:6px;text-align:left;cursor:pointer}.study .text:hover:not(:disabled),.study summary:hover{text-decoration:underline;text-underline-offset:3px}.study .btn:hover:not(:disabled){background:var(--muted)}
+.study .main,.study .main:hover:not(:disabled){background:var(--primary);border-color:var(--primary);color:var(--primary-foreground)}.study .main:hover:not(:disabled){filter:brightness(1.09)}.study .btn:disabled{background:var(--muted);border-color:var(--border);color:var(--muted-foreground)}.study .danger,.study .bad{color:var(--negative)}.study .warn{color:var(--warning)}.study .danger{margin-left:auto}.study .quiet{color:var(--muted-foreground)}.study button svg{flex-shrink:0}.chev{display:inline-block;width:7px;height:7px;flex-shrink:0;border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:rotate(-45deg);margin:0 5px 0 2px;color:var(--primary)}[aria-expanded=true]>.chev,details[open]>summary>.chev{transform:rotate(45deg);margin-bottom:4px}
+.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px 28px;align-items:start}.three{grid-template-columns:repeat(3,minmax(0,1fr))}.grid>*{min-width:0}.grid label,.study legend,.caption{display:block;font-weight:550;margin-bottom:5px}.study .option,.study .tick{display:flex;align-items:center;gap:8px;margin:0;font-weight:400;min-height:36px;cursor:pointer}.study .tick{align-items:flex-start;padding-top:7px}.tick input{margin-top:3px!important}.option input,.tick input{accent-color:var(--primary);width:17px;height:17px;margin:0;flex-shrink:0}
+.money,.field,.study select,.study .entry{border:1px solid var(--input);border-radius:6px;background:var(--card);padding:0 10px;min-height:36px;width:100%;display:flex;align-items:center;gap:5px}.field{justify-content:flex-end;gap:4px}.money input,.field input{width:100%;text-align:right;background:none;border:none;outline:none!important;padding:4px 0;height:34px;line-height:20px}.money:focus-within,.field:focus-within{outline:2px solid var(--ring);outline-offset:2px}.field:has([aria-invalid=true]),.money:has([aria-invalid=true]){border-color:var(--negative)}.study .read{display:block;text-align:right;font-weight:550;padding:7px 0;border-bottom:1px solid var(--border)}.money input::placeholder{color:var(--muted-foreground);opacity:1}.study .err{margin-top:4px;font-size:.8125rem;color:var(--negative);line-height:1.38}.study .err:empty{display:none}
+.book{margin-top:8px}.cols,.record{display:grid;grid-template-columns:minmax(165px,1.65fr) minmax(80px,.82fr) minmax(102px,.88fr) minmax(98px,.83fr) minmax(133px,1.21fr) minmax(68px,.7fr) minmax(192px,1.75fr);align-items:center;gap:8px 16px}
+.cols{border-bottom:1px solid var(--border);padding:7px 0 9px;position:sticky;top:0;background:var(--card);z-index:3}.edited~section .cols{top:69px}.cols b,.record .m,.nlabel{font-size:.8125rem;font-weight:500;line-height:18px;color:var(--muted-foreground)}
+.cols b:not(:first-child):not(:last-child),.num,.side,.range,.wgt{text-align:right}.cols b:last-child,.pref{padding-left:12px}.record{min-height:54px;padding:8px 0;border-bottom:1px solid var(--border)}.record:hover{background:color-mix(in oklab,var(--muted) 45%,var(--card))}.record.open{background:var(--accent)}.record .m{display:none}
+.study .subject{color:var(--foreground);font-weight:600;gap:8px;width:100%}.wgt{font-weight:500}.side{color:var(--muted-foreground);font-size:.8125rem}.side.warn{font-weight:600}.pref{display:flex;gap:3px 12px;flex-wrap:wrap;align-items:center}.rank{color:var(--muted-foreground);font-size:.75rem;margin-right:4px}.ticker{font-weight:500}.pref .warn{flex-basis:100%;font-size:.8125rem}.sum{padding:12px 0 0}.sum strong{font-weight:650}.sum .total{display:flex;align-items:baseline;gap:8px 20px;flex-wrap:wrap}.total strong{font-size:1rem}.sum .dim{margin-left:auto}
+.study .note{border-left:3px solid currentColor;padding-left:10px;margin-top:12px;line-height:1.45;font-size:.8125rem;max-width:84ch}.detail{padding:16px 20px;background:color-mix(in oklab,var(--muted) 52%,var(--card));border-bottom:1px solid var(--border)}.detail .flex{gap:8px}.detail .toolsrow{margin-top:12px;display:flex;align-items:center;gap:8px;flex-wrap:wrap}.detail .btn{font-size:.8125rem;min-height:34px;padding:5px 10px}.detail .line{gap:4px 12px}.detail .line+.line{margin-top:8px}.detail .line .ticker{flex:1}.detail h3{margin-bottom:8px}.detail .rank{min-width:12px}.detail .toolsrow .entry{flex:1;min-width:92px}.detail .actions{gap:6px}.study .foot{margin-top:12px}.study .explain{display:grid;gap:6px;margin-top:16px;max-width:96ch}.study .explain p{font-size:.8125rem;color:var(--muted-foreground)}.explain b{color:var(--foreground);font-weight:550}.study summary{display:flex;align-items:center;list-style:none;width:fit-content}.study summary::-webkit-details-marker{display:none}
+.facts{display:grid;grid-template-columns:minmax(0,1fr) repeat(2,minmax(0,1fr));align-items:center;gap:12px 28px}.facts .label{text-align:right;color:var(--muted-foreground);font-size:.8125rem;font-weight:500}.facts .label:first-child{text-align:left}.facts .nlabel{display:none}.facts .rlabel{font-weight:500}.study .facts .read{border:none;padding:0}.study .fact-help{margin-top:12px}
+.study table{border-collapse:collapse;width:100%;table-layout:fixed}.study th,.study td{padding:9px 4px;text-align:right;border-bottom:1px solid var(--border);font-weight:400;vertical-align:top}.study th:first-child,.study td:first-child{text-align:left;padding-left:0}.study td:last-child,.study th:last-child{padding-right:0}.study thead{font-size:.8125rem;color:var(--muted-foreground)}.study tr:last-child td{border:0}.study .budget th:first-child{width:45%}.study .budget tr:last-child td{font-weight:600}.study .end{display:flex;flex-wrap:wrap;align-items:center;gap:12px;margin-top:12px}.study .end .danger{margin-left:12px}.study .check{color:var(--primary)}.study .empty{padding:16px 0 0}.study .empty p{margin-top:4px}.study .rule{border-top:1px solid var(--border);margin-top:16px;padding-top:16px}
+.study dialog{max-width:min(440px,95%);color:var(--foreground);background:var(--card);border:1px solid var(--border);border-radius:10px;padding:24px;box-shadow:0 10px 40px #0003}.study dialog::backdrop{background:#07142382}.study dialog p{margin:12px 0 20px}.study dialog .line{justify-content:flex-end}.study dialog .danger{margin:0}
+@container(max-width:1075px){.cols,.record{gap:8px 12px;grid-template-columns:minmax(168px,1.6fr) 86px 102px 94px minmax(135px,1fr) 72px minmax(150px,1.5fr)}.cols b:last-child,.pref{padding-left:0}}
+@container(max-width:1023px){.paper{--pad:24px}.cols,.record{grid-template-columns:minmax(158px,1.6fr) 85px 99px 95px minmax(134px,1fr) 74px;gap:0 12px}.cols b:last-child{display:none}.pref{grid-column:1/-1;padding-left:23px;gap:2px 12px}.pref .m{display:inline}.pref .warn{flex-basis:auto}.record{padding-block:10px;row-gap:4px}.grid,.facts{column-gap:20px}.three{grid-template-columns:1fr 1fr}.three>:first-child{grid-column:1/-1}.sum .dim{margin:0}.study .optrow{gap:8px 20px}}
+@container(max-width:800px){.cols,.record{grid-template-columns:minmax(160px,1.45fr) 88px 100px 96px minmax(130px,1fr);gap:4px 10px}.cols b:nth-child(6){display:none}.record .side{grid-column:5;grid-row:2}.record .pref{grid-column:1/5}.study .rowtitle{gap:8px 12px}}
+@container(max-width:705px){.paper{width:100%;margin:0;border:0;border-radius:0;--pad:16px}.head{padding:16px 0 12px;border-radius:0;gap:8px}.study h1{font-size:1.25rem;line-height:1.3}.study h2{font-size:1rem;line-height:1.375}.study .btn{min-height:42px;padding:7px 10px}.study .text,.study summary,.study .option{min-height:40px}.block,.block:first-of-type{padding-block:20px}.block:first-of-type{padding-top:16px}.actions,.flex{gap:4px 12px}.grid,.facts{gap:12px 16px}.study .rowtitle{margin-bottom:12px}.cols{display:none}.book{border-top:1px solid var(--border);margin-top:12px}.record{grid-template-columns:1fr 1fr;gap:8px 16px;padding:12px 0 14px}.record .m,.facts .nlabel{display:block;margin-bottom:4px}.record .m{text-align:left}.record .pref .m{margin:0}.record .identity{grid-column:1;grid-row:1}.record .wgt{grid-column:2;grid-row:1;align-self:center;display:flex;flex-wrap:wrap;justify-content:end;align-items:baseline;gap:2px 6px}.record .wgt .m{display:inline;margin:0}.record .subject{min-height:36px;gap:5px}.record .range{grid-column:1/3;grid-row:3;display:flex;flex-wrap:wrap;gap:6px;align-items:center;text-align:left;padding-right:68px}.record .range .m{display:inline;margin:0}.record .side{grid-column:2;grid-row:3;justify-self:end}.record .pref{grid-column:1/3;grid-row:4;padding:0;gap:4px 10px}.field,.money,.study select,.study .entry{min-height:42px}.money input,.field input{height:40px;font-size:1rem}.detail{padding:16px 10px}.detail .btn{min-height:40px}.detail .grid{grid-template-columns:1fr;gap:20px}.facts{grid-template-columns:1fr 1fr;gap:8px 12px}.facts .rlabel{grid-column:1/3;margin-top:6px}.facts .label{display:none}.sum .total{justify-content:space-between;flex:1}.study .sum .dim{flex-basis:100%}.study .optrow{gap:4px 16px}.study .tick{min-height:44px}.study .sum .bad{flex-basis:100%}.study .fact-help{margin-top:16px}.study .end{gap:8px}.study th,.study td{font-size:.8125rem}.study .budget th:first-child{width:34%}.study .small{font-size:.8125rem}.study .titleactions .text,.study .titleactions .btn{font-size:.8125rem}.study .titleactions{margin:0}.study .titleline{gap:8px 14px}}
+@container(max-width:520px){.head .status{display:none}.head.edited .status,.head.start .status{display:flex;flex-basis:100%;order:2}.head .actions{display:contents}.study .grid{grid-template-columns:minmax(0,1fr);gap:16px}.study .titleline{gap:8px}.titleactions{justify-content:space-between;flex-basis:100%}.study .rowtitle .actions{margin-left:0}.study .record{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.study .record .identity{grid-column:1/3;padding-right:42%}.study .record .wgt{max-width:100%}.study .head .btn{font-size:.8125rem}.study .record .wgt .m{font-size:.75rem}.study .sum .total{flex-basis:100%}}
+@container(max-width:370px){.record{column-gap:10px}.record .pref{gap:3px 8px}.record .wgt{flex-direction:column;align-items:end;line-height:1.3}.study .record .identity{padding-right:36%}.study .titleactions{gap:4px}.study .head{gap:6px}.study .head h1{font-size:1.2rem}.study .head .btn{padding-inline:7px}.study .record .range{font-size:.8125rem}.study .detail .btn{padding-inline:7px}.study .facts .money{padding-inline:5px}.study .facts .money input{font-size:.875rem}.study .budget th:first-child{width:30%}}
+.study .unit{white-space:nowrap;flex:none}.study .money:not(:focus-within) .unit{display:none}.study .field:has(input:placeholder-shown:not(:focus)) .unit{display:none}.study .field:has(input:placeholder-shown:not(:focus)) input::placeholder{opacity:1;color:var(--muted-foreground)}
+.study .record .field{padding-inline:8px}.study .record .field :is(.unit,input){margin-top:0}
+.study .head .bad{font-size:.8125rem}.study .sum strong,.study .sum b{font-weight:600}.study .start .status{color:var(--muted-foreground)}
+.study .record.open,.study .record:hover{position:relative;isolation:isolate}.study .record.open:before{content:"";position:absolute;inset:0 -8px;background:var(--accent);z-index:-1}.study .record.open{background:none}
+.study .record .side{line-height:18px}.study .record .subject .chev{margin-left:3px}.study .ticker{white-space:nowrap}.study .record .rank{color:var(--muted-foreground);font-weight:400}.study .pref{column-gap:14px}.study .caption{color:var(--muted-foreground);font-weight:400;font-size:.8125rem}.study .explain{margin-top:12px;gap:5px}.study .explain p{max-width:80ch}.study .explain b{font-weight:600}.study .read{font-weight:550}
+.study .review-sum{position:static;min-height:20px;text-align:left}.study .note{font-size:.875rem}
+@container(max-width:1023px){.study .cols b:nth-child(5){padding:0}.study .record .pref{column-gap:12px}.study .sum .dim{margin:0}.study .three{row-gap:12px}}
+@container(max-width:705px){.study .btn{min-height:44px}.study .field,.study .money,.study .entry,.study select{min-height:44px}.study .record .subject{min-height:40px}.study .record .pref{column-gap:10px}.study .record .wgt{font-weight:550}.study .range .m{font-size:.8125rem}.study .wgt .m{font-weight:400}.study .subject span:last-child{text-align:left}.study .head.edited .status button{min-height:22px}.study .head.edited .status{margin:0}.study .head{padding-block:12px}.study .record .identity{grid-column:1/3;padding-right:42%}.study .record .wgt{justify-self:end}.study .record .field input{font-size:1rem}.study .detail .actions{margin-left:0}.study .detail .danger{margin-inline:0}.study .record .side{max-width:66px}.study .record.open:before{inset:0 -8px}}
+@container(max-width:520px){.study .record .identity{padding-right:40%}.study .head:not(.edited):not(.start) #save{display:none}.study .head:not(.edited):not(.start) .status{display:inline-flex;min-height:44px}.study .rowtitle:has(#jump){gap:0;margin-bottom:12px}.study #jump{font-size:.8125rem}.study .explain{gap:8px}}
+@container(max-width:372px){.study .record .identity{padding-right:30%}.study .record .wgt{flex-direction:column;align-items:end}.study .record .range{padding-right:64px}.study .sum .total{gap:4px 8px}}
+.study .explain{max-width:none;gap:8px;margin-top:20px}.study .explain p{display:grid;grid-template-columns:11.5em minmax(0,84ch);gap:4px 16px;max-width:none}.study .detail .note{margin-block:4px 10px;font-size:.8125rem}.study time{white-space:nowrap}.study .titleline>.flex{column-gap:12px}.study .total .bad{font-weight:500}.study .dim{line-height:1.4}.study .record .side{overflow-wrap:normal}.study .total:focus-visible{outline:2px solid var(--ring);outline-offset:3px}
+@container(max-width:705px){.study .explain p{display:block;max-width:72ch}.study .explain p b:after{content:". "}.study .explain p b{display:inline}.study .explain{gap:10px}.study .record .side{overflow-wrap:anywhere}.study .record .side.unknown{font-size:.75rem;max-width:84px}.study .detail .line{gap:4px}.study .cell input[placeholder="Not provided"]:placeholder-shown{font-size:.813rem}.study .record .pref .ticker{white-space:normal}}
+.study .facts{align-items:start}.study .facts .rlabel{padding-top:8px}.study .locked .rlabel{padding:0}.study .text:disabled{color:var(--muted-foreground)}.study .alerttext{color:var(--negative)}.study .record .pref{cursor:pointer}.study .record .pref:hover .ticker{text-decoration:underline;text-underline-offset:3px}.study .record .pref:hover .rank{text-decoration:none}.study .entry[aria-invalid=true]{border-color:var(--negative)}.study .field:has(input:placeholder-shown:not(:focus)) input{font-size:.875rem}
+@container(max-width:705px){.study .facts .rlabel{padding:0}.study .record .range{min-height:20px}.study .field:has(input:placeholder-shown:not(:focus)) input{font-size:.8125rem}}
+</style></head>
+<body>
+<div class="tools" id="tools">
+<select id="sample" aria-label="Review scenario">
+<option value="saved">Saved policy</option><option value="short">Targets short by 0.25 pp</option><option value="etfs">ETF order &amp; wash restriction</option><option value="active">Active transition</option><option value="paused">Paused transition</option><option value="invalid">Tax rate error</option><option value="first">First use</option></select>
+<select id="width" aria-label="Available width"><option value="">Fit panel</option><option value="1169">Desktop · 1,169</option><option value="753">Tablet · 753</option><option value="390">Mobile · 390</option><option value="320">Narrow · 320</option></select>
+<label><input type="checkbox" id="dark">Dark</label><button id="reset">Reset</button>
+<p>Synthetic data · No changes are saved. Try a target or open a sleeve. Widths exclude navigation and fit this panel.</p>
+</div>
+<div class="study" id="study"><main class="paper" id="paper"></main><dialog id="confirm" aria-labelledby="question"></dialog></div>
+<script>
+const $=id=>document.getElementById(id), esc=s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')
+const params=new URLSearchParams(location.search)
+if(params.get('raw'))$('tools').hidden=true
+$('dark').checked=params.has('dark')
+$('sample').value=params.get('state')||'saved'
+const limit='<span class="chev" aria-hidden="true"></span>'
+const tick='<svg class="check" aria-hidden="true" width="16" height="16" viewBox="0 0 16 16"><path d="m2 8 4 4 8-9" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" fill="none"/></svg>'
+const plus='<svg width="15" height="15" aria-hidden="true" viewBox="0 0 16 16"><path d="M2 8h12M8 2v12" stroke="currentColor" stroke-width="1.5"/></svg>'
+const original=[
+ ['US equities','63.60','60.00','2.00',['ITOT','VTI','SCHB'],'Above'],
+ ['Developed markets','18.00','21.00','2.00',['VEA','IEFA'],'Below'],
+ ['Emerging markets','5.40','6.00','1.00',['VWO','IEMG'],'Within'],
+ ['Municipal bonds','10.00','10.00','1.00',['VTEB','MUB'],'Within'],
+ ['Cash','3.00','3.00','1.00',[],'Within']
+]
+const init={gain:'12500.00',tax:'0.00',st:'37.00',lt:'20.00',sc:'1250.00',lc:'0.00',sy:'-450.75',ly:'6840.20',retain:'3000.00',pct:'3.00',loss:'100.00',exit:'full'}
+let rows,open,roles,vals,first,managed,wash,locked,dirty,review,attempt,mode,us,cash,alerts,changedMap
+function reset(){
+ mode=$('sample').value; first=mode==='first';wash=mode==='etfs';managed=['active','paused'].includes(mode)?mode:'not started'
+ locked=managed!=='not started';review=false;changedMap=false
+ rows=first?[]:original.map(([name,w,t,b,list,status],i)=>({key:i,name,w,t,b,list:list.slice(),status}))
+ us=first?'':0;cash=first?'':4;open=wash?0:null;roles=false;alerts={}
+ vals=first?{...init,st:'',lt:'',gain:'0.00',tax:'',sc:'0.00',sy:'0.00',ly:'0.00',exit:'hold'}:{...init}
+ dirty=mode==='short'||mode==='invalid';attempt=false
+ if(mode==='short')rows[0].t='59.75'
+ if(mode==='invalid')vals.st='120'
+ draw()
+}
+function val(s){return /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(s.trim())}
+function math(values){
+ if(!values.every(val))return null
+ const scale=Math.max(2,...values.map(x=>x.trim().split('.')[1]?.length||0))
+ const nums=values.map(x=>{let [a,b='']=x.trim().split('.');return BigInt(a+b.padEnd(scale,'0'))})
+ return {nums,fmt:n=>{let s=(n<0n?-n:n).toString().padStart(scale+1,'0');return (n<0n?'−':'')+s.slice(0,-scale)+'.'+s.slice(-scale).replace(/(\d\d\d*?)0+$/,'$1')}}
+}
+function fmt(x,usd=true){
+ if(!x)return ''
+ let m=math([x]);if(!m)return x
+ let s=m.fmt(m.nums[0])
+ return usd?s.replace(/\B(?=(\d{3})+\.)/g,','):s
+}
+function range(r){
+ let m=math([r.t,r.b]);if(!m||m.nums.some(x=>x<0n))return 'Unavailable'
+ let [t,b]=m.nums;return m.fmt(t-b)+'–'+m.fmt(t+b)+'%'
+}
+function same(a,b){let n=math([a,b]);return n&&n.nums[0]===n.nums[1]}
+function status(r){
+ const o=original[r.key]
+ return !changedMap&&o&&same(o[2],r.t)&&same(o[3],r.b)?o[5]:!o||changedMap?'—':'Edited'
+}
+function btn(id,label,style='text',extra=''){return `<button type="button" class="${style}" id="${id}" ${extra}>${label}</button>`}
+function amount(x){let v=fmt(x,true);return !v||!val(x)?v:v.startsWith('−')?'−$'+v.slice(1):'$'+v}
+function field(id,label,value,unit='$',inline=false,blank='',read=false){
+ const money=unit==='$',v=money?amount(value):fmt(value,false)
+ let name=esc(label),cap=inline?`<label class="m" for="${id}">${id.startsWith('t_')?'Target':'Band (±)'}</label>`:`<label for="${id}">${name}</label>`
+ if(read)return `<div>${cap}<div class="read">${!v?'Not provided':money?v:v+unit}</div></div>`
+ let title=unit?' '+unit:''
+ return `<div class="cell">${cap}<div class="${money?'money':'field'}">${money?'<span class="unit" aria-hidden="true">$</span>':''}<input id="${id}" aria-label="${name+title}" aria-describedby="e${id}" type="text" inputmode="decimal" autocomplete="off" data-num value="${esc(v)}" placeholder="${blank}">${money?'':`<span class="unit" aria-hidden="true">${unit}</span>`}</div><p class="err" id="e${id}"></p></div>`
+}
+function fact(label,a,b,unit='$'){
+ return `<div class="rlabel">${label}</div>`+[[a,'Short-term'],[b,'Long-term']].map(([id,term])=>`<div><span class="nlabel">${term}</span>${field(id,term+' '+label.toLowerCase(),vals[id],unit,false,id==='st'||id==='lt'?'Not provided':'',locked).replace(/<label .*?<\/label>/,'')}</div>`).join('')
+}
+function selection(tag,label,slot,forbidden){
+ return `<div><label for="${tag}">${label}</label><select id="${tag}">${tag==='cash'||slot===''?`<option value="">${tag==='cash'?'None':'Select a sleeve'}</option>`:''}${rows.map(r=>`<option value="${r.key}" ${r.key===slot?'selected':''} ${r.key===forbidden?'disabled':''}>${esc(r.name)}</option>`).join('')}</select></div>`
+}
+function roleEditor(){return `<div class="detail" id="role-panel"><div class="grid">${selection('us','US equities · Required',us,cash)}${selection('cash','Cash · Optional',cash,us)}</div><p class="hint">Individual US stocks and completion funds belong to the US sleeve. Cash can use a separate sleeve.</p></div>`}
+function details(r,i){
+ let k=r.key,name=esc(r.name)
+ return `<div class="detail" id="detail${k}"><div class="grid"><div><label for="name${k}">Sleeve name</label><input class="entry" id="name${k}" value="${name}"><div class="toolsrow">${btn('up'+k,'Move up','btn',i===0?'disabled':'')}${btn('down'+k,'Move down','btn',i===rows.length-1?'disabled':'')}${us===k?'':btn('del'+k,'Remove sleeve','text danger')}</div>
+ ${us===k?`<p class="hint">Required US sleeve. Assign the role to another sleeve before removing this one.</p>${!changedMap&&k===0?'<p class="hint">Approved ETFs make up 65.00% of US equities.</p>':''}`:cash===k?'<p class="hint">This sleeve includes cash.</p>':''}
+ </div><div><h3>ETF preference</h3>
+ ${r.list.map((s,j)=>`<div class="line"><div><span class="rank">${j+1}</span> <b class="ticker">${s}</b></div><div class="actions">${btn('prev'+j,'Up','btn',`aria-label="Move ${s} up" ${j===0?'disabled':''}`)}${btn('next'+j,'Down','btn',`aria-label="Move ${s} down" ${j===r.list.length-1?'disabled':''}`)}${btn('remove'+j,'Remove','text danger',`aria-label="Remove ${s}"`)}</div></div>${wash&&s==='ITOT'?'<p class="note warn"><b>ITOT restricted.</b> Do not buy through <time>2027-01-07</time>. Eligible again <time>2027-01-08</time>.</p>':''}`).join('')||'<p class="dim">No ETFs listed.</p>'}
+ <label style="margin-top:12px" for="ticker">ETF ticker</label><div class="toolsrow" style="margin-top:0"><input class="entry" id="ticker" maxlength="14" autocapitalize="characters" autocomplete="off" aria-describedby="tickerErr">${btn('addETF','Add ETF','btn')}</div>
+ <p id="tickerErr" class="err" role="alert">${esc(alerts.ticker||'')}</p>
+ <p class="hint">Only a wash-sale restriction moves a lower-ranked ETF up. A missing price doesn’t change the order.</p>
+ <p class="hint">Listing two ETFs as substitutes doesn’t guarantee a wash sale is avoided.</p></div></div></div>`
+}
+function row(r,i){
+ const k=r.key,name=esc(r.name),expanded=open===k
+ const ranks=r.list.map((s,j)=>`<span class="ticker"><span class="rank">${j+1}</span>${s}</span>`).join('')
+ return `<div class="record ${expanded?'open':''}" role="group" aria-label="${name}">
+ <div class="identity">${btn('show'+k,limit+`<span>${name}</span>`,'text subject',`aria-label="Edit ${name} and ETF preference" aria-expanded="${expanded}"`)}</div>
+ <div class="wgt" id="weight${k}"><span class="m">Current</span>${r.w&&!changedMap?r.w+'%':'Unavailable'}</div>
+ ${field('t_'+k,'Target for '+r.name,r.t,'%',true)}
+ ${field('b_'+k,'Drift band for '+r.name,r.b,'pp',true)}
+ <div class="range"><span class="m">Range</span><span id="range${k}">${range(r)}</span></div>
+ <div class="side" id="side${k}">${status(r)}</div>
+ <div class="pref"><span class="m">ETF preference</span>${ranks||'<span class="dim">None</span>'}${wash&&r.list.includes('ITOT')?'<span class="warn">ITOT restricted</span>':''}</div>
+ </div>${expanded?details(r,i):''}`
+}
+function targets(){
+ return `<section class="block"><div class="line titleline"><div class="flex"><h2>Allocation targets</h2>${rows.length?`<span class="dim">${rows.length} sleeve${rows.length===1?'':'s'}</span>`:''}</div>
+ <div class="actions titleactions">${rows.length?btn('roles',limit+'Sleeve roles','text',`aria-expanded="${roles}"`):''}${btn('add',plus+'Add sleeve','btn')}</div></div>
+ ${roles?roleEditor():''}
+ ${!rows.length?'<div class="empty"><h3>Set your first allocation</h3><p>Add a US equities sleeve, then any other investments and cash. Targets must total exactly 100%.</p><p class="hint">Defaults apply only after you save.</p></div>':`
+ <div class="book"><div class="cols" aria-hidden="true">${['Sleeve','Current','Target','Band (±)','Range','Status','ETF preference'].map(x=>`<b>${x}</b>`).join('')}</div>${rows.map(row).join('')}</div>
+ <div class="line sum"><div class="total" aria-live="polite" tabindex="-1" id="total"></div><span class="dim">Bands use percentage points. Being outside a range doesn’t authorize a sale.</span></div>
+ ${changedMap?'<p class="note warn">Current weights are unavailable until the new assignments are saved and checked.</p>':''}
+ ${us===''?'<p class="note bad">Choose a US equities sleeve under Sleeve roles.</p>':''}`}
+ ${first?'<p class="note warn">Wash-sale restrictions are unavailable. Check Wash Sales after syncing the portfolio.</p>':''}
+ </section>`
+}
+function rules(){
+ return `<section class="block"><div class="rowtitle"><h2>Stock sales and limits</h2>${btn('jump','Transition '+(managed==='not started'?'not started':managed)+' ↓','text small')}</div>
+ <div class="grid three"><fieldset><legend>Individual stocks</legend><div class="flex optrow">${[['hold','Hold'],['full','Exit all over time']].map(([v,l])=>`<label class="option"><input type="radio" name="exit" value="${v}" ${v===vals.exit?'checked':''}>${l}</label>`).join('')}</div>
+ <p class="hint" id="exitHint"></p></fieldset>
+ <div>${field('gain','Gross gains allowed',vals.gain,'$',false,'Uncapped')}<p class="hint">Sum of positive gains by lot. Losses don’t reduce this amount.</p></div>
+ <div>${field('tax','Maximum added tax',vals.tax,'$',false,'Uncapped')}<p class="hint">At $0.00, gains can still qualify if modeled tax doesn’t rise.</p></div></div>
+ <div class="explain"><p><b>Plan limits</b> Leave a field blank for no cap. A $0.00 gross gain limit rules out sales at a gain.${locked?' Shared limits also apply across plans.':''}</p>
+ <p id="gainRule"><b>Stock sales at a gain</b> Sell at least $1,000.00 more stock than the best valid plan without gains. A smaller increase qualifies only if it finishes the exit.</p>
+ <p><b>IVV comparison</b> A gap that widens beyond 1 pp per stock or 2 pp per sector triggers a warning, not a block.</p>
+ <p><b>Always held</b> Completion funds such as VB and VXF, and strategic ETF lots at a gain or breakeven.</p></div>
+ <details class="foot"><summary>${limit}How do the two limits interact?</summary><p class="txt">A $500.00 gain and a $500.00 loss still use $500.00 of the gross gain limit. If modeled tax is unchanged, they use $0.00 of the added tax limit. Both limits must be met.</p></details>
+ </section>`
+}
+function taxes(){
+ return `<section class="block"><div class="rowtitle"><h2>Tax facts</h2>${locked?'<span class="dim">Locked · 2026 transition</span>':''}</div>
+ ${locked?'<p style="margin-bottom:12px">Finish the transition to edit these facts. Pausing keeps them locked.</p>':''}
+ <div class="facts ${locked?'locked':''}"><div class="label">Actual amounts and rates</div><div class="label">Short-term</div><div class="label">Long-term</div>
+ ${fact('Marginal tax rate','st','lt','%')}${fact('Loss carryforward','sc','lc')}${fact('Realized gain or loss this year','sy','ly')}</div>
+ ${locked?'':'<p class="hint fact-help">Enter rates from 0 to 100%. Missing rates make tax estimates unavailable. Use a minus sign for realized losses.</p>'}
+ <div class="grid rule"><div>${field('retain','Retained-loss target',vals.retain,'$',false,'',locked)}</div><p class="small">Limits how much loss earns discounted credit, not how much you can harvest. The model allows up to $3,000.00 against ordinary income and values carryforwards at half the long-term tax rate.</p></div></section>
+ <section class="block"><div class="rowtitle"><h2>ETF loss harvesting</h2></div><div class="grid">
+ ${field('pct','Minimum loss as a share of sale value',vals.pct,'%')}${field('loss','Minimum loss per lot',vals.loss)}</div>
+ <p class="hint fact-help">Each ETF lot must meet both minimums on the shares sold. Zero turns off that minimum. Neither applies to individual stocks.</p>
+ <details class="foot"><summary>${limit}When can an ETF be sold?</summary><p class="txt">The loss must reduce modeled tax and pass wash-sale checks. A nonzero target also requires a funded replacement in the same sleeve. At a zero target, a qualifying loss sale needs no replacement.</p></details></section>`
+}
+function lifecycle(){
+ let active=managed==='active',paused=managed==='paused',ended=managed==='finished'
+ return `<section class="block" id="transition"><div class="rowtitle"><div class="flex"><h2 tabindex="-1" id="life">Managed transition</h2><span class="dim">${active?'Active · 2026':paused?'Paused · 2026':ended?'Finished · 2026':'Not started'}</span></div>
+ ${locked?`<div class="actions">${btn('pause',active?'Pause transition':'Resume transition','btn')}${btn('finish','Finish transition…','text')}</div>`:''}</div>
+ ${locked||ended?`<p>${ended?'Historical estimates. Review actual year-to-date results before starting again.':'These are planning estimates, not actual year-to-date results.'}</p><table class="budget foot"><thead><tr><th>2026 transition</th><th>Gross gains</th><th>Added tax</th></tr></thead>
+ <tbody><tr><td>Opening limit</td><td>$7,500.00</td><td>$1,500.00</td></tr><tr><td>Saved limit per plan</td><td>$12,500.00</td><td>$0.00</td></tr><tr><td>Shared limit</td><td>$7,500.00</td><td>$0.00</td></tr><tr><td>Counted to date</td><td>$500.00</td><td>$0.00</td></tr><tr><td>Remaining</td><td>$7,000.00</td><td>$0.00</td></tr></tbody></table><p class="hint">Counted estimates: −$500.00 short-term and +$500.00 long-term. Tax is recalculated across all counted plans.</p><p class="hint">The tighter limit applies across all plans. Each plan must also meet its own limits. Pausing doesn’t reset usage.</p><p class="note warn">Skipped losses or other trades can leave less available than shown.</p>`:''}
+ ${!locked?`<p class="txt${ended?' foot':''}">Share gain and tax limits across plans. Starting locks your saved tax facts, including year-to-date amounts, until you finish.</p>
+ ${first?'<p class="hint">Save your policy and sync the portfolio before starting.</p>':`<p class="hint" id="startReason"></p>
+ ${btn('review',limit+'Review saved facts and limits','text foot',`aria-expanded="${review}"`)}
+ ${review?`<div class="detail"><h3>Opening tax facts · 2026</h3><table class="budget"><thead><tr><th>Saved facts</th><th>Short-term</th><th>Long-term</th></tr></thead>
+ <tbody><tr><td>Rates</td><td>37.00%</td><td>20.00%</td></tr><tr><td>Loss carryforward</td><td>$1,250.00</td><td>$0.00</td></tr><tr><td>Realized this year</td><td>−$450.75</td><td>+$6,840.20</td></tr></tbody></table>
+ <p class="foot">Gross gains allowed: $12,500.00 · Maximum added tax: $0.00</p><p class="hint">Retained-loss target: $3,000.00 · Ordinary deduction limit: $3,000.00 · Carryforward credit: 50% of the long-term rate.</p>
+ <label class="tick foot"><input type="checkbox" id="reviewed">I reviewed my saved 2026 tax facts and opening limits.</label><div class="end">${btn('start','Start managed transition','btn main','disabled')}<span class="dim">Does not sync, plan or trade.</span></div></div>`:''}`}`:''}
+ </section>`
+}
+function draw(focus){
+ $('paper').innerHTML=`<header id="head" class="head"><h1>Allocation policy</h1><div class="actions"><span class="status" id="status" role="status"></span>${btn('save','Save policy','btn main')}</div></header>
+ <p id="notice" role="status" hidden class="note"></p>${targets()}${rules()}${taxes()}${lifecycle()}`
+ update()
+ if(focus&&$(focus))$(focus).focus({preventScroll:true})
+}
+function update(){
+ const problem=[]
+ const set=(id,msg)=>{
+   if(!$(id))return
+   const e=$('e'+id);if(!e)return
+   e.innerText=msg
+   $(id).setAttribute('aria-invalid',msg?'true':'false')
+   if(msg)problem.push(id)
+ }
+ const valsAll=rows.map(r=>r.t)
+ const m=math([...valsAll,'100'])
+ let fix='Enter every target'
+ let exact=false
+ if(rows.length){
+   const target=m?.nums.at(-1),sum=m?.nums.slice(0,-1).reduce((a,b)=>a+b,0n)
+   exact=!!m&&target===sum
+   if(m&&!exact)fix=(target>sum?'Add ':'Reduce by ')+m.fmt(target>sum?target-sum:sum-target)+' pp to reach 100%'
+   $('total').innerHTML=`<b>Total target</b><strong>${m?m.fmt(sum)+'%':'Unavailable'}</strong>`+(exact?'':`<span class="bad">${m?(target>sum?'Add ':'Reduce by ')+m.fmt(target>sum?target-sum:sum-target)+' pp to reach 100%.':'Enter every target.'}</span>`)
+ }
+ for(let r of rows){
+   const k=r.key, amount=math([r.t,'0','100'])
+   set('t_'+k,!amount||amount.nums[0]<0n||amount.nums[0]>amount.nums[2]?'Enter 0–100%.':'')
+   set('b_'+k,!val(r.b)||math([r.b]).nums[0]<0n?'Enter 0 or more.':'')
+   $('range'+k).textContent=range(r)
+   const s=status(r);$('side'+k).textContent=s;$('side'+k).className='side'+(s==='Above'||s==='Below'?' warn':s==='Unavailable'?' unknown':'')
+ }
+ for(let key of Object.keys(vals)){
+   if(!$(key)||key==='exit')continue
+   const x=vals[key],n=math([x,'100']),optional=['st','lt','gain','tax'].includes(key)
+   let msg=''
+   if(x===''&&optional)msg=''
+   else if(!n)msg='Enter an amount.'
+   else if(['st','lt','pct'].includes(key)&&(n.nums[0]<0n||n.nums[0]>n.nums[1]))msg='Enter a percentage from 0 to 100.'
+   else if(!['sy','ly'].includes(key)&&n.nums[0]<0n)msg='Enter zero or more.'
+   else if(key==='st'&&val(vals.lt)){let [a,b]=math([x,vals.lt]).nums;if(a<b)msg='Enter a rate at least as high as the long-term rate.'}
+   set(key,msg)
+ }
+ $('exitHint').textContent=vals.exit==='hold'?'No individual stock sales. ETF targets don’t change this.':'Target zero stocks over time, not necessarily in one plan.'
+ $('gainRule').hidden=vals.exit!=='full'
+ const issues=problem.length||!exact||us===''||rows.some(r=>!r.name.trim())
+ $('head').className='head'+(dirty?' edited':first?' start':'')
+ $('status').innerHTML=first&&!dirty?'Not yet saved':dirty?(problem.length?btn('errors',problem.length+' field'+(problem.length===1?'':'s')+' to correct ↓','text bad'):!exact?btn('toTotal',fix+' ↓','text bad review-sum'):us===''?'Choose a US sleeve':'Unsaved changes'):tick+'Saved'
+ $('save').disabled=!!issues||!dirty
+ if($('review')){
+  $('review').disabled=dirty
+  $('startReason').textContent=dirty?'Save and review your changes before starting.':''
+  if($('reviewed')){$('reviewed').disabled=dirty;$('start').disabled=dirty||!$('reviewed').checked}
+ }
+ if($('toTotal'))$('toTotal').onclick=()=>jump('total')
+ if($('errors'))$('errors').onclick=()=>$(problem[0]).focus()
+}
+function notice(s){$('notice').textContent=s;$('notice').hidden=false}
+function change(mapping=false){dirty=true;changedMap=changedMap||mapping;$('notice').hidden=true;if($('reviewed'))$('reviewed').checked=false}
+function dialog(title,body,cancel,ok,next){
+ const d=$('confirm'),prior=document.activeElement
+ d.innerHTML=`<h2 id="question">${title}</h2><p>${body}</p><div class="line">${btn('back',cancel,'btn','autofocus')}${btn('ok',ok,'btn danger')}</div>`
+ d.showModal();$('back').onclick=()=>d.close();$('ok').onclick=()=>{d.close();next()}
+ d.onclose=()=>{if(prior.isConnected)prior.focus({preventScroll:true})}
+}
+function jump(id){$(id)?.focus({preventScroll:true});$(id)?.scrollIntoView({block:'center'})}
+function sampleOnly(){notice('Design study only. No data was saved.');$('notice').scrollIntoView({block:'center'})}
+$('paper').addEventListener('input',e=>{
+ const a=e.target
+ if(!a.hasAttribute('data-num'))return
+ let [key,n]=a.id.split('_')
+ if(n!=null)rows.find(r=>r.key===+n)[key]=a.value
+ else vals[key]=a.value
+ change();update()
+})
+$('paper').addEventListener('focusin',e=>{let a=e.target;if(a.hasAttribute('data-num')){let [key,n]=a.id.split('_');a.value=n!=null?rows.find(r=>r.key===+n)[key]:vals[key]}})
+$('paper').addEventListener('focusout',e=>{let a=e.target;if(a.hasAttribute('data-num'))a.value=a.parentNode.className==='money'?amount(a.value):fmt(a.value,false)})
+$('paper').addEventListener('change',e=>{
+ let a=e.target
+ if(a.name==='exit'){change();vals.exit=a.value;update()}
+ if(a.id==='reviewed')update()
+ if(a.id.startsWith('name')){
+ let r=rows.find(r=>'name'+r.key===a.id);r.name=a.value.trim();change();$('show'+r.key).lastChild.textContent=r.name||'Name required';update()
+ }
+ if(a.id==='cash'||a.id==='us'){change(true);let v=a.value===''?'':+a.value;if(a.id==='us')us=v;else cash=v;draw(a.id)}
+})
+$('paper').addEventListener('keydown',e=>{if(e.target.id==='ticker'&&e.key==='Enter')$('addETF').click()})
+$('paper').addEventListener('click',e=>{
+ if(e.target.closest('.pref')){e.target.closest('.record').querySelector('.subject').click();return}
+ const a=e.target.closest('button');if(!a)return
+ const id=a.id,k=open,i=rows.findIndex(r=>r.key===open),r=rows[i]
+ const item=+(id.match(/\d+$/)||['0'])[0]
+ if(id==='save'||id==='start'){sampleOnly();return}
+ if(id==='roles'){roles=!roles;draw(id);return}
+ if(id==='jump'){jump('life');return}
+ if(id==='review'){review=!review;draw(id);if(review)jump('reviewed');return}
+ if(id==='pause'){managed=managed==='paused'?'active':'paused';draw(id);return}
+ if(id==='finish'){dialog('Finish managed transition?','This ends the transition and unlocks tax facts. Counted estimates won’t be added to actual year-to-date amounts. Review actuals before starting again.','Keep transition','Finish and unlock',()=>{managed='finished';locked=false;draw();jump('life')});return}
+ if(id.startsWith('show')){open=open===item?null:item;alerts={};draw(id);return}
+ if(id==='add'){
+   const key=Math.max(5,...rows.map(r=>r.key))+1
+   rows.push({key,name:'New sleeve',t:'',b:'',w:null,list:[]});open=key;roles=us==='';change();draw();jump('name'+key);$('name'+key).select();return
+ }
+ if(!r)return
+ if(id==='del'+k){dialog('Remove '+esc(r.name)+'?','This also removes its ETF list. The change takes effect only when you save. Every noncash holding must still have a sleeve.','Keep sleeve','Remove sleeve',()=>{if(cash===k)cash='';rows.splice(i,1);open=null;change(true);draw();jump('add')});return}
+ if(id==='up'+k||id==='down'+k){let to=i+(id.startsWith('up')?-1:1);rows.splice(i,1);rows.splice(to,0,r);change();draw();jump('show'+k);return}
+ if(id==='addETF'){
+  const t=$('ticker').value.trim().toUpperCase(),dupe=rows.find(row=>row.list.includes(t))
+  const msg=!/^[A-Z][A-Z0-9.-]*$/.test(t)?'Enter an ETF ticker.':['VB','VXF'].includes(t)?t+' is a protected completion fund. Choose another ETF.':dupe?t+' is already listed under '+dupe.name+'. Each ticker can appear only once.':''
+  $('tickerErr').textContent=msg;$('ticker').setAttribute('aria-invalid',!!msg)
+  if(msg){$('ticker').focus();return}
+  r.list.push(t);change(true);draw('ticker');return
+ }
+ if(id.startsWith('remove')){r.list.splice(item,1);change(true);draw('ticker');return}
+ if(id.startsWith('prev')||id.startsWith('next')){let to=item+(id.startsWith('prev')?-1:1);r.list.splice(to,0,r.list.splice(item,1)[0]);change();draw((to===0?'next':'prev')+to);return}
+})
+function size(){$('study').style.width=$('width').value?$('width').value+'px':'100%';$('study').classList.toggle('dark',$('dark').checked)}
+$('width').onchange=$('dark').onchange=size
+$('sample').onchange=reset;$('reset').onclick=reset
+size();reset()
+</script></body></html>

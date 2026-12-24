@@ -42,7 +42,9 @@ Decision variables: $s_l \in [0, \text{remaining}_l]$ (shares sold from lot $l$)
 
 Use the [shared tax model](../02_technical_specification.md#62-exact-irs-stlt-tax-netting) to enumerate affine regions by sign, cross-netting, deduction and retained-loss breakpoints. Solve convex subproblems with CVXPY and OSQP, with CLARABEL fallback. The search limits harvest variants and repair attempts; it does not enumerate all lot sets or quantities.
 
-Consolidate orders by side and ticker. Preserve exact positive SELL quantities up to each frozen lot balance. Floor BUYs to the 0.01-share grid, repair and re-evaluate the actual legs. Rounding may change the tax region. Neither floating tolerance nor a solver objective can waive an exact check.
+Round each continuous SELL proposal independently to the nearest **0.001 share** (ties to even) using exact arithmetic, capped at the frozen remaining balance. Prefer exact full exits over otherwise equivalent partial sales. Preserve mandatory full wash clearances. Omit zeros and empty orders or groups; sum the surviving allocations exactly by ticker. Fund BUYs from actual proceeds and available balances on the **0.01-share** grid.
+
+Rebuild and validate the basket after each change. Try local grid repairs (for example, trim a marginal gain lot or reconcile cash on the two share grids) before coarse scaling. For partial stock sales with the same ticker, term and exact per-share gain, compare an alternative that concentrates the sale into fewer lots while respecting selected-lot minimums. All alternatives, scaled proposals and group recalculations use the same grids. Reject off-grid allocations independently, even when their sum is on-grid. Rank only validated baskets. Rounding may change the tax region. Neither floating tolerance nor a solver objective can waive an exact check.
 
 ## Validate hard limits
 

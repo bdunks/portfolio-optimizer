@@ -21,12 +21,13 @@ import cvxpy as cp
 from app.domain.allocation import resolve_cash
 from app.domain.decimal_math import (
     BUY_SHARE_INCREMENT,
+    SELL_SHARE_INCREMENT,
+    ceil_to_increment,
     decimal_or_fraction,
     exact_difference,
     exact_product,
     exact_sum,
     floor_to_increment,
-    fraction_is_decimal_terminating,
     fraction_to_decimal,
     fraction_to_decimal_preserving_sign,
     share_quantity_floor,
@@ -89,8 +90,6 @@ from app.schemas import OptimizerMode
 _ZERO = Decimal(0)
 _ONE = Decimal(1)
 _HUNDRED = Decimal(100)
-_SOLVER_ROUNDING_TOLERANCE = Decimal("1e-5")
-_SUBSET_MIN_SELL_SHARES = Decimal("0.001")
 _QUANTITY_GRID_SEARCH_INCOMPLETE = (
     "share_quantity_grid_search_incomplete_continuous_relaxation_repaired"
 )
@@ -98,7 +97,7 @@ type _HarvestDepth = tuple[tuple[str, ...], frozenset[str], str | None]
 
 _HARVEST_VARIANT_LIMIT = 4
 _HARVEST_VARIANTS_TRUNCATED = "etf_harvest_variants_truncated"
-OPTIMIZER_IMPLEMENTATION_VERSION = "m-020-phase-c-search"
+OPTIMIZER_IMPLEMENTATION_VERSION = "sell-grid-v1"
 
 
 @dataclass(frozen=True, slots=True)
@@ -173,14 +172,6 @@ class _SaleCandidate:
     gain_total_exact: Fraction = Fraction(0)
     sleeve: str | None = None
     rank_components: tuple[Fraction, ...] = ()
-
-    def share_ceiling(self, gain_budget: Fraction | None) -> Decimal:
-        """An individual gain cannot exceed the entire gross cap, even with offset losses."""
-        if gain_budget is not None and self.gain_total_exact > gain_budget:
-            ceiling = Fraction(self.maximum_shares) * Fraction(gain_budget) / self.gain_total_exact
-            if fraction_is_decimal_terminating(ceiling):
-                return fraction_to_decimal(ceiling)
-        return self.maximum_shares
 
     def diagnostic_row(self) -> dict[str, object]:
         return {
@@ -1232,7 +1223,7 @@ def _model_region(
         minimum = mandatory_clearance_shares.get(lot_id, _ZERO)
         if request.sell_lot_ids is not None and lot_id in request.sell_lot_ids:
             # Enforce the minimum positive lot sale floor for lots selected in group re-solve.
-            minimum = max(minimum, min(_SUBSET_MIN_SELL_SHARES, candidate.maximum_shares))
+            minimum = max(minimum, SELL_SHARE_INCREMENT)
         if minimum > _ZERO:
             constraints.append(variable >= _cp_float(minimum))
     for variable, candidate in zip(buy_vars, screen.buys, strict=True):
@@ -1552,9 +1543,6 @@ def _canonical_legs(
 def _decimal_solution(
     value: object,
     maximum: Decimal,
-    minimum: Decimal = _ZERO,
-    snap_tolerance: Decimal = _ZERO,
-    relative_ceiling: bool = False,
 ) -> Decimal:
     if value is None:
         return _ZERO
@@ -1579,119 +1567,86 @@ def _decimal_solution(
         raw = min(Decimal(str(value)), maximum)
     except ArithmeticError, TypeError, ValueError:
         return _ZERO
-    if minimum == _ZERO and snap_tolerance > _ZERO and raw <= snap_tolerance:
-        return _ZERO
-    if minimum > raw and minimum - raw <= snap_tolerance:
-        raw = minimum
-    # Solver error near a full stock exit or binding cap scales with the quantity.
-    ceiling_tolerance = snap_tolerance * max(_ONE, maximum) if relative_ceiling else snap_tolerance
-    if ceiling_tolerance > _ZERO and maximum - raw <= ceiling_tolerance:
-        raw = maximum
     return raw
 
 
-def _scaled_legs(
-    legs: tuple[ConsolidatedLeg, ...],
-    factor: Decimal,
-    mandatory_clearance_shares: tuple[tuple[str, Decimal], ...] = (),
-) -> tuple[ConsolidatedLeg, ...]:
-    required_clearance = dict(mandatory_clearance_shares)
-    scaled: list[ConsolidatedLeg] = []
-    for leg in legs:
-        if leg.side == "SELL":
-            allocations = tuple(
-                LotAllocation(
-                    row.broker_lot_id,
-                    required_clearance.get(row.broker_lot_id, exact_product(row.shares, factor)),
-                )
-                for row in leg.selected_lots
-            )
-            allocations = tuple(row for row in allocations if row.shares > 0)
-            shares = exact_sum(row.shares for row in allocations)
-            if not allocations:
-                continue
-            scaled.append(
-                ConsolidatedLeg(
-                    leg.leg_id,
-                    leg.side,
-                    leg.ticker,
-                    shares,
-                    leg.estimated_unit_price_usd,
-                    allocations,
-                    (),
-                    leg.sequence,
-                    leg.group_ids,
-                )
-            )
-        else:
-            shares = floor_to_increment(exact_product(leg.shares, factor), BUY_SHARE_INCREMENT)
-            if shares <= 0:
-                continue
-            scaled.append(
-                ConsolidatedLeg(
-                    leg.leg_id,
-                    leg.side,
-                    leg.ticker,
-                    shares,
-                    leg.estimated_unit_price_usd,
-                    (),
-                    tuple(item.leg_id for item in scaled if item.side == "SELL"),
-                    1,
-                    leg.group_ids,
-                )
-            )
-    return tuple(scaled)
+def _sell_quantity(value: Decimal, maximum: Decimal) -> Decimal:
+    """Round to nearest (ties to even) without relying on the Decimal context."""
+    increment = Fraction(SELL_SHARE_INCREMENT)
+    units = round(Fraction(value) / increment)
+    return min(maximum, fraction_to_decimal(units * increment))
+
+
+def _close_equivalent_lots(
+    screen: _Screen, sales: tuple[Decimal, ...], minimums: tuple[Decimal, ...]
+) -> tuple[Decimal, ...]:
+    """Concentrate split stock sales without changing proceeds or exact ST/LT gains."""
+    groups: dict[tuple[str, str, Fraction], list[int]] = defaultdict(list)
+    for i, (sale, shares) in enumerate(zip(screen.sales, sales, strict=True)):
+        if "stock_exit" in sale.categories and 0 < shares < sale.maximum_shares:
+            unit_gain = sale.gain_total_exact / Fraction(sale.maximum_shares)
+            groups[sale.lot.ticker.upper(), sale.term, unit_gain].append(i)
+    result = list(sales)
+    for indices in groups.values():
+        if len(indices) < 2:
+            continue
+        remaining = exact_sum(exact_difference(sales[i], minimums[i]) for i in indices)
+        capacity = {
+            i: exact_difference(screen.sales[i].maximum_shares, minimums[i]) for i in indices
+        }
+        for i in sorted(
+            indices, key=lambda i: (capacity[i] == remaining, capacity[i]), reverse=True
+        ):
+            extra = min(remaining, capacity[i])
+            result[i] = exact_sum((minimums[i], extra))
+            remaining = exact_difference(remaining, extra)
+    return tuple(result)
 
 
 def _repair_and_validate(
     inputs: FinancialInputs,
-    legs: tuple[ConsolidatedLeg, ...],
-    mandatory_clearance_shares: tuple[tuple[str, Decimal], ...] = (),
-    minimum_sell_shares: tuple[tuple[str, Decimal], ...] = (),
-    harvest_buy_blockers: tuple[tuple[str, tuple[frozenset[str], ...]], ...] = (),
-    trace: Samples | None = None,
+    screen: _Screen,
+    raw: tuple[Decimal, ...],
+    minimums: tuple[Decimal, ...],
+    trace: Samples,
+    repair_row: dict[str, object],
     *,
     mode: OptimizerMode,
 ) -> tuple[tuple[ConsolidatedLeg, ...] | None, CandidateValidation | None, int]:
-    required_clearance = dict(mandatory_clearance_shares)
+    harvest_buy_blockers = screen.harvest_buy_blockers
     attempts = 0
-    minimums = dict(minimum_sell_shares)
     cash_assignment = resolve_cash(inputs.policy.allocation).assignment
 
-    def with_dependencies(
-        rows: tuple[ConsolidatedLeg, ...],
-    ) -> tuple[ConsolidatedLeg, ...]:
-        sell_ids = tuple(leg.leg_id for leg in rows if leg.side == "SELL")
-        return tuple(
-            replace(
-                leg,
-                depends_on_leg_ids=sell_ids if leg.side == "BUY" else (),
-                sequence=1 if leg.side == "BUY" else 0,
-            )
-            for leg in rows
-        )
-
-    def check(
+    def validate(
         rows: tuple[ConsolidatedLeg, ...],
         action: str,
         factor: Decimal,
-        trigger: tuple[str, ...] = (),
-    ) -> tuple[tuple[ConsolidatedLeg, ...], CandidateValidation]:
+        trigger: tuple[str, ...],
+    ) -> CandidateValidation:
         nonlocal attempts
-        filtered = with_dependencies(rows)
-        validation = validate_basket(inputs, filtered, mode=mode)
-        if trace is not None:
-            trace.add(
-                {
-                    "action": action,
-                    "factor": str(factor),
-                    "accepted": validation.accepted,
-                    "reasons": bounded(validation.reasons, len(validation.reasons)),
-                    "trigger": bounded(trigger, len(trigger)),
-                }
-                if trace.has_room
-                else None
-            )
+        attempts += 1
+        validation = validate_basket(inputs, rows, mode=mode)
+        trace.add(
+            {
+                "action": action,
+                "factor": str(factor),
+                "accepted": validation.accepted,
+                "reasons": bounded(validation.reasons, len(validation.reasons)),
+                "trigger": bounded(trigger, len(trigger)),
+            }
+            if trace.has_room
+            else None
+        )
+        return validation
+
+    def check(
+        rows: tuple[ConsolidatedLeg, ...],
+        sales: tuple[Decimal, ...],
+        action: str,
+        factor: Decimal,
+        trigger: tuple[str, ...],
+    ) -> tuple[tuple[ConsolidatedLeg, ...], CandidateValidation]:
+        validation = validate(rows, action, factor, trigger)
         if harvest_buy_blockers and not validation.accepted:
             sold_ids = {lot.broker_lot_id for leg in rows for lot in leg.selected_lots}
             drop_buys = {
@@ -1700,192 +1655,165 @@ def _repair_and_validate(
                 if any(ids.isdisjoint(sold_ids) for ids in blockers)
             }
             fallback = tuple(
-                leg for leg in filtered if leg.side != "BUY" or leg.ticker not in drop_buys
+                leg for leg in rows if leg.side != "BUY" or leg.ticker not in drop_buys
             )
-            if fallback != filtered:
-                attempts += 1
-                fallback_validation = validate_basket(inputs, fallback, mode=mode)
-                if trace is not None:
-                    trace.add(
-                        {
-                            "action": "drop_buy_missing_harvest_sale",
-                            "accepted": fallback_validation.accepted,
-                            "reasons": bounded(
-                                fallback_validation.reasons, len(fallback_validation.reasons)
-                            ),
-                            "trigger": bounded(validation.reasons, len(validation.reasons)),
-                        }
-                        if trace.has_room
-                        else None
-                    )
-                if fallback_validation.accepted:
-                    return fallback, fallback_validation
-        return filtered, validation
-
-    factors = (Decimal(1), Decimal("0.75"), Decimal("0.5"), Decimal("0.25"))
-    trigger: tuple[str, ...] = ()
-    for factor in factors:
-        attempts += 1
-        candidate = legs if factor == 1 else _scaled_legs(legs, factor, mandatory_clearance_shares)
-        candidate_clearance: dict[str, Fraction] = defaultdict(Fraction)
-        for leg in candidate:
-            if leg.side == "SELL":
-                for allocation in leg.selected_lots:
-                    candidate_clearance[allocation.broker_lot_id] += Fraction(allocation.shares)
-        if any(
-            candidate_clearance.get(lot_id, Fraction(0)) != Fraction(shares)
-            for lot_id, shares in required_clearance.items()
-        ):
-            mismatch = ("mandatory_clearance_quantity_mismatch",)
-            if trace is not None:
-                trace.add(
-                    {
-                        "action": "scale",
-                        "factor": str(factor),
-                        "accepted": False,
-                        "reasons": bounded(mismatch, len(mismatch)),
-                        "trigger": bounded(trigger, len(trigger)),
-                    }
-                    if trace.has_room
-                    else None
+            if fallback != rows:
+                alternative = validate(
+                    fallback, "drop_buy_missing_harvest_sale", factor, validation.reasons
                 )
-            trigger = mismatch
-            continue
-        filtered, validation = check(
-            candidate, "validate" if factor == 1 else "scale", factor, trigger
+                if alternative.accepted:
+                    return fallback, alternative
+        if validation.accepted:
+            concentrated = _close_equivalent_lots(screen, sales, minimums)
+            if concentrated != sales:
+                full = _canonical_legs(mode, inputs, screen, concentrated)
+                alternative = validate(full, "prefer_full_lots", factor, ())
+                if alternative.accepted and alternative.outcome_key < validation.outcome_key:
+                    return full, alternative
+        return rows, validation
+
+    trigger: tuple[str, ...] = ()
+    trials = [("validate", _ONE, raw)]
+    trials.extend(
+        ("scale", factor, raw) for factor in (Decimal("0.75"), Decimal("0.5"), Decimal("0.25"))
+    )
+    seen: set[tuple[Decimal, ...]] = set()
+    while trials:
+        action, factor, values = trials.pop(0)
+        sales = tuple(
+            max(minimum, _sell_quantity(exact_product(value, factor), sale.maximum_shares))
+            for sale, value, minimum in zip(screen.sales, values, minimums, strict=True)
         )
+        if sales in seen:
+            continue
+        seen.add(sales)
+        candidate = _canonical_legs(mode, inputs, screen, sales)
+        if action == "validate":
+            repair_row["before"] = quantities(candidate)
+        filtered, validation = check(candidate, sales, action, factor, trigger)
         trigger = validation.reasons
         if validation.accepted:
             return filtered, validation, attempts
-        if any(leg.side == "BUY" for leg in candidate) and (
-            "accounting:insufficient_cash" in validation.reasons
+        if action == "validate":
+            # Undo adverse rounding before shrinking unrelated sales. Keep mandatory exits fixed.
+            gain_bound = (
+                "gain_budget_usd_exceeded" in trigger
+                or "transition_gain_budget_exceeded" in trigger
+            )
+            tax_bound = (
+                "max_incremental_tax_cost_exceeded" in trigger
+                or "transition_cumulative_tax_cost_exceeded" in trigger
+            )
+            adjusted = list(sales)
+            # Prefer one marginal lot over reopening multiple complete exits.
+            marginal: list[int] = []
+            for index, (sale, shares, value, minimum) in enumerate(
+                zip(screen.sales, sales, raw, minimums, strict=True)
+            ):
+                if shares > minimum and sale.gain_total_exact > 0 and (gain_bound or tax_bound):
+                    marginal.append(index)
+                if (
+                    shares > minimum
+                    and shares > value
+                    and (sale.gain_total_exact > 0 or not (gain_bound or tax_bound))
+                ):
+                    adjusted[index] = exact_difference(shares, SELL_SHARE_INCREMENT)
+                elif tax_bound and sale.gain_total_exact < 0 and 0 < shares < value:
+                    adjusted[index] = exact_sum((shares, SELL_SHARE_INCREMENT))
+            if tuple(adjusted) != sales:
+                trials.insert(0, ("repair_rounding", _ONE, tuple(adjusted)))
+            if marginal:
+                index = min(
+                    marginal,
+                    key=lambda i: (
+                        sales[i] == screen.sales[i].maximum_shares,
+                        sales[i] <= raw[i],
+                        -screen.sales[i].gain_total_exact
+                        / Fraction(screen.sales[i].maximum_shares),
+                    ),
+                )
+                sale = screen.sales[index]
+                trim = SELL_SHARE_INCREMENT
+                budget = inputs.remaining_gain_budget_usd
+                if gain_bound and budget is not None and validation.evaluation is not None:
+                    excess = validation.evaluation.gross_gain_usd - budget
+                    trim = ceil_to_increment(
+                        excess * Fraction(sale.maximum_shares) / sale.gain_total_exact,
+                        SELL_SHARE_INCREMENT,
+                    )
+                local = list(sales)
+                local[index] = max(minimums[index], exact_difference(sales[index], trim))
+                trials.insert(0, ("trim_gain_lot", _ONE, tuple(local)))
+
+        if not any(leg.side == "BUY" for leg in candidate) or not (
+            "accounting:insufficient_cash" in trigger
+            or any(reason.startswith("settled_buying_power_exceeded:") for reason in trigger)
             or (
                 cash_assignment is not None
-                and f"sleeve_drift_worsened:{cash_assignment.sleeve_key}" in validation.reasons
-                and validation.evaluation is not None
+                and f"sleeve_drift_worsened:{cash_assignment.sleeve_key}" in trigger
             )
         ):
-            position_mark_source = (
-                inputs.uses_implied_position_marks or inputs.uses_etrade_planning_marks
+            continue
+        # Cover a funding shortfall, or match the BUY grid to restore opening cash.
+        opening = Fraction(min(inputs.account.cash_usd, inputs.account.settled_buying_power_usd))
+        if validation.evaluation is None:
+            marks = {buy.ticker: buy.mark_price_exact for buy in screen.buys}
+            delta = sum(
+                sale.mark_price_exact * Fraction(shares)
+                for sale, shares in zip(screen.sales, sales, strict=True)
+            ) - sum(
+                marks[leg.ticker] * Fraction(leg.shares) for leg in candidate if leg.side == "BUY"
             )
-            if validation.evaluation is not None:
-                cash_delta: Fraction | None = (
-                    validation.evaluation.proposed_exact.cash_usd
-                    - Fraction(inputs.account.cash_usd)
-                )
+        else:
+            delta = validation.evaluation.proposed_exact.cash_usd - Fraction(
+                inputs.account.cash_usd
+            )
+        if delta + opening < 0:
+            delta += opening
+        if not delta:
+            continue
+        if delta > 0 and len(candidate) == 2 and candidate[0].side == "SELL":
+            # For one swap, back the BUY down to the nearest notional both grids can match.
+            sell, buy = candidate
+            sell_mark = next(
+                s.mark_price_exact for s in screen.sales if s.lot.ticker.upper() == sell.ticker
+            )
+            buy_mark = next(b.mark_price_exact for b in screen.buys if b.ticker == buy.ticker)
+            sell_step = sell_mark * Fraction(SELL_SHARE_INCREMENT)
+            buy_step = buy_mark * Fraction(BUY_SHARE_INCREMENT)
+            common_step = sell_step * (sell_step / buy_step).denominator
+            buy_value = Fraction(buy.shares) * buy_mark
+            if buy_value >= common_step:
+                delta += buy_value % common_step
+        shortfall = delta < 0
+        reconciled = list(sales)
+        for index, (sale, shares, minimum) in enumerate(
+            zip(screen.sales, sales, minimums, strict=True)
+        ):
+            if not shares:
+                continue
+            required = abs(delta) / sale.mark_price_exact
+            if shortfall:
+                available = exact_difference(sale.maximum_shares, shares)
+                adjustment = min(
+                    available, ceil_to_increment(required, SELL_SHARE_INCREMENT)
+                ).copy_negate()
             else:
-                cash_delta = Fraction(inputs.account.cash_usd)
-                for leg in candidate:
-                    unit_price = (
-                        planning_mark_fraction_from_inputs(inputs, leg.ticker)
-                        if position_mark_source
-                        else Fraction(leg.estimated_unit_price_usd)
-                    )
-                    if unit_price is None:
-                        cash_delta = None
-                        break
-                    notional = Fraction(leg.shares) * unit_price
-                    cash_delta += notional if leg.side == "SELL" else -notional
-            if cash_delta is not None:
-                increasing = cash_delta < 0
-                remaining_cash = abs(cash_delta)
-                adjustments: dict[str, Decimal] = {}
-                lot_limits = (
-                    (
-                        {
-                            effect.broker_lot_id: effect.shares_before
-                            for effect in validation.evaluation.lot_effects
-                        }
-                        if validation.evaluation is not None
-                        else {lot.broker_lot_id: lot.shares for lot in inputs.lots}
-                    )
-                    if increasing
-                    else {}
-                )
-                if remaining_cash > 0:
-                    for leg in candidate:
-                        if leg.side != "SELL":
-                            continue
-                        unit_price = (
-                            planning_mark_fraction_from_inputs(inputs, leg.ticker)
-                            if position_mark_source
-                            else Fraction(leg.estimated_unit_price_usd)
-                        )
-                        if unit_price is None or unit_price <= 0:
-                            continue
-                        for allocation in leg.selected_lots:
-                            lot_id = allocation.broker_lot_id
-                            if lot_id in required_clearance:
-                                continue
-                            available = (
-                                exact_difference(lot_limits.get(lot_id, _ZERO), allocation.shares)
-                                if increasing
-                                else exact_difference(
-                                    allocation.shares, minimums.get(lot_id, _ZERO)
-                                )
-                            )
-                            if available <= 0:
-                                continue
-                            available_cash = Fraction(available) * unit_price
-                            if available_cash <= remaining_cash:
-                                adjustment = available
-                                if increasing and Fraction(adjustment) > Fraction(
-                                    _SOLVER_ROUNDING_TOLERANCE
-                                ):
-                                    continue
-                                adjustments[lot_id] = adjustment
-                                remaining_cash -= available_cash
-                            else:
-                                adjustment_exact = remaining_cash / unit_price
-                                if not fraction_is_decimal_terminating(adjustment_exact):
-                                    continue
-                                adjustment = fraction_to_decimal(adjustment_exact)
-                                if adjustment <= 0 or adjustment > available:
-                                    continue
-                                if increasing and Fraction(adjustment) > Fraction(
-                                    _SOLVER_ROUNDING_TOLERANCE
-                                ):
-                                    continue
-                                adjustments[lot_id] = adjustment
-                                remaining_cash = Fraction(0)
-                            if remaining_cash == 0:
-                                break
-                        if remaining_cash == 0:
-                            break
-                if adjustments and remaining_cash == 0:
-                    reconciled: list[ConsolidatedLeg] = []
-                    for leg in candidate:
-                        if leg.side != "SELL":
-                            reconciled.append(leg)
-                            continue
-                        allocations: list[LotAllocation] = []
-                        for allocation in leg.selected_lots:
-                            adjustment = adjustments.get(allocation.broker_lot_id, _ZERO)
-                            shares = (
-                                exact_sum((allocation.shares, adjustment))
-                                if increasing
-                                else exact_difference(allocation.shares, adjustment)
-                            )
-                            if shares > 0:
-                                allocations.append(replace(allocation, shares=shares))
-                        if allocations:
-                            selected_lots = tuple(allocations)
-                            reconciled.append(
-                                replace(
-                                    leg,
-                                    shares=exact_sum(row.shares for row in selected_lots),
-                                    selected_lots=selected_lots,
-                                )
-                            )
-                    attempts += 1
-                    reconciled_candidate, reconciled_validation = check(
-                        tuple(reconciled),
-                        "reconcile_cash_by_adjusting_sells",
-                        factor,
-                        validation.reasons,
-                    )
-                    if reconciled_validation.accepted:
-                        return reconciled_candidate, reconciled_validation, attempts
+                available = exact_difference(shares, minimum)
+                adjustment = min(available, floor_to_increment(required, SELL_SHARE_INCREMENT))
+            reconciled[index] = _sell_quantity(
+                exact_difference(shares, adjustment), sale.maximum_shares
+            )
+            delta -= Fraction(adjustment) * sale.mark_price_exact
+            if delta < 0 or (not shortfall and delta > 0):
+                continue
+            rows = _canonical_legs(mode, inputs, screen, tuple(reconciled))
+            filtered, validation = check(
+                rows, tuple(reconciled), "reconcile_cash_by_adjusting_sells", factor, trigger
+            )
+            if validation.accepted:
+                return filtered, validation, attempts
+            break
     return None, None, attempts
 
 
@@ -2098,7 +2026,7 @@ def _group_priorities(
 def optimize_worker(
     request: OptimizerRequest, report: StageReporter | None = None
 ) -> OptimizerResult:
-    """Run exact-tax-region relaxations and repair to 0.01-share BUYs and exact SELL quantities."""
+    """Run exact-tax-region relaxations and repair to the SELL and BUY share grids."""
     counts = ScreeningCounts()
     variants: list[dict[str, object]] = []
     evidence: dict[str, object] = {
@@ -2426,51 +2354,14 @@ def _optimize(
         sale_limits = tuple(
             max(
                 mandatory_clearance_shares.get(candidate.lot.broker_lot_id, _ZERO),
-                min(_SUBSET_MIN_SELL_SHARES, candidate.maximum_shares)
-                if candidate.lot.broker_lot_id in requested_lot_ids
-                else _ZERO,
+                SELL_SHARE_INCREMENT if candidate.lot.broker_lot_id in requested_lot_ids else _ZERO,
             )
             for candidate in screen.sales
         )
         sale_values = tuple(
-            max(
-                mandatory_clearance_shares.get(candidate.lot.broker_lot_id, _ZERO),
-                _decimal_solution(variable.value, candidate.maximum_shares, minimum_shares),
-            )
-            for variable, candidate, minimum_shares in zip(
-                sell_vars, screen.sales, sale_limits, strict=True
-            )
+            _decimal_solution(variable.value, candidate.maximum_shares)
+            for variable, candidate in zip(sell_vars, screen.sales, strict=True)
         )
-        snapped_sale_values = tuple(
-            max(
-                mandatory_clearance_shares.get(candidate.lot.broker_lot_id, _ZERO),
-                _decimal_solution(
-                    variable.value,
-                    candidate.share_ceiling(inputs.remaining_gain_budget_usd),
-                    minimum_shares,
-                    snap_tolerance=_SOLVER_ROUNDING_TOLERANCE,
-                    relative_ceiling="stock_exit" in candidate.categories,
-                ),
-            )
-            for variable, candidate, minimum_shares in zip(
-                sell_vars, screen.sales, sale_limits, strict=True
-            )
-        )
-        candidates_to_try = [snapped_sale_values]
-        if snapped_sale_values != sale_values:
-            candidates_to_try.append(sale_values)
-        snapped_removed_positive_sell = any(
-            raw > _ZERO and snapped == _ZERO
-            for raw, snapped in zip(sale_values, snapped_sale_values, strict=True)
-        )
-        minimum_sell_shares = tuple(
-            (candidate.lot.broker_lot_id, minimum_shares)
-            for candidate, minimum_shares in zip(screen.sales, sale_limits, strict=True)
-        )
-        repaired: tuple[ConsolidatedLeg, ...] | None = None
-        validation: CandidateValidation | None = None
-        repair_rows: list[dict[str, object]] = []
-        region_row["repair"] = repair_rows
         region_row["solver_quantities"] = {
             "sell": bounded(
                 {"lot_id": sale.lot.broker_lot_id, "shares": str(value)}
@@ -2483,69 +2374,31 @@ def _optimize(
                 if (value := var.value) is not None and value > 0
             ),
         }
-        for try_index, try_sales in enumerate(candidates_to_try):
-            proposed = _canonical_legs(mode, inputs, screen, try_sales)
-            repair_trace = Samples(8)
-            repaired_try, validation_try, attempts = _repair_and_validate(
-                inputs,
-                proposed,
-                screen.mandatory_clearance_shares,
-                minimum_sell_shares,
-                screen.harvest_buy_blockers,
-                repair_trace,
-                mode=mode,
-            )
-            repair_row: dict[str, object] = {
-                "input_mode": "snap_tolerance_then_buy_grid"
-                if try_index == 0 and len(candidates_to_try) > 1
-                else "clamp_then_buy_grid",
-                "before": quantities(proposed),
-                "after": quantities(repaired_try) if repaired_try is not None else None,
+        repair_row: dict[str, object] = {"input_mode": "nearest_sell_then_buy_grid"}
+        repair_trace = Samples(8)
+        repaired, validation, attempts = _repair_and_validate(
+            inputs, screen, sale_values, sale_limits, repair_trace, repair_row, mode=mode
+        )
+        rounding_attempts += attempts
+        repair_row.update(
+            {
+                "after": quantities(repaired) if repaired is not None else None,
                 "steps": repair_trace.payload(),
                 "attempts": attempts,
             }
-            repair_rows.append(repair_row)
-            rounding_attempts += attempts
-            if (
-                repaired_try is not None
-                and request.sell_lot_ids is not None
-                and not comparison_only
-            ):
-                actual_lot_ids = {
-                    allocation.broker_lot_id
-                    for leg in repaired_try
-                    if leg.side == "SELL"
-                    for allocation in leg.selected_lots
-                }
-                actual_lot_shares = {
-                    allocation.broker_lot_id: allocation.shares
-                    for leg in repaired_try
-                    if leg.side == "SELL"
-                    for allocation in leg.selected_lots
-                }
-                below_requested_minimum = any(
-                    actual_lot_shares.get(candidate.lot.broker_lot_id, _ZERO) < minimum
-                    for candidate, minimum in zip(screen.sales, sale_limits, strict=True)
-                    if candidate.lot.broker_lot_id in requested_lot_ids
-                )
-                if actual_lot_ids != requested_lot_ids or below_requested_minimum:
-                    repaired_try = None
-                    validation_try = None
-                    region_complete = False
-                    solver_statuses.append("selected_lot_set_mismatch")
-                    repair_row["rejection"] = "selected_lot_set_mismatch"
-            if (
-                repaired_try is not None
-                and validation_try is not None
-                and validation_try.accepted
-                and validation_try.objective_value_exact is not None
-                and (validation is None or validation_try.outcome_key < validation.outcome_key)
-            ):
-                repaired = repaired_try
-                validation = validation_try
-                region_row["best_repair_index"] = try_index
-            if repaired_try is not None and attempts == 1 and not snapped_removed_positive_sell:
-                break
+        )
+        region_row["repair"] = [repair_row]
+        if repaired is not None and request.sell_lot_ids is not None and not comparison_only:
+            actual_lot_ids = {
+                allocation.broker_lot_id for leg in repaired for allocation in leg.selected_lots
+            }
+            if actual_lot_ids != requested_lot_ids:
+                repaired = None
+                region_complete = False
+                solver_statuses.append("selected_lot_set_mismatch")
+                repair_row["rejection"] = "selected_lot_set_mismatch"
+        if repaired is not None:
+            region_row["best_repair_index"] = 0
         if (
             repaired is None
             or validation is None

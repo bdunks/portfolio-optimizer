@@ -14,8 +14,10 @@ from fractions import Fraction
 from app.domain.allocation import SecurityIdentity
 from app.domain.decimal_math import (
     BUY_SHARE_INCREMENT,
+    SELL_SHARE_INCREMENT,
     fraction_to_decimal,
     fraction_to_decimal_preserving_sign,
+    is_multiple_of_increment,
 )
 from app.domain.financial_inputs import (
     FinancialInputs,
@@ -614,12 +616,21 @@ def validate_basket(
     legs: Sequence[ConsolidatedLeg],
     *,
     mode: OptimizerMode = "orders_20",
+    frozen_solver_version: str | None = None,
 ) -> CandidateValidation:
     """Recompute exact planning feasibility and selected-action wash reviews from frozen inputs."""
     errors: list[str] = []
     warnings: list[str] = []
     normalized_legs = tuple(legs)
     errors.extend(_frozen_leg_input_errors(inputs, normalized_legs))
+    # Only the pre-grid transition publisher recorded continuous SELL allocations.
+    if frozen_solver_version != "m-020-phase-c-search" and any(
+        not is_multiple_of_increment(row.shares, SELL_SHARE_INCREMENT)
+        for leg in normalized_legs
+        if leg.side == "SELL"
+        for row in leg.selected_lots
+    ):
+        errors.append("sell_lot_quantity_off_grid")
     if errors:
         return CandidateValidation(
             False, tuple(errors), tuple(warnings), None, None, (), None, None, None

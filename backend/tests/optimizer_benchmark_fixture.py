@@ -192,28 +192,25 @@ def build_optimizer_benchmark_inputs(
     for index, ticker in enumerate(tickers):
         price = prices[ticker]
         assignment = SleeveAssignment("us", "direct_index")
-        position_shares = Decimal(2500) / price
+        count = 2500 // len(tickers) + (index < 2500 % len(tickers))
+        lot_shares = (Decimal(2500) / price / count).quantize(Decimal("0.001"))
+        position_shares = lot_shares * count
+        if index % 13 == 0:
+            position_shares += Decimal("0.01") - lot_shares
         positions.append(
             PositionInput(
                 ticker,
                 "EQUITY" if index < len(stock_tickers) else "ETF",
                 index >= len(stock_tickers),
-                position_shares
-                + (
-                    position_shares / Decimal(2500 // len(tickers) + (index < 2500 % len(tickers)))
-                    - Decimal("0.01")
-                    if index % 13 == 0
-                    else Decimal("1e-24")
-                ),
+                position_shares,
                 1,
                 AS_OF,
-                Decimal(2500),
+                position_shares * price,
                 assignment,
             )
         )
-        count = 2500 // len(tickers) + (index < 2500 % len(tickers))
         for lot_index in range(count):
-            shares = position_shares / Decimal(count)
+            shares = lot_shares
             # Deliberate ST/LT gains/losses, near-basis lots and tiny DRIP cleanup lots.
             basis_factor = (
                 Decimal("1.30")

@@ -5,6 +5,7 @@ from decimal import MAX_EMAX, MIN_EMIN, ROUND_HALF_EVEN, Decimal, localcontext
 from fractions import Fraction
 
 BUY_SHARE_INCREMENT = Decimal("0.01")
+SELL_SHARE_INCREMENT = Decimal("0.001")
 
 
 def _required_precision(values: tuple[Decimal, ...]) -> int:

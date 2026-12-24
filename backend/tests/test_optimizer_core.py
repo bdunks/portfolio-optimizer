@@ -1153,9 +1153,9 @@ def test_normal_optimizer_sells_fractional_remaining_lot_quantity() -> None:
     assert validate_candidate(inputs, result.legs).accepted
 
 
-def test_optimizer_keeps_legitimate_tiny_automatic_partial_sale() -> None:
+def test_optimizer_sells_minimum_lot_in_full() -> None:
     inputs = _fund_inputs(retired=True)
-    shares = Decimal("0.00001")
+    shares = Decimal("0.001")
     inputs = replace(
         inputs,
         positions=(
@@ -1176,7 +1176,7 @@ def test_optimizer_keeps_legitimate_tiny_automatic_partial_sale() -> None:
 
     assert result.status == "ready", (result.metadata.warnings, result.metadata.solver_statuses)
     assert len(sells) == 1
-    assert Decimal(0) < sells[0].shares <= shares
+    assert sells[0].shares == shares
     validation = validate_candidate(inputs, result.legs)
     assert validation.accepted, validation.reasons
     assert baseline.objective_value_exact is not None
@@ -1184,10 +1184,10 @@ def test_optimizer_keeps_legitimate_tiny_automatic_partial_sale() -> None:
     assert validation.objective_value_exact < baseline.objective_value_exact
 
 
-def test_subset_sells_the_full_tiny_requested_lot() -> None:
+def test_subset_sells_only_the_requested_fractional_lot() -> None:
     inputs = _fund_inputs(retired=True)
     (lot,) = inputs.lots
-    shares = Decimal("0.00001")
+    shares = Decimal("0.001")
     inputs = replace(
         inputs,
         lots=(
@@ -1195,30 +1195,10 @@ def test_subset_sells_the_full_tiny_requested_lot() -> None:
             replace(lot, broker_lot_id="retained-lot", shares=lot.shares - shares),
         ),
     )
-
     result = resolve_subset(OptimizerRequest(inputs), (lot.broker_lot_id,))
-
-    sells = [leg for leg in result.legs if leg.side == "SELL"]
-    assert len(sells) == 1
-    assert sells[0].shares == shares
-    assert sells[0].selected_lots == (LotAllocation(lot.broker_lot_id, shares),)
+    (sell,) = result.legs
+    assert sell.selected_lots == (LotAllocation(lot.broker_lot_id, shares),)
     assert validate_candidate(inputs, result.legs).accepted
-
-
-def test_subset_sells_fractional_remaining_quantity_for_each_selected_lot() -> None:
-
-    inputs = _fund_inputs()
-    inputs = replace(
-        inputs,
-        lots=(replace(inputs.lots[0], shares=Decimal("1.5")),),
-    )
-    result = optimize_worker(OptimizerRequest(inputs, ("loss-lot",)))
-
-    assert result.status == "ready", (result.metadata.warnings, result.metadata.solver_statuses)
-    sells = [leg for leg in result.legs if leg.side == "SELL"]
-    assert len(sells) == 1
-    assert sells[0].shares == Decimal("1.5")
-    assert sells[0].selected_lots == (LotAllocation("loss-lot", Decimal("1.5")),)
 
 
 def test_solver_noise_does_not_publish_tiny_gain_lot_sales() -> None:
@@ -2123,6 +2103,45 @@ def test_etrade_reserved_replacement_uses_exact_sale_funding_and_witness_bounds(
     assert validation.evaluation.proposed_exact.cash_usd == Fraction(0)
 
 
+@pytest.mark.parametrize(
+    ("price", "cash", "settled", "sold"),
+    [
+        (184, "0.05", "0.05", "0.018"),
+        (186, "0.05", "0.05", "0.019"),
+        (184, "0", "0", "0.019"),
+        (184, "0.05", "0", "0.019"),
+    ],
+)
+def test_harvest_rounds_to_nearest_then_covers_replacement_shortfall(
+    price: int, cash: str, settled: str, sold: str
+) -> None:
+    inputs = _fund_inputs()
+    shares = Decimal("0.02")
+    inputs = replace(
+        inputs,
+        account=replace(
+            inputs.account, cash_usd=Decimal(cash), settled_buying_power_usd=Decimal(settled)
+        ),
+        positions=(replace(inputs.positions[0], shares=shares, market_value_usd=Decimal(2)),),
+        lots=(replace(inputs.lots[0], shares=shares),),
+        quotes=(
+            inputs.quotes[0],
+            replace(inputs.quotes[1], bid_usd=Decimal(price), ask_usd=Decimal(price)),
+        ),
+    )
+    result = optimize_worker(OptimizerRequest(inputs))
+    sell, buy = result.legs
+    assert sell.selected_lots == (LotAllocation("loss-lot", Decimal(sold)),)
+    assert buy.shares == Decimal("0.01")
+    checked = validate_candidate(inputs, result.legs)
+    assert checked.accepted
+    assert checked.evaluation is not None
+    assert (
+        checked.evaluation.proposed.cash_usd
+        == Decimal(cash) + Decimal(sold) * 100 - Decimal("0.01") * price
+    )
+
+
 def test_existing_cash_and_small_loss_sale_fund_minimum_buy() -> None:
 
     inputs = _small_cash_funding_inputs()
@@ -2914,13 +2933,8 @@ def test_shared_wash_clearance_is_consolidated_across_two_loss_lots() -> None:
     assert validate_candidate(inputs, result.legs).accepted
 
 
-@pytest.mark.parametrize(
-    "recent_shares",
-    [Decimal("1.5"), Decimal("0.000000001")],
-)
-def test_fractional_recent_lot_is_fully_cleared_for_an_older_loss(
-    recent_shares: Decimal,
-) -> None:
+def test_fractional_recent_lot_is_fully_cleared_for_an_older_loss() -> None:
+    recent_shares = Decimal("1.234")
     inputs = _wash_clearance_inputs(recent_shares=recent_shares)
     result = optimize_worker(OptimizerRequest(inputs))
 

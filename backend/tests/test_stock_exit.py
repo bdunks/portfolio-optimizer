@@ -16,7 +16,7 @@ from app.db.models import Account, Base, Policy, Security
 from app.db.session import create_database_engine
 from app.domain.allocation import AllocationSleeve, AllowedSecurity, SleeveAssignment
 from app.domain.financial_inputs import FinancialInputs
-from app.domain.portfolio_accounting import ConsolidatedLeg
+from app.domain.portfolio_accounting import ConsolidatedLeg, LotAllocation
 from app.optimizer.core import (
     OptimizerMetadata,
     OptimizerRequest,
@@ -25,7 +25,7 @@ from app.optimizer.core import (
     resolve_subset,
 )
 from app.optimizer.runtime import BoundedValidationExecutor, ProcessSupervisor, StageReporter
-from app.optimizer.validation import validate_candidate
+from app.optimizer.validation import validate_basket, validate_candidate
 from app.services.errors import AppError
 from app.services.optimizer_review import allocation_review, validate_review
 from app.services.optimizer_service import (
@@ -103,6 +103,23 @@ def test_sizing_respects_completion_fund_and_actual_buy_grid() -> None:
     assert validation.alignment is not None
     assert validation.evaluation.retired_usd == 80
     assert validation.alignment.proposed is None
+
+
+def test_unused_gain_room_below_one_sell_increment_creates_no_order_or_group() -> None:
+    inputs = _full_exit(("B", 2000), ("D", 1500), cash_pct=100)
+    # Closing B leaves only enough gain room for 0.00012 shares of D.
+    settings = replace(inputs.policy.settings, gain_budget_usd=Decimal("1000.00009"))
+    inputs = replace(
+        inputs,
+        policy=replace(inputs.policy, settings=settings),
+        lots=(inputs.lots[0], replace(inputs.lots[1], adjusted_unit_basis_usd=Decimal("0.25"))),
+    )
+    result = optimize_worker(OptimizerRequest(inputs))
+    (sell,) = result.legs
+    assert sell.selected_lots == (LotAllocation("B", Decimal(2000)),)
+    assert (
+        tuple(group.group_id for group in result.metadata.trade_group_priorities) == sell.group_ids
+    )
 
 
 def test_cash_shortfall_allows_two_stock_sales_without_a_buy() -> None:
@@ -205,6 +222,99 @@ def test_funded_buy_room_serves_the_sleeve_with_selected_sales() -> None:
     assert checked.evaluation is not None
     assert checked.evaluation.retired_usd > 0
     assert result.legs
+
+
+def test_gain_limit_preserves_full_exit_and_refunds_buy_after_rounding() -> None:
+    inputs = _full_exit(("B", 3000))
+    allocation = inputs.policy.allocation
+    allocation = replace(
+        allocation,
+        sleeves=tuple(replace(s, drift_band_pp=Decimal(1)) for s in allocation.sleeves),
+    )
+    settings = replace(inputs.policy.settings, gain_budget_usd=Decimal("617.2839"))
+    lot = inputs.lots[0]
+    inputs = replace(
+        inputs,
+        policy=replace(inputs.policy, settings=settings, allocation=allocation),
+        lots=(
+            replace(
+                lot,
+                broker_lot_id="loss",
+                shares=Decimal("500.122"),
+                adjusted_unit_basis_usd=Decimal("1.1"),
+            ),
+            replace(lot, shares=Decimal("2499.878")),
+        ),
+    )
+    result = optimize_worker(OptimizerRequest(inputs))
+
+    sell, buy = result.legs
+    assert sell.selected_lots == (
+        LotAllocation("B", Decimal("1234.567")),
+        LotAllocation("loss", Decimal("500.122")),
+    )
+    assert sell.shares == Decimal("1734.689")
+    assert buy.shares == Decimal("1734.68")
+    checked = validate_candidate(
+        inputs, result.legs, loss_first_legs=result.metadata.loss_first_legs
+    )
+    assert checked.accepted
+    assert checked.evaluation is not None
+    assert checked.evaluation.gross_gain_usd == Decimal("617.2835")
+    assert checked.evaluation.proposed.cash_usd == Decimal("0.009")
+
+
+def test_cash_neutral_swap_uses_closest_joint_grid_instead_of_halving_exit() -> None:
+    inputs = _full_exit(("C", 10))
+    shares = Decimal("10.007")
+    inputs = replace(
+        inputs,
+        lots=(replace(inputs.lots[0], shares=shares, adjusted_unit_basis_usd=Decimal(3)),),
+        positions=(replace(inputs.positions[0], shares=shares, market_value_usd=shares * 3),),
+        quotes=tuple(
+            replace(quote, bid_usd=Decimal(3), ask_usd=Decimal(3)) if quote.ticker == "C" else quote
+            for quote in inputs.quotes
+        ),
+    )
+    result = optimize_worker(OptimizerRequest(inputs))
+    # Each SELL step funds $0.003, each BUY step costs $0.01. Cash must stay at zero.
+    assert [(leg.ticker, leg.shares) for leg in result.legs] == [("C", 10), ("ITOT", 30)]
+    assert validate_candidate(inputs, result.legs).accepted
+
+
+def test_owner_rejects_off_grid_lot_allocations_even_when_order_is_on_grid() -> None:
+    inputs = _full_exit(("A", 10), cash_pct=100)
+    lot = replace(inputs.lots[0], shares=Decimal(5))
+    inputs = replace(inputs, lots=(lot, replace(lot, broker_lot_id="second")))
+    sell = replace(
+        conversion({"A": 5}, 0)[0],
+        selected_lots=(
+            LotAllocation("A", Decimal("4.9999")),
+            LotAllocation("second", Decimal("0.0001")),
+        ),
+    )
+    assert validate_candidate(inputs, (sell,)).reasons == ("sell_lot_quantity_off_grid",)
+    historical = validate_basket(inputs, (sell,), frozen_solver_version="m-020-phase-c-search")
+    assert historical.accepted
+    assert historical.evaluation is not None
+    assert {
+        effect.broker_lot_id: effect.shares_sold for effect in historical.evaluation.lot_effects
+    } == {allocation.broker_lot_id: allocation.shares for allocation in sell.selected_lots}
+
+
+def test_equal_stock_lots_use_one_full_exit_instead_of_two_partial_sales() -> None:
+    inputs = _full_exit(("B", 2000), cash_pct=100)
+    lot = replace(inputs.lots[0], shares=Decimal(1000))
+    settings = replace(inputs.policy.settings, gain_budget_usd=Decimal(500))
+    inputs = replace(
+        inputs,
+        policy=replace(inputs.policy, settings=settings),
+        lots=(lot, replace(lot, broker_lot_id="second")),
+    )
+    result = optimize_worker(OptimizerRequest(inputs))
+    (sell,) = result.legs
+    (allocation,) = sell.selected_lots
+    assert allocation.shares == sell.shares == lot.shares
 
 
 def test_full_lot_wins_an_otherwise_identical_sale() -> None:

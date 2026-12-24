@@ -2272,7 +2272,14 @@ def read_frozen_basket(
             sale_ids.add(leg.leg_id)
         elif set(leg.depends_on_leg_ids) != sale_ids:
             raise _saved_input_error()
-    validation = validate_basket(inputs, legs, mode=_saved_mode(run))
+    validation = validate_basket(
+        inputs,
+        legs,
+        mode=_saved_mode(run),
+        frozen_solver_version=run.solver_version
+        if run.solver_version == metrics.get("implementation_version")
+        else None,
+    )
     evaluation = validation.evaluation
     if not validation.accepted or evaluation is None or validation.tax is None:
         raise _saved_input_error()

@@ -11,7 +11,7 @@ A valid basket can still miss a better trade. Investigate **permission**, **disc
 | Was it allowed? | Lot classification, exact basis, full-exit intent, harvest thresholds, wash history, required clearances and replacement rank. |
 | Could it be funded? | Settled cash at each step, shared purchases, order slots, band bounds, remaining budgets and the no-gain comparison. |
 | Did the search try it? | Screening, shortlisted variants, tax regions, solver quantities and repairs. A full shortlist alone does not explain an omission. |
-| Did it survive rounding? | Re-evaluate the actual SELL quantities and 0.01-share BUYs. A smaller harvest may now fail the minimum or leave its replacement unfunded. |
+| Did it survive rounding? | Re-evaluate each 0.001-share SELL allocation and funded 0.01-share BUY. A smaller harvest may now fail the minimum or leave its replacement unfunded. |
 | Did it beat the alternative? | Compare validated baskets at the [first differing priority](technical_specification.md#ranking-valid-baskets). Show the economic trade-off, not just a score. |
 
 **Known limitation:** Completing all scheduled regions does not explore every lot combination or quantity. For example, a zero-added-tax ceiling can leave a better quantity undiscovered even for the same lots. A hand-built alternative is evidence only after independent validation under identical rules.

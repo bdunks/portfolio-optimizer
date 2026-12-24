@@ -15,6 +15,8 @@ A recommendation is a funded set of trades for a single date. **Check permission
 
 Check **each lot**, not the order total. A loss on one lot cannot make a protected gain lot eligible. Apply the [wash-sale rules](../01_functional_specification.md#3-wash-sale-and-cost-basis-semantics) to every required sale. If clearing a recent purchase would violate a protection, skip the entire harvest.
 
+Prefer exact full-lot exits when financial outcomes are otherwise comparable. Round partial sales to the nearest **0.001 share** per broker lot without exceeding its remaining balance. Omit zero sales and empty groups. There is no minimum SELL notional. Fund BUYs in **0.01-share** increments from actual proceeds and available cash. Repair and recheck all constraints before comparing baskets; never use finer SELL quantities to make a trade fit.
+
 ### Is the ETF loss worth harvesting?
 
 1. Test the loss on the quantity actually sold against **both** enabled minimums: dollars and percentage of marked sale value. Zero disables that test. These minimums do not apply to DI sales.

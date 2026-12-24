@@ -4,22 +4,18 @@ import type { ApiError } from '../services/api';
 import {
   createEmptyPolicyForm,
   policyDocumentToForm,
+  policyFormToPayload,
+  samePolicyPayload,
   type EditablePolicyForm,
+  type PolicyValidationErrorResponse,
 } from '../pages/policy-form';
 
-export type PolicyFieldError = {
-  section: 'sleeves' | 'allowed_securities' | 'settings';
-  field: string;
-  sleeve_key?: string;
-  ticker?: string;
-  message: string;
-  code?: string;
-};
 export type PolicyEditorState = {
   form: EditablePolicyForm;
   initialized: boolean;
   dirty: boolean;
-  fieldErrors: PolicyFieldError[];
+  fieldErrors: PolicyValidationErrorResponse[];
+  saveStatus: 'idle' | 'confirmed' | 'failed' | 'unconfirmed';
 };
 
 export function createWorkspacePolicyEditor(
@@ -31,34 +27,57 @@ export function createWorkspacePolicyEditor(
     initialized: false,
     dirty: false,
     fieldErrors: [],
+    saveStatus: 'idle',
   });
 
+  let baseline: PolicyUpdateInput | null = null;
+  let loadedDocument: PolicyResponse['policy'] = null;
+
+  function loadDocument(document: NonNullable<PolicyResponse['policy']>, keepDraft = false): void {
+    const form = policyDocumentToForm(document);
+    baseline = policyFormToPayload(form).payload;
+    loadedDocument = document;
+    if (!keepDraft || !state.initialized) state.form = form;
+    state.initialized = true;
+    updateDirty();
+    state.fieldErrors = [];
+  }
   function initialize(resource: PolicyResponse | null): void {
     if (state.dirty || isSaving()) return;
     const document = resource?.policy ?? resource?.defaults;
-    if (!document) return;
-    state.form = policyDocumentToForm(document);
-    state.initialized = true;
-    state.dirty = false;
-    state.fieldErrors = [];
+    if (!document || document === loadedDocument) return;
+    loadDocument(document);
+  }
+  function updateDirty(): void {
+    const { payload } = policyFormToPayload(state.form);
+    state.dirty = !payload || !baseline || !samePolicyPayload(payload, baseline);
   }
   function markDirty(): void {
-    if (isSaving()) return;
-    state.dirty = true;
+    if (isSaving() || isUnconfirmed()) return;
+    updateDirty();
+    state.saveStatus = 'idle';
     state.fieldErrors = [];
   }
-  function setErrors(errors: PolicyFieldError[]): void {
-    state.fieldErrors = errors;
+  const isUnconfirmed = () => state.saveStatus === 'unconfirmed';
+  function markUnconfirmed(): void {
+    state.saveStatus = 'unconfirmed';
+    state.dirty = true;
+  }
+  function reconcileReadback(resource: PolicyResponse): void {
+    loadDocument(resource.policy ?? resource.defaults, true);
+    state.saveStatus = 'idle';
   }
   async function savePolicy(payload: PolicyUpdateInput): Promise<boolean> {
-    if (!state.initialized || isSaving()) return false;
+    if (!state.initialized || !state.dirty || isSaving() || isUnconfirmed()) return false;
+    state.fieldErrors = [];
     try {
       const result = await save(payload);
-      state.form = policyDocumentToForm(result.policy);
-      state.dirty = false;
-      state.fieldErrors = [];
+      loadDocument(result.policy);
+      state.saveStatus = 'confirmed';
       return true;
     } catch (error) {
+      if (isUnconfirmed()) return false;
+      state.saveStatus = 'failed';
       const details = (error as ApiError | undefined)?.details;
       if (
         typeof details === 'object' &&
@@ -66,7 +85,7 @@ export function createWorkspacePolicyEditor(
         'errors' in details &&
         Array.isArray(details.errors)
       ) {
-        state.fieldErrors = details.errors.filter((item): item is PolicyFieldError => {
+        state.fieldErrors = details.errors.filter((item): item is PolicyValidationErrorResponse => {
           if (
             typeof item !== 'object' ||
             item === null ||
@@ -93,5 +112,13 @@ export function createWorkspacePolicyEditor(
   onScopeDispose(() => {
     if (typeof window !== 'undefined') window.removeEventListener('beforeunload', beforeUnload);
   });
-  return { state, initialize, markDirty, setErrors, savePolicy };
+  return {
+    state,
+    initialize,
+    markDirty,
+    isUnconfirmed,
+    markUnconfirmed,
+    reconcileReadback,
+    savePolicy,
+  };
 }

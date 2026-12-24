@@ -52,7 +52,9 @@ describe('policy form conversion', () => {
       const result = policyFormToPayload(draft);
       expect(result.payload).toBeNull();
       expect(result.issues).toEqual(
-        expect.arrayContaining([expect.stringMatching(/^ST tax rate /)]),
+        expect.arrayContaining([
+          expect.objectContaining({ section: 'settings', field: 'short_term_tax_rate' }),
+        ]),
       );
     }
   });

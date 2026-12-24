@@ -30,6 +30,7 @@ import {
   type LotQuery,
   type PortfolioResponse,
 } from '../services/api';
+import { policyDocumentToForm, policyFormToPayload } from '../pages/policy-form';
 import type { ResourceFreshness, WorkspaceResourceFreshness } from '../types/workspace-resources';
 import {
   createWorkspaceReviewController,
@@ -111,6 +112,7 @@ export function createWorkspaceStore(client: ApiClient = api) {
       ) as Record<WorkspaceAction, ActionStatus>,
     );
     const actionSequence = new Map<WorkspaceAction, number>();
+    const policySaveRefreshFailure = ref<'loadPortfolio' | 'loadHealth' | null>(null);
     const pendingCounts = new Map<WorkspaceAction, number>();
     const lotFilters = ref<LotQuery>({});
     const activityFilters = ref<ActivityQuery>({});
@@ -218,6 +220,7 @@ export function createWorkspaceStore(client: ApiClient = api) {
       action: WorkspaceAction,
       operation: (isCurrent: () => boolean) => Promise<T>,
     ): Promise<T> {
+      if (policySaveRefreshFailure.value === action) policySaveRefreshFailure.value = null;
       const sequence = (actionSequence.get(action) ?? 0) + 1;
       actionSequence.set(action, sequence);
       const isCurrent = () => actionSequence.get(action) === sequence;
@@ -281,6 +284,7 @@ export function createWorkspaceStore(client: ApiClient = api) {
       () => ({
         ...transitionInputs.value,
         policyDraftDirty: policyEditor.state.dirty,
+        policySavePending: actionState.savePolicy.pending,
         busy:
           actionState.syncPortfolio.pending ||
           actionState.refreshPrices.pending ||
@@ -332,6 +336,22 @@ export function createWorkspaceStore(client: ApiClient = api) {
           client.getPolicy(),
         ]);
         if (!isCurrent()) return;
+        if (policyEditor.isUnconfirmed()) {
+          if (savedPolicy.status === 'rejected') throw savedPolicy.reason;
+          const { policy, defaults, policy_revision_id } = savedPolicy.value;
+          if (
+            !defaults ||
+            (policy === null
+              ? policy_revision_id !== null
+              : !policy || typeof policy_revision_id !== 'string' || !policy_revision_id) ||
+            !policyFormToPayload(policyDocumentToForm(policy ?? defaults)).payload
+          )
+            throw new ApiError(
+              'invalid_policy_readback',
+              'The local API did not return a verifiable policy.',
+            );
+          policyEditor.reconcileReadback(savedPolicy.value);
+        }
         if (savedPolicy.status === 'fulfilled') {
           confirm(policyResource, savedPolicy.value);
           review.observeActivePolicyRevision(savedPolicy.value.policy_revision_id);
@@ -472,7 +492,8 @@ export function createWorkspaceStore(client: ApiClient = api) {
       initialWorkspacePending.value = true;
       const requests: Promise<unknown>[] = [];
       if (!health.value) requests.push(loadHealth());
-      if (!portfolio.value || !policy.value) requests.push(loadPortfolioAndPolicy());
+      if (!portfolio.value || !policy.value || policyEditor.isUnconfirmed())
+        requests.push(loadPortfolioAndPolicy());
       initialLoad = Promise.allSettled(requests)
         .then(() => undefined)
         .finally(() => {
@@ -483,8 +504,10 @@ export function createWorkspaceStore(client: ApiClient = api) {
     }
 
     async function loadTransition() {
+      const verifyingPolicy = policyEditor.isUnconfirmed();
       await ensureInitialWorkspace();
-      if (!transition.state.loading) await transition.load();
+      if (!transition.state.loading || (verifyingPolicy && !policyEditor.isUnconfirmed()))
+        await transition.load();
     }
 
     async function refreshTransitionEvidence() {
@@ -613,11 +636,46 @@ export function createWorkspaceStore(client: ApiClient = api) {
 
     function savePolicy(payload: PolicyUpdateInput) {
       return perform('savePolicy', async () => {
-        const result = await client.savePolicy(payload);
+        let result: Awaited<ReturnType<ApiClient['savePolicy']>>;
+        try {
+          result = await client.savePolicy(payload);
+          if (
+            typeof result?.policy_revision_id !== 'string' ||
+            !result.policy_revision_id ||
+            !result.policy ||
+            !policyFormToPayload(policyDocumentToForm(result.policy)).payload
+          )
+            throw new ApiError(
+              'invalid_policy_receipt',
+              'The local API did not return a saved policy.',
+            );
+        } catch (error) {
+          const status = asApiError(error).status;
+          if (status === null || status < 400 || status >= 500 || status === 408) {
+            // Reads started before the failed receipt cannot settle whether this write committed.
+            actionSequence.set('loadPortfolio', (actionSequence.get('loadPortfolio') ?? 0) + 1);
+            fail(policyResource);
+            fail(portfolioResource);
+            invalidateLots();
+            policyEditor.markUnconfirmed();
+          }
+          throw error;
+        }
         confirm(policyResource, { ...result, defaults: policy.value?.defaults ?? result.policy });
         review.observeActivePolicyRevision(result.policy_revision_id);
         fail(portfolioResource);
-        await refreshWorkspace().catch(() => undefined);
+        const refresh = refreshWorkspace();
+        const reads = (['loadPortfolio', 'loadHealth'] as const).map((action) => ({
+          action,
+          sequence: actionSequence.get(action),
+        }));
+        await refresh.catch(() => undefined);
+        // Only this save's immediate reads can attribute a refresh failure to the receipt.
+        const failure = reads.find(({ action }) => actionState[action].error);
+        policySaveRefreshFailure.value =
+          failure && actionSequence.get(failure.action) === failure.sequence
+            ? failure.action
+            : null;
         return result;
       });
     }
@@ -725,6 +783,11 @@ export function createWorkspaceStore(client: ApiClient = api) {
       canStopTrackingOptimizer: computed(() => reviewState.canStopTrackingOptimizer),
       stopTrackingOptimizer: review.stopTrackingOptimizer,
       policyEditor,
+      policySaveRefreshFailed: computed(
+        () =>
+          policySaveRefreshFailure.value ===
+          (actionState.loadPortfolio.error ? 'loadPortfolio' : 'loadHealth'),
+      ),
       actionState: readonly(actionState),
       workspaceResourceLoadPending,
       health,

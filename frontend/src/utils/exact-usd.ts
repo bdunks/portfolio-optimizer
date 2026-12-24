@@ -144,6 +144,31 @@ export function sumExactUsd(values: readonly (string | null | undefined)[]): str
   return total ? formatDecimal(total) : null;
 }
 
+export function isNonnegativePolicyDecimal(value: string): boolean {
+  const parsed = policyDecimal(value);
+  return parsed !== null && parsed.coefficient >= 0n;
+}
+
+/** Exact input and range display: add decimal places, but never discard significant digits. */
+export function formatPolicyDecimal(value: string): string {
+  const parsed = policyDecimal(value);
+  if (!parsed) return value;
+  const [whole, fraction = ''] = formatDecimal(parsed).split('.');
+  return `${whole}.${fraction.replace(/0+$/, '').padEnd(2, '0')}`;
+}
+
+export function exactPolicyRange(target: string, band: string): [string, string] | null {
+  const t = policyDecimal(target);
+  const b = policyDecimal(band);
+  if (!t || !b || t.coefficient < 0n || b.coefficient < 0n) return null;
+  const scale = Math.max(t.scale, b.scale);
+  const weight = scaleCoefficient(t, scale);
+  const width = scaleCoefficient(b, scale);
+  return [
+    formatDecimal({ coefficient: weight - width, scale }),
+    formatDecimal({ coefficient: weight + width, scale }),
+  ];
+}
 function policyDecimal(value: string): ParsedDecimal | null {
   return parseDecimal(value, permissiveDecimalPattern, true);
 }
@@ -184,6 +209,5 @@ export function exactHundredComplement(value: string): string | null {
   if (!parts || parts.coefficient < 0n) return null;
   const scaleFactor = scaleCoefficient({ coefficient: 1n, scale: 0 }, parts.scale);
   const hundred = 100n * scaleFactor;
-  if (parts.coefficient > hundred) return null;
   return formatDecimal({ coefficient: hundred - parts.coefficient, scale: parts.scale });
 }

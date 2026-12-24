@@ -2,6 +2,7 @@ import { createPinia } from 'pinia';
 import { renderToString } from '@vue/server-renderer';
 import { createSSRApp, effectScope, ref, type Component } from 'vue';
 import { createMemoryHistory, createRouter } from 'vue-router';
+import { policyFormToPayload } from '@/pages/policy-form';
 import { useSavedPlans } from '@/composables/useSavedPlans';
 import OptimizerOperationNotice from '@/components/OptimizerOperationNotice.vue';
 import IndexPage from '@/pages/IndexPage.vue';
@@ -341,6 +342,190 @@ it('counts only after review without changing actual tax facts or syncing', asyn
   }
 });
 
+it('verifies an unconfirmed complete policy write without replay or losing later edits', async () => {
+  const original: PolicyDocument = {
+    sleeves: [
+      {
+        sleeve_key: 'equities',
+        display_name: 'US equities',
+        sort_order: 0,
+        target_pct: '100',
+        drift_band_pp: '1',
+        is_direct_index_container: true,
+        is_cash_sleeve: false,
+        etfs: ['ITOT'],
+      },
+    ],
+    settings: { ...defaults.settings, stock_exit: 'hold', gain_budget_usd: '12500' },
+  };
+  const prior = { policy: original, defaults, policy_revision_id: 'policy-1' };
+  let saved = prior;
+  const older = Promise.withResolvers<typeof prior>();
+  let available = true;
+  const getPolicy = vi.fn<ApiClient['getPolicy']>(() =>
+    available ? Promise.resolve(saved) : Promise.reject(new Error('Policy read unavailable')),
+  );
+  const lost = Promise.withResolvers<Awaited<ReturnType<ApiClient['savePolicy']>>>();
+  const savePolicy = vi.fn<ApiClient['savePolicy']>(() => lost.promise);
+  const budget = estimatePreview.before;
+  const { client, updateTransition } = transitionWorkspace({ getPolicy, savePolicy });
+  const readTransition = vi.spyOn(client, 'getTransition');
+  const setCap = (cap: string) =>
+    updateTransition({
+      ...activeTransition,
+      provisional: {
+        ...budget,
+        budget: {
+          ...budget.budget,
+          opening: { ...budget.budget.opening, gain_budget_usd: '7500' },
+        },
+        effective_gain_cap_usd: cap,
+        remaining_gain_budget_usd: cap,
+      },
+    });
+  setCap('7500');
+  const { store, pinia } = workspace(client);
+  const render = () => renderTransitionActions(PolicyPage, pinia);
+  const edit = (stock_exit: 'hold' | 'full', gain_budget_usd: string) => {
+    Object.assign(store.policyEditor.state.form.settings, { stock_exit, gain_budget_usd });
+    store.policyEditor.markDirty();
+  };
+  try {
+    await store.loadTransition();
+    await render();
+    expect(store.transition.currentBudget()?.effective_gain_cap_usd).toBe('7500');
+    const changed = '1000.000000000000000001';
+    edit('full', changed);
+    getPolicy.mockReturnValueOnce(older.promise);
+    const preWriteRead = store.refreshWorkspace();
+    expect(store.actionState.loadPortfolio.pending).toBe(true);
+    expect(store.transition.currentBudget()?.effective_gain_cap_usd).toBe('7500');
+    const payload = {
+      sleeves: original.sleeves,
+      settings: { ...original.settings, stock_exit: 'full', gain_budget_usd: changed },
+    } as const;
+    const submitting = store.policyEditor.savePolicy(payload);
+    expect((await render()).html).toContain('Saving policy');
+    expect(savePolicy).toHaveBeenCalledExactlyOnceWith({
+      sleeves: original.sleeves,
+      settings: { ...original.settings, stock_exit: 'full', gain_budget_usd: changed },
+    });
+    saved = {
+      ...prior,
+      policy: {
+        ...original,
+        settings: { ...original.settings, stock_exit: 'full', gain_budget_usd: changed },
+      },
+      policy_revision_id: 'policy-2',
+    };
+    setCap(changed);
+    await store.loadTransition();
+    expect(readTransition).toHaveBeenCalledTimes(2);
+    expect(store.actionState.savePolicy.pending).toBe(true);
+    expect(store.activePolicy?.id).toBe('policy-1');
+    const pending = await render();
+    expect(store.transition.currentBudget()).toBeNull();
+    expect(pending.html).toContain('Checking transition budget…');
+    expect(pending.html).not.toContain('Transition budget unavailable.');
+    expect(pending.html).not.toContain('Saved limit per plan');
+    expect(pending.html).not.toContain('Shared limit</th>');
+    expect(pending.html).not.toContain('Refresh local evidence');
+    expect(savePolicy).toHaveBeenCalledTimes(1);
+    available = false;
+    lost.reject(new ApiError('network_error', 'Lost response after commit'));
+    await submitting;
+    older.resolve(prior);
+    await preWriteRead;
+    expect(store.resourceFreshness.policy.status).toBe('stale');
+    expect(store.transition.currentBudget()).toBeNull();
+    expect(store.policyEditor.state.form.settings.stock_exit).toBe('full');
+
+    edit('hold', '12500');
+    await store.loadTransition();
+    const unavailable = await render();
+    expect(unavailable.html).toContain('Verify saved policy');
+    expect(unavailable.html).toContain(
+      'Current allocation and transition limits can’t be verified until the saved policy is checked.',
+    );
+    expect(unavailable.html).toContain('Last confirmed policy:');
+    expect(unavailable.html).toContain('Request technical details');
+    expect(unavailable.html).toContain('Policy read unavailable');
+    expect(unavailable.html).not.toContain('The latest portfolio request failed');
+    expect(unavailable.html).not.toContain('Local data could not be refreshed');
+    expect(unavailable.html).toContain('Transition budget unavailable.');
+    expect(unavailable.html).not.toContain('Saved limit per plan');
+    expect(store.policyEditor.state.dirty).toBe(true);
+    expect(unavailable.disabled('save-policy')).toBeTruthy();
+    await expect(store.policyEditor.savePolicy(payload)).resolves.toBe(false);
+
+    available = true;
+    await store.refreshWorkspace();
+    expect(store.activePolicy?.id).toBe('policy-2');
+    expect(store.policyEditor.state.form.settings.stock_exit).toBe('hold');
+    expect(store.transition.currentBudget()?.effective_gain_cap_usd).toBe(changed);
+    const recovered = await render();
+    expect(recovered.html).toContain('Unsaved changes');
+    expect(recovered.html).toMatch(/Saved limit per plan<\/th><td[^>]*>\$1,000\.00/);
+    expect(recovered.disabled('save-policy')).toBeFalsy();
+
+    edit('full', '1000.000000000000000002');
+    expect(store.policyEditor.state.dirty).toBe(true);
+    edit('full', changed);
+    const clean = await render();
+    expect(clean.html).toContain('>Saved<');
+    expect(clean.disabled('save-policy')).toBeTruthy();
+    await expect(store.policyEditor.savePolicy(payload)).resolves.toBe(false);
+    expect(savePolicy).toHaveBeenCalledTimes(1);
+  } finally {
+    store.$dispose();
+  }
+});
+
+it('restores transition limits from the acknowledged save refresh even with a late navigation read', async () => {
+  const prior = { policy: defaults, defaults, policy_revision_id: 'policy-1' };
+  const changed = {
+    ...prior,
+    policy: { ...defaults, settings: { ...defaults.settings, gain_budget_usd: '500' } },
+    policy_revision_id: 'policy-2',
+  };
+  const current = {
+    ...activeTransition,
+    provisional: { ...estimatePreview.before, effective_gain_cap_usd: '500' },
+  };
+  const receipt = Promise.withResolvers<typeof changed>();
+  const navigation = Promise.withResolvers<typeof activeTransition>();
+  const read = vi
+    .fn<ApiClient['getTransition']>()
+    .mockResolvedValueOnce(activeTransition)
+    .mockReturnValueOnce(navigation.promise)
+    .mockResolvedValueOnce(current);
+  const { client } = transitionWorkspace({
+    getPolicy: vi
+      .fn<ApiClient['getPolicy']>()
+      .mockResolvedValueOnce(prior)
+      .mockResolvedValue(changed),
+    savePolicy: vi.fn(() => receipt.promise),
+    getTransition: read,
+  });
+  const { store } = workspace(client);
+  try {
+    await store.loadTransition();
+    const saving = store.savePolicy(changed.policy);
+    const returning = store.loadTransition();
+    await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+    receipt.resolve(changed);
+    await saving;
+    expect(store.transition.currentBudget()?.effective_gain_cap_usd).toBe('500');
+    navigation.resolve(activeTransition);
+    await returning;
+    expect(store.transition.currentBudget()?.effective_gain_cap_usd).toBe('500');
+    expect(read).toHaveBeenCalledTimes(3);
+    expect(client.savePolicy).toHaveBeenCalledTimes(1);
+  } finally {
+    store.$dispose();
+  }
+});
+
 async function renderTransitionActions(
   page: Component,
   pinia: ReturnType<typeof createPinia>,
@@ -348,6 +533,7 @@ async function renderTransitionActions(
 ) {
   const handlers: Record<string, () => unknown> = {};
   const app = createSSRApp(page, props).use(pinia);
+  app.component('RouterLink', { template: '<a><slot /></a>' });
   app.mixin({
     created() {
       const name = this.$attrs.name;
@@ -358,7 +544,9 @@ async function renderTransitionActions(
   });
   const html = (await renderToString(app)).replaceAll(/<!--[^>]*-->/g, '');
   const disabled = (name: string) =>
-    html.match(new RegExp(`<button[^>]*name="${name}"[^>]*>`))?.[0]?.match(/\sdisabled(?=[\s=>])/);
+    html
+      .match(new RegExp(`<button[^>]*name="${name}"[^>]*>`))?.[0]
+      ?.match(/\s(?:disabled(?=[\s=>])|aria-disabled="true")/);
   return { html, handlers, disabled };
 }
 
@@ -452,6 +640,7 @@ it('distinguishes an exact sub-cent gross overage from exhaustion after restart'
     expect(first.html).toContain('Gross gain ceiling exceeded by &lt;$0.01');
     expect(first.html).not.toContain('1/10000 USD');
     expect(first.html).not.toContain('Gross gain ceiling exhausted');
+    expect(first.html).toMatch(/Remaining<\/th><td[^>]*>\$0\.00<\/td><td[^>]*>Unavailable<\/td>/);
     updateTransition(stored('1'));
     await store.transition.load();
     const second = await renderTransitionActions(PolicyPage, pinia);
@@ -462,6 +651,110 @@ it('distinguishes an exact sub-cent gross overage from exhaustion after restart'
   }
 });
 
+it('reports verified Policy allowances with exact signed amounts, then withholds them when evidence is stale', async () => {
+  const policy = {
+    ...defaults,
+    settings: { ...defaults.settings, max_incremental_tax_cost_usd: '0' },
+  };
+  let failPolicy = false;
+  const { client, updateTransition } = transitionWorkspace({
+    getPolicy: () =>
+      failPolicy
+        ? Promise.reject(new Error('Policy read failed'))
+        : Promise.resolve({ policy, defaults, policy_revision_id: 'policy-1' }),
+  });
+  const previous = estimatePreview.before;
+  updateTransition({
+    ...activeTransition,
+    provisional: {
+      ...previous,
+      budget: {
+        ...previous.budget,
+        opening: {
+          ...previous.budget.opening,
+          gain_budget_usd: null,
+          max_incremental_tax_cost_usd: '1.50',
+        },
+        counted: { gross_gain_usd: '500', realized_st_usd: '-500', realized_lt_usd: '500' },
+      },
+      effective_gain_cap_usd: null,
+      remaining_gain_budget_usd: null,
+      effective_cumulative_tax_cap_usd: '0',
+      counted_cumulative_tax_usd: '1/200',
+      remaining_cumulative_tax_usd: '-1/200',
+    },
+  });
+  const { store, pinia } = workspace(client);
+  const html = async () => (await renderTransitionActions(PolicyPage, pinia)).html;
+  try {
+    await store.loadTransition();
+    const verified = await html();
+    expect(verified).toMatch(/Opening limit<\/th><td[^>]*>Uncapped<\/td><td[^>]*>\$1\.50<\/td>/);
+    expect(verified).toMatch(
+      /Saved limit per plan<\/th><td[^>]*>Uncapped<\/td><td[^>]*>\$0\.00<\/td>/,
+    );
+    expect(verified).toMatch(
+      /Counted to date<\/th><td[^>]*>\$500\.00<\/td><td[^>]*>\+\(&lt;\$0\.01\)<\/td>/,
+    );
+    expect(verified).toMatch(
+      /Remaining<\/th><td[^>]*>Uncapped<\/td><td[^>]*>−\(&lt;\$0\.01\)<\/td>/,
+    );
+    expect(verified).toContain('−$500.00 short-term and +$500.00 long-term');
+    expect(verified).toContain('The shared added tax ceiling is exceeded.');
+
+    failPolicy = true;
+    await store.refreshTransitionEvidence();
+    const unverified = await html();
+    expect(unverified).toContain('Transition budget unavailable.');
+    expect(unverified).not.toContain('Counted to date');
+    const finish = unverified.match(/<button[^>]*>Finish transition…<\/button>/)?.[0];
+    expect(finish).toBeDefined();
+    expect(finish).not.toMatch(/\sdisabled(?=[\s=>])/);
+  } finally {
+    store.$dispose();
+  }
+});
+it.each([
+  ['network_error', 'finished'],
+  ['stale_transition_revision', 'paused'],
+] as const)('reads back %s on finish without replaying the change', async (error, status) => {
+  const reply = Promise.withResolvers<Awaited<ReturnType<ApiClient['changeTransition']>>>();
+  const change = vi.fn<ApiClient['changeTransition']>(() => reply.promise);
+  const { client, updateTransition } = transitionWorkspace({ changeTransition: change });
+  const { store, pinia } = workspace(client);
+  const html = async () => (await renderTransitionActions(PolicyPage, pinia)).html;
+  try {
+    await store.loadTransition();
+    const pending = store.transition.change('finish', activeTransition.revision);
+    const writing = await html();
+    expect(writing).toContain('Saving transition change…');
+    expect(writing).not.toContain('Counted to date');
+    await store.transition.change('finish', activeTransition.revision);
+    const finished = status === 'finished';
+    updateTransition({
+      ...activeTransition,
+      status,
+      revision: activeTransition.revision + 1,
+      planning_block_reason: finished ? null : 'paused',
+      tax_facts_locked: !finished,
+    });
+    reply.reject(new ApiError(error, 'Could not confirm finish'));
+    await pending;
+    expect(change).toHaveBeenCalledExactlyOnceWith('finish', activeTransition.revision);
+    const observed = await html();
+    expect(observed).toContain('Transition change not confirmed');
+    expect(observed).toContain('No request was retried.');
+    if (finished) {
+      expect(observed).toContain('Historical estimates.');
+      expect(observed).not.toContain('Finish transition…');
+    } else {
+      expect(observed).toContain('Paused · 2026');
+      expect(observed).toContain('Finish transition…');
+    }
+  } finally {
+    store.$dispose();
+  }
+});
 it('recovers local evidence after an uncertain count and a failed input reload without reposting', async () => {
   let failRead = false;
   const preview = vi
@@ -678,8 +971,9 @@ it.each([
       const unavailable = await render();
       if (changed) {
         expect(unavailable.disabled('save-policy')).toBeTruthy();
-        expect(unavailable.html).toContain('Your edits are preserved');
-        await unavailable.handlers['save-policy']!();
+        expect(unavailable.html).toContain('Your unsaved tax edits are kept');
+        expect(unavailable.html).toContain('Transition status unavailable');
+        expect(unavailable.html).not.toContain('−$15.01');
         expect(save).not.toHaveBeenCalled();
         expect(draft.ytd_realized_st_usd).toBe(ytd);
         expect(draft.gain_budget_usd).toBe('300');
@@ -701,10 +995,11 @@ it.each([
       });
       await store.transition.load();
       const locked = await render();
+      expect(locked.html).toMatch(/id="policy-setting-ytd_realized_st_usd"[^>]*>−\$15\.00<\/div>/);
+      expect(locked.html).not.toContain('−$15.01');
       if (changed) {
         expect(locked.disabled('save-policy')).toBeTruthy();
         expect(locked.html).toContain('Finish the transition before saving tax changes');
-        await locked.handlers['save-policy']!();
         expect(save).not.toHaveBeenCalled();
         expect(store.policyEditor.state.form.settings.ytd_realized_st_usd).toBe(ytd);
         expect(store.policyEditor.state.form.settings.gain_budget_usd).toBe('300');
@@ -712,7 +1007,9 @@ it.each([
       } else {
         expect(locked.disabled('save-policy')).toBeFalsy();
         expect(locked.html).not.toContain('Finish the transition before saving tax changes');
-        await locked.handlers['save-policy']!();
+        await store.policyEditor.savePolicy(
+          policyFormToPayload(store.policyEditor.state.form).payload!,
+        );
         expect(save).toHaveBeenCalledExactlyOnceWith(
           expect.objectContaining({
             settings: expect.objectContaining({ ytd_realized_st_usd: ytd, gain_budget_usd: '300' }),
@@ -767,10 +1064,7 @@ it('requires a reviewed policy start and keeps saved tax facts locked while paus
     return Promise.resolve(next);
   });
   const { store, pinia } = workspace(client);
-  const renderPolicy = () =>
-    renderToString(createSSRApp(PolicyPage).use(pinia)).then((html) =>
-      html.replaceAll(/<!--[^>]*-->/g, ''),
-    );
+  const renderPolicy = async () => (await renderTransitionActions(PolicyPage, pinia)).html;
   try {
     await store.ensureInitialWorkspace();
     await store.transition.load();
@@ -788,7 +1082,7 @@ it('requires a reviewed policy start and keeps saved tax facts locked while paus
       'The local portfolio does not match the latest observed sync generation',
     );
     const reviewCheckbox = (html: string) => {
-      const label = html.match(/<label[^>]*for="([^"]+)"[^>]*>\s*I reviewed saved actual YTD/);
+      const label = html.match(/<label[^>]*for="([^"]+)"[^>]*>\s*I reviewed my saved/);
       return html
         .match(/<button[^>]*role="checkbox"[^>]*>/g)
         ?.find((tag) => tag.includes(`id="${label?.[1]}"`));
@@ -807,14 +1101,19 @@ it('requires a reviewed policy start and keeps saved tax facts locked while paus
     await store.transition.change('pause', 4);
     expect(store.transitionPlanningAvailable).toBe(false);
     const html = await renderPolicy();
-    const input = (suffix: string) =>
-      html.match(new RegExp(`<input[^>]*id="[^"]*-${suffix}"[^>]*>`))?.[0];
-    expect(input('ytd-realized-st')).toMatch(/\sdisabled(?=[\s=>])/);
-    expect(input('short-term-tax-rate')).toMatch(/\sdisabled(?=[\s=>])/);
-    expect(input('lt-loss-carryforward')).toMatch(/\sdisabled(?=[\s=>])/);
-    expect(input('target-retained-net-loss')).toMatch(/\sdisabled(?=[\s=>])/);
-    expect(input('gain-budget')).toBeDefined();
-    expect(input('gain-budget')).not.toMatch(/\sdisabled(?=[\s=>])/);
+    const input = (field: string) =>
+      html.match(new RegExp(`<input[^>]*id="policy-setting-${field}"[^>]*>`))?.[0];
+    for (const field of [
+      'ytd_realized_st_usd',
+      'short_term_tax_rate',
+      'lt_loss_carryforward_usd',
+      'target_retained_net_loss_usd',
+    ]) {
+      expect(input(field)).toBeUndefined();
+      expect(html).toMatch(new RegExp(`<div id="policy-setting-${field}" class="read-value"`));
+    }
+    expect(input('gain_budget_usd')).toBeDefined();
+    expect(input('gain_budget_usd')).not.toMatch(/\sdisabled(?=[\s=>])/);
 
     updateTransition({ ...paused, planning_block_reason: 'tax_year_changed' });
     await store.transition.load();
@@ -828,8 +1127,15 @@ it('requires a reviewed policy start and keeps saved tax facts locked while paus
     expect(blockedReview).not.toContain('Continue to confirmation');
     await store.transition.change('resume', 5);
     expect(change).toHaveBeenCalledTimes(1);
+    updateTransition({ ...paused, planning_block_reason: 'tax_facts_changed' });
+    await store.transition.load();
+    const changed = await renderPolicy();
+    expect(changed).toContain('The saved tax facts no longer match the opening reference.');
+    expect(changed).toMatch(/disabled[^>]*>Resume transition/);
     await store.transition.change('finish', 5);
-    expect(await renderPolicy()).toContain('Review and update actual YTD before a new start');
+    expect(await renderPolicy()).toContain(
+      'Historical estimates. Review actual year-to-date results before starting again.',
+    );
     expect(store.transition.state.value?.tax_facts_locked).toBe(false);
   } finally {
     store.$dispose();
@@ -1283,6 +1589,97 @@ it('keeps an acknowledged policy when the following workspace refresh fails', as
   expect(store.resourceFreshness.policy.status).toBe('stale');
   expect(store.resourceFreshness.portfolio.status).toBe('fresh');
   expect(store.actionState.loadPortfolio.error).toBe(failure);
+});
+
+it('distinguishes an acknowledged policy’s immediate refresh failure from a later failure', async () => {
+  const original = {
+    ...defaults,
+    sleeves: [
+      {
+        sleeve_key: 'equities',
+        display_name: 'Equities',
+        sort_order: 0,
+        target_pct: '100',
+        drift_band_pp: '1',
+        is_direct_index_container: true,
+        is_cash_sleeve: false,
+        etfs: ['TEST'],
+      },
+    ],
+  } satisfies PolicyDocument;
+  const changed = { ...original, settings: { ...original.settings, gain_budget_usd: '500' } };
+  const failure = new ApiError('offline_fixture', 'Read failed', null, 'fixture', 503);
+  const commit = Promise.withResolvers<Awaited<ReturnType<ApiClient['savePolicy']>>>();
+  const getPortfolio = vi
+    .fn<ApiClient['getPortfolio']>()
+    .mockResolvedValueOnce(portfolio)
+    .mockRejectedValueOnce(failure)
+    .mockResolvedValue(portfolio);
+  const { client } = transitionWorkspace({
+    getPortfolio,
+    getPolicy: () =>
+      Promise.resolve({
+        policy: getPortfolio.mock.calls.length > 1 ? changed : original,
+        defaults,
+        policy_revision_id: 'policy-1',
+      }),
+    savePolicy: vi.fn(() => commit.promise),
+  });
+  const solve = (client.createRun = vi.fn());
+  const sync = vi.spyOn(client, 'syncPortfolio');
+  const start = (client.startTransition = vi.fn());
+  const { store, pinia } = workspace(client);
+  const render = () => renderTransitionActions(PolicyPage, pinia);
+  try {
+    await store.loadTransition();
+    const clean = await render();
+    expect(clean.disabled('save-policy')).toBeTruthy();
+    await expect(store.policyEditor.savePolicy(original)).resolves.toBe(false);
+    expect(client.savePolicy).not.toHaveBeenCalled();
+
+    const sleeve = store.policyEditor.state.form.sleeves[0]!;
+    sleeve.target_pct = `99.${'0'.repeat(70)}1`;
+    store.policyEditor.markDirty();
+    const short = await render();
+    expect(short.html).toContain('Review the total target');
+    expect(short.html).toContain(`Add 0.${'9'.repeat(71)} pp to reach 100%.`);
+    expect(short.disabled('save-policy')).toBeTruthy();
+    sleeve.target_pct = '100';
+
+    store.policyEditor.state.form.settings.gain_budget_usd = '500';
+    store.policyEditor.markDirty();
+    const dirty = await render();
+    expect(dirty.html).toContain('Unsaved changes');
+    expect(dirty.disabled('save-policy')).toBeFalsy();
+    const save = store.policyEditor.savePolicy(changed);
+    const pending = await render();
+    expect(pending.html).toMatch(/role="status"[^>]*>[\s\S]*Saving policy…/);
+    expect(pending.html).toMatch(/inert[^>]*aria-busy="true"/);
+    await expect(store.policyEditor.savePolicy(changed)).resolves.toBe(false);
+    expect(client.savePolicy).toHaveBeenCalledTimes(1);
+
+    commit.resolve({ policy: changed, policy_revision_id: 'policy-2' });
+    await save;
+    const confirmed = await render();
+    expect(confirmed.html).not.toContain('Policy saved.');
+    expect(confirmed.html).toContain('Your policy was saved. Retry the local refresh');
+    expect(confirmed.html).not.toContain('Policy save not confirmed');
+    expect(confirmed.html).toContain('Unavailable');
+    expect(confirmed.disabled('save-policy')).toBeTruthy();
+    await store.refreshWorkspace();
+    expect((await render()).html).not.toContain('Retry local refresh');
+    getPortfolio.mockRejectedValueOnce(failure);
+    await store.refreshWorkspace();
+    const later = await render();
+    expect(later.html).toContain('Some local data could not be verified');
+    expect(later.html).not.toContain('Your policy was saved');
+    expect(later.html).not.toContain('Policy saved.');
+    expect(sync).not.toHaveBeenCalled();
+    expect(solve).not.toHaveBeenCalled();
+    expect(start).not.toHaveBeenCalled();
+  } finally {
+    store.$dispose();
+  }
 });
 
 it('does not let a late post-save policy read reconfirm freshness after a newer sync read fails', async () => {

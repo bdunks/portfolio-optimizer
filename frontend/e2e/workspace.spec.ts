@@ -15,41 +15,24 @@ test('sleeve roles reassign, save, and reload through the real policy endpoint',
   const initialCash = initialPolicy.sleeves.find((sleeve) => sleeve.is_cash_sleeve);
   if (!initialUs || !initialCash)
     throw new Error('The E2E policy fixture must have both sleeve roles.');
-  const usRole = page.getByRole('combobox', { name: 'US equities sleeve (required)' });
-  const cashRole = page.getByRole('combobox', { name: 'Cash sleeve (optional)' });
+  const roles = page.getByRole('button', { name: 'Sleeve roles' });
+  await roles.press('Enter');
+  const usRole = page.getByRole('combobox', { name: 'US equities · Required' });
+  const cashRole = page.getByRole('combobox', { name: 'Cash · Optional' });
+  const usRow = page.locator(`[data-sleeve-key="${initialUs.sleeve_key}"]`);
+  const cashRow = page.locator(`[data-sleeve-key="${initialCash.sleeve_key}"]`);
+  const expand = (name: string) =>
+    page.getByRole('button', { name: `Edit ${name} and ETF preference`, exact: true });
 
   await expect(usRole).toContainText(initialUs.display_name);
   await expect(cashRole).toContainText(initialCash.display_name);
   const renamedUs = `${initialUs.display_name} renamed`;
-  await page
-    .locator(`[data-sleeve-key="${initialUs.sleeve_key}"]`)
-    .getByRole('textbox')
-    .first()
-    .fill(renamedUs);
+  await expand(initialUs.display_name).press('Enter');
+  await usRow.getByRole('textbox', { name: 'Sleeve name' }).fill(renamedUs);
   await expect(usRole).toContainText(renamedUs);
-  const renamedCash = `${initialCash.display_name} renamed`;
-  await page
-    .locator(`[data-sleeve-key="${initialCash.sleeve_key}"]`)
-    .getByRole('textbox')
-    .first()
-    .fill(renamedCash);
-  await expect(cashRole).toContainText(renamedCash);
-  await page
-    .locator(`[data-sleeve-key="${initialCash.sleeve_key}"]`)
-    .getByRole('textbox')
-    .first()
-    .fill(initialCash.display_name);
-  await expect(cashRole).toContainText(initialCash.display_name);
-  await page
-    .locator(`[data-sleeve-key="${initialUs.sleeve_key}"]`)
-    .getByRole('textbox')
-    .first()
-    .fill(initialUs.display_name);
-  await expect(
-    page
-      .locator(`[data-sleeve-key="${initialUs.sleeve_key}"]`)
-      .getByRole('button', { name: `Delete ${initialUs.display_name}` }),
-  ).toBeDisabled();
+  await expect(usRow.getByText('Required US sleeve.', { exact: false })).toBeVisible();
+  await expect(usRow.getByRole('button', { name: /^Remove sleeve:/ })).toHaveCount(0);
+  await usRow.getByRole('textbox', { name: 'Sleeve name' }).fill(initialUs.display_name);
   await usRole.click();
   await expect(
     page.getByRole('option', { name: initialCash.display_name, exact: true }),
@@ -68,14 +51,14 @@ test('sleeve roles reassign, save, and reload through the real policy endpoint',
   ).toBeEnabled();
   await page.keyboard.press('Escape');
   await expect(
-    page
-      .locator(`[data-sleeve-key="${initialCash.sleeve_key}"]`)
-      .getByText('US equities', { exact: true }),
+    page.getByText(
+      'Current weights are unavailable until the new assignments are saved and checked.',
+    ),
   ).toBeVisible();
+  await expect(usRow.locator('.sleeve-weight')).toContainText('Unavailable');
+  await expect(cashRow.locator('.sleeve-weight')).toContainText('Unavailable');
   await expect(
-    page
-      .locator(`[data-sleeve-key="${initialUs.sleeve_key}"]`)
-      .getByRole('button', { name: `Delete ${initialUs.display_name}` }),
+    usRow.getByRole('button', { name: `Remove sleeve: ${initialUs.display_name}` }),
   ).toBeEnabled();
   const save = page.waitForResponse(
     (response) =>
@@ -106,8 +89,192 @@ test('sleeve roles reassign, save, and reload through the real policy endpoint',
     });
   }
   await page.reload();
+  await roles.click();
   await expect(usRole).toContainText(initialCash.display_name);
   await expect(cashRole).toContainText(initialUs.display_name);
+});
+test('policy keeps a draft across navigation and links rejected saves to the correction', async ({
+  seededApp,
+  page,
+}) => {
+  await page.goto(new URL('/#/policy', seededApp.baseUrl).toString());
+  const save = page.getByRole('button', { name: 'Save policy' });
+  const status = page.locator('#policy-save-status');
+  const rate = page.getByRole('textbox', { name: 'Short-term marginal tax rate (%)' });
+  const policyEndpoint = `${seededApp.apiBaseUrl}/api/v1/policy`;
+  const committed = () => page.request.get(policyEndpoint).then((response) => response.json());
+  const original = await committed();
+  const writes: string[] = [];
+  page.on('request', (request) => {
+    if (/^(PUT|POST|PATCH|DELETE)$/.test(request.method()))
+      writes.push(new URL(request.url()).pathname);
+  });
+  await expect(status).toHaveText('Saved');
+  await expect(save).toBeDisabled();
+  await expect(rate).toBeEditable();
+  await rate.focus();
+  const priorRate = await rate.inputValue();
+  await rate.press('End');
+  await rate.pressSequentially('.5');
+  await expect(rate).toHaveValue(`${priorRate}.5`);
+  await rate.fill('120');
+  await expect(status).toHaveText('Unsaved changes');
+  await rate.fill(priorRate);
+  await expect(save).toBeDisabled();
+  await rate.fill('120');
+  await page.getByRole('link', { name: /^Overview/ }).click();
+  await page.getByRole('link', { name: /^Allocation Policy/ }).click();
+  await expect(rate).toHaveValue('120');
+  await expect(status).toHaveText('Unsaved changes');
+  expect(writes).toEqual([]);
+
+  const nextPut = () =>
+    page.waitForResponse(
+      (response) =>
+        response.request().method() === 'PUT' && response.url().endsWith('/api/v1/policy'),
+    );
+  const rejected = nextPut();
+  await save.click();
+  expect((await rejected).status()).toBe(422);
+  await expect(status).toHaveText('Save not confirmed');
+  await expect(save).toBeFocused();
+  await expect(rate).toHaveValue('120');
+  expect(await committed()).toEqual(original);
+  await page.setViewportSize({ width: 320, height: 844 });
+  await page.getByRole('link', { name: '1 field to correct' }).click();
+  await expect(rate).toBeFocused();
+  await expect(rate).toHaveAccessibleDescription('Enter a percentage from 0 to 100.');
+  expect(
+    await rate.evaluate(
+      (input) =>
+        input.getBoundingClientRect().top >
+        document.querySelector('.policy-heading')!.getBoundingClientRect().bottom,
+    ),
+  ).toBe(true);
+
+  await rate.fill('0');
+  const wrongOrder = nextPut();
+  await rate.press('Enter');
+  expect((await wrongOrder).status()).toBe(422);
+  await expect(rate).toHaveAccessibleDescription(
+    'Enter a short-term rate at least as high as the long-term rate.',
+  );
+  await page.getByRole('link', { name: '1 field to correct' }).press('Enter');
+  await expect(rate).toBeFocused();
+
+  const exactRate = '45.1234567890123456789';
+  await rate.press('ControlOrMeta+a');
+  await rate.pressSequentially(exactRate);
+  await rate.press('Tab');
+  await expect(rate).toHaveValue(exactRate);
+  await rate.focus();
+  await expect(rate).toHaveValue(exactRate);
+  expect(await page.evaluate(() => window.scrollY)).toBeGreaterThan(56);
+  await rate.press('Enter');
+  await expect(status).toContainText('Policy saved.');
+  await expect(save).toBeDisabled();
+  await expect(save).toBeFocused();
+  await expect(save).toBeInViewport({ ratio: 1 });
+  await expect(status).toBeInViewport({ ratio: 1 });
+  await page.reload();
+  await expect(rate).toHaveValue(exactRate);
+  expect((await committed()).policy.settings.short_term_tax_rate).toBe('0.451234567890123456789');
+  expect(writes).toEqual(['/api/v1/policy', '/api/v1/policy', '/api/v1/policy']);
+});
+
+test('allocation edits keep exact totals and reveal hidden corrections before a real save', async ({
+  seededApp,
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 844 });
+  await page.goto(new URL('/#/policy', seededApp.baseUrl).toString());
+  const save = page.getByRole('button', { name: 'Save policy' });
+  const equity = page.getByRole('textbox', { name: 'Target for Synthetic equities (%)' });
+  const cash = page.getByRole('textbox', { name: 'Target for Synthetic cash (%)' });
+  const band = page.getByRole('textbox', { name: 'Drift band for Synthetic equities (pp)' });
+  const total = page.locator('#policy-target-total');
+  await expect(equity).toHaveValue('90.00');
+  await equity.focus();
+  await expect(equity).toHaveValue('90');
+  await expect(page.locator('#policy-save-status')).toHaveText('Saved');
+  await equity.press('End');
+  await equity.pressSequentially('.500');
+  await expect(equity).toHaveValue('90.500');
+  await cash.focus();
+  await expect(equity).toHaveValue('90.50');
+  await equity.focus();
+  await expect(equity).toHaveValue('90.500');
+  await band.focus();
+  await expect(band).toHaveValue('10');
+  await band.press('End');
+  await band.pressSequentially('.500');
+  await expect(band).toHaveValue('10.500');
+  await equity.focus();
+  await expect(band).toHaveValue('10.50');
+  await band.focus();
+  await expect(band).toHaveValue('10.500');
+  await equity.fill('89.75');
+  await expect(total.getByText('99.75%', { exact: true })).toBeVisible();
+  await page.getByRole('link', { name: /Add 0.25 pp to reach 100%/ }).click();
+  await expect(total).toBeFocused();
+  await expect(save).toBeDisabled();
+  const delta = `0.${'0'.repeat(38)}1`;
+  for (const [value, action] of [
+    [`90.${delta.slice(2)}`, 'Remove'],
+    [`89.${'9'.repeat(39)}`, 'Add'],
+  ] as const) {
+    await equity.fill(value);
+    await expect(total).toContainText(`${action} ${delta} pp to reach 100%.`);
+    await expect(save).toBeDisabled();
+    await expect(page.locator('.policy-status a')).toBeInViewport({ ratio: 1 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+  }
+  await equity.fill('-1');
+  await cash.fill('101');
+  await expect(equity).toHaveAccessibleDescription('Enter a target of 0% or more.');
+  await expect(save).toBeDisabled();
+  await equity.fill('abc');
+  await expect(equity).toHaveAccessibleDescription('Enter a target percentage.');
+  await expect(save).toBeDisabled();
+  await equity.fill('89.99999999999999999999');
+  await cash.fill('10.00000000000000000001');
+  await band.fill('-0.00000000000000000001');
+  await expect(band).toHaveAccessibleDescription('Enter a band of 0 pp or more.');
+  await expect(save).toBeDisabled();
+  await band.fill('10');
+
+  const toggle = page.getByRole('button', { name: 'Edit Synthetic equities and ETF preference' });
+  await toggle.press('Enter');
+  const name = page.getByRole('textbox', { name: 'Sleeve name' });
+  await name.fill('');
+  await name.press('Escape');
+  await expect(name).toHaveCount(0);
+  await expect(
+    page.getByRole('button', { name: 'Edit Unnamed sleeve and ETF preference' }),
+  ).toBeFocused();
+  await page.getByRole('link', { name: /1 field to correct/ }).click();
+  await expect(name).toBeFocused();
+  await expect(name).toHaveAccessibleDescription('Enter a sleeve name.');
+  await name.fill('Synthetic equities');
+  await expect(total).toContainText('100.00%');
+  await expect(save).toBeEnabled();
+  const cashBand = page.getByRole('textbox', { name: 'Drift band for Synthetic cash (pp)' });
+  await cashBand.fill('2');
+  await cashBand.evaluate((input) => input.scrollIntoView({ block: 'center' }));
+  expect(await page.evaluate(() => window.scrollY)).toBeGreaterThan(56);
+  const saved = page.waitForResponse(
+    (response) =>
+      response.request().method() === 'PUT' && response.url().endsWith('/api/v1/policy'),
+  );
+  await cashBand.press('Enter');
+  expect((await saved).status()).toBe(200);
+  await expect(page.locator('#policy-save-status')).toContainText('Policy saved.');
+  await expect(save).toBeFocused();
+  await expect(save).toBeInViewport({ ratio: 1 });
+  await expect(page.locator('#policy-save-status')).toBeInViewport({ ratio: 1 });
+  await page.reload();
+  await expect(equity).toHaveValue('89.99999999999999999999');
+  await expect(cash).toHaveValue('10.00000000000000000001');
 });
 test('policy saves exact gain ceiling, retained-loss credit and explicit exit intent', async ({
   seededApp,
@@ -116,11 +283,45 @@ test('policy saves exact gain ceiling, retained-loss credit and explicit exit in
   await page.goto(new URL('/#/policy', seededApp.baseUrl).toString());
   const gainCeiling = page.getByRole('textbox', { name: 'Gross gains allowed (USD)' });
   await gainCeiling.fill('65.00000000000000000001');
-  const exit = page.getByRole('checkbox', { name: 'Recommend a full exit from individual stocks' });
-  await expect(exit).not.toBeChecked();
-  await exit.click();
-  const retainedLoss = page.getByRole('textbox', { name: 'Retained-loss credit cap (USD)' });
+  const hold = page.getByRole('radio', { name: 'Hold' });
+  const exit = page.getByRole('radio', { name: 'Exit all over time' });
+  await expect(hold).toBeChecked();
+  await hold.press('ArrowRight');
+  await expect(exit).toBeChecked();
+  expect(
+    await page.request.get(`${seededApp.apiBaseUrl}/api/v1/policy`).then((r) => r.json()),
+  ).toMatchObject({ policy: { settings: { stock_exit: 'hold' } } });
+  await page.getByRole('link', { name: 'Transition not started' }).press('Enter');
+  await expect(page.locator('#policy-transition')).toBeFocused();
+  await expect(exit).toBeChecked();
+  await page.getByText('How do the two limits interact?', { exact: true }).press('Enter');
+  await expect(page.getByText(/A \$500\.00 gain and a \$500\.00 loss/)).toBeVisible();
+  const retainedLoss = page.getByRole('textbox', { name: 'Retained-loss target (USD)' });
   await retainedLoss.fill('2345.670000000000001');
+  const loss = page.getByRole('textbox', {
+    name: 'Short-term realized gain or loss this year (USD)',
+  });
+  await loss.fill('-450.75');
+  const blankRate = page.getByRole('textbox', { name: 'Long-term marginal tax rate (%)' });
+  const blankCap = page.getByRole('textbox', { name: 'Maximum added tax (USD)' });
+  const blankSettings = [
+    [blankRate, 'Not provided'],
+    [blankCap, 'Uncapped'],
+  ] as const;
+  async function expectBlank([input, placeholder]: (typeof blankSettings)[number]) {
+    await expect(input).toHaveValue('');
+    await expect(input).toHaveAttribute('placeholder', placeholder);
+    await expect(input.and(page.locator(':placeholder-shown'))).toBeVisible();
+    await expect(input.locator('../..').getByText(/^[%$]$/)).toBeHidden();
+  }
+  for (const setting of blankSettings) {
+    const [input] = setting;
+    await input.fill('   ');
+    await input.press('Tab');
+    await expectBlank(setting);
+  }
+  await page.getByRole('textbox', { name: 'Minimum loss as a share of sale value (%)' }).fill('0');
+  await page.getByRole('textbox', { name: 'Minimum loss per lot (USD)' }).fill('0');
   const save = page.waitForResponse(
     (response) =>
       response.url().includes('/api/v1/policy') && response.request().method() === 'PUT',
@@ -135,75 +336,177 @@ test('policy saves exact gain ceiling, retained-loss credit and explicit exit in
   await expect(gainCeiling).toHaveValue('65.00000000000000000001');
   await expect(exit).toBeChecked();
   await expect(retainedLoss).toHaveValue('2345.670000000000001');
-  await expect(page.getByText('Require individual manual order approval: Always on')).toBeVisible();
+  await expect(page.getByText('$2,345.670000000000001', { exact: true })).toBeVisible();
+  await expect(loss).toHaveValue('-450.75');
+  await expect(
+    page.locator('#policy-tax-settings').getByText('−$450.75', { exact: true }),
+  ).toBeVisible();
+  const writes: string[] = [];
+  page.on('request', (request) => {
+    if (request.method() === 'PUT') writes.push(new URL(request.url()).pathname);
+  });
+  for (const setting of blankSettings) {
+    const [input] = setting;
+    await expectBlank(setting);
+    await input.press('Space');
+    await input.press('Space');
+    await input.press('Tab');
+    await expectBlank(setting);
+    await expect(page.locator('#policy-save-status')).toHaveText('Saved');
+  }
+  expect(writes).toEqual([]);
+  expect(saved.policy.settings).toMatchObject({
+    stock_exit: 'full',
+    ytd_realized_st_usd: '-450.75',
+    long_term_tax_rate: null,
+    max_incremental_tax_cost_usd: null,
+    min_tlh_loss_pct: '0',
+    min_tlh_loss_usd: '0',
+  });
+  await expect(page.getByText('No order submission')).toBeVisible();
   await page.setViewportSize({ width: 390, height: 844 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
     true,
   );
-  const allocation = await page
-    .getByRole('region', { name: 'Top-level allocation targets' })
-    .boundingBox();
-  const replacements = await page.locator('#replacement-sets').boundingBox();
-  expect(allocation).not.toBeNull();
-  expect(replacements).not.toBeNull();
-  expect(replacements!.y).toBeGreaterThan(allocation!.y);
+  await expect(page.getByRole('region', { name: 'Top-level allocation targets' })).toBeVisible();
+  const associatedSubmits = await page.locator('#allocation-policy-form').evaluate((form) =>
+    Array.from((form as HTMLFormElement).elements)
+      .filter((control) => control instanceof HTMLButtonElement && control.type === 'submit')
+      .map((control) => (control as HTMLButtonElement).name),
+  );
+  expect(associatedSubmits).toEqual(['save-policy']);
 });
 
-test('replacement ETFs edit, save, and reload from the real policy endpoint', async ({
+test('replacement ETFs edit, rank, save, and reload inside the sleeve', async ({
   seededApp,
   page,
 }) => {
   await page.goto(new URL('/#/policy', seededApp.baseUrl).toString());
-  const trigger = page.getByRole('button', {
-    name: 'Edit replacement ETFs for Synthetic equities',
+  const trigger = page.getByRole('button', { name: 'Edit Synthetic equities and ETF preference' });
+  const list = page.getByRole('list', { name: 'ETF preference for Synthetic equities' });
+  const input = page.getByRole('textbox', { name: 'ETF ticker for Synthetic equities' });
+  const save = page.getByRole('button', { name: 'Save policy' });
+  const writes: string[] = [];
+  page.on('request', (request) => {
+    if (request.method() === 'PUT') writes.push(new URL(request.url()).pathname);
   });
-  await trigger.click();
-  const dialog = page.getByRole('dialog', { name: 'Replacement ETFs for Synthetic equities' });
-  const candidates = dialog.getByRole('list', { name: 'Candidates for Synthetic equities' });
-  const input = dialog.getByRole('textbox', { name: 'ETF ticker for Synthetic equities' });
-  await input.fill('TEMP');
-  await dialog.getByRole('button', { name: 'Add ETF ticker' }).click();
-  await expect(candidates.getByText('TEMP', { exact: true })).toBeVisible();
-  await dialog.getByRole('button', { name: 'Remove TEMP' }).click();
+  await trigger.press('Enter');
+  await expect(trigger).toHaveAttribute('aria-expanded', 'true');
+  const band = page.getByRole('textbox', { name: 'Drift band for Synthetic equities (pp)' });
+  await band.fill('11');
+  await input.fill(' temp ');
+  await input.press('Enter');
+  await page.getByRole('button', { name: 'Remove TEMP' }).press('Enter');
   await expect(input).toBeFocused();
-  await input.fill('ITOT');
-  await dialog.getByRole('button', { name: 'Add ETF ticker' }).click();
-  await expect(candidates.getByText('ITOT', { exact: true })).toBeVisible();
+
+  const ticker = 'X_12345678901234567890';
+  await input.fill(ticker.toLowerCase());
+  await input.press('Enter');
+  await expect(input).toBeFocused();
+  await expect(input).toHaveValue('');
+  await input.fill(' itot ');
+  await page.getByRole('button', { name: 'Add ETF', exact: true }).click();
+  const up = list.getByRole('button', { name: 'Move ITOT up' });
+  await up.press('Enter');
+  await expect(up).toBeFocused();
+  await up.press('Enter');
+  await expect(list.getByRole('button', { name: 'Move ITOT down' })).toBeFocused();
+  await expect(list.getByRole('listitem')).toHaveText([
+    /Rank 1: ITOT/,
+    /Rank 2: VTI/,
+    new RegExp(ticker),
+  ]);
   await page.keyboard.press('Escape');
-  await expect(dialog).toBeHidden();
   await expect(trigger).toBeFocused();
-  const save = page.waitForResponse(
+  await expect(list).toBeHidden();
+  expect(writes).toEqual([]);
+
+  await page.getByRole('link', { name: /^Overview/ }).click();
+  await page.getByRole('link', { name: /^Allocation Policy/ }).click();
+  await trigger.click();
+  await expect(list.getByRole('listitem').first()).toContainText('Rank 1: ITOT');
+  const persisted = page.waitForResponse(
     (response) =>
-      response.url().includes('/api/v1/policy') && response.request().method() === 'PUT',
+      response.request().method() === 'PUT' && response.url().endsWith('/api/v1/policy'),
   );
-  await page.getByRole('button', { name: 'Save Policy' }).click();
-  const response = await save;
+  await save.press('Enter');
+  const response = await persisted;
   expect(response.status()).toBe(200);
   const policy = ((await response.json()) as PolicySaveResponse).policy;
-  expect(
-    policy.sleeves.find((sleeve) => sleeve.display_name === 'Synthetic equities')?.etfs,
-  ).toContain('ITOT');
+  expect(policy.sleeves.find((sleeve) => sleeve.sleeve_key === 'equity')?.etfs).toEqual([
+    'ITOT',
+    'VTI',
+    ticker,
+  ]);
+  expect(writes).toEqual(['/api/v1/policy']);
   await page.reload();
-  await page.getByRole('button', { name: 'Edit replacement ETFs for Synthetic equities' }).click();
-  await expect(
-    page
-      .getByRole('dialog', { name: 'Replacement ETFs for Synthetic equities' })
-      .getByRole('list', { name: 'Candidates for Synthetic equities' }),
-  ).toContainText('ITOT');
+  await expect(band).toHaveValue('11.00');
+  await trigger.click();
+  await expect(list.getByRole('listitem')).toHaveText([
+    /Rank 1: ITOT/,
+    /Rank 2: VTI/,
+    new RegExp(ticker),
+  ]);
+});
+
+test('Wash Sales opens ETF preferences and server rejection reveals the affected fund', async ({
+  transitionApp,
+  page,
+}) => {
+  await page.goto(new URL('/#/wash-sales', transitionApp.baseUrl).toString());
+  await page
+    .getByRole('link', { name: 'Review configured replacement-set assumptions in Policy' })
+    .click();
+  await expect(page).toHaveURL(/#replacement-sets$/);
+  const input = page.getByRole('textbox', { name: 'ETF ticker for Synthetic equities' });
+  await expect(input).toBeFocused();
+  await expect(page.getByText(/incomplete history does not establish clearance/i)).toBeVisible();
+  await input.fill(' itot ');
+  await input.press('Enter');
+  await expect(input).toHaveAccessibleDescription(
+    'ITOT is already listed under Synthetic equities. Each ticker can appear only once.',
+  );
+  await input.fill(' vxf ');
+  await input.press('Enter');
+  await expect(input).toHaveAccessibleDescription(
+    'VXF is a protected completion fund. Choose another ETF.',
+  );
+
+  await input.fill('AAPL');
+  await input.press('Enter');
+  const band = page.getByRole('textbox', { name: 'Drift band for Synthetic equities (pp)' });
+  await band.fill('11');
+  await input.press('Escape');
+  const rejected = page.waitForResponse(
+    (response) =>
+      response.request().method() === 'PUT' && response.url().endsWith('/api/v1/policy'),
+  );
+  await page.getByRole('button', { name: 'Save policy' }).click();
+  expect((await rejected).status()).toBe(422);
+  await page.getByRole('link', { name: '1 field to correct' }).press('Enter');
+  const affected = page.getByRole('group', { name: 'AAPL, rank 2' });
+  await expect(affected).toBeFocused();
+  await expect(affected).toHaveAccessibleDescription(
+    'AAPL: This security is not classified as an ETF. Remove it from the list.',
+  );
+  await expect(band).toHaveValue('11.00');
+  const saved = await page.request.get(`${transitionApp.apiBaseUrl}/api/v1/policy`);
+  const policy = ((await saved.json()) as PolicyResponse).policy;
+  expect(policy?.sleeves.find((sleeve) => sleeve.sleeve_key === 'equity')?.etfs).toEqual(['ITOT']);
 });
 test('new sleeves append after sparse saved order through real delete, save, and reload', async ({
   seededApp,
   page,
 }) => {
   await page.goto(new URL('/#/policy', seededApp.baseUrl).toString());
-  const rows = page.locator('tr[data-sleeve-key]');
+  const rows = page.locator('[data-sleeve-key]');
   await expect(rows.first()).toBeVisible();
   const addedKeys: string[] = [];
   for (const name of ['Zero fixture one', 'Zero fixture two']) {
     const before = await rows.evaluateAll((items) =>
       items.map((item) => item.getAttribute('data-sleeve-key')),
     );
-    await page.getByRole('button', { name: '+ Add Sleeve' }).click();
+    await page.getByRole('button', { name: 'Add sleeve' }).click();
     const key = await rows.evaluateAll(
       (items, previous) =>
         items
@@ -213,10 +516,12 @@ test('new sleeves append after sparse saved order through real delete, save, and
     );
     if (!key) throw new Error('Added sleeve key was not rendered.');
     addedKeys.push(key);
-    const row = page.locator(`tr[data-sleeve-key="${key}"]`);
-    await row.getByRole('textbox').first().fill(name);
-    await row.getByRole('textbox').nth(1).fill('0');
-    await row.getByRole('textbox').nth(2).fill('0');
+    const row = page.locator(`[data-sleeve-key="${key}"]`);
+    const nameField = row.getByRole('textbox', { name: 'Sleeve name' });
+    await expect(nameField).toBeFocused();
+    await nameField.fill(name);
+    await row.getByRole('textbox', { name: /^Target/ }).fill('0');
+    await row.getByRole('textbox', { name: /^Drift band/ }).fill('0');
     const index = await rows.evaluateAll(
       (items, sleeveKey) =>
         items.findIndex((item) => item.getAttribute('data-sleeve-key') === sleeveKey),
@@ -225,6 +530,7 @@ test('new sleeves append after sparse saved order through real delete, save, and
     for (let move = index; move > 0; move -= 1) {
       await row.getByRole('button', { name: `Move ${name} up` }).click();
     }
+    await expect(row.getByRole('button', { name: `Move ${name} down` })).toBeFocused();
   }
   const firstSave = page.waitForResponse(
     (response) =>
@@ -233,17 +539,42 @@ test('new sleeves append after sparse saved order through real delete, save, and
   await page.getByRole('button', { name: 'Save Policy' }).click();
   expect((await firstSave).status()).toBe(200);
   await page.reload();
+  await page.setViewportSize({ width: 320, height: 844 });
 
   for (const key of addedKeys) {
-    page.once('dialog', (dialog) => dialog.accept());
-    const row = page.locator(`tr[data-sleeve-key="${key}"]`);
-    const name = await row.getByRole('textbox').first().inputValue();
-    await row.getByRole('button', { name: `Delete ${name}` }).click();
+    const row = page.locator(`[data-sleeve-key="${key}"]`);
+    await row.getByRole('button', { name: /and ETF preference/ }).click();
+    const longName = 'X'.repeat(55);
+    await row.getByRole('textbox', { name: 'Sleeve name' }).fill(longName);
+    const remove = row.getByRole('button', { name: /^Remove sleeve:/ });
+    await remove.press('Enter');
+    const dialog = page.getByRole('alertdialog');
+    const keep = dialog.getByRole('button', { name: 'Keep sleeve' });
+    const confirm = dialog.getByRole('button', { name: 'Remove sleeve' });
+    await expect(dialog).toHaveAccessibleName(`Remove ${longName}?`);
+    await expect(keep).toBeFocused();
+    await expect(dialog).toBeInViewport({ ratio: 1 });
+    await expect(keep).toBeInViewport({ ratio: 1 });
+    await expect(confirm).toBeInViewport({ ratio: 1 });
+    expect(
+      await dialog.evaluate(
+        (element) => element.scrollLeft === 0 && element.scrollWidth === element.clientWidth,
+      ),
+    ).toBe(true);
+    await page.keyboard.press('Escape');
+    await expect(remove).toBeFocused();
+    await remove.press('Enter');
+    await keep.press('Enter');
+    await expect(remove).toBeFocused();
+    await remove.press('Enter');
+    await confirm.click();
+    await expect(row).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Add sleeve' })).toBeFocused();
   }
   const beforeNew = await rows.evaluateAll((items) =>
     items.map((item) => item.getAttribute('data-sleeve-key')),
   );
-  await page.getByRole('button', { name: '+ Add Sleeve' }).click();
+  await page.getByRole('button', { name: 'Add sleeve' }).click();
   const newKey = await rows.evaluateAll(
     (items, previous) =>
       items
@@ -252,10 +583,10 @@ test('new sleeves append after sparse saved order through real delete, save, and
     beforeNew,
   );
   if (!newKey) throw new Error('Re-added sleeve key was not rendered.');
-  const newRow = page.locator(`tr[data-sleeve-key="${newKey}"]`);
-  await newRow.getByRole('textbox').first().fill('Final zero fixture');
-  await newRow.getByRole('textbox').nth(1).fill('0');
-  await newRow.getByRole('textbox').nth(2).fill('0');
+  const newRow = page.locator(`[data-sleeve-key="${newKey}"]`);
+  await newRow.getByRole('textbox', { name: 'Sleeve name' }).fill('Final zero fixture');
+  await newRow.getByRole('textbox', { name: /^Target/ }).fill('0');
+  await newRow.getByRole('textbox', { name: /^Drift band/ }).fill('0');
   expect(await rows.last().getAttribute('data-sleeve-key')).toBe(newKey);
   const save = page.waitForResponse(
     (response) =>

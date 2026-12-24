@@ -5,6 +5,8 @@ import { createMemoryHistory, createRouter } from 'vue-router';
 import { useSavedPlans } from '@/composables/useSavedPlans';
 import OptimizerOperationNotice from '@/components/OptimizerOperationNotice.vue';
 import IndexPage from '@/pages/IndexPage.vue';
+import { useRecommendationPlan } from '@/pages/useRecommendationPlan';
+import { recommendationReviewFixture } from '@/test-utils/recommendation-review-fixture';
 import RecommendationsPage from '@/pages/RecommendationsPage.vue';
 import TransitionEstimateReview from '@/components/TransitionEstimateReview.vue';
 import PolicyPage from '@/pages/PolicyPage.vue';
@@ -203,11 +205,13 @@ it('recovers sync progress after reload and refreshes the published generation w
 });
 
 it('checks a lost start response by ID and keeps the previous portfolio on broker failure', async () => {
+  const quoteError = new ApiError('etrade_quote_read_failed', 'Quote read failed');
   const start = vi
     .fn<ApiClient['syncPortfolio']>()
     .mockRejectedValue(new ApiError('network_error', 'Lost response'));
   const { client } = transitionWorkspace({
     syncPortfolio: start,
+    refreshPrices: () => Promise.reject(quoteError),
     getSyncOperation: (operation_id) =>
       Promise.resolve({
         operation_id,
@@ -223,9 +227,12 @@ it('checks a lost start response by ID and keeps the previous portfolio on broke
   });
   const { store } = workspace(client);
   await store.ensureInitialWorkspace();
+  await expect(store.refreshPrices()).rejects.toBe(quoteError);
   await expect(store.syncPortfolio()).rejects.toMatchObject({ code: 'broker_sync_failed' });
   expect(store.actionState.syncPortfolio.error?.correlationId).toBe('sync-event');
   expect(store.portfolio?.sync.generation).toBe(1);
+  expect(store.priceRefreshOutcome).toBe('rejected');
+  expect(store.actionState.refreshPrices.error).toBe(quoteError);
   expect(store.syncUnconfirmed).toBe(false);
   expect(start).toHaveBeenCalledTimes(1);
   store.$dispose();
@@ -905,6 +912,283 @@ it('refreshes prices without syncing and makes an old run stale in the same gene
   expect(store.currentRun?.run_id).toBe('new');
   expect(store.currentRunView).toBe('current');
 });
+
+it('retires an unreadable price conflict only after the recovered sync publication can be read', async () => {
+  const error = new ApiError(
+    'etrade_pricing_inputs_changed',
+    'Inputs changed',
+    null,
+    'price-conflict',
+    409,
+  );
+  const readError = new ApiError('unavailable', 'Portfolio read failed');
+  const statusError = new ApiError('network_error', 'Sync status unavailable');
+  const synced = { ...portfolio, sync: { ...portfolio.sync, generation: 2 } };
+  const getPortfolio = vi
+    .fn<ApiClient['getPortfolio']>()
+    .mockResolvedValueOnce(portfolio)
+    .mockRejectedValueOnce(readError)
+    .mockRejectedValueOnce(readError)
+    .mockResolvedValue(synced);
+  const refreshPrices = vi.fn<ApiClient['refreshPrices']>().mockRejectedValue(error);
+  const syncPortfolio = vi
+    .fn<ApiClient['syncPortfolio']>()
+    .mockRejectedValue(new ApiError('network_error', 'Sync start response lost'));
+  const { client } = transitionWorkspace({ getPortfolio, refreshPrices, syncPortfolio });
+  vi.spyOn(client, 'getSyncOperation').mockRejectedValueOnce(statusError);
+  const { store } = workspace(client);
+  try {
+    await store.ensureInitialWorkspace();
+    await expect(store.refreshPrices()).rejects.toBe(error);
+    expect(store.actionState.loadPortfolio.error).toBe(readError);
+    expect(store.priceRefreshOutcome).toBe('conflict');
+
+    await expect(store.syncPortfolio()).rejects.toBe(statusError);
+    expect(store.actionState.refreshPrices.error).toBe(error);
+    await store.observeSync();
+    expect(store.priceRefreshOutcome).toBe('conflict');
+    expect(store.actionState.refreshPrices.error).toBe(error);
+    expect(store.actionState.loadPortfolio.error).toBe(readError);
+    expect(store.portfolio).toEqual(portfolio);
+
+    await store.refreshWorkspace();
+    expect(store.portfolio).toEqual(synced);
+    expect(store.priceRefreshOutcome).toBeNull();
+    expect(store.actionState.refreshPrices.error).toBeNull();
+    expect(store.actionState.loadPortfolio.error).toBeNull();
+    expect(refreshPrices).toHaveBeenCalledTimes(1);
+    expect(syncPortfolio).toHaveBeenCalledTimes(1);
+  } finally {
+    store.$dispose();
+  }
+});
+it.each(['unconfirmed', 'published'] as const)(
+  'distinguishes a %s price POST from a failed local read without replaying the POST',
+  async (outcome) => {
+    const error = new ApiError('network_error', 'Response lost');
+    const prices_updated_at = '2026-01-02T00:00:00Z';
+    const saved = { ...portfolio, prices_updated_at };
+    const getPortfolio = vi.fn<ApiClient['getPortfolio']>().mockResolvedValueOnce(portfolio);
+    const refreshPrices = vi.fn<ApiClient['refreshPrices']>();
+    if (outcome === 'published') {
+      refreshPrices.mockResolvedValue({ prices_updated_at });
+      getPortfolio.mockRejectedValueOnce(error);
+    } else {
+      refreshPrices.mockRejectedValue(error);
+      getPortfolio.mockResolvedValueOnce(portfolio);
+    }
+    getPortfolio.mockResolvedValueOnce(saved).mockRejectedValue(error);
+    const { client } = transitionWorkspace({ getPortfolio, refreshPrices });
+    const { store } = workspace(client);
+    try {
+      await store.ensureInitialWorkspace();
+      await expect(store.refreshPrices()).rejects.toBe(error);
+      if (outcome === 'unconfirmed') await store.refreshWorkspace();
+      expect(store.priceRefreshOutcome).toBe(outcome);
+      expect(store.resourceFreshness.portfolio.status).toBe(
+        outcome === 'published' ? 'stale' : 'fresh',
+      );
+
+      await store.refreshWorkspace();
+      expect(store.portfolio).toEqual(saved);
+      expect(store.priceRefreshOutcome).toBeNull();
+      await store.refreshWorkspace();
+      expect(store.resourceFreshness.portfolio.status).toBe('stale');
+      expect(store.actionState.loadPortfolio.error).toBe(error);
+      expect(store.priceRefreshOutcome).toBeNull();
+      expect(refreshPrices).toHaveBeenCalledTimes(1);
+    } finally {
+      store.$dispose();
+    }
+  },
+);
+
+it('a local read already in flight does not clear a newer price rejection', async () => {
+  const read = Promise.withResolvers<PortfolioReadyResponse>();
+  const error = new ApiError('etrade_quote_read_failed', 'New quote request rejected');
+  const getPortfolio = vi
+    .fn<ApiClient['getPortfolio']>()
+    .mockResolvedValueOnce(portfolio)
+    .mockReturnValueOnce(read.promise);
+  const { client } = transitionWorkspace({
+    getPortfolio,
+    refreshPrices: () => Promise.reject(error),
+  });
+  const { store } = workspace(client);
+  try {
+    await store.ensureInitialWorkspace();
+    const reading = store.refreshWorkspace();
+    await expect(store.refreshPrices()).rejects.toBe(error);
+    read.resolve({ ...portfolio, prices_updated_at: '2026-01-02T00:00:00Z' });
+    await reading;
+    expect(store.resourceFreshness.portfolio.status).toBe('fresh');
+    expect(store.priceRefreshOutcome).toBe('rejected');
+    expect(store.actionState.refreshPrices.error).toBe(error);
+  } finally {
+    store.$dispose();
+  }
+});
+it.each(['prices', 'generation'] as const)(
+  'reconciles a price conflict against changed %s without replaying the POST',
+  async (changed) => {
+    const { run, portfolio: prior, policy } = recommendationReviewFixture('shared-buy');
+    const priorRead = Promise.withResolvers<PortfolioReadyResponse>();
+    const readback = Promise.withResolvers<PortfolioReadyResponse>();
+    const error = new ApiError(
+      'etrade_pricing_inputs_changed',
+      'Inputs changed',
+      null,
+      'conflict',
+      409,
+    );
+    const winner =
+      changed === 'prices'
+        ? { ...prior, prices_updated_at: '2026-01-02T00:00:00Z' }
+        : { ...prior, sync: { ...prior.sync, generation: prior.sync.generation + 1 } };
+    const getPortfolio = vi
+      .fn<ApiClient['getPortfolio']>()
+      .mockResolvedValueOnce(prior)
+      .mockReturnValueOnce(priorRead.promise)
+      .mockReturnValueOnce(readback.promise)
+      .mockResolvedValue(winner);
+    const refreshPrices = vi.fn<ApiClient['refreshPrices']>().mockRejectedValue(error);
+    const oldLots = Promise.withResolvers<LotPageResponse>();
+    const getLots = vi
+      .fn<ApiClient['getLots']>()
+      .mockResolvedValueOnce(lotPage(2, prior.sync.generation))
+      .mockReturnValueOnce(oldLots.promise);
+    const { client } = transitionWorkspace({
+      getPortfolio,
+      getLots,
+      refreshPrices,
+      getPolicy: () =>
+        Promise.resolve({
+          policy,
+          defaults: policy,
+          policy_revision_id: run.policy_revision_id,
+        }),
+    });
+    const { store } = workspace(client);
+    const plan = useRecommendationPlan(store);
+    try {
+      await store.ensureInitialWorkspace();
+      await store.loadLots();
+      store.currentRun = run;
+      store.currentRunView = 'current';
+      expect(plan.runPresentation.value.state).toBe('current');
+
+      const reading = store.refreshWorkspace();
+      const rejected = expect(store.refreshPrices()).rejects.toBe(error);
+      await vi.waitFor(() => expect(store.priceRefreshOutcome).toBe('conflict'));
+      priorRead.resolve(prior);
+      oldLots.resolve(lotPage(9, prior.sync.generation));
+      await reading;
+      expect(store.resourceFreshness.portfolio.status).toBe('stale');
+      expect(store.resourceFreshness.lots.status).toBe('stale');
+      expect(store.lots?.total).toBe(2);
+      expect(plan.runPresentation.value.state).toBe('unverified');
+
+      if (changed === 'generation') {
+        const readError = new ApiError('unavailable', 'Portfolio read failed');
+        readback.reject(readError);
+        await rejected;
+        expect(store.portfolio).toEqual(prior);
+        expect(store.actionState.loadPortfolio.error).toBe(readError);
+        expect(plan.runPresentation.value.state).toBe('unverified');
+        getLots.mockResolvedValue(lotPage(2, winner.sync.generation));
+        await store.refreshWorkspace();
+      } else {
+        readback.resolve(winner);
+        await rejected;
+      }
+      expect(store.portfolio).toEqual(winner);
+      expect(store.resourceFreshness.portfolio.status).toBe('fresh');
+      expect(plan.runPresentation.value.state).toBe('stale');
+      expect(plan.canChangeSelection.value).toBe(false);
+      expect(store.actionState.refreshPrices.error).toBe(error);
+      expect(store.priceRefreshOutcome).toBe('conflict');
+      if (changed === 'prices') {
+        await store.refreshWorkspace();
+        expect(store.portfolio).toEqual(winner);
+        expect(store.priceRefreshOutcome).toBe('conflict');
+        expect(store.actionState.refreshPrices.error).toBe(error);
+
+        const newer = { ...winner, prices_updated_at: '2026-01-03T00:00:00Z' };
+        getPortfolio.mockResolvedValueOnce(newer);
+        await store.refreshWorkspace();
+        expect(store.portfolio).toEqual(newer);
+        expect(store.priceRefreshOutcome).toBeNull();
+        expect(store.actionState.refreshPrices.error).toBeNull();
+      }
+      expect(refreshPrices).toHaveBeenCalledTimes(1);
+    } finally {
+      store.$dispose();
+    }
+  },
+);
+
+it('reconciles an observed terminal sync policy conflict without reposting', async () => {
+  vi.useFakeTimers();
+  const code = 'etrade_sync_policy_changed';
+  const { run, portfolio: prior, policy } = recommendationReviewFixture('shared-buy');
+  const previousPolicy = { policy, defaults: policy, policy_revision_id: run.policy_revision_id };
+  const winnerPolicy = { ...previousPolicy, policy_revision_id: 'changed-policy' };
+  const winner = { ...prior, sync: { ...prior.sync, last_error_code: code } };
+  const failedRead = new ApiError('unavailable', 'Saved policy read failed');
+  const active = { operation_id: 'synthetic', status_url: '/sync', status: 'active' } as const;
+  const getSyncOperation = vi.fn<ApiClient['getSyncOperation']>().mockResolvedValue({
+    ...active,
+    status: 'failed',
+    error: { code, message: 'Known input conflict', details: null, correlation_id: 'conflict' },
+  });
+  const syncPortfolio = vi.fn<ApiClient['syncPortfolio']>();
+  const { client } = transitionWorkspace({
+    getPolicy: vi
+      .fn<ApiClient['getPolicy']>()
+      .mockResolvedValueOnce(previousPolicy)
+      .mockRejectedValueOnce(failedRead)
+      .mockResolvedValue(winnerPolicy),
+    getPortfolio: vi
+      .fn<ApiClient['getPortfolio']>()
+      .mockResolvedValueOnce(prior)
+      .mockResolvedValue(winner),
+    syncPortfolio,
+    getActiveSyncOperation: vi
+      .fn<ApiClient['getActiveSyncOperation']>()
+      .mockResolvedValueOnce({ operation: active })
+      .mockResolvedValue({ operation: null }),
+    getSyncOperation,
+  });
+  const { store } = workspace(client);
+  const plan = useRecommendationPlan(store);
+  try {
+    await store.ensureInitialWorkspace();
+    store.currentRun = run;
+    store.currentRunView = 'current';
+    expect(plan.runPresentation.value.state).toBe('current');
+
+    const observed = store.observeSync();
+    await vi.runAllTimersAsync();
+    await observed;
+    expect(store.syncUnconfirmed).toBe(false);
+    expect(store.portfolio).toEqual(winner);
+    const conflict = { code, correlationId: 'conflict' };
+    expect(store.actionState.syncPortfolio.error).toMatchObject(conflict);
+    expect(store.actionState.loadPortfolio.error).toBe(failedRead);
+    expect(plan.runPresentation.value.state).toBe('unverified');
+
+    await store.refreshWorkspace();
+    expect(store.activePolicy?.id).toBe(winnerPolicy.policy_revision_id);
+    expect(plan.runPresentation.value.state).toBe('stale');
+    await store.observeSync();
+    expect(store.actionState.syncPortfolio.error).toMatchObject(conflict);
+    expect(getSyncOperation).toHaveBeenCalledExactlyOnceWith(active.operation_id);
+    expect(syncPortfolio).not.toHaveBeenCalled();
+  } finally {
+    store.$dispose();
+  }
+});
+
 it('only publishes the latest lots request and keeps the last matching confirmation on error', async () => {
   const older = Promise.withResolvers<LotPageResponse>();
   const newer = Promise.withResolvers<LotPageResponse>();

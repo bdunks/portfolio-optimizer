@@ -38,7 +38,7 @@ import {
 import { createWorkspacePolicyEditor } from './workspace-policy-editor';
 import { createSavedPlanReads } from '../composables/useSavedPlans';
 import { createWorkspaceTransition } from './workspace-transition';
-import { selectWorkspaceReadiness } from './workspace-selectors';
+import { isPortfolioInputConflict, selectWorkspaceReadiness } from './workspace-selectors';
 
 const actionNames = [
   'loadHealth',
@@ -167,6 +167,28 @@ export function createWorkspaceStore(client: ApiClient = api) {
 
     const health = computed(() => healthResource.value.data);
     const portfolio = computed(() => portfolioResource.value.data);
+    const priceRefreshFailure = shallowRef<{
+      generation: number | undefined;
+      pricesUpdatedAt: string | null | undefined;
+      published: boolean;
+      awaitingWinner: boolean;
+      supersedingSync?: 'unconfirmed' | number;
+    } | null>(null);
+    const priceRefreshOutcome = computed(() => {
+      const error = actionState.refreshPrices.error;
+      if (!error) return null;
+      if (isPortfolioInputConflict(error.code)) return 'conflict';
+      if (priceRefreshFailure.value?.published) return 'published';
+      return [
+        'network_error',
+        'invalid_json',
+        'http_error',
+        'internal_error',
+        'unexpected_error',
+      ].includes(error.code)
+        ? 'unconfirmed'
+        : 'rejected';
+    });
     const policy = computed(() => policyResource.value.data);
     const activePolicy = computed(() => {
       const document = policy.value?.policy;
@@ -302,6 +324,8 @@ export function createWorkspaceStore(client: ApiClient = api) {
     }
 
     function loadPortfolioAndPolicy(): Promise<void> {
+      // A read must not resolve a different failure that happened while it was in flight.
+      const priceFailure = priceRefreshFailure.value;
       return perform('loadPortfolio', async (isCurrent) => {
         const [snapshot, savedPolicy] = await Promise.allSettled([
           client.getPortfolio(),
@@ -319,6 +343,32 @@ export function createWorkspaceStore(client: ApiClient = api) {
           throw snapshot.reason;
         }
         const value = snapshot.value;
+        if (
+          value.status === 'ready' &&
+          priceFailure &&
+          priceRefreshFailure.value === priceFailure
+        ) {
+          const basisChanged =
+            value.sync.generation > (priceFailure.generation ?? 0) ||
+            (value.prices_updated_at && value.prices_updated_at !== priceFailure.pricesUpdatedAt);
+          const syncConfirmed =
+            typeof priceFailure.supersedingSync === 'number' &&
+            value.sync.complete &&
+            value.sync.generation >= priceFailure.supersedingSync;
+          if (
+            priceFailure.published ||
+            syncConfirmed ||
+            (basisChanged && !priceFailure.awaitingWinner)
+          ) {
+            priceRefreshFailure.value = null;
+            actionState.refreshPrices.error = null;
+          } else if (basisChanged) {
+            // The first changed snapshot explains the conflict; it does not supersede it.
+            priceFailure.generation = value.sync.generation;
+            priceFailure.pricesUpdatedAt = value.prices_updated_at;
+            priceFailure.awaitingWinner = false;
+          }
+        }
         confirm(portfolioResource, value);
         review.observePricesUpdatedAt(
           value.status === 'ready' ? (value.prices_updated_at ?? null) : null,
@@ -463,14 +513,63 @@ export function createWorkspaceStore(client: ApiClient = api) {
       });
     }
 
+    function invalidateLots() {
+      // Reads started before the confirmed input change cannot verify the cached lot values.
+      actionSequence.set('loadLots', (actionSequence.get('loadLots') ?? 0) + 1);
+      for (const entry of lotEntries.values()) {
+        if (entry.value.data !== null) fail(entry);
+      }
+    }
+
+    async function reconcilePortfolioConflict(
+      action: 'syncPortfolio' | 'refreshPrices',
+      error: ApiError,
+    ) {
+      fail(portfolioResource);
+      if (error.code === 'etrade_sync_policy_changed') fail(policyResource);
+      invalidateLots();
+      actionState[action].error = error;
+      // Local readback only. Keep the original mutation error even if this read fails too.
+      await loadPortfolioAndPolicy().catch(() => undefined);
+      if (error.code === 'etrade_sync_policy_changed') await reloadKnownTransition();
+    }
+
     const sync = createWorkspaceSync(client);
+    const syncPublishedGeneration = ref<number | null>(null);
     async function trackSync(start: boolean) {
       if (actionState.syncPortfolio.pending) return;
+      const priorError = actionState.syncPortfolio.error;
+      const priceFailure = priceRefreshFailure.value;
+      const tracksSupersedingSync =
+        priceFailure &&
+        (sync.syncUnconfirmed.value
+          ? priceFailure.supersedingSync === 'unconfirmed'
+          : start && priceFailure.awaitingWinner && priceFailure.supersedingSync === undefined);
+      syncPublishedGeneration.value = null;
       await perform('syncPortfolio', async (isCurrent) => {
-        const result = await sync.run(start);
-        if (result && isCurrent()) {
+        const result = await sync.run(start).catch(async (error: unknown) => {
+          if (isCurrent()) {
+            if (tracksSupersedingSync && priceRefreshFailure.value === priceFailure) {
+              if (sync.syncUnconfirmed.value) priceFailure.supersedingSync = 'unconfirmed';
+              else delete priceFailure.supersedingSync;
+            }
+            if (error instanceof ApiError && isPortfolioInputConflict(error.code))
+              await reconcilePortfolioConflict('syncPortfolio', error);
+          }
+          throw error;
+        });
+        if (!isCurrent()) return;
+        if (result) {
+          syncPublishedGeneration.value = result.generation;
+          if (tracksSupersedingSync && priceRefreshFailure.value === priceFailure) {
+            // Remember the completed generation even if its first local read fails.
+            priceFailure.supersedingSync = result.generation;
+          }
           review.observeSourceGeneration(result.generation);
           await refreshWorkspace();
+        } else if (!start && isPortfolioInputConflict(priorError?.code)) {
+          // An empty observation does not replace the terminal outcome already seen in this tab.
+          actionState.syncPortfolio.error = priorError;
         }
       });
     }
@@ -483,17 +582,32 @@ export function createWorkspaceStore(client: ApiClient = api) {
 
     function refreshPrices() {
       return perform('refreshPrices', async (isCurrent) => {
-        const result = await client.refreshPrices();
-        if (isCurrent()) {
-          review.observePricesUpdatedAt(result.prices_updated_at);
-          // A lot read started before publication must not confirm old P/L after this refresh.
-          actionSequence.set('loadLots', (actionSequence.get('loadLots') ?? 0) + 1);
-          for (const entry of lotEntries.values()) {
-            if (entry.value.data !== null) fail(entry);
+        const base = portfolio.value;
+        let published = false;
+        try {
+          const result = await client.refreshPrices();
+          published = true;
+          if (isCurrent()) {
+            review.observePricesUpdatedAt(result.prices_updated_at);
+            invalidateLots();
+            await loadPortfolioAndPolicy();
+            if (isCurrent()) priceRefreshFailure.value = null;
           }
-          await loadPortfolioAndPolicy();
+          return result;
+        } catch (error) {
+          if (isCurrent()) {
+            const conflict =
+              !published && error instanceof ApiError && isPortfolioInputConflict(error.code);
+            priceRefreshFailure.value = {
+              generation: base?.sync.generation,
+              pricesUpdatedAt: base?.status === 'ready' ? base.prices_updated_at : null,
+              published,
+              awaitingWinner: conflict,
+            };
+            if (conflict) await reconcilePortfolioConflict('refreshPrices', error);
+          }
+          throw error;
         }
-        return result;
       });
     }
 
@@ -642,7 +756,9 @@ export function createWorkspaceStore(client: ApiClient = api) {
       observeSync: () => trackSync(false).catch(() => undefined),
       syncStage: sync.syncStage,
       syncUnconfirmed: sync.syncUnconfirmed,
+      syncPublishedGeneration,
       refreshPrices,
+      priceRefreshOutcome,
       refreshExposureCache,
       savePolicy,
       exportRun,

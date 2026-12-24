@@ -33,20 +33,6 @@ from tests.test_support import create_app as create_test_app
 
 
 class _BrowserOAuthTransport(BaseAdapter):
-    def __init__(self) -> None:
-        self._responses = iter(
-            (
-                (
-                    REQUEST_TOKEN_URL,
-                    "oauth_token=request-public-token&oauth_token_secret=request-private-secret&oauth_callback_confirmed=true",
-                ),
-                (
-                    ACCESS_TOKEN_URL,
-                    "oauth_token=access-public-token&oauth_token_secret=access-private-secret",
-                ),
-            )
-        )
-
     @override
     def send(
         self,
@@ -58,8 +44,14 @@ class _BrowserOAuthTransport(BaseAdapter):
         proxies: Mapping[str, str] | None = None,
     ) -> requests.Response:
         del stream, timeout, verify, cert, proxies
-        expected_url, body = next(self._responses, (None, ""))
-        if expected_url is None or request.url is None or request.url != expected_url:
+        if request.url == REQUEST_TOKEN_URL:
+            body = (
+                "oauth_token=request-public-token&oauth_token_secret=request-private-secret"
+                "&oauth_callback_confirmed=true"
+            )
+        elif request.url == ACCESS_TOKEN_URL:
+            body = "oauth_token=access-public-token&oauth_token_secret=access-private-secret"
+        else:
             raise AssertionError(f"Unexpected OAuth request: {request.method} {request.url}")
         response = requests.Response()
         response.status_code = 200

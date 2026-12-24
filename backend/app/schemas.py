@@ -436,6 +436,20 @@ class AllocationResponse(StrictModel):
     target: AllocationTargetResponse | None
 
 
+class CurrentSleeveResponse(StrictModel):
+    sleeve_key: str
+    display_name: str
+    market_value_usd: str
+    weight_pct: str | None
+    target_pct: str
+    target_gap_pp: str | None = Field(description="Signed current weight minus target, in pp.")
+    lower_pct: str
+    upper_pct: str
+    outside_band_usd: str | None = Field(
+        description="Signed USD past the nearest boundary: negative below, zero within, positive above."
+    )
+
+
 class TransitionStateResponse(StrictModel):
     us_sleeve_value_usd: str
     us_sleeve_whole_portfolio_pct: str
@@ -509,6 +523,10 @@ class PortfolioReadyResponse(StrictModel):
     coverage: dict[str, bool | str | None]
     sync: SyncStatusResponse
     allocation: AllocationResponse
+    current_sleeves: list[CurrentSleeveResponse] | None = Field(
+        default=None,
+        description="Current allocation in saved policy order, or null if unavailable.",
+    )
     us_transition: USTransitionResponse | None
 
 

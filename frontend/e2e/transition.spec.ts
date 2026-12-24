@@ -21,19 +21,33 @@ test('Overview publishes a full sync through the operation API', async ({
   page,
   transitionApp,
 }) => {
+  const syncRequests: string[] = [];
+  page.on('request', (request) => {
+    if (
+      request.method() === 'POST' &&
+      new URL(request.url()).pathname === `${api}/portfolio/sync`
+    ) {
+      syncRequests.push(request.url());
+    }
+  });
   await page.goto(transitionApp.baseUrl);
   // The synthetic broker provides one held quote refresh before the second snapshot.
   await page.getByRole('button', { name: 'Refresh Prices' }).click();
+  await expect(
+    page.getByText('Held prices updated. Holdings, lots and cash are unchanged.'),
+  ).toBeVisible();
+  expect(syncRequests).toHaveLength(0);
   const sync = page.getByRole('button', { name: 'Sync Portfolio', exact: true });
   const accepted = page.waitForResponse(
     (r) => r.request().method() === 'POST' && new URL(r.url()).pathname === `${api}/portfolio/sync`,
   );
   await sync.click();
   expect((await accepted).status()).toBe(202);
-  await expect(sync).toBeEnabled();
   await page.reload();
-  await page.getByRole('button', { name: /Portfolio as of/ }).click();
-  await expect(page.getByText('Sync generation').locator('..')).toContainText('2');
+  await page.getByRole('button', { name: 'Data & connection', exact: true }).click();
+  await page.getByText('Source timestamps', { exact: true }).press('Enter');
+  await expect(page.getByText(/· Sync 2$/)).toBeVisible();
+  expect(syncRequests).toHaveLength(1);
 });
 test('an applied sale-group revision clears temporary reminders without changing sale-group intent', async ({
   page,
@@ -51,6 +65,7 @@ test('an applied sale-group revision clears temporary reminders without changing
     .getByRole('navigation', { name: 'Primary navigation' })
     .getByRole('link', { name: /^Overview / })
     .click();
+  await page.getByRole('button', { name: 'New plan', exact: true }).click();
   await page.getByRole('button', { name: 'Replan Locally', exact: true }).click();
   await page.getByRole('link', { name: 'Adjust plan', exact: true }).click();
   const entry = page.getByRole('button', { name: 'Adjust plan', exact: true });
@@ -172,11 +187,27 @@ test('two local planning modes share one explicitly advanced provisional transit
   expect(writes).toEqual([`${transition}/start`]);
 
   await nav('Overview');
+  await newPlan.press('Enter');
+  const planner = page.getByRole('region', { name: 'New plan' });
+  await expect(planner.getByRole('button', { name: '20 orders' })).toHaveAttribute(
+    'data-state',
+    'on',
+  );
+  await planner.getByRole('button', { name: 'Close', exact: true }).press('Enter');
+  await expect(newPlan).toBeFocused();
+  await expect(planner).toBeHidden();
+  expect(writes).toEqual([`${transition}/start`]);
+  await newPlan.press('Enter');
   const firstStart = post(runs);
   await replan.click();
   const first = await planned(await firstStart);
   expect(first.basket).toMatchObject({ mode: 'orders_20', orders_count: 2, lots_sold_count: 2 });
-  await page.getByRole('link', { name: 'Review plan', exact: true }).click();
+  const currentSummary = page.getByRole('region', { name: 'Current plan', exact: true });
+  await expect(currentSummary).toContainText('2 of 20 orders · 2 sell lots');
+  await expect(currentSummary).toContainText('Revision 1');
+  await page.getByRole('button', { name: 'Current plan', exact: true }).press('Enter');
+  await expect(currentSummary.getByRole('heading')).toBeFocused();
+  await currentSummary.getByRole('link', { name: 'Review plan', exact: true }).click();
   await expect(identity.getByRole('heading', { name: 'Current plan' })).toBeFocused();
 
   // A second local client publishes a newer selection while this review still shows the old one.
@@ -192,8 +223,11 @@ test('two local planning modes share one explicitly advanced provisional transit
   const conflicted = page.waitForResponse(
     (response) => new URL(response.url()).pathname === `${first.path}/export`,
   );
-  await exportTrigger.click();
-  await exportMenu.getByRole('menuitem', { name: 'Export JSON' }).click();
+  await expect(exportTrigger).toBeEnabled();
+  await exportTrigger.press('Enter');
+  const exportJson = exportMenu.getByRole('menuitem', { name: 'Export JSON' });
+  await expect(exportJson).toBeVisible();
+  await exportJson.click();
   const conflict = await conflicted;
   expect(conflict.status()).toBe(409);
   expect(new URL(conflict.url()).searchParams.get('basket_revision')).toBe(
@@ -262,7 +296,10 @@ test('two local planning modes share one explicitly advanced provisional transit
   const refreshing = post(refresh);
   await page.getByRole('button', { name: 'Refresh Prices' }).click();
   expect((await refreshing).ok()).toBe(true);
-  await nav('Recommendations');
+  const staleSummary = page.getByRole('region', { name: 'Stale plan · Read-only' });
+  await expect(staleSummary).toContainText('Full portfolio · 2 orders · 2 sell lots');
+  await expect(staleSummary.getByRole('link', { name: 'Adjust plan' })).toHaveCount(0);
+  await staleSummary.getByRole('link', { name: 'Review plan' }).click();
   await budgetToggle.click();
   const continueToConfirmation = estimateReview.getByRole('button', {
     name: 'Continue to confirmation',
@@ -312,7 +349,14 @@ test('two local planning modes share one explicitly advanced provisional transit
   expect(counted.provisional.remaining_gain_budget_usd).toBe('1/2');
   if (desktopViewport) await page.setViewportSize(desktopViewport);
 
+  await nav('Overview');
+  await expect(page.getByText('Estimate counted.', { exact: true })).toBeVisible();
   await newPlan.click();
+  await expect(planner.getByRole('button', { name: 'Full portfolio' })).toHaveAttribute(
+    'data-state',
+    'on',
+  );
+  await expect(planner).toContainText(/Provisional gross gains remaining\s*\$0\.50/);
   await page.getByRole('button', { name: '20 orders', exact: true }).click();
   const nextStart = post(runs);
   await page.getByRole('button', { name: 'Plan Next Batch' }).click();
@@ -330,6 +374,7 @@ test('two local planning modes share one explicitly advanced provisional transit
   const advanced = await state();
   expect(advanced.provisional).toEqual(counted.provisional);
   await transitionApp.restartBackend();
+  await nav('Recommendations');
   await page.reload();
   expect(await state()).toEqual(advanced);
   await recent.click();
@@ -372,6 +417,12 @@ test('two local planning modes share one explicitly advanced provisional transit
   await expect(page.getByRole('button', { name: 'Resume transition' })).toBeVisible();
   await expect(ytd).toBeDisabled();
   expect((await state()).provisional).toEqual(advanced.provisional);
+  await nav('Overview');
+  await newPlan.click();
+  await expect(planner.getByText('Transition paused', { exact: true })).toBeVisible();
+  await expect(planner.getByRole('button', { name: 'Run Optimizer' })).toBeDisabled();
+  await expect(planner).toContainText('Resume the transition in Policy to plan again.');
+  await nav('Allocation Policy');
   await page.getByRole('button', { name: 'Resume transition' }).click();
   await expect(page.getByRole('button', { name: 'Pause transition' })).toBeVisible();
   expect((await state()).provisional).toEqual(advanced.provisional);

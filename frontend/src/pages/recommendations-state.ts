@@ -237,6 +237,17 @@ export function recommendationWarnings(
   }
   return [...warnings];
 }
+export function settlementCheckNeeded(run: OptimizerRecommendationsResponse): boolean {
+  const review = reportedRecord(run.optimizer_metrics?.allocation_review);
+  return (
+    (compareReportedUsd(review?.buy_cost_usd, '0') === 1 &&
+      compareReportedUsd(review?.sale_proceeds_usd, '0') === 1) ||
+    canonicalLegs(run).some(
+      (leg) => leg.selected && leg.side === 'BUY' && leg.dependencies.length > 0,
+    )
+  );
+}
+
 /** Return each canonical API leg once, ordered by the API execution sequence. */
 export function canonicalLegs(run: OptimizerRecommendationsResponse): RecommendationLegResponse[] {
   const unique = new Map<string, RecommendationLegResponse>();

@@ -89,6 +89,8 @@ Status text on a tinted surface uses its matching `*-foreground` and `*-surface`
 
 ## Layout references
 
+[Overview · portfolio and policy ranges](overview.html) shows the approved report, data and connection details, planning controls and narrow allocation rows. Use the scenario, width and theme controls above the drawing. The [Overview guide](overview.md) identifies the reference data, interactions and verification requirements.
+
 [Recommendations · results and expanded sale](recommendations.html) is the scale reference for hierarchy, spacing, color and density. The file opens directly in a browser. **13 lots** expands QXAA. The theme switch below the report belongs to the drawing. Other actions are illustrations. The 19 orders and all identifiers are synthetic.
 
 [Saved-plan comparison](saved-plan-comparison.html) shows two Full portfolio proposals with different gross-gain limits. The finding leads, the reference and direction stay explicit, and each disclosure answers one question. The allocation example separates the proposed weight from its gap to target. Open the file locally, expand the sections and use **Dark theme** below the report.

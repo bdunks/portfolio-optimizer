@@ -1,0 +1,43 @@
+# Overview · Portfolio and policy ranges
+
+**Where does the portfolio stand?** The reader should see the account, how recently it was valued, the largest allocation concerns and the money involved before starting a plan. The [approved interactive reference](overview.html) specifies the layout and wording. Use the [application standard](README.md) and the implemented Recommendations report for shared patterns. The [functional specification](../01_functional_specification.md) and [technical specification](../02_technical_specification.md) govern financial meaning and behavior.
+
+Open the HTML directly in a browser. The controls above the report belong to the drawing. They select a scenario, available width and theme. **New plan**, **Data & connection**, the three lower disclosures and the example operations are interactive. Navigation, verification, timing, errors and calculated results are illustrations only. Never enter a real verifier. No example value, scope, threshold, result, date or set of funds is a product default.
+
+## Reading order and copy
+
+1. **Overview** once, with **Refresh Prices**, **Sync Portfolio** and **New plan** in that order. A plan already open has a short link beside the title to its summary. No duplicate portfolio-context panel in the navigation on this route. Retain the workspace frame, skip link, navigation and no-submission reminder.
+2. **Account and data.** Show the account display name, **Data & connection**, **Portfolio as of** and **Oldest held quote**. Distinguish a portfolio timestamp, last trade and local price publication. Keep source times, coverage, connection management and diagnostics inspectable in place. No blanket “Portfolio data current” certification. A disconnected session is not a missing portfolio.
+3. **Finding.** For the reference case: “Two allocations are outside their policy ranges.” Then: “US equities are $20,000.00 above range. Developed markets are $12,500.00 below.” Count actual breaches, not nonzero gaps to target. Use appropriate singular/plural, saved names and concise evidence. For larger lists, summarize the count and the largest dollar departures; keep every row in policy order. For an in-range account, say so without implying a trade is needed. Never imply a dollar departure is an order, required deposit or authorization to sell.
+4. **Four figures.** Portfolio value, investable cash, settled buying power and the current number and value of individual stocks. Cash and settled buying power are not additive. Show the stock-only value, not a legacy direct-index bucket that includes completion funds.
+5. **Allocation.** Sleeve count, position/lot link to Tax Lots and **Edit policy**. Compare value, weight, target, signed gap to target in percentage points, policy range and **Above / Within / Below**. On wide layouts, zero-centered marks share a scale across rows; numbers convey the same information without the marks. The permitted range and the signed gap have different meanings. Use exact current accounting to assess the range; display rounding must not hide an exception. Do not reconstruct amounts from rounded percentages or normalize away unassigned value.
+6. **US equity mix**, **ETF look-through**, **Planning rules**. Keep summaries visible with inline details. Distinguish percentages of US equities from percentages of the portfolio, protected completion funds from stock exits, actual holdings from ranked ETF preferences, fund holdings dates from download times, and policy ceilings from provisional remaining allowances. Label coverage dimensions and units. **Refresh ETF Look-Through** is separate and manual. Missing or stale comparison evidence is not a sale veto.
+7. **Plan summary**, only when applicable, after the current portfolio. Identify frozen scope, proposed trade date and revision, actual orders and sell lots, proposed stock reduction, estimated net gain/loss, modeled tax change, cash after and material cautions. A positive tax change is added tax, a negative change a saving. Do not relabel a tax benefit without reversing its direction. **Review plan** and eligible **Adjust plan** open the existing Recommendations review and editor; never repeat the order list here.
+
+## State and interaction requirements
+
+- Initial connection: lead with the next available step, not zero-valued assets or a wall of disabled controls. Keep authorization, verification, pending/expired recovery and the first manual sync separate. Never expose secrets. When a local portfolio exists, keep it usable independently of authorization.
+- Put failures at the action and before affected figures. Keep prior good data clearly dated. Show real progress and reconnect without replay. Price-only refresh does not update holdings, lots, cash or wash history. Announce progress without stealing focus. Keep exact technical evidence available outside the primary copy.
+- Omitted holdings: name excluded symbols and the effect on totals and analysis until a successful sync replaces the warning. No acknowledgment or new gate. Unassigned holdings remain in account value; distinguish an unsupported broker classification from a missing policy assignment and give the appropriate recovery. Missing prices are not zero. Withhold unsupported figures and conclusions, including when the denominator is not meaningful. Distinguish no holdings from absent quotes.
+- **New plan** expands in place. Keep **20 orders** and **Full portfolio** shared with Recommendations. Show effective constraints, data limitations, active-transition state and any blocking reason. Only an explicit run starts work. Keep stage, cancellation, reconnect, unresolved requests, no-trade outcomes and prior confirmed plans honest. New local inputs can make an open plan stale and read-only; never reprice a saved plan or count an estimate by opening it. Counting is not execution. After external trades advise full sync without imposing an age gate.
+- Preserve keyboard operation, focus return, named and announced states, unobscured focus rings, accessible table relationships and readable contrast. Do not require hover, motion or color to understand status. Use the application's exact monetary, share, sub-cent and date conventions.
+
+## Reference account and reproduction
+
+Synthetic **Individual brokerage**, 23 positions, 92 tax lots, 18 individual stocks. Portfolio as of Dec 21, 2026, 10:14 AM ET; oldest held quote Dec 22, 2026, 3:58 PM ET; prices saved Dec 23, 2026, 8:32 AM ET. Value $1,250,000.00 including $37,500.00 investable cash; settled buying power $32,500.00. No plan open in the baseline.
+
+| Sleeve | Value | Weight | Target | Band | Gap to target | Outside range |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| US equities | $795,000.00 | 63.60% | 60.00% | ±2.00 pp | +3.60 pp | $20,000.00 above |
+| Developed markets | $225,000.00 | 18.00% | 21.00% | ±2.00 pp | −3.00 pp | $12,500.00 below |
+| Emerging markets | $67,500.00 | 5.40% | 6.00% | ±1.00 pp | −0.60 pp | Within |
+| Municipal bonds | $125,000.00 | 10.00% | 10.00% | ±1.00 pp | 0.00 pp | Within |
+| Cash | $37,500.00 | 3.00% | 3.00% | ±1.00 pp | 0.00 pp | Within |
+
+US equities comprise ITOT $516,750.00 (65.00%), individual stocks $238,500.00 (30.00%) and VXF $39,750.00 (5.00%). Other holdings are VEA, VWO and VTEB. Four lots per position. ITOT and IVV holdings dated 2026-12-17. Full stock exit over time, $7,500.00 gross gain limit, $1,500.00 added tax limit. The in-range example changes US and developed market targets to 62.00% and 19.00%, respectively.
+
+## Fidelity review
+
+Compare the actual route with the reference **side by side**, with equivalent synthetic data, at 1440 × 960, 1024 × 940 and 390 × 844, in both themes. Also inspect 320 px and zoom. Use available width after navigation, not the device label. For captures, open `overview.html?capture` at the measured report workspace width; add `&night`, `&state=current` or `&expand=mix` as appropriate. The report drawing omits the shared navigation and 56 px workspace header. Compare at the same CSS scale, without the drawing's review controls.
+
+Inspect margins, title and finding emphasis, rule positions, text and numeric alignment, tabular digits, density, wrapping, exact copy and controls, not just overflow. The first desktop view should include all five allocations. On mobile the first allocation and its target should be visible without horizontal scrolling. Open details and check plan, failure and recovery states as well as the baseline. Record evidence, explain any intentional deviation and resolve discrepancies rather than moving the reference to fit the implementation. Independent review and owner acceptance on the working page are separate requirements.

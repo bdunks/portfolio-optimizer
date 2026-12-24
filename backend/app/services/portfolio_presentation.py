@@ -2,9 +2,54 @@
 
 from __future__ import annotations
 
+from fractions import Fraction
+
 from app.domain.allocation import AllocationPolicy
 from app.domain.decimal_math import fraction_to_decimal_preserving_sign
-from app.domain.portfolio_accounting import PortfolioEvaluation, StockExit, TransitionSnapshot
+from app.domain.portfolio_accounting import (
+    ExactAccountSnapshot,
+    PortfolioEvaluation,
+    StockExit,
+    TransitionSnapshot,
+)
+
+
+def present_current_sleeves(
+    current: ExactAccountSnapshot, *, policy: AllocationPolicy
+) -> list[dict[str, str | None]]:
+    """Report opening weights and signed departures without using rounded weights."""
+    total = current.portfolio_total_usd
+    sleeves = {sleeve.key: sleeve for sleeve in policy.sleeves}
+    rows: list[dict[str, str | None]] = []
+    for key, value in current.sleeve_values_usd:
+        sleeve = sleeves[key]
+        assert sleeve.target_pct is not None
+        assert sleeve.drift_band_pp is not None
+        target = Fraction(sleeve.target_pct)
+        band = Fraction(sleeve.drift_band_pp)
+        lower, upper = target - band, target + band
+        weight_pct = gap_pp = outside_band_usd = None
+        if total > 0:
+            weight = 100 * value / total
+            low_value, high_value = total * lower / 100, total * upper / 100
+            outside = value - min(max(value, low_value), high_value)
+            weight_pct = str(fraction_to_decimal_preserving_sign(weight))
+            gap_pp = str(fraction_to_decimal_preserving_sign(weight - target))
+            outside_band_usd = str(fraction_to_decimal_preserving_sign(outside))
+        rows.append(
+            {
+                "sleeve_key": key,
+                "display_name": sleeve.display_name,
+                "market_value_usd": str(fraction_to_decimal_preserving_sign(value)),
+                "weight_pct": weight_pct,
+                "target_pct": str(sleeve.target_pct),
+                "target_gap_pp": gap_pp,
+                "lower_pct": str(fraction_to_decimal_preserving_sign(lower)),
+                "upper_pct": str(fraction_to_decimal_preserving_sign(upper)),
+                "outside_band_usd": outside_band_usd,
+            }
+        )
+    return rows
 
 
 def _snapshot_view(evaluation: PortfolioEvaluation, *, proposed: bool = False) -> dict[str, object]:

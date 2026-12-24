@@ -1,0 +1,704 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Overview · Design review · Synthetic brokerage</title><style>
+.frame {
+  --o-background: oklch(0.965 0.009 224);
+  --o-foreground: oklch(0.245 0.037 247);
+  --o-card: oklch(1 0 0);
+  --o-card-foreground: var(--o-foreground);
+  --o-popover: var(--o-card);
+  --o-popover-foreground: var(--o-foreground);
+  --o-primary: oklch(0.43 0.077 188);
+  --o-primary-foreground: oklch(0.99 0.006 183);
+  --o-secondary: oklch(0.918 0.02 236);
+  --o-secondary-foreground: var(--o-foreground);
+  --o-muted: oklch(0.933 0.012 233);
+  --o-muted-foreground: oklch(0.465 0.038 244);
+  --o-accent: oklch(0.912 0.032 186);
+  --o-accent-foreground: oklch(0.3 0.052 191);
+  --o-destructive: var(--o-negative);
+  --o-destructive-foreground: oklch(0.99 0.005 15);
+  --o-border: oklch(0.875 0.016 233);
+  --o-input: oklch(0.565 0.035 242);
+  --o-ring: oklch(0.205 0.055 245);
+
+  --o-overlay-scrim: oklch(0.18 0.03 249);
+
+  --o-positive: oklch(0.423 0.095 157);
+  --o-positive-surface: oklch(0.947 0.039 158);
+  --o-positive-foreground: var(--o-positive);
+  --o-negative: oklch(0.423 0.15 20);
+  --o-negative-surface: oklch(0.95 0.024 18);
+  --o-negative-foreground: var(--o-negative);
+  --o-warning: oklch(0.45 0.091 70);
+  --o-warning-surface: oklch(0.955 0.05 83);
+  --o-warning-foreground: var(--o-warning);
+  --o-info: oklch(0.435 0.113 251);
+  --o-info-surface: oklch(0.945 0.028 244);
+  --o-info-foreground: var(--o-info);
+
+  --o-chart-1: oklch(0.49 0.084 190);
+  --o-chart-2: oklch(0.56 0.127 151);
+  --o-chart-3: oklch(0.55 0.155 255);
+  --o-chart-4: oklch(0.52 0.165 302);
+  --o-chart-5: oklch(0.59 0.118 69);
+
+  --o-sidebar: oklch(0.265 0.047 248);
+  --o-sidebar-foreground: oklch(0.935 0.02 234);
+  --o-sidebar-primary: oklch(0.775 0.104 179);
+  --o-sidebar-primary-foreground: oklch(0.22 0.04 200);
+  --o-sidebar-accent: oklch(0.355 0.058 244);
+  --o-sidebar-accent-foreground: oklch(0.98 0.014 194);
+  --o-sidebar-border: oklch(0.385 0.043 245);
+  --o-sidebar-ring: oklch(0.845 0.098 185);
+
+  --o-radius: 0.625rem;
+  --o-radius-md: calc(var(--o-radius) * 0.8);
+  --o-workspace-max-width: 1800px;
+  --o-font-sans: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --o-font-mono: ui-monospace, 'SFMono-Regular', Consolas, 'Liberation Mono', monospace;
+}
+
+.frame.night {
+  --o-background: oklch(0.178 0.025 250);
+  --o-overlay-scrim: oklch(0.08 0.02 250);
+  --o-foreground: oklch(0.949 0.011 234);
+  --o-card: oklch(0.217 0.03 248);
+  --o-card-foreground: var(--o-foreground);
+  --o-popover: oklch(0.253 0.036 248);
+  --o-popover-foreground: var(--o-foreground);
+  --o-primary: oklch(0.792 0.111 177);
+  --o-primary-foreground: oklch(0.205 0.041 190);
+  --o-secondary: oklch(0.306 0.039 244);
+  --o-secondary-foreground: var(--o-foreground);
+  --o-muted: oklch(0.277 0.025 246);
+  --o-muted-foreground: oklch(0.895 0.027 239);
+  --o-accent: oklch(0.325 0.056 195);
+  --o-accent-foreground: oklch(0.945 0.027 182);
+  --o-destructive: var(--o-negative);
+  --o-destructive-foreground: oklch(0.205 0.05 18);
+  --o-border: oklch(0.327 0.033 245);
+  --o-input: oklch(0.68 0.043 242);
+  --o-ring: oklch(0.958 0.034 208);
+
+  --o-positive: oklch(0.819 0.116 157);
+  --o-positive-surface: oklch(0.29 0.057 162);
+  --o-positive-foreground: var(--o-positive);
+  --o-negative: oklch(0.875 0.063 17);
+  --o-negative-surface: oklch(0.3 0.069 17);
+  --o-negative-foreground: var(--o-negative);
+  --o-warning: oklch(0.862 0.133 83);
+  --o-warning-surface: oklch(0.31 0.063 70);
+  --o-warning-foreground: var(--o-warning);
+  --o-info: oklch(0.826 0.092 244);
+  --o-info-surface: oklch(0.3 0.061 248);
+  --o-info-foreground: var(--o-info);
+
+  --o-chart-1: oklch(0.748 0.113 187);
+  --o-chart-2: oklch(0.815 0.146 143);
+  --o-chart-3: oklch(0.729 0.139 253);
+  --o-chart-4: oklch(0.751 0.15 306);
+  --o-chart-5: oklch(0.831 0.139 77);
+
+  --o-sidebar: oklch(0.215 0.045 252);
+  --o-sidebar-foreground: oklch(0.923 0.025 239);
+  --o-sidebar-primary: oklch(0.8 0.11 179);
+  --o-sidebar-primary-foreground: oklch(0.2 0.044 198);
+  --o-sidebar-accent: oklch(0.315 0.054 245);
+  --o-sidebar-accent-foreground: oklch(0.972 0.018 193);
+  --o-sidebar-border: oklch(0.336 0.047 247);
+  --o-sidebar-ring: oklch(0.86 0.09 185);
+}
+
+
+*{box-sizing:border-box}
+body{margin:0;font:14px/20px system-ui,sans-serif;color:var(--foreground,#182f3f);background:var(--background,#fff)}
+button,input,select{font:inherit;color:inherit}
+button,select,summary{cursor:pointer}
+button{border:0;background:none;padding:0}
+button:disabled{opacity:.55;cursor:default}
+[hidden]{display:none!important}
+:focus-visible{outline:2px solid currentColor;outline-offset:3px}
+.tools{display:flex;align-items:center;gap:8px 14px;flex-wrap:wrap;font-size:13px;margin:0 0 12px}
+.tools select,.tools button{background:var(--background,#fff);border:1px solid var(--border,#b9c8ce);border-radius:6px;min-height:34px;padding:5px 8px;font-weight:500;max-width:100%}
+.tools label{display:flex;align-items:center;gap:6px}
+.tools input{accent-color:var(--primary,#00635b);width:17px;height:17px}
+.tools button:hover,.tools select:hover{color:var(--accent-foreground,#234);background:var(--accent,#e1efee)}
+.caption{color:var(--muted-foreground,#516571);font-size:13px;line-height:18px;margin:10px 0 0}
+.frame{
+ --ink:var(--o-foreground);--paper:var(--o-card);--edge:var(--o-border);--text:var(--o-muted-foreground);--action:var(--o-primary);--deet:color-mix(in oklch,var(--o-muted) 52%,var(--paper));--amber:var(--o-warning);
+ color-scheme:light; font:400 .875rem/1.42858 var(--o-font-sans);font-variant-numeric:tabular-nums;background:var(--o-background);color:var(--ink);border-radius:var(--radius,9px);overflow-wrap:anywhere;display:flex;margin-inline:auto
+}
+.night{color-scheme:dark}
+.frame *:focus-visible{outline-color:var(--o-ring)}
+.frame button{font-weight:550;display:inline-flex;align-items:center;justify-content:center;gap:8px;max-width:100%;min-height:36px;color:var(--action);text-align:left}
+.frame button:hover:not(:disabled){text-decoration:underline;text-underline-offset:3px}
+.rep{flex:1;min-width:0;container-type:inline-size}
+.space{padding:16px}
+main{max-width:1200px;margin:auto;background:var(--paper);border-radius:10px;border:1px solid var(--edge);padding:20px 32px 24px}
+header,.line,.actions,.subline,.facts,.meta,.row,.switch,.extras,.subhead{display:flex;align-items:center;gap:8px 12px;flex-wrap:wrap}
+header,.row,.line{justify-content:space-between}
+header{padding-bottom:14px;border-bottom:1px solid var(--edge)}
+h1,h2,h3,p,dl,dd,dt,figure{margin:0}
+h1{font-size:1.5rem;line-height:1.25;letter-spacing:-.03em;font-weight:650}
+h2{font-size:1.125rem;line-height:1.33334;font-weight:650;letter-spacing:-.017em}
+h3{font-size:.875rem;font-weight:650}
+strong,b{font-weight:630}
+.frame .outline,.frame .primary,.frame .choice{padding:7px 12px;border-radius:6px;border:1px solid var(--o-input);color:var(--ink);line-height:20px}
+.frame .primary{background:var(--action);color:var(--o-primary-foreground);border-color:var(--action)}
+.frame .outline:hover:not(:disabled),.frame .choice:hover:not(:disabled){background:var(--o-muted);text-decoration:none}
+.frame .primary:hover:not(:disabled){text-decoration:none;background:color-mix(in srgb,var(--action),var(--ink) 14%)}
+.frame .choice[aria-pressed=true],.frame button[aria-expanded=true]:not(.primary){color:var(--action);background:var(--o-accent);border-color:var(--action)}
+.frame .choice[aria-pressed=true]{box-shadow:inset 0 0 0 1px var(--action)}
+i{display:inline-block;width:7px;height:7px;flex:none;transform:rotate(45deg);border:solid currentColor;border-width:0 1.5px 1.5px 0;margin:0 3px 4px 3px}
+[aria-expanded=true]>i{transform:rotate(225deg);margin:4px 3px 0}
+.frame .forward:after{content:"→";font-weight:500;margin-left:-2px}
+.actions{gap:8px 12px}
+.meta,small,.quiet,dt,.head,thead th,.hint{color:var(--text);font-size:.8125rem;font-weight:400;line-height:1.385}
+.meta{margin:12px 0 6px;gap:4px 20px}
+.meta b{color:var(--ink)}
+.meta button{font-size:.8125rem;min-height:32px;gap:5px}
+.meta .subject,.dates{display:flex;align-items:center;gap:4px 20px;flex-wrap:wrap}
+.meta{justify-content:space-between;gap:4px 16px}
+.dates>span{display:inline-flex;flex-wrap:wrap;gap:0 4px}
+.frame .primary#new[aria-expanded=true]{color:var(--action);border-color:var(--action);background:var(--o-accent)}
+#plan{margin-bottom:0;padding:22px 0 0;border:0;scroll-margin:24px}
+#plan .note:last-child{margin-bottom:0}
+.frame:has(#normal[hidden]) #jump{display:none}
+#planner{padding-top:10px}
+.frame .subhead #jump{min-height:26px}
+.finding{font-size:1.75rem;line-height:1.215;font-weight:600;letter-spacing:-.03em;text-wrap:pretty}
+.lead{margin-top:6px;font-size:.9375rem;line-height:1.47;max-width:80ch;text-wrap:pretty}
+.metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px 20px;margin:18px 0 0;border-block:1px solid var(--edge);padding:14px 0 16px}
+dd{margin-top:4px;font-weight:600;font-size:1.3125rem;line-height:1.33334;letter-spacing:-.02em}
+.note{border-left:3px solid var(--amber);padding:2px 0 2px 12px;color:var(--amber);font-size:.875rem;max-width:86ch;margin:12px 0}
+.note.bad{border-color:var(--o-negative);color:var(--o-negative)}
+.note.info{border-color:var(--o-info);color:var(--o-info)}
+.note span{display:block}
+.work{margin-top:20px}
+.subhead{gap:6px 12px;align-items:baseline}
+.extras{gap:4px 24px}
+.extras button{font-size:.8125rem}
+.extras .lot{font-weight:500}
+table{border-collapse:separate;border-spacing:0;width:100%;font:inherit;font-variant-numeric:tabular-nums;margin-top:4px;text-align:right}
+th,td{padding:11px 9px;border-bottom:1px solid var(--edge);font-weight:400}
+th:first-child,td:first-child{text-align:left;padding-left:0}
+th:last-child,td:last-child{padding-right:0}
+th[scope=row]{font-weight:550}
+thead th{position:sticky;top:0;z-index:1;background:var(--paper);padding-block:8px;font-weight:500;vertical-align:bottom}
+tbody tr:hover{background:var(--deet)}
+tbody td{height:46px}
+.weight{font-weight:580}
+.status{font-size:.8125rem}
+.out{color:var(--amber);font-weight:600}
+.outspan{display:inline-flex;align-items:center;gap:5px}
+.status:not(.out){color:var(--text)}
+.gap>div{display:flex;gap:12px;align-items:center;justify-content:flex-end}
+.gap .amt{min-width:5.4em}
+.axis{display:inline-flex;position:relative;width:90px;height:16px;align-items:center;flex:none}
+.axis:before{content:"";width:100%;height:1px;background:var(--edge)}
+.axis:after{content:"";position:absolute;top:1px;bottom:1px;width:1px;left:50%;background:var(--o-input)}
+.axis span{height:6px;position:absolute;border-radius:1px;background:var(--o-chart-1)}
+.folds{margin-top:12px}
+.fold{border-bottom:1px solid var(--edge)}
+.fold .row{gap:0 18px;min-height:56px;padding:5px 0}
+.fold .row>.trigger{flex:1;justify-content:start;gap:4px 16px;flex-wrap:wrap;min-width:0;padding:6px 0}
+.trigger .label{display:inline-flex;align-items:center;min-width:170px;gap:10px}
+.trigger i{transform:rotate(-45deg);margin:0 2px 0 1px}
+.trigger[aria-expanded=true] i{transform:rotate(45deg);margin:0 2px 4px 1px}
+.trigger .desc{font-size:.8125rem;line-height:1.385;font-weight:400;color:var(--text)}
+.frame .trigger[aria-expanded=true]{background:transparent!important}
+.trigger:hover .label{text-decoration:underline}
+.frame .trigger:hover{text-decoration:none!important}
+.frame .row .minor{font-size:.8125rem;line-height:1.385;min-height:36px}
+.detail{background:var(--deet);padding:16px 20px;margin:0 0 16px;border-radius:6px}
+.detail table{margin:0;font-size:.8125rem}
+.detail thead th{background:var(--deet);position:static}
+.detail tbody td,.detail tbody th{height:38px;padding-block:8px}
+.detail p+p,.detail .actions,.detail table+p,.detail .note{margin-top:10px}
+.detail .note{margin-bottom:0}
+.facts{align-items:start;gap:12px 24px}
+.facts>div{flex:1 1 200px}
+.facts b{display:block;margin-bottom:4px}
+.facts p{line-height:1.5}
+.source{margin:12px 0 0}
+.source summary{cursor:pointer;color:var(--action);font-weight:530;padding:4px 0}
+.source p{font-size:.8125rem;line-height:1.55}
+.planarea{padding:18px 0;border-bottom:1px solid var(--edge);margin:0 0 18px}
+.switch{gap:8px;margin-top:12px}
+.switch .primary{margin-left:4px}
+.planarea .hint{margin-top:8px;max-width:75ch}
+.planarea .line{margin-bottom:4px}
+.planarea h2{font-size:1rem}
+.scope{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+.planarea .proposed{font-size:1.0625rem;line-height:1.4;font-weight:600;margin-top:10px}
+.planarea .subline{gap:8px 20px;margin-top:6px}
+.planarea .subline span{display:inline-block}
+.frame .small{font-size:.8125rem}
+.frame .inline{display:inline;text-decoration:underline;text-underline-offset:3px;min-height:auto}
+.frame .entry{padding-top:24px;max-width:68ch}
+.entry p,.entry .actions,.entry h2{margin-top:14px}
+.entry form,.input{display:flex;flex-wrap:wrap;align-items:end;gap:8px 12px}
+.entry form{margin-top:16px}
+.frame input{border:1px solid var(--o-input);font:inherit;background:var(--paper);border-radius:6px;padding:7px 10px;max-width:180px;display:block;margin-top:4px;min-height:36px}
+.actions svg{width:15px;height:15px;flex:none}
+.refs{padding:12px 0}
+.nowrap{white-space:nowrap}
+@container (860px <= width < 965px){.meta{justify-content:flex-start}.meta .subject{width:100%;justify-content:space-between}.dates{margin-bottom:8px}}
+@container (width < 1024px){
+ main{padding:20px 22px}
+ .metrics{grid-template-columns:repeat(2,minmax(0,1fr));gap:14px 20px}
+ .finding{font-size:1.5rem;line-height:1.25}
+ .meta{column-gap:16px}
+ .axis{display:none}
+ .gap .amt{min-width:0}
+ .fold .row>.trigger{gap:4px 12px}
+ .fold .row{gap:0 12px}
+ .trigger .label{min-width:0}
+ .trigger .desc{flex-basis:100%;padding-left:20px}
+ .fold .row{min-height:64px}
+ th,td{padding-inline:6px}
+ .detail{padding:12px 16px}
+}
+@container (width < 860px){
+ .space{padding:12px}
+ main{padding:20px}
+ .meta{margin:6px 0 16px;gap:2px 12px}
+ .meta .subject{flex-basis:100%;justify-content:space-between;gap:2px 12px}
+ .dates{gap:4px 16px}
+ th,td{font-size:.8125rem;padding-inline:4px}
+ .work .line{gap:4px 12px}
+ .work .extras{gap:12px}
+ .gap .amt{min-width:4.9em}
+ .lead{font-size:.875rem}
+ .fold .row .trigger{min-width:200px}
+}
+@container (width < 680px){
+ .space{padding:0}
+ main{border:0;border-radius:0;padding:16px}
+ .finding{font-size:1.375rem;line-height:1.273;text-wrap:balance}
+ h1{font-size:1.25rem;line-height:1.3}
+ h2{font-size:1rem;line-height:1.375}
+ .metrics{margin-top:16px;padding:12px 0;gap:14px 10px}
+ dd{font-size:1.125rem;line-height:1.3334}
+ .frame button:not(.inline){min-height:44px}
+ header{gap:8px 12px;padding-bottom:12px}
+ header .actions{gap:6px 8px;justify-content:space-between}
+ .frame .actions button{font-size:.8125rem}
+ .frame .outline,.frame .primary,.frame .choice{padding-inline:10px}
+ .meta{margin:2px 0 16px;gap:0 10px}
+ .meta button{min-height:40px!important;font-size:.78125rem}
+ .dates{gap:2px 12px}
+ .meta,.hint,small,dt,.trigger .desc{font-size:.78125rem;line-height:18px}
+ .lead{line-height:1.43}
+ .work{margin-top:18px}
+ .work .line{gap:0 8px}
+ .work .extras{flex-basis:100%;justify-content:space-between;gap:0 8px}
+ .subhead{gap:6px 10px}
+ table,tbody{display:block;margin:0}
+ thead{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+ thead th{position:static}
+ tbody tr{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));column-gap:4px;row-gap:6px;border-bottom:1px solid var(--edge);padding:12px 0;text-align:right;align-items:start}
+ tbody tr:first-child{border-top:1px solid var(--edge)}
+ .detail tbody tr:first-child{border-top:0}
+ th[scope=row]{grid-column:1/3;font-size:.875rem;line-height:1.43}
+ tbody th,tbody td,.detail tbody td,.detail tbody th{height:auto;padding:0;border:0;font-size:.8125rem;line-height:1.385}
+ td:before{content:attr(data-label);display:block;color:var(--text);font-size:.75rem;font-weight:400;margin-bottom:2px;line-height:1.5}
+ .allocation .value{grid-row:1;grid-column:3;text-align:right;font-weight:600;font-size:.875rem;line-height:1.43}
+ .value:before,.status:before{display:none}
+ .weight,.band{text-align:left}
+ .target{text-align:center}
+ .band{grid-column:1/3}
+ .band:before{display:inline;margin-right:6px}
+ .status{grid-column:3}
+ .gap .amt{min-width:0}
+ .gap>div{display:block}
+ .fold .row>.trigger{min-width:100%;gap:3px}
+ .fold .row{padding:6px 0;gap:6px}
+ .fold .row .minor{margin:0 0 6px 20px}
+ .fold .trigger{font-weight:600}
+ .detail{padding:8px 12px 12px}
+ .detail tbody tr{display:flex;flex-wrap:wrap;gap:6px 12px;align-items:baseline}
+ .detail tbody tr>*{flex:1 1 38%;text-align:left}
+ .detail tbody tr th{flex-basis:100%}
+ .detail tbody tr>*:nth-child(odd):not(:first-child){text-align:right}
+ .detail tbody tr:last-child{border-bottom:0}
+ .facts{padding-top:4px;gap:14px}
+ .planarea{padding:12px 0;margin-bottom:16px}
+ .planarea .subline{gap:4px 16px}
+ .switch .primary{margin:0}
+ .scope{flex-basis:100%}
+ .planarea .line{gap:4px 12px}
+}
+@container (width < 510px){
+ header .actions{width:100%}
+ .frame .actions button{gap:6px}
+ .allocation .value{min-width:0;grid-column:2/4}
+ .allocation th[scope=row]{grid-column:1/2;grid-row:1;min-width:0}
+ .allocation tr{grid-template-columns:1.42fr .74fr 1fr}
+ .allocation .target{text-align:left;padding-left:4px}
+ .allocation tr{grid-template-columns:repeat(6,minmax(0,1fr))}
+ .allocation th[scope=row]{grid-column:1/5}
+ .allocation .value{grid-column:5/7}
+ .weight,.target,.status,.gap{grid-column:span 2}
+ .allocation .target{text-align:center;padding:0}
+ .band{grid-column:1/5}
+}
+@container (width < 365px){
+ .metrics{grid-template-columns:1fr 1fr;gap:12px}
+ .metrics dt{font-size:.75rem}
+ .frame header .actions{gap:4px;justify-content:space-between}
+ .frame header .actions svg{display:none}
+ .frame header .actions button{font-size:.8125rem;padding-inline:4px}
+ .frame header .actions .price{padding:0}
+ .meta .subject{gap:4px}
+ .frame #data{font-size:.75rem}
+ .frame .meta{margin:4px 0 16px}
+ .allocation tr{grid-template-columns:repeat(8,minmax(0,1fr))}
+ .allocation th[scope=row]{grid-column:1/6}
+ .allocation .value{grid-column:6/9}
+ .weight{grid-column:span 2}
+ .target,.gap{grid-column:span 3}
+ .band{grid-column:1/6}
+ .status{grid-column:6/9}
+ .band:before{display:block}
+ .status{align-self:end}
+ .allocation .target{text-align:center}
+}
+@container (width < 320px){.metrics{grid-template-columns:1fr}}
+@media (pointer:coarse){.frame button:not(.inline){min-height:44px}}
+@media(prefers-reduced-motion:no-preference){.frame button{transition:background .12s}}
+
+</style></head><body>
+<div class="tools">
+<select id="scenario" aria-label="Portfolio example">
+<option value="ready">Portfolio review</option>
+<option value="inside">Within policy ranges</option>
+<option value="current">Current plan</option>
+<option value="stale">Stale plan</option>
+<option value="advanced">Counted estimate</option>
+<option value="fail">Price refresh failed</option>
+<option value="omit">Holding omitted</option>
+<option value="noquote">Missing quote</option>
+<option value="unassigned">Unassigned holding</option>
+<option value="first">First connection</option>
+</select>
+<select id="width" aria-label="Preview width"><option value="0">Fit panel</option><option value="1169">Desktop · 1,440</option><option value="753">Tablet · 1,024</option><option value="390">Phone · 390</option><option value="320">Small · 320</option></select>
+<label><input type="checkbox" id="dark">Dark</label><button id="reset">Reset</button>
+</div>
+<div id="viewport">
+<div class="frame" id="frame"><div class="rep"><div class="space">
+<main>
+<header><div class="subhead"><h1>Overview</h1><button id="jump" class="small" hidden>Plan summary ↓</button></div>
+<div class="actions" id="updates">
+<button id="prices" class="price" aria-describedby="prices-scope"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11a9 9 0 0 1 16-5l2 3m0-6v6h-6m6 4a9 9 0 0 1-16 5l-2-3m0 6v-6h6"/></svg>Refresh Prices</button>
+<button class="outline" id="sync" aria-describedby="sync-scope">Sync Portfolio</button>
+<button class="primary" id="new" aria-expanded="false" aria-controls="planner">New plan<i aria-hidden="true"></i></button>
+</div></header>
+<div id="normal">
+<div class="meta">
+<div class="subject"><b>Individual brokerage</b><button id="data" aria-expanded="false" aria-controls="connection">Data &amp; connection<i aria-hidden="true"></i></button></div>
+<div class="dates"><span>Portfolio as of <time id="asof">Dec 21, 2026, 10:14 AM ET</time></span>
+<span>Oldest held quote <time id="oldest">Dec 22, 2026, 3:58 PM ET</time></span></div>
+</div>
+<section class="detail" id="connection" hidden>
+<div class="facts">
+<div><b>E*TRADE connected</b><p id="sync-scope">Sync Portfolio updates balances, positions, tax lots, transactions and quotes.</p><div class="actions"><button class="small" id="check">Check status</button><button id="reconnect" class="small forward">Reconnect</button></div></div>
+<div><b>Held prices</b><p id="prices-scope">Refresh Prices updates held quotes only. Last trades are not executable prices.</p><p class="quiet" id="published">Reported as real-time · Saved Dec 23, 2026, 8:32 AM ET</p></div>
+<div><b>Portfolio data</b><p id="coverage">23 positions · 92 tax lots<br>Balances and held quotes available</p><p class="quiet">Transaction history<br>2026-11-23 to 2026-12-23</p></div>
+</div>
+<details class="source"><summary>Source timestamps</summary><p id="raw">Portfolio as of 2026-12-21T15:14:00Z · Sync 1<br>Oldest held quote 2026-12-22T20:58:00Z<br>Prices saved 2026-12-23T13:32:15.438072Z</p></details>
+</section>
+<div id="feedback" role="status" aria-live="polite"></div>
+<div id="problem" role="alert"></div>
+<div id="limit"></div>
+<section id="planner" aria-label="New plan" class="planarea" hidden>
+<div class="line"><h2>New plan</h2><button class="small" id="close">Close</button></div>
+<p id="caps">Exit individual stocks over time · Gross gains allowed <b>$7,500.00</b> · Maximum added tax <b>$1,500.00</b></p>
+<div class="switch">
+<div class="scope" role="group" aria-label="New plan scope" aria-describedby="scopeHint"><button id="twenty" class="choice" aria-pressed="true">20 orders</button><button class="choice" id="full" aria-pressed="false">Full portfolio</button></div>
+<button class="primary" id="run">Run Optimizer</button>
+</div>
+<p class="hint" id="scopeHint"></p>
+<p class="hint">Uses local holdings and prices. Activity since the last sync may be missing. No orders are placed.</p>
+</section>
+<section id="readout">
+<h2 class="finding" id="finding">Two allocations are outside their policy ranges.</h2>
+<p class="lead" id="lead">US equities are $20,000.00 above range. Developed markets are $12,500.00 below.</p>
+<dl class="metrics">
+<div><dt>Portfolio value</dt><dd id="total">$1,250,000.00</dd></div>
+<div><dt>Investable cash</dt><dd>$37,500.00</dd></div>
+<div><dt>Settled buying power</dt><dd>$32,500.00</dd></div>
+<div><dt>18 individual stocks</dt><dd id="stocks">$238,500.00</dd></div>
+</dl>
+</section>
+<section class="work" aria-labelledby="allocation">
+<div class="line"><div class="subhead"><h2 id="allocation">Allocation</h2><small>5 sleeves</small></div>
+<div class="extras"><button class="forward lot" data-to="Tax Lots">23 positions · 92 tax lots</button><button class="forward" data-to="Allocation Policy">Edit policy</button></div></div>
+<table class="allocation" aria-label="Current weights compared with policy targets and ranges">
+<thead><tr><th scope="col">Sleeve</th><th scope="col">Value</th><th scope="col">Weight</th><th scope="col">Target</th><th scope="col">Gap to target</th><th scope="col">Policy range</th><th scope="col">Status</th></tr></thead>
+<tbody id="rows"></tbody>
+</table>
+<div class="folds">
+<section class="fold" id="mixrow">
+<div class="row"><button class="trigger" aria-expanded="false" aria-controls="us" id="mix"><span class="label"><i></i>US equity mix</span><span class="desc">65.00% approved ETFs · 30.00% individual stocks · 5.00% completion funds</span></button></div>
+<div class="detail" id="us" hidden>
+<table aria-label="Holdings within US equities">
+<thead><tr><th scope="col">Holdings</th><th scope="col">Value</th><th scope="col">Share of US equities</th><th scope="col">Share of portfolio</th></tr></thead>
+<tbody>
+<tr><th scope="row">Approved ETFs · ITOT</th><td data-label="Value">$516,750.00</td><td data-label="US share">65.00%</td><td data-label="Portfolio share">41.34%</td></tr>
+<tr><th scope="row">Individual stocks · 18</th><td data-label="Value">$238,500.00</td><td data-label="US share">30.00%</td><td data-label="Portfolio share">19.08%</td></tr>
+<tr><th scope="row">Completion funds · VXF</th><td data-label="Value">$39,750.00</td><td data-label="US share">5.00%</td><td data-label="Portfolio share">3.18%</td></tr>
+</tbody></table>
+<p>Policy calls for exiting individual stocks over time. VXF is protected and does not count toward the stock exit.</p>
+</div>
+</section>
+<section class="fold">
+<div class="row"><button class="trigger" aria-expanded="false" aria-controls="look" id="funds"><span class="label"><i></i>ETF look-through</span><span class="desc" id="reporting">2 of 2 funds reporting · Holdings dated 2026-12-17</span></button><button class="outline minor" id="updateFunds">Refresh ETF Look-Through</button></div>
+<div id="cachefail" role="alert"></div>
+<div class="detail" id="look" hidden>
+<table aria-label="ETF holdings coverage by source">
+<thead><tr><th scope="col">Fund</th><th scope="col">Provider</th><th scope="col">Holdings date</th><th scope="col">Security coverage</th><th scope="col">Sector coverage</th></tr></thead>
+<tbody>
+<tr><th scope="row">ITOT</th><td data-label="Provider">iShares</td><td data-label="Holdings date">2026-12-17</td><td data-label="Securities">100.00%</td><td data-label="Sectors">100.00%</td></tr>
+<tr><th scope="row">IVV</th><td data-label="Provider">iShares</td><td data-label="Holdings date">2026-12-17</td><td data-label="Securities">100.00%</td><td data-label="Sectors">100.00%</td></tr>
+</tbody></table>
+<p class="quiet">Both funds last updated Dec 18, 2026, 5:00 PM ET. IVV is the benchmark for individual stocks.</p>
+</div></section>
+<section class="fold"><div class="row"><button class="trigger" aria-expanded="false" aria-controls="policy" id="rules"><span class="label"><i></i>Planning rules</span><span class="desc" id="policyLine">Full stock exit over time · $7,500.00 gross gain limit · $1,500.00 added tax limit</span></button></div>
+<div class="detail" id="policy" hidden>
+<div class="facts"><div><b>Individual stocks</b>Full exit over time. A plan may sell some, all or none of the shares.</div>
+<div><b>Gross gains allowed · $7,500.00</b>Gains count before losses. A loss does not restore the allowance.</div>
+<div><b>Maximum added tax · $1,500.00</b>This limit applies to the modeled tax increase, not sale proceeds.</div></div>
+<table aria-label="ETF preferences" style="margin-top:14px"><thead><tr><th scope="col">Sleeve</th><th scope="col">ETF preference order</th></tr></thead>
+<tbody><tr><th scope="row">US equities</th><td data-label="ETF preferences">ITOT</td></tr><tr><th scope="row">Developed markets</th><td data-label="ETF preferences">VEA</td></tr><tr><th scope="row">Emerging markets</th><td data-label="ETF preferences">VWO</td></tr><tr><th scope="row">Municipal bonds</th><td data-label="ETF preferences">VTEB</td></tr><tr><th scope="row">Cash</th><td data-label="ETF preferences">—</td></tr></tbody></table>
+<p class="quiet">Preferences are not holdings or permission to trade. Wash-sale restrictions still apply.</p>
+</div></section></div>
+</section>
+<section id="plan" class="planarea" aria-label="Plan summary" hidden tabindex="-1"></section>
+</div>
+<section class="entry" id="first" hidden><h2 class="finding" id="firstTitle">Connect E*TRADE to get started.</h2>
+<p id="intro">Authorize read-only access, then sync your portfolio. Connecting does not start a sync.</p>
+<div class="actions" id="firstButtons"><button class="primary" id="connect">Connect E*TRADE</button><button id="recheck">Check status</button></div>
+<div id="verify" hidden><p><button class="forward inline" id="visit">Open E*TRADE authorization</button></p>
+<p class="hint">The link contains a temporary token. Do not share it.</p>
+<form id="code"><label>E*TRADE verifier<input id="verifier" required minlength="5" maxlength="6" autocomplete="off" aria-describedby="codeHint"></label><button id="confirm" class="primary" disabled>Verify</button></form>
+<p class="hint" id="codeHint">5–6 characters. For this study, use ABC123, never a real code.</p></div>
+<div id="firstStatus" role="status"></div>
+</section>
+</main>
+</div></div></div></div>
+<p class="caption" id="foot">Design study · Synthetic account. Controls simulate local actions; links identify their destinations. No network requests.</p>
+<script>const $=id=>document.getElementById(id)
+const show=(id,v)=>$(id).hidden=!v
+const set=(id,s)=>$(id).textContent=s
+const msg=(id,s,cls='')=>$(id).innerHTML=s?'<p class="note '+cls+'">'+s+'</p>':''
+const status=s=>msg('feedback',s,'info')
+const rows=[
+ ['US equities','$795,000.00','63.60%','60.00%','+3.60 pp','58.00–62.00%','Above',3.6],
+ ['Developed markets','$225,000.00','18.00%','21.00%','−3.00 pp','19.00–23.00%','Below',-3],
+ ['Emerging markets','$67,500.00','5.40%','6.00%','−0.60 pp','5.00–7.00%','Within',-.6],
+ ['Municipal bonds','$125,000.00','10.00%','10.00%','0.00 pp','9.00–11.00%','Within',0],
+ ['Cash','$37,500.00','3.00%','3.00%','0.00 pp','2.00–4.00%','Within',0]
+]
+const head=$('finding').textContent,copy=$('lead').textContent
+const original=Object.fromEntries(['asof','oldest','published','coverage','raw','firstTitle','intro','caps','policyLine','reporting'].map(id=>[id,$(id).innerHTML]))
+let timer,mode=false,opened='',state='',busy=false,quoteIndex=0,restoring=false
+function drawRows(){
+ let list=rows.map(row=>row.slice())
+ if(state==='inside'){
+  list[0].splice(3,5,'62.00%','+1.60 pp','60.00–64.00%','Within',1.6)
+  list[1].splice(3,5,'19.00%','−1.00 pp','17.00–21.00%','Within',-1)
+ }
+ if(state==='noquote')list.forEach((r,i)=>{if(i===1)r[1]='Unavailable';r[2]='Unavailable';r[4]='—';r[6]='—';r[7]=null})
+ if(state==='unassigned'){
+ list[3]=['Municipal bonds','$0.00','0.00%','10.00%','−10.00 pp','9.00–11.00%','Below',-10]
+ list.push(['Unassigned · MUB','$125,000.00','10.00%','—','—','—','—',null])
+ }
+ const scale=state==='unassigned'?10:4
+ $('rows').innerHTML=list.map(([n,d,w,t,g,b,s,x])=>'<tr><th scope="row">'+n+'</th><td class="value" data-label="Value">'+d+'</td><td class="weight" data-label="Weight">'+w+'</td><td class="target" data-label="Target">'+t+'</td><td class="gap" data-label="Gap to target"><div>'+(x!==null?'<span aria-hidden="true" class="axis"><span style="left:'+(50+Math.min(0,x)*50/scale)+'%;width:'+Math.abs(x)*50/scale+'%"></span></span>':'')+'<span class="amt">'+g+'</span></div></td><td class="band" data-label="Policy range">'+b+'</td><td class="status '+(['Within','—'].includes(s)?'':'out')+'" data-label="Status">'+s+'</td></tr>').join('')
+}
+function toggle(id,on){
+ const t=$(id),target=t.getAttribute('aria-controls')
+ if(on===undefined)on=t.getAttribute('aria-expanded')!=='true'
+ t.setAttribute('aria-expanded',String(on));show(target,on)
+}
+for(const b of document.querySelectorAll('[aria-controls]'))b.onclick=()=>toggle(b.id)
+$('close').onclick=()=>{toggle('new',false);$('new').focus()}
+function scope(all){
+ mode=all
+ $('twenty').setAttribute('aria-pressed',String(!all));$('full').setAttribute('aria-pressed',String(all))
+ set('scopeHint',all?'No order or lot limit. The same sale permissions and financial limits apply.':'Up to 20 buy and sell orders combined. One sale can include several lots.')
+}
+$('twenty').onclick=()=>scope(false)
+$('full').onclick=()=>scope(true)
+const outcome={
+ small:['20 of 20 orders','17 sell lots','$57,232.50','−$2,861.63','−$915.72','$37,501.67','No gross gains projected.'],
+ large:['Full portfolio · 21 orders','72 sell lots','$180,599.98','+$4,518.75','+$677.81','$37,500.94','']
+}
+let frozen=outcome.small
+$('jump').onclick=()=>{$('plan').focus({preventScroll:true});$('plan').scrollIntoView({block:'start'})}
+function plan(kind){
+ opened=kind
+ show('plan',!!kind)
+ show('jump',!!kind)
+ set('jump',kind==='stale'?'Stale plan ↓':'Current plan ↓')
+ if(!kind)return
+ const [orders,lots,delta,net,benefit,cash,extra]=frozen
+ const stale=kind==='stale'
+ $('plan').innerHTML='<div class="line"><div class="subhead"><h2>'+(stale?'Stale plan · Read-only':'Current plan')+'</h2><small>Proposed 2026-12-23 · Revision 1</small></div><div class="actions">'+(!stale?'<button data-to="Recommendations · Adjust plan editor">Adjust plan</button>':'')+'<button class="outline forward" data-to="Recommendations · '+(stale?'Read-only review':'Review plan')+'">Review plan</button></div></div>'+
+ (stale?'<p class="note">Inputs changed. These estimates use the original holdings and prices.</p>':'')+
+ '<p class="proposed">'+delta+' in proposed stock sales. '+extra+'</p><div class="subline"><span>'+orders+' · '+lots+'</span><span>Est. net gain / loss <b>'+net+'</b></span><span>Modeled tax change <b>'+benefit+'</b></span><span>Cash after <b>'+cash+'</b></span></div><p class="note">Check settlement before buying. Some alternatives were not fully evaluated. IVV comparison was unavailable for this plan.</p>'
+}
+function lock(on){
+ busy=on
+ for(const k of ['sync','prices','new','run','twenty','full'])$(k).disabled=on
+ $('run').disabled=on||['noquote','unassigned'].includes(state)
+ $('new').disabled=on||['noquote','unassigned'].includes(state)
+}
+function reset(next='ready'){
+ clearTimeout(timer);state=next;$('scenario').value=state;quoteIndex=0;restoring=false
+ for(const [id,v] of Object.entries(original))$(id).innerHTML=v
+ for(const n of ['limit','feedback','problem','firstStatus','cachefail'])msg(n,'')
+ for(const b of document.querySelectorAll('[aria-controls]'))toggle(b.id,false)
+ $('verifier').value='';$('confirm').disabled=true
+ show('first',state==='first');show('normal',state!=='first');show('updates',state!=='first')
+ show('verify',false);show('firstButtons',true)
+ set('connect','Connect E*TRADE');show('recheck',true)
+ show('mixrow',!['unassigned','noquote'].includes(state))
+ $('asof').textContent=original.asof
+ set('finding',head);set('lead',copy);set('total','$1,250,000.00');set('stocks','$238,500.00')
+ set('run','Run Optimizer')
+ scope(false);frozen=outcome.small;plan(['current','stale'].includes(next)?next:'')
+ switch(state){
+ case 'inside':
+  set('finding','All five allocations are within their policy ranges.')
+  set('lead','US equities are furthest from target, at 63.60% of the portfolio against a 62.00% target.')
+  break
+ case 'fail':priceError();break
+ case 'omit':
+  msg('limit','<b>TSM excluded.</b> E*TRADE did not return its tax lots. Totals and analysis exclude TSM until a full sync retrieves them.')
+  set('finding','Two allocations are outside range in the reported holdings.')
+  break
+ case 'unassigned':
+  set('finding','One holding needs an allocation.')
+  set('lead','MUB is included in portfolio value but has no policy assignment.')
+  set('stocks','Unavailable')
+  msg('problem','<b>Planning is blocked.</b> Check the ETF lists in Allocation Policy before creating or adjusting a plan.','bad')
+  break
+ case 'noquote':
+  set('finding','Portfolio value is unavailable.')
+  set('lead','The last sync still provides cash balances and position counts.')
+  set('total','Unavailable');set('stocks','Unavailable');set('coverage','23 positions · 92 tax lots · VEA quote missing')
+  msg('problem','<b>VEA has no usable price.</b> Select Refresh Prices to value the portfolio and enable planning.','bad')
+  break
+ case 'advanced':
+  msg('limit','<b>One estimate counted.</b> This changes provisional limits, not holdings. After trading, sync before planning again to update lots, cash and wash history. Sync is optional.')
+  set('caps','Provisional balance · Gross gains remaining $6,300.00 · Added tax remaining $1,320.00')
+  set('policyLine','Full stock exit over time · Policy limits before counted estimates')
+  set('run','Plan Next Batch')
+  break
+ }
+ drawRows();lock(false)
+}
+function priceError(){msg('problem','<b>Prices could not be refreshed.</b> Previous prices are still in use. Try Refresh Prices again.','bad')}
+function wait(s,fn,delay=1700){
+ lock(true);status(s);timer=setTimeout(()=>{lock(false);fn()},delay)
+}
+$('run').onclick=()=>{
+ const was=opened
+ toggle('new',false)
+ plan('')
+ wait('Comparing portfolios · '+(mode?'Full portfolio':'20 orders')+' &nbsp; <button class="inline" id="cancel">Cancel</button>',()=>{
+  status('')
+  frozen=mode?outcome.large:outcome.small
+  plan('current');$('plan').focus()
+ },2800)
+ $('cancel').onclick=()=>{clearTimeout(timer);lock(false);status('Calculation canceled. No new plan was applied.');plan(was);$('new').focus()}
+ $('cancel').focus()
+}
+$('prices').onclick=()=>{
+ wait('Refreshing held prices…',()=>{
+ const was=opened
+ if(state==='noquote'){reset();if(was)plan('stale')}
+ msg('problem',state==='unassigned'?'Planning is blocked. Check the ETF lists in Allocation Policy for MUB.':'','bad')
+ if(opened)plan('stale')
+ quoteIndex++
+ const m=String(30+quoteIndex).padStart(2,'0')
+ set('oldest','Dec 23, 2026, 9:'+m+' AM ET')
+ set('published','Reported as real-time · Saved Dec 23, 2026, 9:'+m+' AM ET')
+ $('raw').innerHTML=original.raw.split('<br>')[0]+'<br>Oldest held quote 2026-12-23T14:'+m+':00Z<br>Prices saved 2026-12-23T14:'+m+':15Z'
+ status('Held prices updated. Holdings, lots and cash are unchanged.')
+ })
+}
+$('sync').onclick=()=>{
+ show('normal',true);show('first',false);show('updates',true)
+ const first=state==='first'
+ if(first)for(const el of document.querySelectorAll('#normal> :not(#feedback)'))el.hidden=true
+ wait('Syncing portfolio · Reading tax lots for holding 12 of 23. Reloading will not restart the sync.',()=>{
+  if(first){
+   for(const el of document.querySelectorAll('#normal> :not(#feedback)'))el.hidden=false
+   reset('ready');status('Portfolio synced.');$('data').focus();return
+  }
+  msg('problem','<b>Portfolio sync failed.</b> The previous holdings and prices are still in use. Check the E*TRADE connection and try again.'+(state==='unassigned'?' MUB is still unassigned.':state==='noquote'?' VEA still needs a price.':''),'bad')
+  status('')
+ },2600)
+}
+$('updateFunds').onclick=()=>{
+ toggle('funds',true)
+ msg('cachefail','<b>ETF refresh failed.</b> Still using holdings dated 2026-12-17. Try again later.','bad')
+ set('reporting','Refresh failed · Holdings dated 2026-12-17')
+}
+$('check').onclick=()=>status('E*TRADE is connected. Checking the connection did not sync your portfolio.')
+$('recheck').onclick=()=>msg('firstStatus','Not connected.','info')
+function auth(){
+ show('firstButtons',false);show('verify',true)
+ set('firstTitle','Verify your E*TRADE connection.')
+ set('intro','Authorize access at E*TRADE, then enter the verifier here.')
+ msg('firstStatus','')
+ $('visit').focus()
+}
+$('connect').onclick=()=>{if($('connect').textContent==='Sync Portfolio')$('sync').click();else auth()}
+$('reconnect').onclick=()=>{
+ restoring=true;show('first',true);show('normal',false);show('updates',false);auth()
+ set('intro','Your existing session stays connected until you verify the new one.')
+ $('firstStatus').innerHTML='<button id="backTo" class="forward">Back to portfolio</button>'
+ $('backTo').onclick=()=>{show('first',false);show('normal',true);show('updates',true);$('reconnect').focus()}
+}
+$('visit').onclick=()=>{msg('firstStatus','Study only: use ABC123 as the example verifier.','info');$('verifier').focus()}
+$('verifier').oninput=()=>$('confirm').disabled=$('verifier').value.trim().length<5
+$('code').onsubmit=e=>{
+ e.preventDefault();$('verifier').value='';$('confirm').disabled=true
+ if(restoring){show('first',false);show('normal',true);show('updates',true);status('Reconnected. Portfolio data is unchanged.');$('data').focus();return}
+ show('firstButtons',true);show('verify',false);show('recheck',false);msg('firstStatus','')
+ set('firstTitle','E*TRADE is connected.');set('intro','Sync to load balances, holdings, tax lots, transactions and prices.');set('connect','Sync Portfolio');$('connect').focus()
+}
+document.addEventListener('click',e=>{
+ const who=e.target.closest('[data-to]')
+ if(!who)return
+ const d=$('dest')
+ $('destination').textContent=who.dataset.to
+ d.showModal()
+})
+$('scenario').onchange=()=>reset($('scenario').value)
+$('reset').onclick=()=>reset()
+$('dark').onchange=()=>$('frame').classList.toggle('night',$('dark').checked)
+function resize(){
+ const w=Number($('width').value),a=$('viewport').clientWidth
+ $('frame').style.width=w?w+'px':''
+ $('frame').style.zoom=w&&a<w?Math.floor(a/w*1000)/1000:1
+}
+$('width').onchange=resize
+window.addEventListener('resize',resize)
+const params=new URLSearchParams(location.search)
+if(params.has('capture')){
+ document.querySelector('.tools').hidden=true
+ $('foot').hidden=true
+ $('dark').checked=params.has('night')
+ $('dark').onchange()
+ $('frame').style.borderRadius=0
+}
+reset(params.get('state')||'ready')
+if(params.has('expand'))toggle(params.get('expand'),true)
+resize()</script>
+<dialog id="dest" style="max-width:min(90%,430px);padding:20px;border-radius:10px;border:1px solid var(--border,#d0dbdf);background:var(--background,#fff);color:var(--foreground,#1d3545)" aria-labelledby="destination"><strong id="destination"></strong><p style="margin:8px 0 16px">This link opens the existing page. Navigation is not part of this study.</p><form method="dialog"><button autofocus style="font-weight:600;text-decoration:underline">Return to study</button></form></dialog>
+</body></html>

@@ -47,6 +47,18 @@ export type CoverageResponse = {
   "transaction_history_end_date"?: string | null;
 };
 
+export type CurrentSleeveResponse = {
+  "sleeve_key": string;
+  "display_name": string;
+  "market_value_usd": string;
+  "weight_pct": string | null;
+  "target_pct": string;
+  "target_gap_pp": string | null;
+  "lower_pct": string;
+  "upper_pct": string;
+  "outside_band_usd": string | null;
+};
+
 export type ErrorEnvelope = {
   "code": string;
   "message": string;
@@ -409,6 +421,7 @@ export type PortfolioReadyResponse = {
   "coverage": Record<string, boolean | string | null>;
   "sync": SyncStatusResponse;
   "allocation": AllocationResponse;
+  "current_sleeves"?: Array<CurrentSleeveResponse> | null;
   "us_transition": USTransitionResponse | null;
 };
 

@@ -25,7 +25,10 @@ from app.schemas import (
 )
 from app.services.errors import AppError
 from app.services.financial_input_loader import load_financial_inputs
-from app.services.portfolio_presentation import present_portfolio_evaluation
+from app.services.portfolio_presentation import (
+    present_current_sleeves,
+    present_portfolio_evaluation,
+)
 from app.services.sync import refresh_prices
 
 router = APIRouter()
@@ -138,6 +141,7 @@ def portfolio(
         )
 
     allocation: Any = {"current": None, "proposed": None, "target": None}
+    current_sleeves = None
     us_transition: Any = None
     evaluation = (
         None if unpriced else evaluate_portfolio(inputs, allow_unassigned_current_positions=True)
@@ -149,6 +153,9 @@ def portfolio(
             policy=inputs.policy.allocation,
         )
         allocation = presentation["allocation"]
+        current_sleeves = present_current_sleeves(
+            evaluation.current_exact, policy=inputs.policy.allocation
+        )
         us_transition = presentation["us_transition"]
     return {
         "status": "ready",
@@ -175,6 +182,7 @@ def portfolio(
         "coverage": state.coverage if state else {},
         "sync": _sync_status(state),
         "allocation": allocation,
+        "current_sleeves": current_sleeves,
         "us_transition": us_transition,
     }
 

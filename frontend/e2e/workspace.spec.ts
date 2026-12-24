@@ -354,34 +354,56 @@ test('tax-lot filters apply deliberately and refresh keeps the last applied quer
   expect(Object.fromEntries(requests.at(-1)!.searchParams)).toEqual(applied);
 });
 
-test('E*TRADE OAuth uses its local mocked transport and never syncs automatically', async ({
+test('E*TRADE OAuth restarts after a pending reload and verifies without syncing', async ({
   seededApp,
   page,
 }) => {
-  const writes: string[] = [];
+  const syncRequests: string[] = [];
   page.on('request', (request) => {
-    if (request.method() !== 'GET') writes.push(new URL(request.url()).pathname);
+    if (
+      request.method() === 'POST' &&
+      new URL(request.url()).pathname === '/api/v1/portfolio/sync'
+    ) {
+      syncRequests.push(request.url());
+    }
   });
-  await page.goto(new URL('/', seededApp.baseUrl).toString());
-  await expect(page.getByRole('heading', { name: 'E*TRADE connection' })).toBeVisible();
-  await page.getByRole('button', { name: 'Start authorization' }).click();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(seededApp.baseUrl);
+  const sync = page.getByRole('button', { name: 'Sync Portfolio' });
+  await expect(
+    page.getByRole('heading', { name: 'Connect E*TRADE to get started.' }),
+  ).toBeVisible();
+  await expect(sync).toHaveCount(0);
+  await page.getByRole('button', { name: 'Connect E*TRADE' }).press('Enter');
   const authorizeLink = page.getByRole('link', { name: 'Open E*TRADE authorization' });
+  const verifier = page.getByRole('textbox', { name: 'E*TRADE verifier' });
+  await expect(authorizeLink).toBeFocused();
   await expect(authorizeLink).toHaveAttribute(
     'href',
     'https://us.etrade.com/e/t/etws/authorize?key=browser-test-key&token=request-public-token',
   );
   await expect(authorizeLink).toHaveAttribute('target', '_blank');
   await expect(authorizeLink).toHaveAttribute('rel', 'noopener noreferrer');
-  await page.getByRole('textbox', { name: 'E*TRADE verifier' }).fill('12345');
-  await page.getByRole('button', { name: 'Verify authorization' }).click();
-  await expect(
-    page.getByText('Connected to E*TRADE. Portfolio sync remains a separate manual action.', {
-      exact: true,
-    }),
-  ).toBeVisible();
-  expect(writes.filter((path) => path === '/api/v1/portfolio/sync')).toHaveLength(0);
-});
 
+  await page.reload();
+  await expect(
+    page.getByText('Authorization is pending, but this page no longer has the link.'),
+  ).toBeVisible();
+  await expect(authorizeLink).toHaveCount(0);
+  await expect(verifier).toHaveCount(0);
+  await page.getByRole('button', { name: 'Restart authorization' }).press('Enter');
+  await expect(authorizeLink).toBeFocused();
+
+  await verifier.fill('1234');
+  await expect(page.getByRole('button', { name: 'Verify', exact: true })).toBeDisabled();
+  await verifier.fill(' 12345');
+  await verifier.press('Enter');
+  await expect(page.getByRole('heading', { name: 'E*TRADE is connected.' })).toBeVisible();
+  await expect(sync).toBeFocused();
+  await expect(authorizeLink).toHaveCount(0);
+  await expect(verifier).toHaveCount(0);
+  expect(syncRequests).toEqual([]);
+});
 test('activity reset requires accessible confirmation before deleting saved history', async ({
   seededApp,
   page,

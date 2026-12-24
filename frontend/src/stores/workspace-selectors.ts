@@ -49,6 +49,10 @@ type WorkspaceRunPresentationInput = {
   reviewMutationPending: boolean;
 };
 
+export function isPortfolioInputConflict(code: string | null | undefined): boolean {
+  return code === 'etrade_pricing_inputs_changed' || code === 'etrade_sync_policy_changed';
+}
+
 export function selectRequiredPortfolioCoverage(source: string | null) {
   const base = ['positions', 'lots', 'transactions', 'balances'] as const;
   return source?.toUpperCase() === 'ETRADE' ? base : ([...base, 'quotes'] as const);

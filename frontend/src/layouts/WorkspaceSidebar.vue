@@ -106,6 +106,7 @@ function closeOnMobileNavigation(): void {
         </SidebarGroup>
       </nav>
       <section
+        v-if="route.name !== 'overview'"
         class="mx-2 mb-3 rounded-md border border-sidebar-border p-3 text-xs"
         aria-label="Portfolio structure context"
       >

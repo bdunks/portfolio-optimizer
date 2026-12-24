@@ -74,6 +74,10 @@ Wide desktop is primary, with usable tablet layouts, keyboard navigation, and cl
 | **Wash Sales** | Managed-account acquisition/loss history, active and proposed security-specific restrictions, conflicting transactions, affected lots, and do-not-buy-through dates. |
 | **Activity** | Audit syncs, saves, runs, selections and transition actions with timestamps and errors. Reopen current-format saved runs read-only with frozen assumptions. Delete all activity permanently clears all events and saved runs/baskets regardless of filters or page. The confirmation states that transition progress and budgets, broker/wash history, current data, sync status and policy remain. |
 
+**Current allocation.** Compare each sleeve in saved policy order: value, weight, target, signed current-minus-target gap (percentage points), inclusive policy range and whether it is above, within or below that range. Count actual breaches and summarize the largest dollar distances to the nearest breached boundary, not the gaps to target. The assessment uses exact values before display rounding; a nonzero sub-cent departure is still a breach. Keep priced unassigned holdings in the portfolio denominator but outside assigned sleeves, and identify omitted holdings separately (§6). When policy or prices are unavailable, or the total is not positive, do not report an in-range finding. A departure is neither a trade or deposit instruction nor a new planning restriction.
+
+Show portfolio value, investable cash, settled buying power and the number and value of individual stocks where known. Cash and settled buying power are separate, not additive. Do not count completion funds as individual stocks or treat unresolved stock evidence as an empty book.
+
 ### 4.1 Trade groups, batching, and review
 
 Groups explain why the basket uses cash, harvests an ETF loss, exits a retired fund at a loss or retires individual stocks. Show the source of funds, any net transfer out of US equities, deferred sales, remaining drift and cash needed to restore bands. Explain required dependencies separately from economic priority.

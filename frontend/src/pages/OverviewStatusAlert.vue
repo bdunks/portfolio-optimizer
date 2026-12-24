@@ -1,116 +1,238 @@
+<script setup lang="ts">
+import { computed } from 'vue';
+import { RouterLink } from 'vue-router';
+import { Alert, AlertDescription } from '@/components/ui/alert';
+import { useWorkspaceStore } from '@/stores/workspace-store';
+import {
+  isPortfolioInputConflict,
+  selectRequiredPortfolioCoverage,
+} from '@/stores/workspace-selectors';
+import type { holdingAssignmentIssues } from '@/components/overview-values';
+
+const props = defineProps<{
+  first: boolean;
+  checkSyncStatus: boolean;
+  assignment: ReturnType<typeof holdingAssignmentIssues> | null;
+}>();
+const emit = defineEmits<{ connection: [] }>();
+const store = useWorkspaceStore();
+const portfolio = computed(() => (store.portfolio?.status === 'ready' ? store.portfolio : null));
+const pricesError = computed(() => store.actionState.refreshPrices?.error);
+const persistedSyncError = computed(
+  () => store.portfolio?.sync.last_error_code || store.portfolio?.sync.last_error_summary,
+);
+const syncError = computed(
+  () =>
+    isPortfolioInputConflict(store.actionState.syncPortfolio.error?.code) ||
+    (!store.actionState.syncPortfolio.pending &&
+      (store.actionState.syncPortfolio.error || persistedSyncError.value)),
+);
+const syncConflictCode = computed(() => {
+  const code = store.actionState.syncPortfolio.error?.code ?? store.portfolio?.sync.last_error_code;
+  return isPortfolioInputConflict(code) ? code : null;
+});
+const omissions = computed(() => portfolio.value?.sync.omitted_tickers ?? []);
+const unpriced = computed(() => portfolio.value?.unpriced_tickers ?? []);
+const portfolioUnverified = computed(() =>
+  ['stale', 'error'].includes(store.resourceFreshness.portfolio?.status),
+);
+const loadProblem = computed(() => {
+  if (store.workspaceResourceLoadPending) return null;
+  if (portfolioUnverified.value) return 'The saved portfolio could not be loaded.';
+  if (['stale', 'error'].includes(store.resourceFreshness.policy?.status))
+    return 'The allocation policy could not be loaded.';
+  if (
+    store.actionState.loadHealth?.error ||
+    (store.health && (store.health.status !== 'ok' || !store.health.schema_ready))
+  )
+    return 'The local API is not ready.';
+  return null;
+});
+const incomplete = computed(
+  () =>
+    portfolio.value &&
+    (!portfolio.value.sync.complete ||
+      selectRequiredPortfolioCoverage(portfolio.value.source).some(
+        (key) => portfolio.value!.coverage[key] !== true,
+      )),
+);
+</script>
+
 <template>
   <Alert
-    v-if="!dataReady || hasErrors || warnings.length > 0"
-    :variant="hasErrors ? 'negative' : warnings.length ? 'warning' : 'info'"
-    :role="hasErrors ? 'alert' : 'status'"
+    v-if="syncError || (checkSyncStatus && !store.actionState.syncPortfolio.pending)"
+    class="notice bad"
   >
     <AlertDescription>
-      <p v-if="!dataReady">
-        Confirm portfolio and policy data before starting a new plan. Saved plans use frozen inputs.
+      <template
+        v-if="
+          checkSyncStatus && !isPortfolioInputConflict(store.actionState.syncPortfolio.error?.code)
+        "
+      >
+        <strong>Portfolio sync status is unconfirmed.</strong>
+        Select Check sync status to look up the previous request or see if one is running. This does
+        not start another sync.
+      </template>
+      <template
+        v-else-if="store.actionState.syncPortfolio.error?.code === 'sync_operation_not_found'"
+      >
+        <strong>The previous sync request could not be found.</strong>
+        Check <RouterLink to="/activity" class="inline-action">Activity</RouterLink> before starting
+        another sync.
+      </template>
+      <template v-else-if="store.actionState.syncPortfolio.error?.code === 'sync_interrupted'">
+        <strong>Portfolio sync was interrupted.</strong> It was not restarted. Check the E*TRADE
+        connection before using Sync Portfolio again.
+      </template>
+      <template v-else-if="syncConflictCode">
+        <strong>{{
+          store.actionState.syncPortfolio.error
+            ? 'Portfolio sync failed.'
+            : 'The last portfolio sync failed.'
+        }}</strong>
+        {{
+          syncConflictCode === 'etrade_sync_policy_changed'
+            ? 'The saved allocation policy changed'
+            : 'The saved portfolio or prices changed'
+        }}
+        during the request. This sync did not replace the changed data.
+      </template>
+      <template v-else>
+        <strong>Portfolio sync failed.</strong>
+        <template v-if="portfolio && !portfolioUnverified">
+          The previous holdings and prices are still in use.</template
+        >
+        <template v-else-if="portfolio"> Showing the last portfolio this page could read.</template>
+        <template v-if="!props.first">
+          Check
+          <button type="button" class="inline-action" @click="emit('connection')">
+            Data &amp; connection
+          </button>
+          and try Sync Portfolio again.</template
+        >
+        <template v-else> Check the E*TRADE connection and try Sync Portfolio again.</template>
+      </template>
+    </AlertDescription>
+  </Alert>
+  <Alert v-if="store.priceRefreshOutcome === 'conflict'" class="notice bad">
+    <AlertDescription>
+      <strong>Prices could not be refreshed.</strong>
+      The saved portfolio or prices changed during the request. This refresh did not replace the
+      changed data.
+    </AlertDescription>
+  </Alert>
+  <Alert
+    v-if="store.priceRefreshOutcome === 'rejected' && !store.actionState.refreshPrices.pending"
+    class="notice bad"
+  >
+    <AlertDescription>
+      <strong>Prices could not be refreshed.</strong>
+      <template v-if="portfolio?.positions.some((position) => position.last_price_usd != null)">
+        {{
+          portfolioUnverified
+            ? ' Showing the last prices this page could read.'
+            : ' Previous prices are still in use.'
+        }}
+      </template>
+      <template v-if="pricesError?.code.startsWith('etrade_auth_')">
+        Reconnect in
+        <button type="button" class="inline-action" @click="emit('connection')">
+          Data &amp; connection</button
+        >, then try Refresh Prices again.
+      </template>
+      <template v-else> Try Refresh Prices again.</template>
+    </AlertDescription>
+  </Alert>
+  <Alert
+    v-if="store.priceRefreshOutcome === 'unconfirmed' && !store.actionState.refreshPrices.pending"
+    class="notice bad"
+  >
+    <AlertDescription>
+      <strong>Price refresh status is unconfirmed.</strong>
+      <template v-if="portfolio?.positions.some((position) => position.last_price_usd != null)">
+        Showing the last prices this page could read.
+      </template>
+      Reload the page to check saved prices without refreshing again.
+    </AlertDescription>
+  </Alert>
+  <Alert v-if="loadProblem" class="notice bad">
+    <AlertDescription>
+      <strong>{{ loadProblem }}</strong>
+      <template v-if="store.priceRefreshOutcome === 'published'">
+        The broker price refresh completed.</template
+      >
+      <template v-if="portfolio && portfolioUnverified">
+        Showing the last portfolio this page could read.</template
+      >
+      Reload the page to check the saved data. Reloading does not start a sync.
+    </AlertDescription>
+  </Alert>
+  <Alert v-if="unpriced.length" class="notice bad">
+    <AlertDescription>
+      <strong
+        >{{ unpriced.join(', ') }} {{ unpriced.length === 1 ? 'has' : 'have' }} no usable
+        price.</strong
+      >
+      Select Refresh Prices to value
+      {{ unpriced.length === 1 ? 'this holding' : 'these holdings' }}. New plans need usable prices.
+    </AlertDescription>
+  </Alert>
+  <Alert v-if="assignment?.unsupported.length || assignment?.unassigned.length" class="notice bad">
+    <AlertDescription>
+      <strong>Planning is blocked.</strong>
+      <template v-if="assignment.unsupported.length">
+        Check the broker security classification for {{ assignment.unsupported.join(', ') }}, then
+        sync again. A policy assignment cannot resolve an unsupported security type.
+      </template>
+      <template v-if="assignment.unassigned.length">
+        Check the ETF lists in
+        <RouterLink to="/policy" class="inline-action">Allocation Policy</RouterLink> for
+        {{ assignment.unassigned.join(', ') }}
+        before creating or adjusting a plan.
+      </template>
+    </AlertDescription>
+  </Alert>
+  <Alert v-if="omissions.length || (incomplete && !syncError)" class="notice caution" role="status">
+    <AlertDescription>
+      <p v-if="omissions.length">
+        <strong>{{ omissions.join(', ') }} excluded.</strong>
+        E*TRADE did not return {{ omissions.length === 1 ? 'its' : 'their' }} tax lots. Totals and
+        analysis exclude {{ omissions.join(', ') }} until a full sync retrieves them.
       </p>
-      <ul v-if="actionErrors.length">
-        <li v-for="item in actionErrors" :key="item.name">
-          {{ actionLabels[item.name] }}: <code>{{ item.error.code }}</code> —
-          {{ item.error.message }}
-          <span v-if="item.error.correlationId">
-            (Correlation ID: {{ item.error.correlationId }})</span
-          >
-        </li>
-      </ul>
-      <ul v-if="warnings.length">
-        <li v-for="warning in warnings" :key="warning">{{ warning }}</li>
-      </ul>
-      <ul v-if="unclassifiedPositions.length" class="grid gap-1" aria-label="Unclassified holdings">
-        <li v-for="position in unclassifiedPositions" :key="position.ticker">
-          {{ position.ticker }} — Unclassified — market value:
-          {{ formatUsd(position.market_value_usd) }}
-        </li>
-      </ul>
+      <p v-if="incomplete && !syncError">
+        Required data is missing from the saved portfolio. Check
+        <button type="button" class="inline-action" @click="emit('connection')">
+          Data &amp; connection
+        </button>
+        and try Sync Portfolio.
+      </p>
     </AlertDescription>
   </Alert>
 </template>
 
-<script setup lang="ts">
-import { computed } from 'vue';
-import { Alert, AlertDescription } from '@/components/ui/alert';
-import { formatUsd } from '@/utils/display-values';
-import { useWorkspaceStore } from '@/stores/workspace-store';
-import {
-  selectRequiredPortfolioCoverage,
-  selectResourceFreshnessNotices,
-} from '@/stores/workspace-selectors';
-const unclassifiedPositions = computed(() => {
-  const portfolio = store.portfolio;
-  return portfolio?.status === 'ready'
-    ? portfolio.positions.filter((position) => position.asset_type === 'UNCLASSIFIED')
-    : [];
-});
-
-defineProps<{ dataReady: boolean }>();
-const store = useWorkspaceStore();
-const names = [
-  'loadHealth',
-  'loadPortfolio',
-  'syncPortfolio',
-  'refreshPrices',
-  'runOptimizer',
-  'recalculateSelection',
-] as const;
-const actionLabels: Record<(typeof names)[number], string> = {
-  loadHealth: 'Load health',
-  loadPortfolio: 'Load portfolio',
-  syncPortfolio: 'Sync portfolio',
-  refreshPrices: 'Refresh prices',
-  runOptimizer: 'Run optimizer',
-  recalculateSelection: 'Adjust plan',
-};
-const actionErrors = computed(() =>
-  names.flatMap((name) => {
-    const error = store.actionState[name]?.error;
-    return error ? [{ name, error }] : [];
-  }),
-);
-const warnings = computed(() => {
-  const result = selectResourceFreshnessNotices(store.resourceFreshness, [
-    'health',
-    'portfolio',
-    'policy',
-  ]);
-  const portfolio = store.portfolio;
-  const omittedTickers = portfolio?.sync.omitted_tickers ?? [];
-  if (omittedTickers.length > 0) {
-    const tickers = omittedTickers.join(', ');
-    const noun = omittedTickers.length === 1 ? 'holding' : 'holdings';
-    result.push(
-      `E*TRADE did not return tax lots for ${tickers}; totals and analysis exclude the ${noun}.`,
-    );
-  }
-  if (portfolio) {
-    if (portfolio.status === 'not_synced') result.push('Portfolio has not been synced.');
-    if (!portfolio.sync.complete) result.push('Portfolio sync is incomplete.');
-    if (portfolio.status === 'ready' && portfolio.unpriced_tickers?.length) {
-      result.push(
-        `E*TRADE prices are missing for ${portfolio.unpriced_tickers.join(', ')}. Select Refresh Prices to value these holdings.`,
-      );
-    }
-    if (portfolio.sync.last_error_code || portfolio.sync.last_error_summary) {
-      result.push(
-        `Sync error: ${portfolio.sync.last_error_code ?? ''} ${portfolio.sync.last_error_summary ?? ''}`.trim(),
-      );
-    }
-    if (portfolio.status === 'ready' && unclassifiedPositions.value.length > 0) {
-      result.push(
-        'Unclassified holdings remain included in account value, but are not assigned to a sleeve or treated as equity, ETF, or cash. Review the broker classification and sync again; recommendations and re-solves are blocked until classification is supported.',
-      );
-    }
-    const coverage = portfolio.coverage;
-    for (const key of selectRequiredPortfolioCoverage(
-      portfolio.status === 'ready' ? portfolio.source : null,
-    )) {
-      if (coverage[key] !== true) result.push(`Required portfolio coverage is missing: ${key}.`);
-    }
-  }
-  return result;
-});
-const hasErrors = computed(() => actionErrors.value.length > 0);
-</script>
+<style scoped>
+.notice {
+  display: block;
+  width: auto;
+  border: 0;
+  border-inline-start: 3px solid currentColor;
+  border-radius: 0;
+  max-width: 86ch;
+  padding: 2px 0 2px 12px;
+  background: transparent;
+}
+.notice :deep([data-slot='alert-description']) {
+  color: inherit;
+}
+.bad {
+  color: var(--negative);
+}
+.caution {
+  color: var(--warning);
+}
+.inline-action {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  font-weight: 600;
+}
+</style>

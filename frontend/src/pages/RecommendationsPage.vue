@@ -1,7 +1,7 @@
 <template>
   <div class="@container">
     <section
-      class="mx-auto grid min-w-0 max-w-[1200px] grid-cols-[minmax(0,1fr)] gap-3 @min-[680px]:gap-4 bg-card px-4 py-4 text-card-foreground @min-[680px]:my-4 @min-[680px]:w-[calc(100%-2rem)] @min-[680px]:rounded-lg @min-[680px]:border @min-[680px]:px-6 @min-[680px]:py-5 @min-[1024px]:px-8"
+      class="workspace-report grid grid-cols-[minmax(0,1fr)] gap-3 @min-[680px]:gap-4"
       data-recommendations-root
       aria-labelledby="recommendations-title"
     >
@@ -9,7 +9,7 @@
         <header class="flex flex-wrap items-center gap-x-2 gap-y-2 border-b pb-3">
           <h1
             id="recommendations-title"
-            class="me-auto min-w-0 basis-full text-[1.25rem]/[1.3] font-semibold tracking-tight wrap-anywhere @min-[480px]:basis-auto @min-[680px]:text-page-title"
+            class="workspace-report-title me-auto min-w-0 basis-full wrap-anywhere @min-[480px]:basis-auto"
           >
             Recommendations
           </h1>

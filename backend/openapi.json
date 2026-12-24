@@ -236,6 +236,83 @@
         "title": "CoverageResponse",
         "type": "object"
       },
+      "CurrentSleeveResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "display_name": {
+            "title": "Display Name",
+            "type": "string"
+          },
+          "lower_pct": {
+            "title": "Lower Pct",
+            "type": "string"
+          },
+          "market_value_usd": {
+            "title": "Market Value Usd",
+            "type": "string"
+          },
+          "outside_band_usd": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Signed USD past the nearest boundary: negative below, zero within, positive above.",
+            "title": "Outside Band Usd"
+          },
+          "sleeve_key": {
+            "title": "Sleeve Key",
+            "type": "string"
+          },
+          "target_gap_pp": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Signed current weight minus target, in pp.",
+            "title": "Target Gap Pp"
+          },
+          "target_pct": {
+            "title": "Target Pct",
+            "type": "string"
+          },
+          "upper_pct": {
+            "title": "Upper Pct",
+            "type": "string"
+          },
+          "weight_pct": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Weight Pct"
+          }
+        },
+        "required": [
+          "sleeve_key",
+          "display_name",
+          "market_value_usd",
+          "weight_pct",
+          "target_pct",
+          "target_gap_pp",
+          "lower_pct",
+          "upper_pct",
+          "outside_band_usd"
+        ],
+        "title": "CurrentSleeveResponse",
+        "type": "object"
+      },
       "ErrorEnvelope": {
         "additionalProperties": false,
         "properties": {
@@ -2586,6 +2663,21 @@
             },
             "title": "Coverage",
             "type": "object"
+          },
+          "current_sleeves": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/CurrentSleeveResponse"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Current allocation in saved policy order, or null if unavailable.",
+            "title": "Current Sleeves"
           },
           "portfolio_total_usd": {
             "anyOf": [

@@ -212,6 +212,42 @@
 }
 
 @layer components {
+  .workspace-report {
+    width: 100%;
+    max-width: 1200px;
+    min-width: 0;
+    margin-inline: auto;
+    padding: 16px;
+    background: var(--card);
+    color: var(--card-foreground);
+  }
+
+  .workspace-report-title {
+    font-size: 1.25rem;
+    line-height: 1.3;
+    font-weight: 650;
+    letter-spacing: -0.03em;
+  }
+
+  @container (width >= 680px) {
+    .workspace-report {
+      width: calc(100% - 32px);
+      margin-block: 16px;
+      padding: 20px 24px;
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+    }
+
+    .workspace-report-title {
+      @apply text-page-title;
+    }
+  }
+
+  @container (width >= 1024px) {
+    .workspace-report {
+      padding-inline: 32px;
+    }
+  }
   /* Shared workspace gap; negative-margin gutters distort grid tracks. */
   .workspace-page {
     display: grid;

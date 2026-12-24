@@ -964,7 +964,7 @@ def test_cash_floor_and_settled_funds_both_limit_a_buy() -> None:
     funded = optimize_worker(OptimizerRequest(inputs))
     assert [buy.shares for buy in funded.legs] == [Decimal("0.60")]
     blocked = replace(
-        inputs, account=replace(inputs.account, settled_buying_power_usd=Decimal("0.99"))
+        inputs, account=replace(inputs.account, settled_buying_power_usd=Decimal("0.099"))
     )
     waited = optimize_worker(OptimizerRequest(blocked))
     assert waited.status == "no_trade"
@@ -1093,7 +1093,7 @@ def test_joint_loss_harvest_is_independently_validated_and_prioritized() -> None
     assert sells[0].ticker == "FUND"
     assert sells[0].selected_lots
     assert {allocation.broker_lot_id for allocation in sells[0].selected_lots} == {"loss-lot"}
-    assert all(leg.side == "SELL" or leg.shares % Decimal("0.01") == 0 for leg in result.legs)
+    assert all(leg.shares % Decimal("0.001") == 0 for leg in result.legs)
     assert (
         sum((allocation.shares for allocation in sells[0].selected_lots), Decimal(0))
         == sells[0].shares
@@ -1243,7 +1243,7 @@ def test_solver_noise_does_not_publish_tiny_gain_lot_sales() -> None:
 
 @pytest.mark.parametrize("blocked_by", ["funding", "nontradable", "missing_mark"])
 def test_ordinary_buy_does_not_fall_through_to_fundable_lower_rank(blocked_by: str) -> None:
-    inputs = _ranked_buy_inputs(Decimal("0.50") if blocked_by == "funding" else Decimal(100))
+    inputs = _ranked_buy_inputs(Decimal("0.05") if blocked_by == "funding" else Decimal(100))
     if blocked_by == "nontradable":
         inputs = replace(
             inputs,
@@ -1327,15 +1327,15 @@ def test_unavailable_frozen_preferred_security_does_not_suppress_other_sleeve(
 
 
 def test_ordinary_buy_keeps_rank_even_when_lower_rank_could_improve_rounded_score() -> None:
-    # At the 90% target ($1.125), the preferred grid can invest $1.00 but cannot
-    # match a lower-ranked $1.10 buy or top up the $1.00 buy with a $0.10 alternative.
-    inputs = _ranked_buy_inputs(Decimal("1.25"))
+    # At the 90% target ($0.1125), the preferred grid can invest $0.10 but cannot
+    # match a lower-ranked $0.11 buy or top up the $0.10 buy with a $0.01 alternative.
+    inputs = _ranked_buy_inputs(Decimal("0.125"))
 
     result = optimize_worker(OptimizerRequest(inputs))
 
     assert result.status == "ready"
     assert [(leg.side, leg.ticker, leg.shares) for leg in result.legs] == [
-        ("BUY", "NEWETF", Decimal("0.01"))
+        ("BUY", "NEWETF", Decimal("0.001"))
     ]
     assert validate_candidate(inputs, result.legs).accepted
 
@@ -1551,7 +1551,7 @@ def test_unfundable_etf_harvest_never_falls_back_to_a_di_loss() -> None:
     inputs = replace(
         inputs,
         quotes=tuple(
-            replace(quote, bid_usd=Decimal(15000), ask_usd=Decimal(15000))
+            replace(quote, bid_usd=Decimal(150000), ask_usd=Decimal(150000))
             if quote.ticker == "ALTETF"
             else quote
             for quote in inputs.quotes
@@ -1729,13 +1729,13 @@ def test_drift_reserve_funds_partial_sale_at_exact_implied_mark() -> None:
     )
 
     # Cash must stay at zero. The $100 lot cannot fund an equal-notional BUY on
-    # the grid, but 2.97 shares at $100/3 exactly fund a $99 BUY.
+    # the grid, but 2.997 shares at $100/3 exactly fund a $99.90 BUY.
     result = optimize_worker(OptimizerRequest(inputs))
 
     assert result.status == "ready"
     assert [(leg.side, leg.ticker, leg.shares) for leg in result.legs] == [
-        ("SELL", "FUND", Decimal("2.97")),
-        ("BUY", "NEWETF", Decimal("0.33")),
+        ("SELL", "FUND", Decimal("2.997")),
+        ("BUY", "NEWETF", Decimal("0.333")),
     ]
     assert validate_candidate(inputs, result.legs).accepted
 
@@ -1922,7 +1922,7 @@ def test_worker_reconciles_sell_to_exactly_fund_grid_sized_buy() -> None:
     assert len(sells) == len(buys) == 1
     assert Decimal(0) < sells[0].selected_lots[0].shares <= lot_shares
     assert buys[0].shares == sells[0].selected_lots[0].shares
-    assert buys[0].shares % Decimal("0.01") == 0
+    assert buys[0].shares % Decimal("0.001") == 0
     evidence = result.metadata.decision_diagnostics
     assert evidence is not None
     winner = evidence["winning_region"]
@@ -2106,10 +2106,10 @@ def test_etrade_reserved_replacement_uses_exact_sale_funding_and_witness_bounds(
 @pytest.mark.parametrize(
     ("price", "cash", "settled", "sold"),
     [
-        (184, "0.05", "0.05", "0.018"),
-        (186, "0.05", "0.05", "0.019"),
-        (184, "0", "0", "0.019"),
-        (184, "0.05", "0", "0.019"),
+        (1840, "0.05", "0.05", "0.018"),
+        (1860, "0.05", "0.05", "0.019"),
+        (1840, "0", "0", "0.019"),
+        (1840, "0.05", "0", "0.019"),
     ],
 )
 def test_harvest_rounds_to_nearest_then_covers_replacement_shortfall(
@@ -2132,13 +2132,13 @@ def test_harvest_rounds_to_nearest_then_covers_replacement_shortfall(
     result = optimize_worker(OptimizerRequest(inputs))
     sell, buy = result.legs
     assert sell.selected_lots == (LotAllocation("loss-lot", Decimal(sold)),)
-    assert buy.shares == Decimal("0.01")
+    assert buy.shares == Decimal("0.001")
     checked = validate_candidate(inputs, result.legs)
     assert checked.accepted
     assert checked.evaluation is not None
     assert (
         checked.evaluation.proposed.cash_usd
-        == Decimal(cash) + Decimal(sold) * 100 - Decimal("0.01") * price
+        == Decimal(cash) + Decimal(sold) * 100 - Decimal("0.001") * price
     )
 
 
@@ -2164,7 +2164,7 @@ def test_existing_cash_and_small_loss_sale_fund_minimum_buy() -> None:
     assert validation.evaluation is not None
     assert validation.evaluation.proposed.cash_usd == Decimal(0)
     assert buys[0].shares == Decimal("1.2")
-    assert buys[0].shares % Decimal("0.01") == 0
+    assert buys[0].shares % Decimal("0.001") == 0
 
 
 @pytest.mark.parametrize(
@@ -2210,12 +2210,12 @@ def test_fractional_buying_power_uses_only_exact_cash_and_settled_sale_proceeds(
 @pytest.mark.parametrize(
     ("funding", "expected_shares"),
     [
-        (Decimal("0.010000000000000000000000000004"), Decimal("0.01")),
-        (Decimal("0.010000000000000000000000000003"), Decimal(0)),
+        (Decimal("0.0010000000000000000000000000004"), Decimal("0.001")),
+        (Decimal("0.0010000000000000000000000000003"), Decimal(0)),
     ],
     ids=("exact-high-precision-funding", "funding-just-below-price"),
 )
-def test_validator_uses_exact_funding_and_hundredth_share_boundary(
+def test_validator_uses_exact_funding_and_thousandth_share_boundary(
     funding: Decimal, expected_shares: Decimal
 ) -> None:
     inputs = _inputs()
@@ -2233,19 +2233,19 @@ def test_validator_uses_exact_funding_and_hundredth_share_boundary(
         ),
     )
     buy = ConsolidatedLeg(
-        "buy:NEWETF", "BUY", "NEWETF", Decimal("0.01"), last_only_price, (), (), 0, ("buy:NEWETF",)
+        "buy:NEWETF", "BUY", "NEWETF", Decimal("0.001"), last_only_price, (), (), 0, ("buy:NEWETF",)
     )
 
     validation = validate_candidate(inputs, (buy,))
 
-    assert validation.accepted is (expected_shares == Decimal("0.01"))
+    assert validation.accepted is (expected_shares == Decimal("0.001"))
     if expected_shares == 0:
         assert validation.reasons
     else:
         assert not validation.reasons
 
 
-def test_optimizer_buys_etf_in_hundredth_share_units_with_exact_cash_and_wash_checks() -> None:
+def test_optimizer_buys_etf_in_thousandth_share_units_with_exact_cash_and_wash_checks() -> None:
     inputs = _inputs()
     inputs = replace(
         inputs,
@@ -2901,7 +2901,7 @@ def test_worker_sells_full_recent_wash_clearance_quantity() -> None:
     assert sold_lots["loss-lot"] >= Decimal(5)
     assert sold_lots["recent-fund-clearance-lot"] == Decimal(1)
     assert buys[0].depends_on_leg_ids == (sells[0].leg_id,)
-    assert all(leg.side == "SELL" or leg.shares % Decimal("0.01") == 0 for leg in result.legs)
+    assert all(leg.shares % Decimal("0.001") == 0 for leg in result.legs)
     assert (
         sum((allocation.shares for allocation in sells[0].selected_lots), Decimal(0))
         == sells[0].shares

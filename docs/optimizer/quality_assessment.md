@@ -11,7 +11,7 @@ A valid basket can still miss a better trade. Investigate **permission**, **disc
 | Was it allowed? | Lot classification, exact basis, full-exit intent, harvest thresholds, wash history, required clearances and replacement rank. |
 | Could it be funded? | Settled cash at each step, shared purchases, order slots, band bounds, remaining budgets and the no-gain comparison. |
 | Did the search try it? | Screening, shortlisted variants, tax regions, solver quantities and repairs. A full shortlist alone does not explain an omission. |
-| Did it survive rounding? | Re-evaluate each 0.001-share SELL allocation and funded 0.01-share BUY. A smaller harvest may now fail the minimum or leave its replacement unfunded. |
+| Did it survive rounding? | Re-evaluate each 0.001-share SELL allocation and funded 0.001-share BUY. A smaller harvest may now fail the minimum or leave its replacement unfunded. |
 | Did it beat the alternative? | Compare validated baskets at the [first differing priority](technical_specification.md#ranking-valid-baskets). Show the economic trade-off, not just a score. |
 
 **Known limitation:** Completing all scheduled regions does not explore every lot combination or quantity. For example, a zero-added-tax ceiling can leave a better quantity undiscovered even for the same lots. A hand-built alternative is evidence only after independent validation under identical rules.
@@ -19,7 +19,7 @@ A valid basket can still miss a better trade. Investigate **permission**, **disc
 ## Comparing two searches
 
 1. **Use the same inputs.** Match holdings, prices, policy, trade date, review size, selected groups, remaining allowances and wash evidence. Identify the fixture and versions being compared. Keep synthetic cases separate from observations on real portfolios.
-2. **Define the alternatives.** State which lots, tickers, quantities and limits each search can consider. Include no trade where applicable. Account for fractional sales and 0.01-share purchases. Count distinct baskets after consolidating equivalent orders.
+2. **Define the alternatives.** State which lots, tickers, quantities and limits each search can consider. Include no trade where applicable. Account for 0.001-share sales and purchases. Count distinct baskets after consolidating equivalent orders.
 3. **Report coverage.** Record attempts, omissions, failures, stop reason, limits and wall time. An exhausted finite reference proves an optimum only inside its stated domain. A cutoff or larger search yields a best-known result. A shared validator checks consistency, not independent correctness of tax or accounting semantics.
 4. **Compare exact outcomes.** Retain both canonical baskets and independent validation results. Evaluate the same financial limits and ranking on both. Exclude incompatible or out-of-domain results from exact denominators and report how many were excluded.
 

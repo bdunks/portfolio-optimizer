@@ -13,11 +13,10 @@ from fractions import Fraction
 
 from app.domain.allocation import SecurityIdentity
 from app.domain.decimal_math import (
-    BUY_SHARE_INCREMENT,
-    SELL_SHARE_INCREMENT,
+    SHARE_INCREMENT,
     fraction_to_decimal,
     fraction_to_decimal_preserving_sign,
-    is_multiple_of_increment,
+    is_share_quantity_on_grid,
 )
 from app.domain.financial_inputs import (
     FinancialInputs,
@@ -487,7 +486,7 @@ def _trade_policy_errors(
                 continue
             ticker = row.ticker.upper()
             probe = ProposedBuy(
-                ticker, BUY_SHARE_INCREMENT, f"rank:{ticker}", inputs.proposed_trade_date
+                ticker, SHARE_INCREMENT, f"rank:{ticker}", inputs.proposed_trade_date
             )
             (assessment,) = assess_proposed_buys(inputs, (probe,), sales)
             if assessment.planning_eligible:
@@ -520,7 +519,7 @@ def _trade_policy_errors(
         # Flooring can leave less than one BUY step uncovered, once per sleeve.
         if (
             mark is None
-            or (Fraction(leg.shares) + Fraction(BUY_SHARE_INCREMENT)) * mark <= required[key]
+            or (Fraction(leg.shares) + Fraction(SHARE_INCREMENT)) * mark <= required[key]
         ):
             errors.append(f"etf_tlh_replacement_shortfall:{key}:{ticker}")
         if any(
@@ -625,7 +624,7 @@ def validate_basket(
     errors.extend(_frozen_leg_input_errors(inputs, normalized_legs))
     # Only the pre-grid transition publisher recorded continuous SELL allocations.
     if frozen_solver_version != "m-020-phase-c-search" and any(
-        not is_multiple_of_increment(row.shares, SELL_SHARE_INCREMENT)
+        not is_share_quantity_on_grid(row.shares)
         for leg in normalized_legs
         if leg.side == "SELL"
         for row in leg.selected_lots

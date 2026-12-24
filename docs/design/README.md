@@ -69,7 +69,7 @@ Status text on a tinted surface uses its matching `*-foreground` and `*-surface`
 
 - Numbers use tabular digits. Labels and identifiers align left; comparable amounts and their headings align right. The sign, currency symbol and amount read as one value. Units appear in the label or with each value, not only in a tooltip.
 - USD uses grouped dollars and cents (`$12,340.00`). Changes show direction (`+$18.00`, `−$18.00`); zero is `$0.00`. Percentages and percentage-point differences are distinct (`12.50%`, `+0.25 pp`). Approximate values and nonzero sub-cent amounts remain identifiable (`≈ $3.33`, `<$0.01`). Rounding is display-only.
-- A sale retains the exact reported shares and full broker lot ID. Purchases display hundredths. Long identifiers wrap and remain copyable. Exact evidence and exports retain their source precision.
+- Show exact reported shares for both sides and full broker lot IDs for sales. Long identifiers wrap and remain copyable. Exact evidence and exports retain their source precision.
 - `Unavailable` means unknown, `Not provided` means omitted, `Uncapped` means no limit, and `—` means not applicable. None means zero. Estimates, actual holdings, proposed changes and counted amounts have distinct labels.
 - Calendar dates keep their original day (`2026-04-06`). Instants use `America/New_York` with `ET` (`Apr 6, 2026, 10:29 AM ET`). Labels distinguish trade date, price time, portfolio sync and calculation time.
 

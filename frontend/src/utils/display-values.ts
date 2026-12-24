@@ -73,9 +73,3 @@ export function formatPercentagePoints(value: ExactDisplayValue, signed = false)
 export function formatSignedPercentagePoints(value: ExactDisplayValue): string {
   return formatValue(value, 'pp', 'Unavailable', true);
 }
-
-export function formatBuyShares(value: string): string {
-  const rounded = hundredths(value);
-  // Do not hide off-grid source quantities by presenting a different order size.
-  return rounded?.exact ? `${rounded.negative ? '−' : ''}${rounded.digits}` : value;
-}

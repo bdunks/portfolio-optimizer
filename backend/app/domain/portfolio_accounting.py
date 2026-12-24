@@ -15,13 +15,13 @@ from typing import Literal, cast
 
 from app.domain.allocation import AllocationPolicy, SleeveAssignment, resolve_cash, resolve_holding
 from app.domain.decimal_math import (
-    BUY_SHARE_INCREMENT,
+    SHARE_INCREMENT,
     exact_difference,
     exact_product,
     exact_sum,
     fraction_to_decimal,
     fraction_to_decimal_preserving_sign,
-    is_multiple_of_increment,
+    is_share_quantity_on_grid,
     percentage,
 )
 from app.domain.financial_inputs import (
@@ -312,10 +312,10 @@ def _normalized_legs(legs: Sequence[ConsolidatedLeg]) -> tuple[ConsolidatedLeg, 
                 raise _invalid(
                     "buy_has_lot_allocations", f"BUY leg {leg.leg_id} cannot allocate broker lots"
                 )
-            if not is_multiple_of_increment(leg.shares, BUY_SHARE_INCREMENT):
+            if not is_share_quantity_on_grid(leg.shares):
                 raise _invalid(
-                    "buy_shares_not_in_0_01_increments",
-                    f"BUY leg {leg.leg_id} must use 0.01-share increments",
+                    "buy_shares_not_in_0_001_increments",
+                    f"BUY leg {leg.leg_id} must use {SHARE_INCREMENT}-share increments",
                 )
         elif leg.depends_on_leg_ids:
             raise _invalid(

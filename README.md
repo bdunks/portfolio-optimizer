@@ -1,6 +1,6 @@
 # Portfolio Optimizer
 
-Local, single-user, **single-account**, tax-aware decision-support app for one managed E\*TRADE brokerage account. It produces ranked, small-batch, lot-specific SELL proposals in 0.001-share increments up to each remaining lot balance and BUY proposals in 0.01-share increments for configurable allocations and gradual US direct-indexing-to-ETF consolidation. **Nothing trades automatically; live order placement is currently disabled.**
+Local, single-user, **single-account**, tax-aware decision-support app for one managed E\*TRADE brokerage account. It produces ranked, small-batch, lot-specific SELL and BUY proposals in 0.001-share increments for configurable allocations and gradual US direct-indexing-to-ETF consolidation. **Nothing trades automatically; live order placement is currently disabled.**
 
 **Individual stocks are on hold by default.** To enable tax-aware exits, save the full-exit goal in Policy. Use Refresh ETF Look-Through to compare remaining stocks with IVV. Ticker and sector gaps guide trims and produce warnings, not sale restrictions. VB and VXF remain protected. See [concentration guidance](docs/optimizer/functional_specification.md#reading-ivv-gaps).
 

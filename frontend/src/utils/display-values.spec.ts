@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import {
-  formatBuyShares,
   formatPercent,
   formatPercentDetail,
   formatPercentagePoints,
@@ -47,14 +46,11 @@ describe('financial display values', () => {
     expect(formatUsd(null, 'Not applicable')).toBe('Not applicable');
   });
 
-  it('keeps percent, percentage points and share hundredths distinct', () => {
+  it('keeps percent and percentage points distinct', () => {
     expect(formatPercent('0')).toBe('0.00%');
     expect(formatPercent('5.309900000000000001')).toBe('5.31%');
     expect(formatPercentDetail('0.001')).toBe('<0.01% (source: 0.001 %)');
     expect(formatPercentagePoints('-3.5', true)).toBe('−3.50 pp');
     expect(formatPercentagePoints('0.93', true)).toBe('+0.93 pp');
-    expect(formatBuyShares('4')).toBe('4.00');
-    expect(formatBuyShares('4.2500')).toBe('4.25');
-    expect(formatBuyShares('4.125')).toBe('4.125');
   });
 });

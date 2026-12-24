@@ -20,8 +20,7 @@ import cvxpy as cp
 
 from app.domain.allocation import resolve_cash
 from app.domain.decimal_math import (
-    BUY_SHARE_INCREMENT,
-    SELL_SHARE_INCREMENT,
+    SHARE_INCREMENT,
     ceil_to_increment,
     decimal_or_fraction,
     exact_difference,
@@ -792,9 +791,7 @@ def _screen(
             if planning_mark is not None:
                 price, price_exact = planning_mark
                 if price_exact > 0 and available_buying_power > 0:
-                    shares = share_quantity_floor(
-                        available_buying_power, price_exact, BUY_SHARE_INCREMENT
-                    )
+                    shares = share_quantity_floor(available_buying_power, price_exact)
                     if shares > 0:
                         buy = _BuyCandidate(
                             ticker,
@@ -836,7 +833,7 @@ def _screen(
         buy
         for buy in ranked_picks([])
         if min(Fraction(spendable), gaps[buy.sleeve_key[0]])
-        >= buy.mark_price_exact * Fraction(BUY_SHARE_INCREMENT)
+        >= buy.mark_price_exact * Fraction(SHARE_INCREMENT)
     )
 
     def finish_screen(
@@ -910,7 +907,7 @@ def _screen(
             def funded_rank(buy: _BuyCandidate) -> tuple[bool, bool, Fraction, Fraction, int, str]:
                 sleeve = buy.sleeve_key[0]
                 gap = gaps[sleeve] + proceeds[sleeve]
-                usable = min(available, gap) >= buy.mark_price_exact * Fraction(BUY_SHARE_INCREMENT)
+                usable = min(available, gap) >= buy.mark_price_exact * Fraction(SHARE_INCREMENT)
                 return (
                     buy.ticker not in prioritized_buys,
                     not usable,
@@ -1169,7 +1166,7 @@ def _screen(
         )
         useful_buys = sum(
             gaps[buy.sleeve_key[0]] + proceeds[buy.sleeve_key[0]]
-            >= buy.mark_price_exact * Fraction(BUY_SHARE_INCREMENT)
+            >= buy.mark_price_exact * Fraction(SHARE_INCREMENT)
             for buy in ranked_picks([])
         )
         reserved = min(useful_buys, order_limit - 1) if order_limit is not None else 0
@@ -1223,7 +1220,7 @@ def _model_region(
         minimum = mandatory_clearance_shares.get(lot_id, _ZERO)
         if request.sell_lot_ids is not None and lot_id in request.sell_lot_ids:
             # Enforce the minimum positive lot sale floor for lots selected in group re-solve.
-            minimum = max(minimum, SELL_SHARE_INCREMENT)
+            minimum = max(minimum, SHARE_INCREMENT)
         if minimum > _ZERO:
             constraints.append(variable >= _cp_float(minimum))
     for variable, candidate in zip(buy_vars, screen.buys, strict=True):
@@ -1446,9 +1443,9 @@ def _funded_buys(
         nonlocal cash, settled, remaining_orders
         buy = screen.buys[index]
         key = buy.sleeve_key[0]
-        shares = share_quantity_floor(notional, buy.mark_price_exact, BUY_SHARE_INCREMENT)
+        shares = share_quantity_floor(notional, buy.mark_price_exact)
         if mandatory:
-            shares = max(BUY_SHARE_INCREMENT, shares)
+            shares = max(SHARE_INCREMENT, shares)
         if remaining_orders is not None and shares > 0 and not quantities[index]:
             if remaining_orders <= 0:
                 return
@@ -1481,7 +1478,7 @@ def _funded_buys(
                 shortage = gap - total * Fraction(sleeve.drift_band_pp or 0) / 100
                 if shortage <= 0:
                     continue
-                step = buy.mark_price_exact * Fraction(BUY_SHARE_INCREMENT)
+                step = buy.mark_price_exact * Fraction(SHARE_INCREMENT)
                 gap = min(gap, math.ceil(shortage / step) * step)
             if gap > 0:
                 fund(index, min(available, gap))
@@ -1572,7 +1569,7 @@ def _decimal_solution(
 
 def _sell_quantity(value: Decimal, maximum: Decimal) -> Decimal:
     """Round to nearest (ties to even) without relying on the Decimal context."""
-    increment = Fraction(SELL_SHARE_INCREMENT)
+    increment = Fraction(SHARE_INCREMENT)
     units = round(Fraction(value) / increment)
     return min(maximum, fraction_to_decimal(units * increment))
 
@@ -1717,9 +1714,9 @@ def _repair_and_validate(
                     and shares > value
                     and (sale.gain_total_exact > 0 or not (gain_bound or tax_bound))
                 ):
-                    adjusted[index] = exact_difference(shares, SELL_SHARE_INCREMENT)
+                    adjusted[index] = exact_difference(shares, SHARE_INCREMENT)
                 elif tax_bound and sale.gain_total_exact < 0 and 0 < shares < value:
-                    adjusted[index] = exact_sum((shares, SELL_SHARE_INCREMENT))
+                    adjusted[index] = exact_sum((shares, SHARE_INCREMENT))
             if tuple(adjusted) != sales:
                 trials.insert(0, ("repair_rounding", _ONE, tuple(adjusted)))
             if marginal:
@@ -1733,13 +1730,12 @@ def _repair_and_validate(
                     ),
                 )
                 sale = screen.sales[index]
-                trim = SELL_SHARE_INCREMENT
+                trim = SHARE_INCREMENT
                 budget = inputs.remaining_gain_budget_usd
                 if gain_bound and budget is not None and validation.evaluation is not None:
                     excess = validation.evaluation.gross_gain_usd - budget
                     trim = ceil_to_increment(
                         excess * Fraction(sale.maximum_shares) / sale.gain_total_exact,
-                        SELL_SHARE_INCREMENT,
                     )
                 local = list(sales)
                 local[index] = max(minimums[index], exact_difference(sales[index], trim))
@@ -1779,9 +1775,7 @@ def _repair_and_validate(
                 s.mark_price_exact for s in screen.sales if s.lot.ticker.upper() == sell.ticker
             )
             buy_mark = next(b.mark_price_exact for b in screen.buys if b.ticker == buy.ticker)
-            sell_step = sell_mark * Fraction(SELL_SHARE_INCREMENT)
-            buy_step = buy_mark * Fraction(BUY_SHARE_INCREMENT)
-            common_step = sell_step * (sell_step / buy_step).denominator
+            common_step = sell_mark * Fraction(SHARE_INCREMENT) * (sell_mark / buy_mark).denominator
             buy_value = Fraction(buy.shares) * buy_mark
             if buy_value >= common_step:
                 delta += buy_value % common_step
@@ -1795,12 +1789,10 @@ def _repair_and_validate(
             required = abs(delta) / sale.mark_price_exact
             if shortfall:
                 available = exact_difference(sale.maximum_shares, shares)
-                adjustment = min(
-                    available, ceil_to_increment(required, SELL_SHARE_INCREMENT)
-                ).copy_negate()
+                adjustment = min(available, ceil_to_increment(required)).copy_negate()
             else:
                 available = exact_difference(shares, minimum)
-                adjustment = min(available, floor_to_increment(required, SELL_SHARE_INCREMENT))
+                adjustment = min(available, floor_to_increment(required))
             reconciled[index] = _sell_quantity(
                 exact_difference(shares, adjustment), sale.maximum_shares
             )
@@ -2354,7 +2346,7 @@ def _optimize(
         sale_limits = tuple(
             max(
                 mandatory_clearance_shares.get(candidate.lot.broker_lot_id, _ZERO),
-                SELL_SHARE_INCREMENT if candidate.lot.broker_lot_id in requested_lot_ids else _ZERO,
+                SHARE_INCREMENT if candidate.lot.broker_lot_id in requested_lot_ids else _ZERO,
             )
             for candidate in screen.sales
         )

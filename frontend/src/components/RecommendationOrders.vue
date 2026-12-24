@@ -144,8 +144,7 @@
                 </div>
                 <span class="order-shares">
                   <span class="sr-only">Shares</span>
-                  {{ leg.side === 'BUY' ? formatBuyShares(leg.shares) : leg.shares
-                  }}<span aria-hidden="true" class="narrow-label"> shares</span>
+                  {{ leg.shares }}<span aria-hidden="true" class="narrow-label"> shares</span>
                 </span>
                 <span class="order-value">
                   <span class="sr-only">Estimated value</span>
@@ -189,7 +188,7 @@
                   <div v-if="checklistActive" class="mt-2 flex items-center gap-2">
                     <Checkbox
                       :id="reminderKey(leg.leg_id)"
-                      :aria-label="`Reminder for BUY ${leg.ticker ?? 'ticker unavailable'} · ${formatBuyShares(leg.shares)} shares · order #${leg.sequence}`"
+                      :aria-label="`Reminder for BUY ${leg.ticker ?? 'ticker unavailable'} · ${leg.shares} shares · order #${leg.sequence}`"
                       :model-value="reminders.has(reminderKey(leg.leg_id))"
                       @update:model-value="updateReminder(reminderKey(leg.leg_id), $event)"
                     />
@@ -321,12 +320,7 @@ import {
 } from '@/pages/recommendations-state';
 import type { OptimizerRecommendationsResponse } from '@/types/api';
 import { formatCalendarDate, formatEasternInstant } from '@/utils/date-display';
-import {
-  formatBuyShares,
-  formatSignedUsd,
-  formatUsd,
-  formatUsdDetail,
-} from '@/utils/display-values';
+import { formatSignedUsd, formatUsd, formatUsdDetail } from '@/utils/display-values';
 import { sumExactUsd } from '@/utils/exact-usd';
 
 const props = defineProps<{

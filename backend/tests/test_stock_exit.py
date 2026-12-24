@@ -254,31 +254,32 @@ def test_gain_limit_preserves_full_exit_and_refunds_buy_after_rounding() -> None
         LotAllocation("loss", Decimal("500.122")),
     )
     assert sell.shares == Decimal("1734.689")
-    assert buy.shares == Decimal("1734.68")
+    assert buy.shares == sell.shares
     checked = validate_candidate(
         inputs, result.legs, loss_first_legs=result.metadata.loss_first_legs
     )
     assert checked.accepted
     assert checked.evaluation is not None
     assert checked.evaluation.gross_gain_usd == Decimal("617.2835")
-    assert checked.evaluation.proposed.cash_usd == Decimal("0.009")
+    assert checked.evaluation.proposed.cash_usd == 0
 
 
 def test_cash_neutral_swap_uses_closest_joint_grid_instead_of_halving_exit() -> None:
     inputs = _full_exit(("C", 10))
     shares = Decimal("10.007")
+    price = Decimal("3.1")
     inputs = replace(
         inputs,
-        lots=(replace(inputs.lots[0], shares=shares, adjusted_unit_basis_usd=Decimal(3)),),
-        positions=(replace(inputs.positions[0], shares=shares, market_value_usd=shares * 3),),
+        lots=(replace(inputs.lots[0], shares=shares, adjusted_unit_basis_usd=price),),
+        positions=(replace(inputs.positions[0], shares=shares, market_value_usd=shares * price),),
         quotes=tuple(
-            replace(quote, bid_usd=Decimal(3), ask_usd=Decimal(3)) if quote.ticker == "C" else quote
+            replace(quote, bid_usd=price, ask_usd=price) if quote.ticker == "C" else quote
             for quote in inputs.quotes
         ),
     )
     result = optimize_worker(OptimizerRequest(inputs))
-    # Each SELL step funds $0.003, each BUY step costs $0.01. Cash must stay at zero.
-    assert [(leg.ticker, leg.shares) for leg in result.legs] == [("C", 10), ("ITOT", 30)]
+    # Each SELL step funds $0.0031, each BUY step costs $0.001. Cash must stay at zero.
+    assert [(leg.ticker, leg.shares) for leg in result.legs] == [("C", 10), ("ITOT", 31)]
     assert validate_candidate(inputs, result.legs).accepted
 
 

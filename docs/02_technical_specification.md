@@ -164,6 +164,8 @@ The optimizer consumes frozen local inputs and returns a self-contained, indepen
 
 The [optimizer technical specification](optimizer/technical_specification.md) defines candidate generation, tax-region sizing, rounding, hard limits, exposure calculations, ranking and publication. The shared tax calculation below applies to every alternative and to provisional budget checks.
 
+Broker holdings and remaining lot balances have at most three decimal places. Keep them and their costs unchanged. For new recommendations, require positive multiples of 0.001 share for each SELL lot allocation and BUY. Prefer full exits, omit rounded zeros and use the repaired, revalidated quantities for accounting and publication. Preserve historical recommendations as recorded. When previewing or counting a verified pre-grid transition basket, recheck the exact saved allocations under the original SELL precision rule without rounding them.
+
 ### 6.2 Exact IRS ST/LT tax netting
 
 Use exact arithmetic for short-term (ST) and long-term (LT) positions. For a sale of $s_l$ shares at price $p_i$, let $q_l$ be the remaining lot quantity and $B_l$ its remaining total basis.

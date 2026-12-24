@@ -4,7 +4,7 @@ from collections.abc import Iterable
 from decimal import MAX_EMAX, MIN_EMIN, ROUND_HALF_EVEN, Decimal, localcontext
 from fractions import Fraction
 
-BUY_SHARE_INCREMENT = Decimal("0.01")
+SHARE_INCREMENT = Decimal("0.001")
 
 
 def _required_precision(values: tuple[Decimal, ...]) -> int:
@@ -128,35 +128,23 @@ def whole_share_floor(amount: Decimal | Fraction, unit_price: Decimal | Fraction
     return Decimal((amount_numerator * price_denominator) // (amount_denominator * price_numerator))
 
 
-def floor_to_increment(value: Decimal | Fraction, increment: Decimal) -> Decimal:
-    """Floor a nonnegative exact share quantity to the requested increment."""
+def floor_to_increment(value: Decimal | Fraction) -> Decimal:
     if (isinstance(value, Decimal) and not value.is_finite()) or value < 0:
         raise ValueError("value must be finite and nonnegative")
-    if not increment.is_finite() or increment <= 0:
-        raise ValueError("increment must be finite and positive")
-    increment_fraction = Fraction(increment)
-    units = Fraction(value) // increment_fraction
-    return fraction_to_decimal(increment_fraction * units)
+    step = Fraction(SHARE_INCREMENT)
+    return fraction_to_decimal((Fraction(value) // step) * step)
 
 
-def ceil_to_increment(value: Decimal | Fraction, increment: Decimal) -> Decimal:
-    """Ceil a nonnegative exact share quantity to the requested increment."""
-    floored = floor_to_increment(value, increment)
-    if Fraction(floored) == Fraction(value):
-        return floored
-    return fraction_to_decimal(Fraction(floored) + Fraction(increment))
+def ceil_to_increment(value: Decimal | Fraction) -> Decimal:
+    floored = floor_to_increment(value)
+    return floored if floored == value else exact_sum((floored, SHARE_INCREMENT))
 
 
-def share_quantity_floor(
-    amount: Decimal | Fraction, unit_price: Decimal | Fraction, increment: Decimal
-) -> Decimal:
-    """Floor an exact funding amount to a share quantity on the requested increment."""
+def share_quantity_floor(amount: Decimal | Fraction, unit_price: Decimal | Fraction) -> Decimal:
     if amount < 0 or unit_price <= 0:
         raise ValueError("amount must be nonnegative and unit_price must be positive")
-    return floor_to_increment(Fraction(amount) / Fraction(unit_price), increment)
+    return floor_to_increment(Fraction(amount) / Fraction(unit_price))
 
 
-def is_multiple_of_increment(value: Decimal, increment: Decimal) -> bool:
-    if not value.is_finite() or not increment.is_finite() or increment <= 0:
-        return False
-    return (Fraction(value) / Fraction(increment)).denominator == 1
+def is_share_quantity_on_grid(value: Decimal) -> bool:
+    return value.is_finite() and Fraction(value) % Fraction(SHARE_INCREMENT) == 0

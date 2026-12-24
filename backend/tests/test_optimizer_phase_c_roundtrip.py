@@ -178,7 +178,7 @@ def test_real_mode_round_trips_frozen_review_and_exports(
             assert not any(leg["ticker"] == "VB" for leg in sells)
             assert buy["ticker"] == "ITOT"
             assert set(buy["dependencies"]) == {leg["leg_id"] for leg in sells}
-            assert Decimal(buy["shares"]) % Decimal("0.01") == 0
+            assert Decimal(buy["shares"]) % Decimal("0.001") == 0
             metrics = basket["optimizer_metrics"]
             assert metrics["comparisons"]["funded_no_gain"] == "validated"
             assert metrics["allocation_review"]["funded_no_gain"]["orders"] == orders

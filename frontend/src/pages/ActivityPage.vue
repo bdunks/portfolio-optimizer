@@ -58,6 +58,8 @@
       </template>
     </WorkspacePageHeader>
 
+    <OrderInspection />
+
     <div
       v-if="
         store.actionState.loadActivity.error ||
@@ -374,6 +376,7 @@ import {
   AlertDialogTitle,
   AlertDialogTrigger,
 } from '@/components/ui/alert-dialog';
+import OrderInspection from '@/components/OrderInspection.vue';
 import ApiActionError from '@/components/ApiActionError.vue';
 import { formatEasternInstant } from '@/utils/date-display';
 import WorkspacePageHeader from '@/components/WorkspacePageHeader.vue';

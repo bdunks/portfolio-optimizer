@@ -179,6 +179,13 @@ def test_exact_decimal_openapi_input_and_runtime_float_rejection() -> None:
     )
 
 
+def test_order_check_requires_etrade(seeded_client: tuple[FastAPI, TestClient]) -> None:
+    _, client = seeded_client
+    result = client.post("/api/v1/orders/check")
+    assert result.status_code == 503
+    assert result.json()["code"] == "broker_unavailable"
+
+
 def test_errors_are_consistently_serialized_and_future_routes_fail_closed(
     seeded_client: tuple[FastAPI, TestClient],
 ) -> None:

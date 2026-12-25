@@ -405,6 +405,35 @@ class ActiveSyncResponse(StrictModel):
     operation: SyncOperationResponse | None
 
 
+class BrokerOrderLeg(StrictModel):
+    symbol: str
+    security_type: str
+    action: str
+    ordered: str | None
+    filled: str | None
+    average_price: str | None
+    progress: str
+
+
+class BrokerOrderDetail(StrictModel):
+    status: str
+    messages: list[str]
+    legs: list[BrokerOrderLeg]
+
+
+class BrokerOrder(StrictModel):
+    order_id: str
+    order_type: str
+    messages: list[str]
+    details: list[BrokerOrderDetail]
+
+
+class OrderCheckResponse(StrictModel):
+    observed_at: datetime
+    orders: list[BrokerOrder]
+    messages: list[str]
+
+
 class PriceRefreshResponse(StrictModel):
     prices_updated_at: datetime
 

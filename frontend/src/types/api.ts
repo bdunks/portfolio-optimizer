@@ -36,6 +36,29 @@ export type AllocationWeightsResponse = {
   "sleeve_weights_pct": Record<string, string>;
 };
 
+export type BrokerOrder = {
+  "order_id": string;
+  "order_type": string;
+  "messages": Array<string>;
+  "details": Array<BrokerOrderDetail>;
+};
+
+export type BrokerOrderDetail = {
+  "status": string;
+  "messages": Array<string>;
+  "legs": Array<BrokerOrderLeg>;
+};
+
+export type BrokerOrderLeg = {
+  "symbol": string;
+  "security_type": string;
+  "action": string;
+  "ordered": string | null;
+  "filled": string | null;
+  "average_price": string | null;
+  "progress": string;
+};
+
 export type CoverageResponse = {
   "positions": boolean;
   "lots": boolean;
@@ -316,6 +339,12 @@ export type OptimizerSelectionInput = {
   "request_id": string;
   "basket_revision": number;
   "selected_group_ids": Array<string>;
+};
+
+export type OrderCheckResponse = {
+  "observed_at": string;
+  "orders": Array<BrokerOrder>;
+  "messages": Array<string>;
 };
 
 export type PolicyDocument = {
@@ -1194,6 +1223,21 @@ export interface ApiOperations {
     request: EtradeAuthVerifyInput;
     responses: {
       "200": EtradeAuthStatusResponse;
+      "403": ErrorEnvelope;
+      "404": ErrorEnvelope;
+      "409": ErrorEnvelope;
+      "422": ErrorEnvelope;
+      "500": ErrorEnvelope;
+      "502": ErrorEnvelope;
+      "503": ErrorEnvelope;
+    };
+  };
+  "POST /api/v1/orders/check": {
+    path: Record<never, never>;
+    query: Record<never, never>;
+    request: never;
+    responses: {
+      "200": OrderCheckResponse;
       "403": ErrorEnvelope;
       "404": ErrorEnvelope;
       "409": ErrorEnvelope;

@@ -20,14 +20,18 @@ from pydantic import ValidationError
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.broker.etrade_oauth import EtradeOAuthService
-from app.db.models import Account
+from app.db.models import Account, canonical_decimal
 from app.domain.decimal_math import exact_sum, fraction_is_decimal_terminating, fraction_to_decimal
 from app.domain.financial_inputs import QuoteInput
 from app.domain.trade_dates import current_eastern_trade_date
 from app.schemas import (
+    BrokerOrder,
+    BrokerOrderDetail,
+    BrokerOrderLeg,
     BrokerSnapshot,
     CoverageInput,
     LotInput,
+    OrderCheckResponse,
     PositionInput,
     TransactionInput,
     parse_exact_decimal,
@@ -587,6 +591,52 @@ class EtradeReadAdapter:
             coverage=coverage,
         )
 
+    def check_orders(self) -> OrderCheckResponse:
+        bound = self._read_binding() if self._session_factory is not None else None
+        if not bound and not self._configured_account_id_key:
+            _fail(
+                "etrade_account_unbound", "Sync Portfolio to bind the managed account first.", 409
+            )
+        account = self._resolve_account(self.list_accounts(), bound)
+        path = f"/accounts/{account.account_id_key}/orders"
+        params = {"count": "100"}
+        markers: set[str] = set()
+        orders: dict[str, BrokerOrder] = {}
+        messages: list[str] = []
+        for _ in range(_MAX_PAGES):
+            payload = self._get_json("orders", f"{path}?{urlencode(params)}")
+            if payload is None and not markers:
+                break
+            root = _as_mapping(payload, "orders")
+            page = _as_mapping(root.get("OrdersResponse"), "orders response")
+            messages.extend(_order_messages(root, account))
+            messages.extend(_order_messages(page, account))
+            rows = _as_rows(page.get("Order"), "orders")
+            marker = page.get("marker")
+            if len(rows) > 100 or (not rows and (markers or marker or page.get("next"))):
+                _fail("etrade_orders_page", "E*TRADE returned an inconsistent order page.")
+            for row in rows:
+                order = _decode_order(row, account)
+                if order.order_id in orders:
+                    _fail("etrade_orders_duplicate", "E*TRADE repeated an order. Check again.")
+                orders[order.order_id] = order
+            if marker is None and not page.get("next"):
+                break
+            if (
+                not isinstance(marker, str)
+                or not re.fullmatch(r"[!-~]{1,512}", marker)
+                or marker in markers
+            ):
+                _fail("etrade_orders_marker", "E*TRADE order pagination is incomplete.")
+            # Never follow next or details URLs; only reuse the opaque marker.
+            markers.add(marker)
+            params["marker"] = marker
+        else:
+            _fail("etrade_orders_limit", "E*TRADE order pagination exceeded the page limit.")
+        return OrderCheckResponse(
+            observed_at=self._now(), orders=list(orders.values()), messages=messages
+        )
+
     def fetch_balances(
         self, *, previously_bound_account_id_key: str | None = None
     ) -> EtradeBalanceResult:
@@ -931,6 +981,8 @@ class EtradeReadAdapter:
             )
         except UnicodeDecodeError, json.JSONDecodeError, ValueError, TypeError:
             _fail("etrade_read_invalid_json", "E*TRADE returned malformed JSON.", 502)
+        if operation == "orders" and payload is None:
+            _fail("etrade_orders_invalid", "E*TRADE returned null instead of an order page.", 502)
         self._oauth.record_activity()
         return payload
 
@@ -1175,6 +1227,110 @@ def _as_rows(value: object, field: str) -> list[dict[str, object]]:
     if isinstance(value, dict):
         return [_as_mapping(value, field)]
     _fail("etrade_read_response_malformed", f"E*TRADE {field} list is missing or malformed.")
+
+
+def _order_messages(
+    row: Mapping[str, object], account: EtradeAccountCandidate, *, per_order: bool = False
+) -> list[str]:
+    for field, expected in (
+        ("accountIdKey", account.account_id_key),
+        ("accountId", account.account_id),
+    ):
+        if field in row and _identifier(row[field], field, maximum=128) != expected:
+            _fail("etrade_orders_account", "E*TRADE returned orders for a different account.")
+    messages: list[str] = []
+    allowed = {"INFO", "WARNING", "INFO_HOLD"}
+    if per_order:
+        allowed.add("ERROR")
+    for key in ("messages", "Messages", "MessageList"):
+        if row.get(key) is None:
+            continue
+        group = _as_mapping(row[key], "order messages")
+        if not group or ("Message" in group and group["Message"] is None):
+            continue
+        for message in _as_rows(group.get("Message"), "order messages"):
+            kind = _required_text(message, "type")
+            code = _identifier(message.get("code"), "message code", maximum=20)
+            if kind not in allowed or not code.isascii() or not code.isdecimal():
+                _fail(
+                    "etrade_orders_message", "E*TRADE reported an error or unknown order message."
+                )
+            description = _required_text(message, "description")
+            for secret in (account.account_id_key, account.account_id):
+                if secret:
+                    description = description.replace(secret, "[account]")
+            messages.append(f"{kind} {code}: {description}")
+    return messages
+
+
+def _decode_order(row: Mapping[str, object], account: EtradeAccountCandidate) -> BrokerOrder:
+    order_id = _identifier(row.get("orderId"), "order ID", maximum=19)
+    if not re.fullmatch(r"[1-9][0-9]*", order_id) or int(order_id) >= 2**63:
+        _fail("etrade_orders_id", "E*TRADE returned an invalid order ID.")
+    messages = _order_messages(row, account, per_order=True)
+    details: list[BrokerOrderDetail] = []
+    for detail in _as_rows(row.get("OrderDetail"), "order details"):
+        status = _optional_text(detail.get("status"), "order status") or "UNKNOWN"
+        legs = [
+            _order_leg(item, status) for item in _as_rows(detail.get("Instrument"), "instruments")
+        ]
+        if not legs:
+            _fail("etrade_orders_incomplete", "E*TRADE returned no order instruments.")
+        details.append(
+            BrokerOrderDetail(
+                status=status, messages=_order_messages(detail, account, per_order=True), legs=legs
+            )
+        )
+    if not details:
+        _fail("etrade_orders_incomplete", "E*TRADE returned no order details.")
+    return BrokerOrder(
+        order_id=order_id,
+        order_type=_required_text(row, "orderType"),
+        details=details,
+        messages=messages,
+    )
+
+
+def _order_leg(item: Mapping[str, object], status: str) -> BrokerOrderLeg:
+    product = _as_mapping(item.get("Product"), "order product")
+    ordered, filled, price = (
+        _decimal(item[key], key) if item.get(key) is not None else None
+        for key in ("orderedQuantity", "filledQuantity", "averageExecutionPrice")
+    )
+    if (
+        (ordered is not None and ordered <= 0)
+        or (filled is not None and filled < 0)
+        or (price is not None and price < 0)
+        or (ordered is not None and filled is not None and filled > ordered)
+    ):
+        _fail("etrade_orders_quantity", "E*TRADE returned invalid order quantities or price.")
+    executed = status == "EXECUTED"
+    # A zero price is a placeholder only when there is no execution evidence.
+    if price == 0 and not executed and (filled is None or filled == 0):
+        price = None
+    if (
+        price == 0
+        or (filled == 0 and (price is not None or executed))
+        or (ordered is not None and filled is not None and (filled == ordered) != executed)
+    ):
+        progress = "Conflicting evidence — verify at E*TRADE"
+    elif ordered is None or filled is None:
+        progress = "Fill unknown"
+    elif executed:
+        progress = "Filled"
+    elif filled > 0:
+        progress = "Partially filled"
+    else:
+        progress = "No fills reported"
+    return BrokerOrderLeg(
+        symbol=_required_text(product, "symbol"),
+        security_type=_required_text(product, "securityType"),
+        action=_required_text(item, "orderAction"),
+        ordered=canonical_decimal(ordered) if ordered is not None else None,
+        filled=canonical_decimal(filled) if filled is not None else None,
+        average_price=canonical_decimal(price) if price is not None else None,
+        progress=progress,
+    )
 
 
 def _transaction_page(payload: object) -> _TransactionPage:

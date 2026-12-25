@@ -1,3 +1,4 @@
+import { createPinia } from 'pinia';
 import { createSSRApp } from 'vue';
 import { renderToString } from '@vue/server-renderer';
 import { createMemoryHistory, createRouter } from 'vue-router';
@@ -49,6 +50,7 @@ it('renders the known Recommendation selection activity category', async () => {
 
   const router = createRouter({ history: createMemoryHistory(), routes: [] });
   const app = createSSRApp(ActivityPage);
+  app.use(createPinia());
   app.use(router);
   const html = await renderToString(app);
 

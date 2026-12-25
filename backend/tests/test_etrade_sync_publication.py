@@ -1439,6 +1439,54 @@ def test_transition_stock_reference_preserves_known_and_unavailable_values(
         engine.dispose()
 
 
+def test_order_check_requires_binding_before_reading(
+    app_factory: AppFactory, tmp_path: Path
+) -> None:
+    app, engine, _, transport, _ = _publication_app(app_factory, tmp_path, [])
+    try:
+        with TestClient(app, base_url="http://localhost:8000") as client:
+            before = len(transport.calls)
+            result = client.post("/api/v1/orders/check")
+            assert result.status_code == 409
+            assert result.json()["code"] == "etrade_account_unbound"
+            assert len(transport.calls) == before
+    finally:
+        engine.dispose()
+
+
+def test_order_check_uses_persisted_binding_without_portfolio_sync(
+    app_factory: AppFactory, tmp_path: Path
+) -> None:
+    responses = [
+        _response(
+            {"AccountListResponse": {"Accounts": {"Account": [_account("other", 42), _account()]}}}
+        ),
+        _response({"OrdersResponse": {"Order": []}}),
+    ]
+    app, engine, factory, transport, _ = _publication_app(app_factory, tmp_path, responses)
+    try:
+        with TestClient(app, base_url="http://localhost:8000") as client:
+            with factory.begin() as session:
+                session.add(
+                    Account(
+                        broker_account_id_key=ACCOUNT_KEY,
+                        display_name="Synthetic",
+                        source="ETRADE",
+                        as_of=NOW,
+                        cash_usd=Decimal(0),
+                        settled_buying_power_usd=Decimal(0),
+                    )
+                )
+            result = client.post("/api/v1/orders/check")
+            assert result.status_code == 200, result.text
+            assert result.json()["orders"] == []
+            assert transport.calls[-1].path_url == f"/v1/accounts/{ACCOUNT_KEY}/orders?count=100"
+            with factory() as session:
+                assert session.get(SyncState, 1) is None
+    finally:
+        engine.dispose()
+
+
 def test_refresh_prices_updates_overview_and_new_runs_without_syncing(
     app_factory: AppFactory, tmp_path: Path
 ) -> None:

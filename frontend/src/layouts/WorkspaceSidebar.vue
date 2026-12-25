@@ -18,8 +18,19 @@ import {
   useSidebar,
 } from '@/components/ui/sidebar';
 import { workspaceLinks } from '@/navigation/workspace-navigation';
+import { BugIcon } from '@lucide/vue';
+import { enabled } from '@/services/debug-reads';
 import { useWorkspaceStore } from '@/stores/workspace-store';
 import { selectPortfolioStructureSummary } from '@/stores/workspace-selectors';
+
+const links = computed(() =>
+  enabled.value
+    ? [
+        ...workspaceLinks,
+        { label: 'Debug Tools', caption: 'Recorded E*TRADE reads', to: '/debug', icon: BugIcon },
+      ]
+    : workspaceLinks,
+);
 
 const route = useRoute();
 const { isMobile, setOpenMobile, mobileCloseFocusTarget } = useSidebar();
@@ -70,7 +81,7 @@ function closeOnMobileNavigation(): void {
           <SidebarGroupLabel>Workspace</SidebarGroupLabel>
           <SidebarGroupContent>
             <SidebarMenu class="m-0 list-none p-0">
-              <SidebarMenuItem v-for="link in workspaceLinks" :key="link.to">
+              <SidebarMenuItem v-for="link in links" :key="link.to">
                 <SidebarMenuButton
                   as-child
                   size="lg"

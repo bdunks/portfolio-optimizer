@@ -15,6 +15,7 @@
             <span class="truncate text-sm text-muted-foreground"> Single-account workspace </span>
           </div>
         </header>
+        <DebugRecording v-if="$route.name !== 'debug'" />
 
         <div id="main-content" tabindex="-1">
           <router-view />
@@ -25,6 +26,7 @@
 </template>
 
 <script setup lang="ts">
+import DebugRecording from '@/components/DebugRecording.vue';
 import { Separator } from '@/components/ui/separator';
 import { SidebarInset, SidebarProvider, SidebarTrigger } from '@/components/ui/sidebar';
 import { useUiStore } from '@/stores/ui-store';

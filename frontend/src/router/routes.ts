@@ -1,8 +1,13 @@
 import type { RouteRecordRaw } from 'vue-router';
+import { enabled, refreshRecorder } from '@/services/debug-reads';
 
 const routes: RouteRecordRaw[] = [
   {
     path: '/',
+    async beforeEnter(to) {
+      const check = refreshRecorder();
+      if (to.name === 'debug') await check;
+    },
     component: () => import('@/layouts/MainLayout.vue'),
     children: [
       {
@@ -40,6 +45,13 @@ const routes: RouteRecordRaw[] = [
         name: 'activity',
         component: () => import('@/pages/ActivityPage.vue'),
         meta: { title: 'Activity' },
+      },
+      {
+        path: 'debug',
+        name: 'debug',
+        beforeEnter: () => enabled.value || '/',
+        component: () => import('@/pages/DebugPage.vue'),
+        meta: { title: 'Debug Tools' },
       },
     ],
   },

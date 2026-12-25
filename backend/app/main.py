@@ -4,6 +4,7 @@ import os
 from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
 from datetime import datetime
+from pathlib import Path
 from typing import Any, cast, override
 from urllib.parse import urlsplit
 from uuid import UUID, uuid4
@@ -16,6 +17,7 @@ from fastapi.responses import JSONResponse
 from starlette.middleware.base import RequestResponseEndpoint
 from starlette.responses import Response
 
+from app.broker.debug_reads import Recorder, debug_router
 from app.broker.etrade_factory import build_etrade_services_from_env
 from app.db.migrate import upgrade_database
 from app.db.session import create_database_engine, database_owner, make_session_factory
@@ -129,6 +131,10 @@ def create_app(overrides: AppOverrides | None = None) -> FastAPI:
     )
     engine = configuration.engine
     broker = configuration.broker
+    recorder = None
+    if use_environment_etrade and os.getenv("ETRADE_DEBUG_READS") == "1":
+        root = Path.home() / ".portfolio-optimizer-reads"
+        recorder = Recorder(root)
     publication_hook = configuration.publication_hook
     etrade_oauth = configuration.etrade_oauth
     exposure_sources = (
@@ -195,6 +201,7 @@ def create_app(overrides: AppOverrides | None = None) -> FastAPI:
                     )
                     if etrade_services is not None:
                         etrade_oauth, broker = etrade_services
+                        broker.recorder = recorder
                         runtime.broker = broker
                         runtime.broker_mode = getattr(broker, "mode", "unavailable")
                         runtime.etrade_oauth = etrade_oauth
@@ -239,6 +246,8 @@ def create_app(overrides: AppOverrides | None = None) -> FastAPI:
                 response.headers["X-Correlation-ID"] = correlation_id
                 return response
         response = await call_next(request)
+        if request.url.path.startswith("/api/v1/debug"):
+            response.headers["Cache-Control"] = "no-store"
         response.headers["X-Correlation-ID"] = correlation_id
         return response
 
@@ -351,6 +360,7 @@ def create_app(overrides: AppOverrides | None = None) -> FastAPI:
     application.include_router(transition.router)
     application.include_router(auth.router)
     application.include_router(orders.router)
+    application.include_router(debug_router(recorder))
 
     return application
 

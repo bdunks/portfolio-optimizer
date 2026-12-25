@@ -29,6 +29,19 @@ uv run uvicorn app.main:app --host 127.0.0.1 --port 8000 --env-file .env
 - Canonical ITOT and IVV look-through is registered by default for manual `POST /api/v1/market-data/exposures/refresh`; startup, cache reads, and portfolio sync do not fetch it. See `docs/01_functional_specification.md` and `docs/02_technical_specification.md`.
 - This is a single-user local app: backend runtime logs are unrestricted and may include full E\*TRADE requests, responses, and payloads for debugging.
 
+## Temporary Debug Tools (t-0325)
+
+Off by default. Run one backend process with the normal local environment:
+
+```bash
+ETRADE_DEBUG_READS=1 uv run uvicorn app.main:app --host 127.0.0.1 --port 8000 --env-file .env
+```
+
+Reload the app. In **Debug Tools**, name a session without personal information and start recording. All tabs share one recorder. Use **Activity → Check orders**, wait for completion, then **Stop recording**. Restart with the flag, reload and open the saved session. Expand a read to inspect it. Review never contacts the broker. Only the owner should run live checks; report field names and outcomes, not values.
+
+Private account data stays under `~/.portfolio-optimizer-reads/<uuid>/` (directories 0700, files 0600). Each numbered JSON file is one attempt. Invalid/non-JSON bodies are withheld and flagged incomplete. Interrupted sessions do not resume. Closing a tab does not stop recording. Omit the flag and restart to disable access. Files have no automatic expiry; keep them out of Git, reports and shared folders.
+
+At m-026 close remove the recorder module and its hooks in `main.py` and `etrade_read.py`, the debug test, frontend debug service/page/recording strip, route, layout and sidebar references, and this section. Confirm retention with the owner before deleting any evidence.
 ## Typical workflow
 
 1. Save a complete policy atomically via `PUT /api/v1/policy` (sleeve targets must sum to exact `100`).

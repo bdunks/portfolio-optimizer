@@ -19,6 +19,7 @@ import requests
 from pydantic import ValidationError
 from sqlalchemy.orm import Session, sessionmaker
 
+from app.broker.debug_reads import Recorder
 from app.broker.etrade_oauth import EtradeOAuthService
 from app.db.models import Account, canonical_decimal
 from app.domain.decimal_math import exact_sum, fraction_is_decimal_terminating, fraction_to_decimal
@@ -224,6 +225,7 @@ class EtradeReadAdapter:
     """Read-only E*TRADE broker; can also compose bounded broker snapshots."""
 
     mode = "etrade"
+    recorder: Recorder | None = None
 
     def __init__(
         self,
@@ -876,12 +878,21 @@ class EtradeReadAdapter:
             try:
                 self._pace_request()
                 request_started = self._monotonic_clock()
-                response = session.get(
-                    url,
-                    headers={"Accept": "application/json"},
-                    timeout=10,
-                    allow_redirects=False,
-                )
+                recorder = self.recorder
+                ticket = recorder.begin() if recorder else None
+                try:
+                    response = session.get(
+                        url,
+                        headers={"Accept": "application/json"},
+                        timeout=10,
+                        allow_redirects=False,
+                    )
+                except BaseException as exc:
+                    if recorder:
+                        recorder.finish(ticket, operation, path, exc)
+                    raise
+                if recorder:
+                    recorder.finish(ticket, operation, path, response)
             except requests.RequestException as exc:
                 elapsed_seconds = (
                     self._monotonic_clock() - request_started

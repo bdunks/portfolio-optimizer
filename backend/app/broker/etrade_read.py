@@ -5,7 +5,7 @@ import logging
 import re
 import threading
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
@@ -17,11 +17,12 @@ from zoneinfo import ZoneInfo
 
 import requests
 from pydantic import ValidationError
+from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.broker.debug_reads import Recorder
 from app.broker.etrade_oauth import EtradeOAuthService
-from app.db.models import Account, canonical_decimal
+from app.db.models import Account, CurrentPosition, CurrentTaxLot, Security, canonical_decimal
 from app.domain.decimal_math import exact_sum, fraction_is_decimal_terminating, fraction_to_decimal
 from app.domain.financial_inputs import QuoteInput
 from app.domain.trade_dates import current_eastern_trade_date
@@ -31,8 +32,10 @@ from app.schemas import (
     BrokerOrderLeg,
     BrokerSnapshot,
     CoverageInput,
+    InspectedLot,
     LotInput,
     OrderCheckResponse,
+    PositionCheckResponse,
     PositionInput,
     TransactionInput,
     parse_exact_decimal,
@@ -221,6 +224,10 @@ def _transaction_request_parameters(start_date: date) -> list[tuple[str, str]]:
     ]
 
 
+class _PositionNotFound(AppError):
+    """A cached position ID may have expired."""
+
+
 class EtradeReadAdapter:
     """Read-only E*TRADE broker; can also compose bounded broker snapshots."""
 
@@ -391,6 +398,48 @@ class EtradeReadAdapter:
         positions: list[PositionInput] = []
         lots: list[LotInput] = []
         omitted_tickers: list[str] = []
+        for index, position in enumerate(self._position_summaries(account, as_of), 1):
+            position_id = position.broker_position_id
+            assert position_id is not None
+            report(f"Reading tax lots for holding {index}")
+            try:
+                detail_payload = self._get_json(
+                    "position-lots",
+                    self._position_detail_path(account.account_id_key, position_id),
+                    ticker=position.ticker,
+                )
+            except AppError as exc:
+                if exc.code not in {"etrade_read_http_error", "etrade_read_transport_error"}:
+                    raise
+                logger.warning(
+                    "Omitting E*TRADE holding ticker=%s because lot detail failed (reason=%s): %s",
+                    position.ticker,
+                    exc.code,
+                    exc.message,
+                )
+                omitted_tickers.append(position.ticker)
+                continue
+
+            detail_rows = self._position_lot_rows(detail_payload)
+            if not detail_rows:
+                logger.warning(
+                    "Omitting E*TRADE holding ticker=%s because E*TRADE returned no tax lots (missing or empty detail)",
+                    position.ticker,
+                )
+                omitted_tickers.append(position.ticker)
+                continue
+
+            positions.append(position)
+            lots.extend(self._decode_lot(lot_row, position, as_of) for lot_row in detail_rows)
+
+        self._validate_lot_coverage(positions, lots)
+        return EtradePortfolioWithLots(
+            account, as_of, tuple(positions), tuple(lots), tuple(omitted_tickers)
+        )
+
+    def _position_summaries(
+        self, account: EtradeAccountCandidate, as_of: datetime
+    ) -> Iterator[PositionInput]:
         seen_position_ids: set[str] = set()
         seen_tickers: set[str] = set()
         current_page = 1
@@ -409,7 +458,7 @@ class EtradeReadAdapter:
             )
             if page_data is None:
                 if current_page == 1:
-                    return EtradePortfolioWithLots(account, as_of, (), ())
+                    return
                 _fail(
                     "etrade_read_portfolio_incomplete",
                     "E*TRADE portfolio pagination ended unexpectedly.",
@@ -417,6 +466,7 @@ class EtradeReadAdapter:
 
             page_rows, markers = self._portfolio_page(page_data, account, current_page)
             for row in page_rows:
+                _check_account(row, account)
                 position = self._decode_position(row, as_of)
                 position_id = position.broker_position_id
                 if position_id is None:
@@ -435,37 +485,7 @@ class EtradeReadAdapter:
                         "E*TRADE returned duplicate security positions.",
                     )
                 seen_tickers.add(position.ticker)
-                report(f"Reading tax lots for holding {len(seen_tickers)}")
-
-                try:
-                    detail_payload = self._get_json(
-                        "position-lots",
-                        self._position_detail_path(account.account_id_key, position_id),
-                        ticker=position.ticker,
-                    )
-                except AppError as exc:
-                    if exc.code not in {"etrade_read_http_error", "etrade_read_transport_error"}:
-                        raise
-                    logger.warning(
-                        "Omitting E*TRADE holding ticker=%s because lot detail failed (reason=%s): %s",
-                        position.ticker,
-                        exc.code,
-                        exc.message,
-                    )
-                    omitted_tickers.append(position.ticker)
-                    continue
-
-                detail_rows = self._position_lot_rows(detail_payload)
-                if not detail_rows:
-                    logger.warning(
-                        "Omitting E*TRADE holding ticker=%s because E*TRADE returned no tax lots (missing or empty detail)",
-                        position.ticker,
-                    )
-                    omitted_tickers.append(position.ticker)
-                    continue
-
-                positions.append(position)
-                lots.extend(self._decode_lot(lot_row, position, as_of) for lot_row in detail_rows)
+                yield position
 
             next_page = markers.next_page
             if next_page is None:
@@ -478,11 +498,6 @@ class EtradeReadAdapter:
             current_page = next_page
         else:
             _fail("etrade_read_page_limit", "E*TRADE portfolio exceeded the page limit.")
-
-        self._validate_lot_coverage(positions, lots)
-        return EtradePortfolioWithLots(
-            account, as_of, tuple(positions), tuple(lots), tuple(omitted_tickers)
-        )
 
     def fetch_transactions(
         self,
@@ -593,6 +608,167 @@ class EtradeReadAdapter:
             coverage=coverage,
         )
 
+    def check_position(self, ticker: str) -> PositionCheckResponse:
+        if self._session_factory is None:
+            _fail("etrade_account_unbound", "Sync Portfolio first.", 409)
+        with self._session_factory() as session:
+            account_row = session.get(Account, 1)
+            if not account_row or not account_row.broker_account_id_key:
+                _fail("etrade_account_unbound", "Sync Portfolio first.", 409)
+            bound = account_row.broker_account_id_key
+            held = session.execute(
+                select(CurrentPosition, Security)
+                .join(Security)
+                .where(CurrentPosition.account_id == 1, Security.ticker == ticker)
+            ).one_or_none()
+            if not held or held[1].asset_type not in {"EQUITY", "ETF"}:
+                _fail("etrade_position_unknown", "Enter a synced stock or ETF ticker.", 409)
+            current, security = held
+            security_id = current.security_id
+            position = PositionInput(
+                ticker=ticker,
+                asset_type=cast(Literal["ETF", "EQUITY"], security.asset_type),
+                shares=current.shares,
+                market_value_usd=current.market_value_usd,
+                broker_position_id=current.broker_position_id,
+                as_of=current.as_of,
+                cusip=security.cusip,
+                isin=security.isin,
+            )
+            expected = {
+                lot.broker_lot_id: lot.acquired_date
+                for lot in session.scalars(
+                    select(CurrentTaxLot).where(
+                        CurrentTaxLot.account_id == 1, CurrentTaxLot.security_id == security.id
+                    )
+                )
+            }
+
+        account = self._resolve_account(self.list_accounts(), bound)
+        lots: list[LotInput] = []
+        missing: _PositionNotFound | None = None
+        if position.broker_position_id and _POSITION_ID.fullmatch(position.broker_position_id):
+            try:
+                lots = self._inspect_lots(account, position)
+            except _PositionNotFound as exc:
+                missing = exc
+        if (
+            not lots
+            or exact_sum(lot.shares for lot in lots) != position.shares
+            or any(lot.broker_lot_id not in expected for lot in lots)
+        ):
+            matches = [
+                p for p in self._position_summaries(account, self._now()) if p.ticker == ticker
+            ]
+            if len(matches) != 1:
+                _fail(
+                    "etrade_position_missing",
+                    "Position not confirmed. Check E*TRADE; no sale inferred.",
+                )
+            summary = matches[0]
+            if (
+                summary.asset_type != position.asset_type
+                or (position.cusip and summary.cusip and position.cusip != summary.cusip)
+                or (position.isin and summary.isin and position.isin != summary.isin)
+            ):
+                _fail(
+                    "etrade_security_mismatch",
+                    "E*TRADE security does not match the synced holding.",
+                )
+            if summary.broker_position_id != position.broker_position_id:
+                lots = self._inspect_lots(account, summary)
+            elif missing is not None:
+                raise missing
+            position = summary
+        if not lots:
+            _fail(
+                "etrade_lots_unconfirmed",
+                "Lot coverage not confirmed. Check E*TRADE; no sale inferred.",
+            )
+        self._validate_lot_coverage([position], lots)
+        new_ids = {lot.broker_lot_id for lot in lots} - expected.keys()
+        if new_ids:
+            with self._session_factory() as session:
+                conflict = session.scalar(
+                    select(CurrentTaxLot.id)
+                    .where(
+                        CurrentTaxLot.account_id == 1,
+                        CurrentTaxLot.security_id != security_id,
+                        CurrentTaxLot.broker_lot_id.in_(new_ids),
+                    )
+                    .limit(1)
+                )
+            if conflict is not None:
+                _fail("etrade_lot_mismatch", "A lot belongs to another synced security.")
+        if any(
+            lot.broker_lot_id in expected and expected[lot.broker_lot_id] != lot.acquired_date
+            for lot in lots
+        ):
+            _fail(
+                "etrade_lot_mismatch",
+                "Lot identities do not match the synced holding. Verify at E*TRADE.",
+            )
+        assert position.broker_position_id
+        assert position.as_of
+        return PositionCheckResponse(
+            ticker=ticker,
+            position_id=position.broker_position_id,
+            position_quantity=canonical_decimal(position.shares),
+            position_as_of=position.as_of,
+            lots_observed_at=lots[0].as_of,
+            lots=[
+                InspectedLot(
+                    lot_id=lot.broker_lot_id,
+                    acquired_date=lot.acquired_date,
+                    remaining=canonical_decimal(lot.shares),
+                )
+                for lot in lots
+            ],
+            open_orders=self._list_orders(account, ticker),
+        )
+
+    def _inspect_lots(
+        self, account: EtradeAccountCandidate, position: PositionInput
+    ) -> list[LotInput]:
+        position_id = position.broker_position_id
+        assert position_id
+        payload = self._get_json(
+            "position-lots",
+            self._position_detail_path(account.account_id_key, position_id),
+            ticker=position.ticker,
+        )
+        if payload is None:
+            return []
+        root = _as_mapping(payload, "position lots")
+        rows = self._position_lot_rows(root) or []
+        wrapper = _optional_mapping(root.get("PositionLotsResponse"))
+        for row in (root, wrapper, *rows):
+            _check_account(row, account)
+            if (
+                "positionId" in row
+                and _identifier(row["positionId"], "position ID", maximum=19) != position_id
+            ):
+                _fail("etrade_position_mismatch", "E*TRADE returned a different position.")
+            for product in (
+                row,
+                _optional_mapping(row.get("Product")),
+                _optional_mapping(row.get("product")),
+            ):
+                if (
+                    "symbol" in product
+                    and _required_text(product, "symbol").strip().upper() != position.ticker
+                ) or (
+                    "securityType" in product
+                    and _required_text(product, "securityType").strip().upper() != "EQ"
+                ):
+                    _fail("etrade_security_mismatch", "E*TRADE returned a different security.")
+        observed = self._now()
+        lots = [self._decode_lot(row, position, observed) for row in rows]
+        for row, lot in zip(rows, lots, strict=True):
+            if isinstance(row["positionLotId"], str) and row["positionLotId"] != lot.broker_lot_id:
+                _fail("etrade_lot_mismatch", "E*TRADE returned an ambiguous lot ID.")
+        return lots
+
     def check_orders(self) -> OrderCheckResponse:
         bound = self._read_binding() if self._session_factory is not None else None
         if not bound and not self._configured_account_id_key:
@@ -600,8 +776,15 @@ class EtradeReadAdapter:
                 "etrade_account_unbound", "Sync Portfolio to bind the managed account first.", 409
             )
         account = self._resolve_account(self.list_accounts(), bound)
+        return self._list_orders(account)
+
+    def _list_orders(
+        self, account: EtradeAccountCandidate, ticker: str | None = None
+    ) -> OrderCheckResponse:
         path = f"/accounts/{account.account_id_key}/orders"
         params = {"count": "100"}
+        if ticker:
+            params["symbol"] = ticker
         markers: set[str] = set()
         orders: dict[str, BrokerOrder] = {}
         messages: list[str] = []
@@ -621,6 +804,20 @@ class EtradeReadAdapter:
                 order = _decode_order(row, account)
                 if order.order_id in orders:
                     _fail("etrade_orders_duplicate", "E*TRADE repeated an order. Check again.")
+                if ticker:
+                    for detail in order.details:
+                        detail.legs = [
+                            leg
+                            for leg in detail.legs
+                            if leg.symbol.strip().upper() == ticker
+                            and leg.security_type.strip().upper() == "EQ"
+                        ]
+                    order.details = [
+                        detail
+                        for detail in order.details
+                        if detail.legs
+                        and detail.status not in {"CANCELLED", "EXECUTED", "EXPIRED", "REJECTED"}
+                    ]
                 orders[order.order_id] = order
             if marker is None and not page.get("next"):
                 break
@@ -636,7 +833,9 @@ class EtradeReadAdapter:
         else:
             _fail("etrade_orders_limit", "E*TRADE order pagination exceeded the page limit.")
         return OrderCheckResponse(
-            observed_at=self._now(), orders=list(orders.values()), messages=messages
+            observed_at=self._now(),
+            orders=[o for o in orders.values() if o.details],
+            messages=messages,
         )
 
     def fetch_balances(
@@ -974,10 +1173,15 @@ class EtradeReadAdapter:
                 if operation == "position-lots" and response.status_code in {401, 403}
                 else "etrade_read_http_error"
             )
-            _fail(
+            error = (
+                _PositionNotFound
+                if operation == "position-lots" and response.status_code == 404
+                else AppError
+            )
+            raise error(
                 code,
                 f"E*TRADE {operation} read failed (HTTP {response.status_code}).",
-                502,
+                status_code=502,
             )
         content_type = (
             response.headers.get("Content-Type", "").split(";", maxsplit=1)[0].strip().lower()
@@ -1065,13 +1269,9 @@ class EtradeReadAdapter:
                 "E*TRADE returned an ambiguous portfolio wrapper.",
             )
         wrapper = wrappers[0]
-        returned_key = wrapper.get("accountIdKey")
-        if returned_key is not None and returned_key != account.account_id_key:
-            _fail(
-                "etrade_read_portfolio_account_mismatch",
-                "E*TRADE returned a different account portfolio.",
-            )
         position_value = _first_alias(wrapper, ("Position", "position"), "portfolio positions")
+        for container in (root, response, wrapper):
+            _check_account(container, account)
         rows = _as_rows(position_value, "position")
         markers = _page_markers(wrapper, page_number)
         return rows, markers
@@ -1240,15 +1440,25 @@ def _as_rows(value: object, field: str) -> list[dict[str, object]]:
     _fail("etrade_read_response_malformed", f"E*TRADE {field} list is missing or malformed.")
 
 
-def _order_messages(
-    row: Mapping[str, object], account: EtradeAccountCandidate, *, per_order: bool = False
-) -> list[str]:
+def _check_account(
+    row: Mapping[str, object], account: EtradeAccountCandidate, *, orders: bool = False
+) -> None:
     for field, expected in (
         ("accountIdKey", account.account_id_key),
         ("accountId", account.account_id),
     ):
+        # Portfolio identity is bound by the request path; optional echoes may be null.
+        if not orders and (row.get(field) is None or expected is None):
+            continue
         if field in row and _identifier(row[field], field, maximum=128) != expected:
-            _fail("etrade_orders_account", "E*TRADE returned orders for a different account.")
+            code = "etrade_orders_account" if orders else "etrade_read_portfolio_account_mismatch"
+            _fail(code, "E*TRADE returned data for a different account.")
+
+
+def _order_messages(
+    row: Mapping[str, object], account: EtradeAccountCandidate, *, per_order: bool = False
+) -> list[str]:
+    _check_account(row, account, orders=True)
     messages: list[str] = []
     allowed = {"INFO", "WARNING", "INFO_HOLD"}
     if per_order:

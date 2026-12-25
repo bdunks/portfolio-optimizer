@@ -136,7 +136,17 @@ Source: five owner-supplied sandbox examples and the local `~/dev/etrade-poc` wo
 
 ### Owner verification · t-0309 · 2026-12-25
 
-Activity returned the sole order the owner recognized on the managed account. The List Orders read displayed an executed equity BUY with matching fractional ordered and filled quantities and an average execution price. This confirms the read path for that case, not fractional submission support. The display did not establish individual fill IDs, a transaction join, lot attribution or settlement. Open, partially filled, cancelled, rejected, expired, SELL and multi-page cases remain unverified live.
+Activity returned the sole order the owner recognized on the managed account. The List Orders read displayed an executed equity BUY with matching fractional ordered and filled quantities and an average execution price. This confirms the read path for that case, not fractional submission support. The display did not establish individual fill IDs, a transaction join, lot attribution or settlement. At this stage, open orders and SELLs were unverified (see `t-0310` below). Partial fills, cancellations, rejections, expiry and multi-page cases remain unverified live.
+
+### Pending specific-lot SELL · t-0310 · 2026-12-25
+
+**Observed.** Before the order, the targeted position ID, exact lot IDs, `remainingQty` and `totalCost` matched the published snapshot. The symbol-filtered List Orders read returned no orders. The owner then selected part of one lot and all of another on E*TRADE and reopened Change Order to confirm both selections persisted. List Orders reported an `OPEN`, unfilled SELL with ordered and filled quantities but no lot allocations. The missing allocations neither confirm nor contradict the website selections.
+
+Comparing the baseline and pending position details by `positionLotId`, **only `availableQty` changed**. On each selected lot it went from zero to the quantity selected from that lot. Untouched lots did not change. All lot IDs, remaining quantities and costs stayed the same. A partial lot selection is not a partial fill.
+
+**Hypothesis, not a contract.** `availableQty` may reflect shares committed to open SELLs rather than shares free to sell. One pending order cannot establish that interpretation, attribute a hold to an order or guarantee final allocation. `d-0051` still applies: use `remainingQty` only for planning. Do not subtract `availableQty`, infer reservations or approve execution from either field.
+
+**Follow-up.** If execution evidence becomes available, compare a separately recorded targeted check before the next sync with both prior observations. Check whether the partial lot retains its ID with reduced quantity and prorated cost, the fully selected lot disappears, `availableQty` clears on surviving lots and untouched lots stay unchanged. Verify actual allocation separately with the broker; disappearance or quantity changes alone do not prove a fill. Transaction linkage belongs to `t-0316`.
 
 ### Specific-lot risk
 

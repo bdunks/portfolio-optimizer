@@ -1,7 +1,8 @@
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Generator, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -56,10 +57,13 @@ from tests.etrade_snapshot_support import (
     StubTransport,
 )
 from tests.etrade_snapshot_support import account as _account
+from tests.etrade_snapshot_support import accounts as _accounts
 from tests.etrade_snapshot_support import adapter as _adapter
+from tests.etrade_snapshot_support import detail as _detail
 from tests.etrade_snapshot_support import epoch_seconds as _epoch_seconds
 from tests.etrade_snapshot_support import http_responses as _http_responses
 from tests.etrade_snapshot_support import lot as _lot
+from tests.etrade_snapshot_support import portfolio as _portfolio
 from tests.etrade_snapshot_support import position as _position
 from tests.etrade_snapshot_support import quote as _quote
 from tests.etrade_snapshot_support import quote_response as _quote_response
@@ -823,6 +827,196 @@ def test_composed_sync_publishes_exact_generation_readback_and_restart(
             restarted_engine.dispose()
     finally:
         engine.dispose()
+
+
+@contextmanager
+def _synced_position_client(
+    app_factory: AppFactory, tmp_path: Path, responses: Sequence[requests.Response]
+) -> Generator[tuple[TestClient, sessionmaker[Session], StubTransport]]:
+    app, engine, factory, transport, _ = _publication_app(app_factory, tmp_path, responses)
+    try:
+        with TestClient(app, base_url="http://localhost:8000") as client:
+            sync_result(client)
+            yield client, factory, transport
+    finally:
+        engine.dispose()
+
+
+@pytest.mark.parametrize("stale", [False, True])
+def test_order_position_check_is_targeted_and_read_only(
+    app_factory: AppFactory, tmp_path: Path, stale: bool
+) -> None:
+    responses = [*_successful_cycle(), _response(_accounts(_account()))]
+    if stale:
+        responses.extend(
+            [
+                _response({}, status=404),
+                _response(
+                    _portfolio([_position("BBB", position_id="201"), _position(position_id="202")])
+                ),
+            ]
+        )
+    leg = {
+        "Product": {"securityType": " eq ", "symbol": " aaa "},
+        "orderAction": "SELL",
+        "orderedQuantity": "0.75",
+        "filledQuantity": "0.125",
+    }
+    responses.extend(
+        [
+            _response(
+                _detail({**_lot(), "availableQty": 0, "symbol": " aaa ", "securityType": " eq "})
+            ),
+            _response(
+                {
+                    "OrdersResponse": {
+                        "Order": [
+                            {
+                                "orderId": 1,
+                                "orderType": "EQ",
+                                "OrderDetail": [
+                                    {"status": "OPEN", "Instrument": [leg]},
+                                    {"status": "CANCELLED", "Instrument": [leg]},
+                                ],
+                            }
+                        ]
+                    }
+                }
+            ),
+        ]
+    )
+    with _synced_position_client(app_factory, tmp_path, responses) as (client, factory, transport):
+        before = _financial_signature(factory)
+        start = len(transport.calls)
+        result = client.post("/api/v1/orders/check-position?ticker=aaa")
+        assert result.status_code == 200, result.text
+        data = result.json()
+        assert data["position_id"] == ("202" if stale else "101")
+        assert data["lots"][0]["lot_id"] == "lot-aaa-1"
+        assert data["lots"][0]["remaining"] == "1"
+        details = data["open_orders"]["orders"][0]["details"]
+        assert len(details) == 1
+        assert details[0]["legs"][0]["filled"] == "0.125"
+        urls = [call.url or "" for call in transport.calls[start:]]
+        assert [urlsplit(url).path.split("/")[-1] for url in urls] == (
+            ["list", "101", "portfolio", "202", "orders"] if stale else ["list", "101", "orders"]
+        )
+        assert "symbol=AAA" in urls[-1]
+        assert _financial_signature(factory) == before
+
+
+@pytest.mark.parametrize(
+    "override",
+    [
+        {"accountIdKey": "wrong"},
+        {"Product": {"symbol": "BBB"}},
+        {"positionId": "222"},
+        {"acquiredDate": 1_772_081_000_000},
+        None,
+    ],
+)
+def test_order_position_rejects_unconfirmed_detail(
+    app_factory: AppFactory, tmp_path: Path, override: dict[str, object] | None
+) -> None:
+    responses = [*_successful_cycle(), _response(_accounts(_account()))]
+    if override is None:
+        responses.extend([_response(_detail()), _response(_portfolio([_position()]))])
+    else:
+        responses.append(_response(_detail({**_lot(), **override})))
+    with _synced_position_client(app_factory, tmp_path, responses) as (client, _, _):
+        result = client.post("/api/v1/orders/check-position?ticker=AAA")
+        assert result.status_code == 422, result.text
+
+
+@pytest.mark.parametrize(
+    ("lots", "shares"),
+    [
+        ([_lot(lot_id="new")], "1"),
+        ([_lot(), _lot(lot_id="new", shares=Decimal("0.125"))], "1.125"),
+        ([_lot(shares=Decimal("0.75"))], "0.75"),
+    ],
+)
+def test_order_position_reconciles_live_lots_without_publishing(
+    app_factory: AppFactory, tmp_path: Path, lots: list[dict[str, object]], shares: str
+) -> None:
+    account = _account()
+    del account["accountId"]
+    summary = {
+        "accountIdKey": None,
+        "accountId": ACCOUNT_ID,
+        "Position": [_position(shares=Decimal(shares))],
+    }
+    responses = [
+        *_successful_cycle(),
+        _response(_accounts(account)),
+        _response(_detail(*lots)),
+        _response({"PortfolioResponse": {"AccountPortfolio": summary}}),
+        _response({}, status=204),
+    ]
+    with _synced_position_client(app_factory, tmp_path, responses) as (client, factory, transport):
+        before = _financial_signature(factory)
+        result = client.post("/api/v1/orders/check-position?ticker=AAA")
+        assert result.status_code == 200, result.text
+        assert result.json()["position_quantity"] == shares
+        assert [lot["lot_id"] for lot in result.json()["lots"]] == [
+            lot["positionLotId"] for lot in lots
+        ]
+        assert "/portfolio?" in (transport.calls[-2].url or "")
+        assert _financial_signature(factory) == before
+
+
+@pytest.mark.parametrize(
+    ("summary", "code"),
+    [
+        (_portfolio([_position("BBB")]), "etrade_position_missing"),
+        (
+            _portfolio([{**_position(), "Product": {"securityType": "EQ", "cusip": "different"}}]),
+            "etrade_security_mismatch",
+        ),
+        (_portfolio([_position()], account_key="wrong"), "etrade_read_portfolio_account_mismatch"),
+    ],
+)
+def test_order_position_requires_matching_summary_for_new_lot(
+    app_factory: AppFactory, tmp_path: Path, summary: dict[str, object], code: str
+) -> None:
+    responses = [
+        *_successful_cycle(),
+        _response(_accounts(_account())),
+        _response(_detail(_lot(lot_id="new"))),
+        _response(summary),
+    ]
+    with _synced_position_client(app_factory, tmp_path, responses) as (client, _, _):
+        result = client.post("/api/v1/orders/check-position?ticker=AAA")
+        assert result.status_code == 422
+        assert result.json()["code"] == code
+
+
+@pytest.mark.parametrize("status", [404, 500, 429])
+def test_order_position_preserves_upstream_failure(
+    app_factory: AppFactory, tmp_path: Path, status: int
+) -> None:
+    responses = [*_successful_cycle(), _response(_accounts(_account()))]
+    responses.extend(_response({}, status=status) for _ in range(3 if status == 429 else 1))
+    if status == 404:
+        responses.append(_response(_portfolio([_position()])))
+    with _synced_position_client(app_factory, tmp_path, responses) as (client, _, transport):
+        result = client.post("/api/v1/orders/check-position?ticker=AAA")
+        assert result.status_code == 502
+        assert result.json()["code"] == "etrade_read_http_error"
+        assert ("/portfolio?" in (transport.calls[-1].url or "")) == (status == 404)
+
+
+def test_order_position_unknown_ticker_stays_local(app_factory: AppFactory, tmp_path: Path) -> None:
+    with _synced_position_client(app_factory, tmp_path, _successful_cycle()) as (
+        client,
+        _,
+        transport,
+    ):
+        before = len(transport.calls)
+        result = client.post("/api/v1/orders/check-position?ticker=BBB")
+        assert result.status_code == 409
+        assert result.json()["code"] == "etrade_position_unknown"
+        assert len(transport.calls) == before
 
 
 def test_empty_composed_portfolio_publishes_complete_first_binding(

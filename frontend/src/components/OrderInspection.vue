@@ -70,16 +70,75 @@
         <p v-for="(message, messageIndex) in detail.messages" :key="messageIndex">{{ message }}</p>
       </div>
     </details>
+    <form
+      class="flex flex-wrap items-end gap-2 border-t pt-3"
+      @submit.prevent="store.inspect(ticker)"
+    >
+      <label class="grid gap-1 font-medium">
+        Held ticker
+        <Input v-model="ticker" maxlength="32" required :disabled="store.inspecting" />
+      </label>
+      <Button
+        variant="outline"
+        size="sm"
+        type="submit"
+        :disabled="store.inspecting || !ticker.trim()"
+      >
+        {{ store.inspecting ? 'Checking…' : 'Check lots & open orders' }}
+      </Button>
+    </form>
+    <ApiActionError :error="store.positionError" title="Position check failed" />
+    <div v-if="store.position" class="grid gap-2 tabular-nums">
+      <p role="status">
+        <strong v-if="store.positionError">Stale results · </strong>
+        <strong>{{ store.position.ticker }} · Position {{ store.position.position_id }}</strong> ·
+        {{ store.position.position_quantity }} shares as of
+        {{ formatEasternInstant(store.position.position_as_of) }}
+      </p>
+      <p>Lots checked {{ formatEasternInstant(store.position.lots_observed_at) }}</p>
+      <ul>
+        <li v-for="lot in store.position.lots" :key="lot.lot_id">
+          Lot {{ lot.lot_id }} · Acquired {{ lot.acquired_date }} · {{ lot.remaining }} remaining
+        </li>
+      </ul>
+      <p>
+        Open or unresolved orders checked
+        {{ formatEasternInstant(store.position.open_orders.observed_at) }}
+      </p>
+      <p v-for="(message, index) in store.position.open_orders.messages" :key="index">
+        {{ message }}
+      </p>
+      <p v-if="!store.position.open_orders.orders.length">None returned for this ticker.</p>
+      <div v-for="order in store.position.open_orders.orders" :key="order.order_id">
+        <p v-for="(message, index) in order.messages" :key="index">{{ message }}</p>
+        <div v-for="(detail, index) in order.details" :key="index">
+          <p v-for="(leg, i) in detail.legs" :key="i">
+            Order {{ order.order_id }} · {{ statusLabel(detail.status) }} · {{ leg.action }}
+            {{ leg.symbol }} · Filled {{ leg.filled ?? 'Unknown' }} of
+            {{ leg.ordered ?? 'Unknown' }} ordered · {{ leg.progress }}
+            <span v-if="leg.average_price !== null"> · Average price: {{ leg.average_price }}</span>
+          </p>
+          <p v-for="(message, i) in detail.messages" :key="i">{{ message }}</p>
+        </div>
+      </div>
+      <p class="text-muted-foreground">
+        Lot holds and executable shares are unknown. Remaining shares are not clearance to sell.
+        Verify allocations at E*TRADE.
+      </p>
+    </div>
   </section>
 </template>
 
 <script setup lang="ts">
+import { ref } from 'vue';
+import { Input } from '@/components/ui/input';
 import ApiActionError from '@/components/ApiActionError.vue';
 import { Button } from '@/components/ui/button';
 import { useOrderInspection } from '@/stores/order-inspection';
 import type { BrokerOrder } from '@/types/api';
 import { formatEasternInstant } from '@/utils/date-display';
 
+const ticker = ref('');
 const store = useOrderInspection();
 const statuses = new Map([
   ['ACCEPTED', 'Accepted'],

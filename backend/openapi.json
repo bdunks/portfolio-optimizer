@@ -1071,6 +1071,31 @@
         "title": "HealthResponse",
         "type": "object"
       },
+      "InspectedLot": {
+        "additionalProperties": false,
+        "properties": {
+          "acquired_date": {
+            "format": "date",
+            "title": "Acquired Date",
+            "type": "string"
+          },
+          "lot_id": {
+            "title": "Lot Id",
+            "type": "string"
+          },
+          "remaining": {
+            "title": "Remaining",
+            "type": "string"
+          }
+        },
+        "required": [
+          "lot_id",
+          "acquired_date",
+          "remaining"
+        ],
+        "title": "InspectedLot",
+        "type": "object"
+      },
       "JSONValue": {
         "anyOf": [
           {
@@ -2951,6 +2976,54 @@
           "us_transition"
         ],
         "title": "PortfolioReadyResponse",
+        "type": "object"
+      },
+      "PositionCheckResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "lots": {
+            "items": {
+              "$ref": "#/components/schemas/InspectedLot"
+            },
+            "title": "Lots",
+            "type": "array"
+          },
+          "lots_observed_at": {
+            "format": "date-time",
+            "title": "Lots Observed At",
+            "type": "string"
+          },
+          "open_orders": {
+            "$ref": "#/components/schemas/OrderCheckResponse"
+          },
+          "position_as_of": {
+            "format": "date-time",
+            "title": "Position As Of",
+            "type": "string"
+          },
+          "position_id": {
+            "title": "Position Id",
+            "type": "string"
+          },
+          "position_quantity": {
+            "title": "Position Quantity",
+            "type": "string"
+          },
+          "ticker": {
+            "title": "Ticker",
+            "type": "string"
+          }
+        },
+        "required": [
+          "ticker",
+          "position_id",
+          "position_quantity",
+          "position_as_of",
+          "lots_observed_at",
+          "lots",
+          "open_orders"
+        ],
+        "title": "PositionCheckResponse",
         "type": "object"
       },
       "PositionResponse": {
@@ -6527,6 +6600,105 @@
           }
         },
         "summary": "Check Orders"
+      }
+    },
+    "/api/v1/orders/check-position": {
+      "post": {
+        "operationId": "check_position_api_v1_orders_check_position_post",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "ticker",
+            "required": true,
+            "schema": {
+              "title": "Ticker",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PositionCheckResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Consistent API error envelope"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Consistent API error envelope"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Consistent API error envelope"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Consistent API error envelope"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Consistent API error envelope"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Consistent API error envelope"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Consistent API error envelope"
+          }
+        },
+        "summary": "Check Position"
       }
     },
     "/api/v1/orders/{leg_id}/preview": {

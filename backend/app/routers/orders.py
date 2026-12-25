@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends
 from app.broker.etrade_read import EtradeReadAdapter
 from app.dependencies import AppRuntime, get_runtime
 from app.routers.responses import API_ERROR_RESPONSES
-from app.schemas import ErrorEnvelope, OrderCheckResponse
+from app.schemas import ErrorEnvelope, OrderCheckResponse, PositionCheckResponse
 from app.services.errors import AppError
 
 router = APIRouter()
@@ -17,6 +17,13 @@ def check_orders(runtime: AppRuntime = runtime_dependency) -> OrderCheckResponse
     if not isinstance(runtime.broker, EtradeReadAdapter):
         raise AppError("broker_unavailable", "Order checks require E*TRADE.", status_code=503)
     return runtime.broker.check_orders()
+
+
+@router.post("/api/v1/orders/check-position", responses=API_ERROR_RESPONSES)
+def check_position(ticker: str, runtime: AppRuntime = runtime_dependency) -> PositionCheckResponse:
+    if not isinstance(runtime.broker, EtradeReadAdapter):
+        raise AppError("broker_unavailable", "Position checks require E*TRADE.", status_code=503)
+    return runtime.broker.check_position(ticker.strip().upper())
 
 
 @router.post(

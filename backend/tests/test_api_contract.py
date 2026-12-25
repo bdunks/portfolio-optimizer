@@ -179,9 +179,10 @@ def test_exact_decimal_openapi_input_and_runtime_float_rejection() -> None:
     )
 
 
-def test_order_check_requires_etrade(seeded_client: tuple[FastAPI, TestClient]) -> None:
+@pytest.mark.parametrize("path", ["check", "check-position?ticker=AAA"])
+def test_order_check_requires_etrade(seeded_client: tuple[FastAPI, TestClient], path: str) -> None:
     _, client = seeded_client
-    result = client.post("/api/v1/orders/check")
+    result = client.post(f"/api/v1/orders/{path}")
     assert result.status_code == 503
     assert result.json()["code"] == "broker_unavailable"
 

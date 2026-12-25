@@ -6,6 +6,69 @@ import { api, ApiError } from '@/services/api';
 import { useOrderInspection } from '@/stores/order-inspection';
 import OrderInspection from './OrderInspection.vue';
 
+it('keeps targeted lots separate from order status and never promises availability', async () => {
+  const pinia = createPinia();
+  const store = useOrderInspection(pinia);
+  const observed = '2026-01-02T12:00:00Z';
+  const inspect = vi
+    .spyOn(api, 'checkPosition')
+    .mockResolvedValueOnce({
+      ticker: 'AAA',
+      position_id: '101',
+      position_quantity: '0.125',
+      position_as_of: observed,
+      lots_observed_at: observed,
+      lots: [{ lot_id: '001', acquired_date: '2025-01-01', remaining: '0.125' }],
+      open_orders: {
+        observed_at: observed,
+        messages: [],
+        orders: [
+          {
+            order_id: '1',
+            order_type: 'EQ',
+            messages: [],
+            details: [
+              {
+                status: 'OPEN',
+                messages: [],
+                legs: [
+                  {
+                    symbol: 'AAA',
+                    security_type: 'EQ',
+                    action: 'SELL',
+                    ordered: '0.125',
+                    filled: '0.025',
+                    progress: 'Partially filled',
+                    average_price: '12.34',
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    })
+    .mockRejectedValue(new ApiError('offline', 'Check connection'));
+  await Promise.all([store.inspect('AAA'), store.inspect('AAA')]);
+  expect(inspect).toHaveBeenCalledTimes(1);
+  expect(store.latest).toBeNull();
+  const html = await renderToString(createSSRApp(OrderInspection).use(pinia));
+  expect(html).toContain('Lot 001');
+  expect(html).toContain('0.125 remaining');
+  expect(html).toContain('Lot holds and executable shares are unknown');
+  expect(html).toContain('Average price: 12.34');
+  expect(html).toContain('Partially filled');
+  const status = html.match(/<p role="status">(.*?)<\/p>/s)?.[1];
+  expect(status).toContain('Position 101');
+  expect(status).not.toContain('Lot 001');
+  await store.inspect(' aaa ');
+  const stale = await renderToString(createSSRApp(OrderInspection).use(pinia));
+  expect(stale).toContain('Stale results');
+  expect(stale).toContain('Check connection');
+  expect(stale).toContain('Lot 001');
+  await store.inspect('BBB');
+  expect(store.position).toBeNull();
+});
 it('only checks on request and keeps dated evidence after failed or empty checks', async () => {
   const pinia = createPinia();
   const store = useOrderInspection(pinia);

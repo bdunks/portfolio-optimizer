@@ -172,6 +172,12 @@ export type HealthResponse = {
   "order_submission_enabled": false;
 };
 
+export type InspectedLot = {
+  "lot_id": string;
+  "acquired_date": string;
+  "remaining": string;
+};
+
 export type LotCacheStatusResponse = {
   "freshness": "unknown" | "current" | "stale";
   "current_generation": number | null;
@@ -453,6 +459,16 @@ export type PortfolioReadyResponse = {
   "allocation": AllocationResponse;
   "current_sleeves"?: Array<CurrentSleeveResponse> | null;
   "us_transition": USTransitionResponse | null;
+};
+
+export type PositionCheckResponse = {
+  "ticker": string;
+  "position_id": string;
+  "position_quantity": string;
+  "position_as_of": string;
+  "lots_observed_at": string;
+  "lots": Array<InspectedLot>;
+  "open_orders": OrderCheckResponse;
 };
 
 export type PositionResponse = {
@@ -1238,6 +1254,23 @@ export interface ApiOperations {
     request: never;
     responses: {
       "200": OrderCheckResponse;
+      "403": ErrorEnvelope;
+      "404": ErrorEnvelope;
+      "409": ErrorEnvelope;
+      "422": ErrorEnvelope;
+      "500": ErrorEnvelope;
+      "502": ErrorEnvelope;
+      "503": ErrorEnvelope;
+    };
+  };
+  "POST /api/v1/orders/check-position": {
+    path: Record<never, never>;
+    query: {
+  "ticker": string;
+};
+    request: never;
+    responses: {
+      "200": PositionCheckResponse;
       "403": ErrorEnvelope;
       "404": ErrorEnvelope;
       "409": ErrorEnvelope;

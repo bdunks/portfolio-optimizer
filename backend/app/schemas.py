@@ -438,6 +438,22 @@ class PriceRefreshResponse(StrictModel):
     prices_updated_at: datetime
 
 
+class InspectedLot(StrictModel):
+    lot_id: str
+    acquired_date: date
+    remaining: str
+
+
+class PositionCheckResponse(StrictModel):
+    ticker: str
+    position_id: str
+    position_quantity: str
+    position_as_of: datetime
+    lots_observed_at: datetime
+    lots: list[InspectedLot]
+    open_orders: OrderCheckResponse
+
+
 class PositionResponse(StrictModel):
     ticker: str
     asset_type: Literal["EQUITY", "ETF", "UNCLASSIFIED"]

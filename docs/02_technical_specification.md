@@ -240,6 +240,7 @@ All routes live under `/api/v1` (except `/health`) and return the error envelope
 | `GET /api/v1/activity` | Filterable activity history for syncs, policy saves, and optimizer runs and basket selections |
 | `DELETE /api/v1/activity` | Bodyless; rejects filters. Returns `204` after one transaction deletes every event and saved run/basket, not financial or transition records (§4.1). |
 | `POST /api/v1/orders/check` | Explicit read-only Activity check of the managed account’s paged List Orders. Returns observation time, orders, detail statuses, instrument quantities and messages without publishing a portfolio or placing orders. |
+| `POST /api/v1/orders/check-position?ticker=…` | Explicit Activity inspection of one synced stock or ETF. Reconcile exact lot quantities and known acquisition dates. Require fresh position summaries for stale position IDs, changed quantities or new lot IDs. A newly observed ID does not establish continuity with a prior lot. Return dated remaining quantities and symbol-filtered open or unresolved orders. Neither order quantities nor remaining shares establish lot holds or executable availability. No publication. |
 | `POST /api/v1/orders/{leg_id}/preview` | Currently disabled (`503 order_workflow_unavailable`) |
 | `POST /api/v1/orders/{leg_id}/submit` | Currently disabled (`503 order_workflow_unavailable`) |
 

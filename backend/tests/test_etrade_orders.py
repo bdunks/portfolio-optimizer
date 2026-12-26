@@ -62,10 +62,26 @@ def test_check_orders_pages_only_on_bound_path_and_preserves_evidence() -> None:
     ]
 
 
+def test_order_amounts_preserve_exact_estimates_and_distinguish_zero_from_missing() -> None:
+    leg = {**LEG, "estimatedCommission": 0, "estimatedFees": "0.013"}
+    rows = [order(1, orderValue="123.4567890123456789", Instrument=[leg]), order(2)]
+    reader, *_ = adapter(
+        [response(ACCOUNTS), response({"OrdersResponse": {"Order": rows}})], configured="bound"
+    )
+    reported, missing = (row.details[0] for row in reader.check_orders().orders)
+    assert reported.order_value == "123.4567890123456789"
+    assert reported.legs[0].estimated_commission == "0"
+    assert reported.legs[0].estimated_fees == "0.013"
+    assert missing.order_value is None
+    assert missing.legs[0].estimated_commission is None
+    assert missing.legs[0].estimated_fees is None
+
+
 @pytest.mark.parametrize(
     ("page", "code"),
     [
         ({"Order": [order(1, accountId="111")]}, "etrade_orders_account"),
+        ({"Order": [order(1, orderValue="NaN")]}, "etrade_read_quantity_invalid"),
         ({"Order": [order(1), order(1)]}, "etrade_orders_duplicate"),
         (
             {

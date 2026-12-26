@@ -191,7 +191,8 @@ def test_order_probes_are_unavailable_without_debug_recording(
 
 
 @pytest.mark.parametrize(
-    "path", ["check", "check-activity?order_id=1", "check-position?ticker=AAA"]
+    "path",
+    ["check", "check-activity?order_id=1", "check-position?ticker=AAA", "check-funding?ticker=AAA"],
 )
 def test_order_check_requires_etrade(seeded_client: tuple[FastAPI, TestClient], path: str) -> None:
     _, client = seeded_client

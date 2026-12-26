@@ -248,6 +248,147 @@ def _raise_code(operation: Callable[[], object], code: str) -> AppError:
     return captured.value
 
 
+def test_order_funding_reports_holds_without_adjusting_cash_or_promoting_closing_quote() -> None:
+    balance = _balance_payload(
+        computed={
+            "cashAvailableForInvestment": "100.00",
+            "settledCashForInvestment": "100.00",
+            "fundsWithheldFromPurchasePower": "3.50",
+            "fundsWithheldFromWithdrawal": 0,
+            "unSettledCashForInvestment": "7.25",
+            "OpenCalls": {"cashCall": "-0.00"},
+        }
+    )
+    response = balance["BalanceResponse"]
+    assert isinstance(response, dict)
+    response["Cash"] = {"fundsForOpenOrdersCash": "10.123456789012345678"}
+    prior = NOW - timedelta(days=1)
+    quote = _quote("AAA", date_time_utc=_epoch_seconds(prior), status="CLOSING")
+    reader, _, _ = _adapter(
+        [
+            _response(_account_payload()),
+            _response(status=204),
+            _response(balance),
+            _response(_quote_payload(quote)),
+        ]
+    )
+    result = reader.check_funding("AAA")
+    assert result.investable_cash_usd == result.settled_buying_power_usd == "100.00"
+    assert result.open_order_cash_usd == "10.123456789012345678"
+    assert result.withheld_purchase_power_usd == "3.50"
+    assert result.withheld_withdrawal_usd == "0"
+    assert result.unsettled_cash_usd == "7.25"
+    assert result.cash_call_usd == "0.00"
+    assert result.quote_status == "CLOSING"
+    assert result.quote_as_of == prior
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "code"),
+    [
+        ("Cash", [], "etrade_read_response_malformed"),
+        ("OpenCalls", [], "etrade_read_response_malformed"),
+        ("OpenCalls", {"cashCall": "NaN"}, "etrade_read_quantity_invalid"),
+    ],
+)
+def test_order_funding_rejects_malformed_balance_evidence(
+    field: str, value: object, code: str
+) -> None:
+    balance = _balance_payload()
+    response = balance["BalanceResponse"]
+    assert isinstance(response, dict)
+    parent = response if field == "Cash" else response["Computed"]
+    parent[field] = value
+    reader, _, _ = _adapter(
+        [_response(_account_payload()), _response(status=204), _response(balance)]
+    )
+    _raise_code(lambda: reader.check_funding("AAA"), code)
+
+
+@pytest.mark.parametrize("missing", [True, False])
+def test_order_funding_keeps_quote_gaps_and_source_times_explicit(missing: bool) -> None:
+    quotes = (
+        _response(status=204)
+        if missing
+        else _response(_quote_payload(_quote("AAA", date_time_utc=_MISSING, status="DELAYED")))
+    )
+    reader, _, _ = _adapter(
+        [
+            _response(_account_payload()),
+            _response(status=204),
+            _response(_balance_payload()),
+            quotes,
+        ]
+    )
+    result = reader.check_funding("AAA")
+    assert result.balance_as_of == _EPOCH + timedelta(milliseconds=1_797_912_345_678)
+    assert result.balance_observed_at == result.quote_observed_at == NOW
+    assert result.quote_as_of is None
+    assert result.quote_quality == ("missing" if missing else "unusable")
+    assert result.last_trade_usd == (None if missing else "10.02")
+    assert result.quote_status == (None if missing else "DELAYED")
+
+
+def test_order_funding_accepts_null_key_and_preserves_zero_scale_without_blank_status() -> None:
+    balance = _balance_payload(
+        computed={"cashAvailableForInvestment": "-0.00", "settledCashForInvestment": "-0.000"}
+    )
+    response = balance["BalanceResponse"]
+    assert isinstance(response, dict)
+    response["accountIdKey"] = None
+    cash: dict[str, object] = {"fundsForOpenOrdersCash": None}
+    response["Cash"] = cash
+    reader, _, _ = _adapter(
+        [
+            _response(_account_payload()),
+            _response(status=204),
+            _response(balance),
+            _response(_quote_payload(_quote("AAA", status="  ", last="-0.0000"))),
+        ]
+    )
+    result = reader.check_funding("AAA")
+    assert result.investable_cash_usd == "0.00"
+    assert result.settled_buying_power_usd == "0.000"
+    assert result.open_order_cash_usd is None
+    assert result.withheld_purchase_power_usd is None
+    assert result.withheld_withdrawal_usd is None
+    assert result.unsettled_cash_usd is None
+    assert result.cash_call_usd is None
+    assert result.last_trade_usd == "0.0000"
+    assert result.quote_quality == "unusable"
+    assert result.quote_status is None
+
+
+def test_order_funding_rejects_non_string_quote_status() -> None:
+    reader, _, _ = _adapter(
+        [
+            _response(_account_payload()),
+            _response(status=204),
+            _response(_balance_payload()),
+            _response(_quote_payload(_quote("AAA", status=False))),
+        ]
+    )
+    _raise_code(lambda: reader.check_funding("AAA"), "etrade_read_quotes_malformed")
+
+
+@pytest.mark.parametrize(
+    ("key", "code"),
+    [
+        ("other", "etrade_read_balance_account_mismatch"),
+        ("", "etrade_read_account_id_invalid"),
+    ],
+)
+def test_order_funding_rejects_invalid_balance_key_before_quote(key: str, code: str) -> None:
+    balance = _balance_payload()
+    response = balance["BalanceResponse"]
+    assert isinstance(response, dict)
+    response["accountIdKey"] = key
+    reader, _, _ = _adapter(
+        [_response(_account_payload()), _response(status=204), _response(balance)]
+    )
+    _raise_code(lambda: reader.check_funding("AAA"), code)
+
+
 def test_balances_preserve_exact_distinct_values_identity_metadata_and_never_publish() -> None:
     quote_response = _quote_payload(_quote("AAA"))
     reader, _, transport = _adapter(
@@ -450,6 +591,8 @@ def test_empty_missing_and_unusable_quote_coverage_is_explicit() -> None:
 def test_bad_quote_timestamps_fail_closed() -> None:
     cases: list[tuple[object, str]] = [
         ("not-an-epoch", "unusable"),
+        (0, "unusable"),
+        (-1, "unusable"),
         (Decimal("1797912345.5"), "unusable"),
         (_MISSING, "unusable"),
     ]

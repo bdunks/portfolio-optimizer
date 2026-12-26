@@ -843,6 +843,58 @@ def _synced_position_client(
         engine.dispose()
 
 
+@pytest.mark.parametrize("foreign_quote", [False, True])
+def test_order_funding_checks_all_orders_and_only_ticket_quote_without_publishing(
+    app_factory: AppFactory, tmp_path: Path, foreign_quote: bool
+) -> None:
+    leg = {"Product": {"symbol": "AAA", "securityType": "EQ"}, "orderAction": "BUY"}
+    detail = {"status": "OPEN", "Instrument": [leg]}
+    order = {"orderId": 1, "orderType": "EQ", "OrderDetail": [detail]}
+    computed = {
+        "cashAvailableForInvestment": "30.123456789012345678",
+        "settledCashForInvestment": "10.50",
+    }
+    prior = NOW - timedelta(days=3)
+    quote = _quote(
+        "AAA" if foreign_quote else "BBB", timestamp=_epoch_seconds(prior), last=Decimal("5.25")
+    )
+    quote["quoteStatus"] = "DELAYED"
+    responses = [
+        *_successful_cycle(),
+        _response(_accounts(_account())),
+        _response({"OrdersResponse": {"Order": [order]}}),
+        _response({"BalanceResponse": {"accountId": ACCOUNT_ID, "Computed": computed}}),
+        _response(_quote_response(quote)),
+    ]
+    with _synced_position_client(app_factory, tmp_path, responses) as (client, factory, transport):
+        before = _financial_signature(factory)
+        start = len(transport.calls)
+        path = "/api/v1/orders/check-funding?ticker="
+        for invalid in ("AAA,BBB", "AAA&ticker=BBB", "..", "AAA/BBB"):
+            assert client.post(path + invalid).status_code == 422
+        assert len(transport.calls) == start
+        result = client.post(path + "bbb")
+        assert _financial_signature(factory) == before
+        if foreign_quote:
+            assert result.status_code == 422
+            assert result.json()["code"] == "etrade_read_quote_symbol_foreign"
+            return
+        assert result.status_code == 200, result.text
+        data = result.json()
+        assert data["ticker"] == "BBB"
+        assert data["listing"]["orders"][0]["details"][0]["legs"][0]["symbol"] == "AAA"
+        assert data["investable_cash_usd"] == "30.123456789012345678"
+        assert data["settled_buying_power_usd"] == "10.50"
+        assert data["balance_as_of"] is None
+        assert datetime.fromisoformat(data["quote_as_of"]) == prior
+        assert data["quote_status"] == "DELAYED"
+        assert data["last_trade_usd"] == "5.25"
+        calls = transport.calls[start:]
+        assert len(calls) == 4
+        assert all(call.method == "GET" for call in calls)
+        assert (calls[-1].url or "").endswith("/market/quote/BBB?detailFlag=FUNDAMENTAL")
+
+
 def test_order_activity_widens_to_published_history_without_changing_snapshot(
     app_factory: AppFactory, tmp_path: Path
 ) -> None:

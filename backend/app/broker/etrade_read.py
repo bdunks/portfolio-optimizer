@@ -40,6 +40,7 @@ from app.schemas import (
     BrokerOrderLeg,
     BrokerSnapshot,
     CoverageInput,
+    FundingCheckResponse,
     InspectedLot,
     LotInput,
     ObservedFill,
@@ -793,6 +794,52 @@ class EtradeReadAdapter:
     def check_orders(self) -> OrderCheckResponse:
         return self._list_orders(self._order_account())
 
+    def check_funding(self, ticker: str) -> FundingCheckResponse:
+        ticker = ticker.strip()
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]{0,31}", ticker):
+            _fail("etrade_funding_ticker_invalid", "Enter one stock or ETF ticker.", 422)
+        ticker = ticker.upper()
+        account = self._order_account()
+        listing = self._list_orders(account)
+        balance = self._fetch_balances(account)
+        computed = _as_mapping(balance.source_fields["Computed"], "computed balance")
+        cash = balance.source_fields.get("Cash")
+        calls = computed.get("OpenCalls")
+        open_order_cash = _funding_amount(
+            _as_mapping(cash, "cash balance") if cash is not None else {}, "fundsForOpenOrdersCash"
+        )
+        withheld_purchase = _funding_amount(computed, "fundsWithheldFromPurchasePower")
+        withheld_withdrawal = _funding_amount(computed, "fundsWithheldFromWithdrawal")
+        unsettled_cash = _funding_amount(computed, "unSettledCashForInvestment")
+        cash_call = _funding_amount(
+            _as_mapping(calls, "open calls") if calls is not None else {}, "cashCall"
+        )
+        quotes = self.get_quotes((), (ticker,))
+        quote = quotes.records[0] if quotes.records else None
+        status = quote.quote_status_source if quote else None
+        if status is not None and not isinstance(status, str):
+            _fail("etrade_read_quotes_malformed", "E*TRADE quote status is invalid.")
+        return FundingCheckResponse(
+            ticker=ticker,
+            listing=listing,
+            investable_cash_usd=format(balance.cash_usd, "zf"),
+            settled_buying_power_usd=format(balance.settled_cash_for_investment_usd, "zf"),
+            open_order_cash_usd=open_order_cash,
+            withheld_purchase_power_usd=withheld_purchase,
+            withheld_withdrawal_usd=withheld_withdrawal,
+            unsettled_cash_usd=unsettled_cash,
+            cash_call_usd=cash_call,
+            balance_as_of=balance.as_of if balance.as_of_source is not None else None,
+            balance_observed_at=balance.received_at,
+            quote_observed_at=quote.received_at if quote else quotes.completed_at,
+            quote_as_of=quote.as_of if quote else None,
+            quote_status=status if status and status.strip() else None,
+            last_trade_usd=format(quote.last_usd, "zf")
+            if quote and quote.last_usd is not None
+            else None,
+            quote_quality=quote.quality if quote else "missing",
+        )
+
     def check_activity(self, order_id: str) -> OrderActivityResponse:
         if not _valid_order_id(order_id):
             _fail("invalid_order_id", "Select a valid E*TRADE order ID.")
@@ -1287,7 +1334,10 @@ class EtradeReadAdapter:
                 "E*TRADE balance account identity is missing.",
             )
         returned_account_id = _identifier(account_id_source, "balance account ID", maximum=128)
-        if returned_account_id != account.account_id:
+        if returned_account_id != account.account_id or (
+            response.get("accountIdKey") is not None
+            and _validate_account_key(response["accountIdKey"]) != account.account_id_key
+        ):
             _fail(
                 "etrade_read_balance_account_mismatch",
                 "E*TRADE returned balances for a different account.",
@@ -1324,6 +1374,7 @@ class EtradeReadAdapter:
                 "accountId": account_id_source,
                 "asOfDate": as_of_source,
                 "Computed": computed,
+                "Cash": response.get("Cash"),
             },
         )
 
@@ -1847,6 +1898,11 @@ def _fail(code: str, message: str, status_code: int = 422) -> NoReturn:
     raise AppError(code, message, status_code=status_code)
 
 
+def _funding_amount(row: Mapping[str, object], field: str) -> str | None:
+    value = row.get(field)
+    return format(_decimal(value, field), "zf") if value is not None else None
+
+
 def _as_mapping(value: object, field: str) -> dict[str, object]:
     if not isinstance(value, dict) or any(not isinstance(key, str) for key in value):
         _fail("etrade_read_response_malformed", f"E*TRADE {field} is malformed.")
@@ -1931,6 +1987,11 @@ def _reported_instant(value: object) -> datetime | None:
     return None
 
 
+def _order_amount(row: Mapping[str, object], field: str) -> str | None:
+    value = row.get(field)
+    return canonical_decimal(_decimal(value, field)) if value is not None else None
+
+
 def _decode_order(
     row: Mapping[str, object], account: EtradeAccountCandidate, *, per_fill: bool = False
 ) -> BrokerOrder:
@@ -1950,6 +2011,7 @@ def _decode_order(
         details.append(
             BrokerOrderDetail(
                 order_number=_order_number(detail.get("orderNumber")),
+                order_value=_order_amount(detail, "orderValue"),
                 placed_at=_reported_instant(detail.get("placedTime")),
                 executed_at=_reported_instant(detail.get("executedTime")),
                 status=status,
@@ -2008,6 +2070,8 @@ def _order_leg(item: Mapping[str, object], status: str, *, per_fill: bool) -> Br
         ordered=canonical_decimal(ordered) if ordered is not None else None,
         filled=canonical_decimal(filled) if filled is not None else None,
         average_price=canonical_decimal(price) if price is not None else None,
+        estimated_commission=_order_amount(item, "estimatedCommission"),
+        estimated_fees=_order_amount(item, "estimatedFees"),
         progress=progress,
     )
 
@@ -2494,7 +2558,7 @@ def _balance_as_of_datetime(source_milliseconds: int) -> datetime:
 
 
 def _quote_time(value: object) -> datetime | None:
-    if isinstance(value, bool) or not isinstance(value, int):
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
         return None
     try:
         return _UTC_EPOCH + timedelta(seconds=value)

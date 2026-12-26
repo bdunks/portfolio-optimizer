@@ -48,6 +48,7 @@ export type BrokerOrderDetail = {
   "messages": Array<string>;
   "legs": Array<BrokerOrderLeg>;
   "order_number"?: string | null;
+  "order_value"?: string | null;
   "placed_at"?: string | null;
   "executed_at"?: string | null;
 };
@@ -60,6 +61,8 @@ export type BrokerOrderLeg = {
   "filled": string | null;
   "average_price": string | null;
   "progress": string;
+  "estimated_commission"?: string | null;
+  "estimated_fees"?: string | null;
 };
 
 export type CoverageResponse = {
@@ -153,6 +156,25 @@ export type FrozenRunDisplayContextResponse = {
   "transition_revision"?: number | null;
   "provisional_transition"?: TransitionBudgetResponse | null;
   "unavailable_reason": string | null;
+};
+
+export type FundingCheckResponse = {
+  "ticker": string;
+  "listing": OrderCheckResponse;
+  "investable_cash_usd": string;
+  "settled_buying_power_usd": string;
+  "open_order_cash_usd": string | null;
+  "withheld_purchase_power_usd": string | null;
+  "withheld_withdrawal_usd": string | null;
+  "unsettled_cash_usd": string | null;
+  "cash_call_usd": string | null;
+  "balance_as_of": string | null;
+  "balance_observed_at": string;
+  "quote_observed_at": string;
+  "quote_as_of": string | null;
+  "quote_status": string | null;
+  "last_trade_usd": string | null;
+  "quote_quality": "good" | "missing" | "unusable";
 };
 
 export type GroupImpactResponse = {
@@ -1306,6 +1328,23 @@ export interface ApiOperations {
     request: never;
     responses: {
       "200": OrderCheckResponse;
+      "403": ErrorEnvelope;
+      "404": ErrorEnvelope;
+      "409": ErrorEnvelope;
+      "422": ErrorEnvelope;
+      "500": ErrorEnvelope;
+      "502": ErrorEnvelope;
+      "503": ErrorEnvelope;
+    };
+  };
+  "POST /api/v1/orders/check-funding": {
+    path: Record<never, never>;
+    query: {
+  "ticker": string;
+};
+    request: never;
+    responses: {
+      "200": FundingCheckResponse;
       "403": ErrorEnvelope;
       "404": ErrorEnvelope;
       "409": ErrorEnvelope;

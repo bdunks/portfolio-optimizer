@@ -413,6 +413,8 @@ class BrokerOrderLeg(StrictModel):
     filled: str | None
     average_price: str | None
     progress: str
+    estimated_commission: str | None = None
+    estimated_fees: str | None = None
 
 
 class BrokerOrderDetail(StrictModel):
@@ -420,6 +422,7 @@ class BrokerOrderDetail(StrictModel):
     messages: list[str]
     legs: list[BrokerOrderLeg]
     order_number: str | None = None
+    order_value: str | None = None
     placed_at: datetime | None = None
     executed_at: datetime | None = None
 
@@ -435,6 +438,25 @@ class OrderCheckResponse(StrictModel):
     observed_at: datetime
     orders: list[BrokerOrder]
     messages: list[str]
+
+
+class FundingCheckResponse(StrictModel):
+    ticker: str
+    listing: OrderCheckResponse
+    investable_cash_usd: str
+    settled_buying_power_usd: str
+    open_order_cash_usd: str | None
+    withheld_purchase_power_usd: str | None
+    withheld_withdrawal_usd: str | None
+    unsettled_cash_usd: str | None
+    cash_call_usd: str | None
+    balance_as_of: datetime | None
+    balance_observed_at: datetime
+    quote_observed_at: datetime
+    quote_as_of: datetime | None
+    quote_status: str | None
+    last_trade_usd: str | None
+    quote_quality: Literal["good", "missing", "unusable"]
 
 
 class TransactionDetailEvidence(StrictModel):

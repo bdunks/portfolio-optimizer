@@ -248,6 +248,17 @@
             ],
             "title": "Order Number"
           },
+          "order_value": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Order Value"
+          },
           "placed_at": {
             "anyOf": [
               {
@@ -290,6 +301,28 @@
               }
             ],
             "title": "Average Price"
+          },
+          "estimated_commission": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Estimated Commission"
+          },
+          "estimated_fees": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Estimated Fees"
           },
           "filled": {
             "anyOf": [
@@ -983,6 +1016,166 @@
           "unavailable_reason"
         ],
         "title": "FrozenRunDisplayContextResponse",
+        "type": "object"
+      },
+      "FundingCheckResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "balance_as_of": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Balance As Of"
+          },
+          "balance_observed_at": {
+            "format": "date-time",
+            "title": "Balance Observed At",
+            "type": "string"
+          },
+          "cash_call_usd": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cash Call Usd"
+          },
+          "investable_cash_usd": {
+            "title": "Investable Cash Usd",
+            "type": "string"
+          },
+          "last_trade_usd": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Trade Usd"
+          },
+          "listing": {
+            "$ref": "#/components/schemas/OrderCheckResponse"
+          },
+          "open_order_cash_usd": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Open Order Cash Usd"
+          },
+          "quote_as_of": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Quote As Of"
+          },
+          "quote_observed_at": {
+            "format": "date-time",
+            "title": "Quote Observed At",
+            "type": "string"
+          },
+          "quote_quality": {
+            "enum": [
+              "good",
+              "missing",
+              "unusable"
+            ],
+            "title": "Quote Quality",
+            "type": "string"
+          },
+          "quote_status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Quote Status"
+          },
+          "settled_buying_power_usd": {
+            "title": "Settled Buying Power Usd",
+            "type": "string"
+          },
+          "ticker": {
+            "title": "Ticker",
+            "type": "string"
+          },
+          "unsettled_cash_usd": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unsettled Cash Usd"
+          },
+          "withheld_purchase_power_usd": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Withheld Purchase Power Usd"
+          },
+          "withheld_withdrawal_usd": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Withheld Withdrawal Usd"
+          }
+        },
+        "required": [
+          "ticker",
+          "listing",
+          "investable_cash_usd",
+          "settled_buying_power_usd",
+          "open_order_cash_usd",
+          "withheld_purchase_power_usd",
+          "withheld_withdrawal_usd",
+          "unsettled_cash_usd",
+          "cash_call_usd",
+          "balance_as_of",
+          "balance_observed_at",
+          "quote_observed_at",
+          "quote_as_of",
+          "quote_status",
+          "last_trade_usd",
+          "quote_quality"
+        ],
+        "title": "FundingCheckResponse",
         "type": "object"
       },
       "GroupImpactResponse": {
@@ -7108,6 +7301,105 @@
           }
         },
         "summary": "Check Activity"
+      }
+    },
+    "/api/v1/orders/check-funding": {
+      "post": {
+        "operationId": "check_funding_api_v1_orders_check_funding_post",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "ticker",
+            "required": true,
+            "schema": {
+              "title": "Ticker",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FundingCheckResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Consistent API error envelope"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Consistent API error envelope"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Consistent API error envelope"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Consistent API error envelope"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Consistent API error envelope"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Consistent API error envelope"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Consistent API error envelope"
+          }
+        },
+        "summary": "Check Funding"
       }
     },
     "/api/v1/orders/check-position": {

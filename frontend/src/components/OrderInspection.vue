@@ -223,18 +223,143 @@
       @submit.prevent="store.inspect(ticker)"
     >
       <label class="grid gap-1 font-medium">
-        Held ticker
-        <Input v-model="ticker" maxlength="32" required :disabled="store.inspecting" />
+        Ticker
+        <Input v-model="ticker" maxlength="32" required :disabled="store.busy" />
       </label>
+      <Button variant="outline" size="sm" type="submit" :disabled="store.busy || !ticker.trim()">
+        {{ store.inspecting ? 'Checking…' : 'Check lots & open orders' }}
+      </Button>
       <Button
         variant="outline"
         size="sm"
-        type="submit"
-        :disabled="store.inspecting || !ticker.trim()"
+        type="button"
+        :disabled="store.busy || !ticker.trim()"
+        @click="store.checkFunding()"
       >
-        {{ store.inspecting ? 'Checking…' : 'Check lots & open orders' }}
+        {{ store.checkingFunding ? 'Checking funding…' : 'Check funding' }}
       </Button>
+      <p class="basis-full text-muted-foreground">
+        Funding checks account-wide orders and quotes this ticker. Only the lot check requires a
+        holding.
+      </p>
     </form>
+    <ApiActionError :error="store.fundingError" title="Funding check failed" />
+    <section
+      v-if="funding"
+      aria-labelledby="funding-evidence"
+      class="grid gap-2 border-t pt-3 tabular-nums"
+    >
+      <h3 id="funding-evidence" class="font-semibold">
+        <span role="status">{{ funding.ticker }} funding evidence · Funding not confirmed</span>
+      </h3>
+      <dl class="flex flex-wrap gap-x-6 gap-y-2">
+        <div>
+          <dt>Reported investable cash (USD)</dt>
+          <dd class="font-medium">{{ funding.investable_cash_usd }}</dd>
+        </div>
+        <div>
+          <dt>Reported settled buying power (USD)</dt>
+          <dd class="font-medium">{{ funding.settled_buying_power_usd }}</dd>
+        </div>
+      </dl>
+      <h4 class="font-medium">Other reported balance figures</h4>
+      <dl class="flex flex-wrap gap-x-6 gap-y-2">
+        <div>
+          <dt>Cash for open orders (USD)</dt>
+          <dd class="font-medium">{{ funding.open_order_cash_usd ?? 'Unavailable' }}</dd>
+        </div>
+        <div>
+          <dt>Cash withheld from purchase power (USD)</dt>
+          <dd class="font-medium">{{ funding.withheld_purchase_power_usd ?? 'Unavailable' }}</dd>
+        </div>
+        <div>
+          <dt>Cash withheld from withdrawals (USD)</dt>
+          <dd class="font-medium">{{ funding.withheld_withdrawal_usd ?? 'Unavailable' }}</dd>
+        </div>
+        <div>
+          <dt>Unsettled cash for investment (USD)</dt>
+          <dd class="font-medium">{{ funding.unsettled_cash_usd ?? 'Unavailable' }}</dd>
+        </div>
+        <div>
+          <dt>Cash call (USD)</dt>
+          <dd class="font-medium">{{ funding.cash_call_usd ?? 'Unavailable' }}</dd>
+        </div>
+      </dl>
+      <p>
+        Balance as of {{ fundingTime(funding.balance_as_of) }} · Observed
+        {{ fundingTime(funding.balance_observed_at) }}
+      </p>
+      <p class="text-muted-foreground">
+        Withdrawal holds are reported separately from purchase-power holds. It is unknown which
+        holds, if any, are already reflected in the reported balances. A reported zero does not rule
+        out obligations or confirm settlement.
+      </p>
+      <p>
+        <strong v-if="funding.quote_quality === 'missing'">Quote missing.</strong>
+        <strong v-else-if="funding.quote_quality === 'unusable'">Quote unusable.</strong>
+        <strong v-if="funding.last_trade_usd !== null">
+          Reported last trade (USD): {{ funding.last_trade_usd }}
+        </strong>
+        <span v-if="funding.last_trade_usd !== null"> · </span>
+        Quote as of {{ fundingTime(funding.quote_as_of) }} · Observed
+        {{ fundingTime(funding.quote_observed_at) }} · Broker status:
+        {{ funding.quote_status ?? 'Unavailable' }}
+        <span v-if="funding.quote_status === 'CLOSING'"> · Closing quote, not live.</span>
+      </p>
+      <p class="text-muted-foreground">
+        A last trade may be delayed or from an earlier session, including when the market is closed.
+        It does not establish a current executable price.
+      </p>
+      <h4 class="font-medium">Account-wide orders relevant to funding</h4>
+      <p>Orders observed {{ fundingTime(funding.listing.observed_at) }}</p>
+      <p v-for="(message, index) in funding.listing.messages" :key="index">{{ message }}</p>
+      <p v-if="!obligations.length">
+        No relevant orders found in the available observations. This does not confirm that there are
+        no holds or obligations.
+      </p>
+      <ul v-else class="grid gap-2">
+        <li v-for="{ order, seen, presentInLatest, details } in obligations" :key="order.order_id">
+          <p class="font-medium">
+            Order {{ order.order_id }}
+            <span v-if="!presentInLatest">
+              · Not returned on this check; last seen {{ fundingTime(seen) }}. No outcome inferred.
+            </span>
+          </p>
+          <p v-for="(message, index) in order.messages" :key="index">{{ message }}</p>
+          <p v-if="!details.length">Order details unavailable.</p>
+          <div v-for="(detail, index) in details" :key="index" class="mt-1">
+            <p>
+              {{ statusLabel(detail.status) }}
+              <span v-if="detail.status === 'EXECUTED'"> · Settlement unverified</span>
+              · Reported order value (estimate, USD): {{ detail.order_value ?? 'Unavailable' }}
+            </p>
+            <p v-if="detail.placed_at || detail.executed_at" class="flex flex-wrap gap-x-4">
+              <span v-if="detail.placed_at">Placed {{ fundingTime(detail.placed_at) }}</span>
+              <span v-if="detail.executed_at">Executed {{ fundingTime(detail.executed_at) }}</span>
+            </p>
+            <p v-if="!detail.legs.length">Instruments unavailable.</p>
+            <p v-for="(leg, i) in detail.legs" :key="i">
+              {{ leg.action }} {{ leg.symbol }}
+              <span v-if="leg.security_type !== 'EQ'">({{ leg.security_type }})</span>
+              · Filled {{ leg.filled ?? 'Unknown' }} of {{ leg.ordered ?? 'Unknown' }} ordered ·
+              {{ leg.progress }}
+              <span v-if="leg.average_price !== null">
+                · Average fill price: {{ leg.average_price }}</span
+              >
+              · Estimated commission (USD): {{ leg.estimated_commission ?? 'Unavailable' }} ·
+              Estimated fees (USD):
+              {{ leg.estimated_fees ?? 'Unavailable' }}
+            </p>
+            <p v-for="(message, i) in detail.messages" :key="i">{{ message }}</p>
+          </div>
+        </li>
+      </ul>
+      <p class="text-muted-foreground">
+        Actual BUY costs and fees are unverified. Broker estimates are not actual debits, proceeds
+        or holds. SELL orders and fills do not establish spendable proceeds; settlement is
+        unverified. No deductions or net funding are calculated.
+      </p>
+    </section>
     <ApiActionError :error="store.positionError" title="Position check failed" />
     <div v-if="store.position" class="grid gap-2 tabular-nums">
       <p role="status">
@@ -279,7 +404,8 @@
 
 <script setup lang="ts">
 import { active as recording } from '@/services/debug-reads';
-import { computed, ref } from 'vue';
+import { computed } from 'vue';
+import { storeToRefs } from 'pinia';
 import { Input } from '@/components/ui/input';
 import ApiActionError from '@/components/ApiActionError.vue';
 import { Button } from '@/components/ui/button';
@@ -287,8 +413,24 @@ import { useOrderInspection } from '@/stores/order-inspection';
 import type { BrokerOrder } from '@/types/api';
 import { formatEasternInstant } from '@/utils/date-display';
 
-const ticker = ref('');
 const store = useOrderInspection();
+const { ticker, funding } = storeToRefs(store);
+const fundingTime = (value: string | null | undefined) => formatEasternInstant(value, 'second');
+const terminalWithoutExecution = new Set(['CANCELLED', 'EXPIRED', 'REJECTED']);
+const obligations = computed(() =>
+  store.observations.flatMap((entry) => {
+    const { order } = entry;
+    const details = order.details.filter(
+      ({ status, legs, messages }) =>
+        !terminalWithoutExecution.has(status) ||
+        !!order.messages.length ||
+        !!messages.length ||
+        !legs.length ||
+        legs.some(({ progress }) => progress !== 'No fills reported'),
+    );
+    return details.length || !order.details.length ? [{ ...entry, details }] : [];
+  }),
+);
 const observations = computed(() =>
   store.observations.map((entry) => ({
     ...entry,

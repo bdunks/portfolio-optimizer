@@ -1,6 +1,6 @@
 export const easternTimeZone = 'America/New_York';
 
-const easternInstant = new Intl.DateTimeFormat('en-US', {
+const easternInstantOptions = {
   timeZone: easternTimeZone,
   year: 'numeric',
   month: 'short',
@@ -8,6 +8,11 @@ const easternInstant = new Intl.DateTimeFormat('en-US', {
   hour: 'numeric',
   minute: '2-digit',
   hour12: true,
+} satisfies Intl.DateTimeFormatOptions;
+const easternInstant = new Intl.DateTimeFormat('en-US', easternInstantOptions);
+const easternInstantSeconds = new Intl.DateTimeFormat('en-US', {
+  ...easternInstantOptions,
+  second: '2-digit',
 });
 const calendarDatePattern = /^\d{4}-\d{2}-\d{2}$/;
 const offsetInstantPattern =
@@ -24,10 +29,14 @@ export function formatCalendarDate(value: string | null | undefined): string {
   return value && isCalendarDate(value) ? value : 'Unavailable';
 }
 
-export function formatEasternInstant(value: string | null | undefined): string {
+export function formatEasternInstant(
+  value: string | null | undefined,
+  precision: 'minute' | 'second' = 'minute',
+): string {
   if (!value) return 'Unavailable';
   const date = offsetInstantPattern.exec(value)?.[1];
   if (!date || !isCalendarDate(date)) return 'Unavailable';
   const instant = Date.parse(value.replace(/\.\d+/, ''));
-  return Number.isFinite(instant) ? `${easternInstant.format(instant)} ET` : 'Unavailable';
+  const formatter = precision === 'second' ? easternInstantSeconds : easternInstant;
+  return Number.isFinite(instant) ? `${formatter.format(instant)} ET` : 'Unavailable';
 }

@@ -5,6 +5,7 @@ import { expect, it, vi } from 'vitest';
 import { api, ApiError } from '@/services/api';
 import { useOrderInspection } from '@/stores/order-inspection';
 import { active as recording } from '@/services/debug-reads';
+import type { BrokerOrder, FundingCheckResponse } from '@/types/api';
 import OrderInspection from './OrderInspection.vue';
 
 it('keeps targeted lots separate from order status and never promises availability', async () => {
@@ -393,3 +394,280 @@ it('shows conflicting and unknown fills in the summary and each order message on
   expect(html).toContain('Average price: 0');
   expect(html).toContain('Cancelled');
 });
+
+const fundingEvidence = {
+  ticker: 'AAA',
+  listing: {
+    observed_at: '2026-01-03T17:02:01Z',
+    messages: ['Check order history for earlier activity.'],
+    orders: [],
+  },
+  investable_cash_usd: '1024.0125',
+  settled_buying_power_usd: '500.0001',
+  open_order_cash_usd: '10.0035',
+  withheld_purchase_power_usd: '2.0001',
+  withheld_withdrawal_usd: '3.0002',
+  unsettled_cash_usd: '8.0017',
+  cash_call_usd: '0.00',
+  balance_as_of: '2026-01-03T17:02:02Z',
+  balance_observed_at: '2026-01-03T17:02:03Z',
+  quote_as_of: '2026-01-02T21:00:00Z',
+  quote_observed_at: '2026-01-03T17:02:04Z',
+  quote_status: 'CLOSING',
+  last_trade_usd: '4.00125',
+  quote_quality: 'good',
+} satisfies FundingCheckResponse;
+
+it('shows distinct dated funding facts and account obligations, without treating either as clearance', async () => {
+  const pinia = createPinia();
+  const store = useOrderInspection(pinia);
+  const openOrder = (order_id: string, action: string, symbol: string): BrokerOrder => ({
+    order_id,
+    order_type: 'EQ',
+    messages: [],
+    details: [
+      {
+        status: 'OPEN',
+        messages: [],
+        legs: [
+          {
+            symbol,
+            action,
+            security_type: 'EQ',
+            ordered: '2.000',
+            filled: '0.125',
+            average_price: null,
+            progress: 'Partially filled',
+          },
+        ],
+      },
+    ],
+  });
+  vi.spyOn(api, 'checkOrders').mockResolvedValueOnce({
+    observed_at: '2026-01-03T16:45:00Z',
+    messages: [],
+    orders: [openOrder('1', 'SELL', 'CCC')],
+  });
+  await store.check();
+  const check = vi.spyOn(api, 'checkFunding').mockResolvedValueOnce({
+    ...fundingEvidence,
+    listing: { ...fundingEvidence.listing, orders: [openOrder('2', 'BUY', 'BBB')] },
+  });
+  const render = () => renderToString(createSSRApp(OrderInspection).use(pinia));
+  expect(await render()).toContain('Check funding');
+  expect(check).not.toHaveBeenCalled();
+  store.ticker = 'AAA';
+  await store.checkFunding();
+  const html = await render();
+  const funding = html.split('id="funding-evidence"')[1];
+  for (const fact of [
+    'AAA funding evidence · Funding not confirmed',
+    'Reported investable cash (USD)',
+    '1024.0125',
+    'Reported settled buying power (USD)',
+    '500.0001',
+    'Balance as of Jan 3, 2026, 12:02:02 PM ET',
+    'Jan 3, 2026, 12:02:03 PM ET',
+    'Quote as of Jan 2, 2026, 4:00:00 PM ET',
+    'Jan 3, 2026, 12:02:04 PM ET',
+    'Reported last trade (USD): 4.00125',
+    'Broker status: CLOSING',
+    'Closing quote, not live.',
+    'Withdrawal holds are reported separately from purchase-power holds.',
+    'holds, if any, are already reflected in the reported balances.',
+    'A reported zero does not rule out obligations or confirm settlement.',
+    'from an earlier session',
+    'Orders observed Jan 3, 2026, 12:02:01 PM ET',
+    'Check order history for earlier activity.',
+    'BUY BBB',
+    'Filled 0.125 of 2.000 ordered',
+    'SELL CCC',
+    'Not returned on this check; last seen Jan 3, 2026, 11:45:00 AM ET',
+    'Actual BUY costs and fees are unverified',
+    'settlement is unverified',
+    'No deductions or net funding are calculated',
+  ])
+    expect(funding).toContain(fact);
+  for (const [label, amount] of [
+    ['Cash for open orders', '10.0035'],
+    ['Cash withheld from purchase power', '2.0001'],
+    ['Cash withheld from withdrawals', '3.0002'],
+    ['Unsettled cash for investment', '8.0017'],
+    ['Cash call', '0.00'],
+  ])
+    expect(funding).toContain(`<dt>${label} (USD)</dt><dd class="font-medium">${amount}</dd>`);
+  store.ticker = 'BBB';
+  expect(await render()).not.toContain('id="funding-evidence"');
+});
+
+it('keeps exact obligation estimates separate from partial, conflicting and executed fill evidence', async () => {
+  const pinia = createPinia();
+  const store = useOrderInspection(pinia);
+  const leg = {
+    action: 'SELL',
+    symbol: 'BBB',
+    security_type: 'EQ',
+    ordered: '1',
+    filled: '0',
+    average_price: null,
+    progress: 'No fills reported',
+  };
+  const order: BrokerOrder = {
+    order_id: '1',
+    order_type: 'EQ',
+    messages: ['WARNING 1: Review order'],
+    details: [
+      {
+        status: 'OPEN',
+        order_value: '10.12345',
+        messages: ['WARNING 2: Review instrument'],
+        legs: [
+          { ...leg, estimated_commission: '0.00', estimated_fees: '0.00345' },
+          { ...leg, symbol: 'CCC', security_type: 'OPT', estimated_commission: null },
+        ],
+      },
+    ],
+  };
+  const otherOrders: BrokerOrder[] = [
+    { status: 'CANCELLED', filled: '0.125', progress: 'Partially filled' },
+    { status: 'REJECTED', filled: null, progress: 'Conflicting evidence — verify at E*TRADE' },
+    { status: 'EXECUTED', filled: '1', progress: 'Filled' },
+  ].map(({ status, ...evidence }, index) => ({
+    order_id: String(index + 2),
+    order_type: 'EQ',
+    messages: [],
+    details: [
+      {
+        status,
+        messages: [],
+        placed_at: '2026-01-02T20:05:06Z',
+        executed_at: status === 'EXECUTED' ? '2026-01-02T20:05:07Z' : null,
+        legs: [{ ...leg, ...evidence, average_price: status === 'EXECUTED' ? '10.1240' : null }],
+      },
+    ],
+  }));
+  vi.spyOn(api, 'checkFunding').mockResolvedValueOnce({
+    ...fundingEvidence,
+    listing: { ...fundingEvidence.listing, orders: [order, ...otherOrders] },
+  });
+  store.ticker = 'AAA';
+  await store.checkFunding();
+  const html = await renderToString(createSSRApp(OrderInspection).use(pinia));
+  const funding = html.split('id="funding-evidence"')[1];
+  expect(funding?.match(/10\.12345/g)).toHaveLength(1);
+  expect(funding).toContain('Reported order value (estimate, USD): 10.12345');
+  expect(funding).toContain('Estimated commission (USD): 0.00 · Estimated fees (USD): 0.00345');
+  expect(funding).toContain(
+    'Estimated commission (USD): Unavailable · Estimated fees (USD): Unavailable',
+  );
+  expect(funding).toContain('WARNING 1: Review order');
+  expect(funding).toContain('WARNING 2: Review instrument');
+  expect(funding).toContain('Filled 0.125 of 1 ordered · Partially filled');
+  expect(funding).toContain('Conflicting evidence — verify at E*TRADE');
+  expect(funding).toContain('Executed <span> · Settlement unverified');
+  expect(funding).toContain('Placed Jan 2, 2026, 3:05:06 PM ET');
+  expect(funding).toContain('Executed Jan 2, 2026, 3:05:07 PM ET');
+  expect(funding).toContain('Average fill price: 10.1240');
+  expect(funding).toMatch(/SELL CCC\s*<span>\(OPT\)<\/span>/);
+});
+
+it.each(['missing', 'unusable'] as const)(
+  'retains the ticker across remount and failure and reports %s quote evidence without price clearance',
+  async (quote_quality) => {
+    const pinia = createPinia();
+    const store = useOrderInspection(pinia);
+    const render = () => renderToString(createSSRApp(OrderInspection).use(pinia));
+    const reply = Promise.withResolvers<Response>();
+    const request = vi
+      .fn()
+      .mockReturnValueOnce(reply.promise)
+      .mockRejectedValueOnce(new Error('offline'));
+    const cleanOrders: BrokerOrder[] = ['CANCELLED', 'EXPIRED', 'REJECTED'].map((status) => ({
+      order_id: status,
+      order_type: 'EQ',
+      messages: [],
+      details: [
+        {
+          status,
+          messages: [],
+          legs: [
+            {
+              action: 'BUY',
+              symbol: 'CLEAN',
+              security_type: 'EQ',
+              ordered: '1',
+              filled: '0',
+              average_price: null,
+              progress: 'No fills reported',
+            },
+          ],
+        },
+      ],
+    }));
+    vi.stubGlobal('fetch', request);
+    try {
+      store.ticker = ' aaa ';
+      const first = Promise.all([
+        store.checkFunding(),
+        store.checkFunding(),
+        store.check(),
+        store.inspect('AAA'),
+        store.checkActivity('1'),
+      ]);
+      const pending = await render();
+      expect(pending).toContain('value=" aaa "');
+      expect(pending).toContain('Checking funding…');
+      expect(request).toHaveBeenCalledTimes(1);
+      expect(request).toHaveBeenCalledWith(
+        '/api/v1/orders/check-funding?ticker=aaa',
+        expect.objectContaining({ method: 'POST' }),
+      );
+      reply.resolve(
+        Response.json({
+          ...fundingEvidence,
+          listing: {
+            ...fundingEvidence.listing,
+            orders: quote_quality === 'missing' ? [] : cleanOrders,
+          },
+          open_order_cash_usd: null,
+          cash_call_usd: null,
+          balance_as_of: null,
+          quote_quality,
+          quote_as_of: null,
+          quote_status: null,
+          last_trade_usd: quote_quality === 'unusable' ? '4.00125' : null,
+        } satisfies FundingCheckResponse),
+      );
+      await first;
+      const funding = (await render()).split('id="funding-evidence"')[1];
+      expect(funding).toContain('AAA funding evidence');
+      expect(funding).toContain(`Quote ${quote_quality}.`);
+      expect(funding).toContain('Balance as of Unavailable');
+      expect(funding).toContain('<dt>Cash call (USD)</dt><dd class="font-medium">Unavailable</dd>');
+      expect(funding).toContain(
+        '<dt>Cash for open orders (USD)</dt><dd class="font-medium">Unavailable</dd>',
+      );
+      expect(funding).toContain('No relevant orders found');
+      expect(funding).not.toContain('CLEAN');
+      if (quote_quality === 'unusable') {
+        expect(funding).toContain('Reported last trade (USD): 4.00125');
+        expect(funding).toContain('It does not establish a current executable price.');
+      } else {
+        expect(funding).not.toContain('Reported last trade (USD)');
+      }
+      const next = store.checkFunding();
+      expect(store.funding).toBeNull();
+      await next;
+      const failed = await render();
+      expect(failed).toContain('value=" aaa "');
+      expect(failed).toContain('Funding check failed');
+      expect(failed).toContain('offline');
+      expect(failed).not.toContain('1024.0125');
+      expect(store.latest?.observed_at).toBe(fundingEvidence.listing.observed_at);
+      store.ticker = 'BBB';
+      expect(await render()).not.toContain('Funding check failed');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  },
+);

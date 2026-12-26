@@ -1,9 +1,10 @@
 import { defineStore } from 'pinia';
-import { computed, ref, shallowRef, shallowReactive } from 'vue';
+import { computed, ref, shallowRef, shallowReactive, watch } from 'vue';
 import { active as recording, debugRequest } from '@/services/debug-reads';
 import { api, ApiError } from '@/services/api';
 import type {
   BrokerOrder,
+  FundingCheckResponse,
   OrderActivityResponse,
   OrderCheckResponse,
   PositionCheckResponse,
@@ -38,7 +39,7 @@ export const useOrderInspection = defineStore('order-inspection', () => {
   const positionError = shallowRef<ApiError | null>(null);
 
   async function inspect(ticker: string) {
-    if (inspecting.value || !ticker.trim()) return;
+    if (busy.value || !ticker.trim()) return;
     inspecting.value = true;
     if (position.value?.ticker !== ticker.trim().toUpperCase()) position.value = null;
     positionError.value = null;
@@ -54,9 +55,47 @@ export const useOrderInspection = defineStore('order-inspection', () => {
     }
   }
 
+  const ticker = ref('');
+  const checkingFunding = ref(false);
+  const funding = shallowRef<FundingCheckResponse | null>(null);
+  const fundingError = shallowRef<ApiError | null>(null);
+
+  function clearFunding() {
+    funding.value = null;
+    fundingError.value = null;
+  }
+  const fundingSymbol = computed(() => ticker.value.trim().toUpperCase());
+  watch(fundingSymbol, clearFunding, { flush: 'sync' });
+
+  async function checkFunding() {
+    const symbol = ticker.value.trim();
+    if (busy.value || !symbol) return;
+    checkingFunding.value = true;
+    clearFunding();
+    try {
+      const result = await api.checkFunding(symbol);
+      recordOrders(result.listing);
+      if (fundingSymbol.value === result.ticker) funding.value = result;
+    } catch (cause) {
+      if (fundingSymbol.value !== symbol.toUpperCase()) return;
+      fundingError.value =
+        cause instanceof ApiError
+          ? cause
+          : new ApiError('funding_check_failed', 'Unable to check E*TRADE funding evidence.');
+    } finally {
+      checkingFunding.value = false;
+    }
+  }
   const checkingActivity = ref<string | null>(null);
   const probe = ref<string | null>(null);
-  const busy = computed(() => pending.value || !!checkingActivity.value || !!probe.value);
+  const busy = computed(
+    () =>
+      pending.value ||
+      inspecting.value ||
+      checkingFunding.value ||
+      !!checkingActivity.value ||
+      !!probe.value,
+  );
   const lastProbe = shallowRef<{ session: string; key: string; status: string } | null>(null);
   const probeResult = computed(() =>
     lastProbe.value?.session === recording.value?.id ? lastProbe.value : null,
@@ -105,6 +144,7 @@ export const useOrderInspection = defineStore('order-inspection', () => {
     }
   }
   function recordOrders(result: OrderCheckResponse) {
+    funding.value = null;
     const ids = new Set(result.orders.map((order) => order.order_id));
     observations.value = [
       ...result.orders.map((order) => ({
@@ -137,5 +177,10 @@ export const useOrderInspection = defineStore('order-inspection', () => {
     activityErrors,
     checkActivity,
     inspect,
+    checkingFunding,
+    funding,
+    fundingError,
+    checkFunding,
+    ticker,
   };
 });

@@ -2,13 +2,14 @@ from __future__ import annotations
 
 from uuid import UUID
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 
 from app.broker.etrade_read import EtradeReadAdapter
 from app.dependencies import AppRuntime, get_runtime
 from app.routers.responses import API_ERROR_RESPONSES
 from app.schemas import (
     ErrorEnvelope,
+    FundingCheckResponse,
     OrderActivityResponse,
     OrderCheckResponse,
     PositionCheckResponse,
@@ -41,6 +42,19 @@ def check_orders(runtime: AppRuntime = runtime_dependency) -> OrderCheckResponse
     if not isinstance(runtime.broker, EtradeReadAdapter):
         raise AppError("broker_unavailable", "Order checks require E*TRADE.", status_code=503)
     return runtime.broker.check_orders()
+
+
+@router.post("/api/v1/orders/check-funding", responses=API_ERROR_RESPONSES)
+def check_funding(
+    request: Request, ticker: str, runtime: AppRuntime = runtime_dependency
+) -> FundingCheckResponse:
+    if not isinstance(runtime.broker, EtradeReadAdapter):
+        raise AppError("broker_unavailable", "Funding checks require E*TRADE.", status_code=503)
+    if len(request.query_params.getlist("ticker")) != 1:
+        raise AppError(
+            "etrade_funding_ticker_invalid", "Enter one stock or ETF ticker.", status_code=422
+        )
+    return runtime.broker.check_funding(ticker)
 
 
 @router.post("/api/v1/orders/check-activity", responses=API_ERROR_RESPONSES)

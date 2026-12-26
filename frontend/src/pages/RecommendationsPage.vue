@@ -65,6 +65,24 @@
         </section>
       </div>
 
+      <Alert
+        v-if="workspaceReadiness.unrefreshedTickers.length"
+        variant="warning"
+        class="border-warning"
+        role="status"
+      >
+        <AlertDescription>
+          E*TRADE did not refresh {{ workspaceReadiness.unrefreshedTickers.join(', ') }}.
+          <template v-if="workspaceReadiness.unpricedTickers.length">
+            Missing prices block new plans until usable quotes are saved.
+          </template>
+          <template v-else>Plans can use the last usable quotes.</template>
+          To try again, use Refresh Prices on
+          <RouterLink to="/" class="font-semibold underline underline-offset-3">Overview</RouterLink
+          >.
+        </AlertDescription>
+      </Alert>
+
       <div class="grid min-w-0 gap-2 empty:hidden" aria-label="Recommendation request errors">
         <ApiActionError
           :error="store.actionState.loadHealth.error"

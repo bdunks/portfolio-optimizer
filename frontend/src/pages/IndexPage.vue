@@ -663,8 +663,10 @@ async function refreshPrices(): Promise<void> {
   if (!canRefreshPrices.value) return;
   updateNotice.value = '';
   try {
-    await store.refreshPrices();
-    updateNotice.value = 'Held prices updated. Holdings, lots and cash are unchanged.';
+    const result = await store.refreshPrices();
+    updateNotice.value = result.unrefreshed_tickers?.length
+      ? ''
+      : 'Held prices updated. Holdings, lots and cash are unchanged.';
   } catch {
     // Keep the store's structured error visible beside the operation.
   } finally {

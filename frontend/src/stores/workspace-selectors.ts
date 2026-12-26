@@ -162,6 +162,9 @@ export function selectWorkspaceReadiness(input: ReadinessInput) {
   const unclassifiedHoldings =
     portfolio?.status === 'ready' &&
     (portfolio.positions ?? []).some((position) => position.asset_type === 'UNCLASSIFIED');
+  const unrefreshedTickers =
+    portfolio?.status === 'ready' ? (portfolio.unrefreshed_tickers ?? []) : [];
+  const unpricedTickers = portfolio?.status === 'ready' ? (portfolio.unpriced_tickers ?? []) : [];
   const pending = Boolean(
     input.syncPending ||
     input.runPending ||
@@ -172,6 +175,8 @@ export function selectWorkspaceReadiness(input: ReadinessInput) {
     dataReady,
     pending,
     unclassifiedHoldings,
+    unrefreshedTickers,
+    unpricedTickers,
     canRunOptimizer: dataReady && !pending && !unclassifiedHoldings,
     activePolicyRevisionId: activePolicy?.id ?? null,
     sourceGeneration: portfolio?.status === 'ready' ? portfolio.sync.generation : null,

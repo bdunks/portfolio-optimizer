@@ -597,6 +597,7 @@ export type PortfolioReadyResponse = {
   "positions_market_value_usd": string | null;
   "portfolio_total_usd": string | null;
   "prices_updated_at"?: string | null;
+  "unrefreshed_tickers"?: Array<string>;
   "unpriced_tickers"?: Array<string>;
   "position_count": number;
   "positions": Array<PositionResponse>;
@@ -631,7 +632,8 @@ export type PositionResponse = {
 };
 
 export type PriceRefreshResponse = {
-  "prices_updated_at": string;
+  "prices_updated_at": string | null;
+  "unrefreshed_tickers"?: Array<string>;
 };
 
 export type ProvisionalTotals = {

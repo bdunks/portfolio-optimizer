@@ -280,6 +280,17 @@ class SyncState(Base):
     prices_updated_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
     omitted_tickers: Mapped[list[str] | None] = mapped_column(JSON)
 
+    @property
+    def unrefreshed_tickers(self) -> tuple[str, ...]:
+        if not isinstance(self.coverage, dict):
+            return ()
+        tickers = self.coverage.get("unrefreshed_tickers")
+        return (
+            tuple(ticker for ticker in tickers if isinstance(ticker, str))
+            if isinstance(tickers, list)
+            else ()
+        )
+
 
 class LotCacheState(Base):
     __tablename__ = "lot_cache_state"

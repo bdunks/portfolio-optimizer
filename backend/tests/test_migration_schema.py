@@ -12,7 +12,7 @@ import pytest
 from alembic import command
 from alembic.config import Config
 from fastapi.testclient import TestClient
-from sqlalchemy import Connection, Engine, text
+from sqlalchemy import Connection, Engine, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -29,6 +29,8 @@ from app.db.models import (
     ExposureListing,
     OptimizerOperation,
     OptimizerRun,
+    OrderIntent,
+    OrderTicketLot,
     Policy,
     PolicyAllowedSecurity,
     PolicySleeve,
@@ -597,6 +599,26 @@ def test_order_budget_upgrade_keeps_synchronized_state_without_assuming_fills(
         engine.dispose()
 
 
+def test_order_budget_repair_upgrades_early_0014_schema(tmp_path: Path) -> None:
+    engine = create_database_engine(f"sqlite:///{tmp_path / 'early-order-budget.sqlite3'}")
+    try:
+        _upgrade_schema(engine, "0014_order_budget")
+        # Recreate the original 0014 shape without changing its Alembic stamp.
+        with engine.begin() as connection:
+            for column in ("positive_st_hold_usd", "positive_lt_hold_usd"):
+                connection.exec_driver_sql(f"ALTER TABLE order_intent DROP COLUMN {column}")
+            for column in ("planned_term", "planned_positive_usd"):
+                connection.exec_driver_sql(f"ALTER TABLE order_ticket_lot DROP COLUMN {column}")
+
+        upgrade_database(engine)
+
+        with Session(engine) as session:
+            assert session.scalars(select(OrderIntent)).all() == []
+            assert session.scalars(select(OrderTicketLot)).all() == []
+    finally:
+        engine.dispose()
+
+
 def test_fresh_migration_schema_matches_current_sqlalchemy_metadata(tmp_path: Path) -> None:
     migrated = create_database_engine(f"sqlite:///{tmp_path / 'fresh.sqlite3'}")
     reference = create_database_engine("sqlite:///:memory:")
@@ -616,7 +638,7 @@ def test_fresh_migration_schema_matches_current_sqlalchemy_metadata(tmp_path: Pa
         with migrated.connect() as connection:
             assert (
                 connection.scalar(text("SELECT version_num FROM alembic_version"))
-                == "0014_order_budget"
+                == "0015_repair_order_budget"
             )
             lot_columns = {
                 str(row[1])
@@ -1085,7 +1107,7 @@ def test_alembic_cli_uses_private_protected_engine_and_environment_url(tmp_path:
             assert connection.scalar(text("PRAGMA busy_timeout")) == 5000
             assert (
                 connection.scalar(text("SELECT version_num FROM alembic_version"))
-                == "0014_order_budget"
+                == "0015_repair_order_budget"
             )
     finally:
         engine.dispose()

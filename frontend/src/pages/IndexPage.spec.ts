@@ -350,6 +350,33 @@ it('keeps known cash, lots and assignment guidance when missing prices prevent c
   expect(html).toMatch(/<button(?=[^>]*name="start-optimizer")(?=[^>]* disabled(?:[ =]|>))[^>]*>/);
 });
 
+it('warns about carried-forward prices without blocking new plans', async () => {
+  const portfolio = holdingsReport();
+  const position = portfolio.positions[0]!;
+  portfolio.positions = [
+    { ...position, ticker: 'AAA' },
+    { ...position, ticker: 'BBB' },
+  ];
+  portfolio.unrefreshed_tickers = ['BBB'];
+  const html = await renderOverview();
+  expect(html).toContain('role="status"');
+  expect(html).toContain('1 of 2 held prices updated.');
+  expect(html).toContain('Previous quotes are still in use for BBB.');
+  expect(html).toContain('Portfolio totals and weights include carried-forward prices.');
+  expect(html).toMatch(/Portfolio value<\/dt><dd[^>]*>\$100\.00/);
+  expect(html).toMatch(/<button(?=[^>]*name="start-optimizer")(?![^>]* disabled(?:[ =]|>))[^>]*>/);
+
+  portfolio.unrefreshed_tickers = ['AAA', 'BBB'];
+  const noneUpdated = await renderOverview();
+  expect(noneUpdated).toContain('No held prices updated.');
+  expect(noneUpdated).toContain('Previous quotes are still in use for AAA, BBB.');
+
+  portfolio.unpriced_tickers = ['AAA'];
+  portfolio.portfolio_total_usd = null;
+  const mixed = await renderOverview();
+  expect(mixed).toContain('Previous quotes are still in use for BBB.');
+  expect(mixed).not.toContain('Portfolio totals and weights include carried-forward prices.');
+});
 it('reports normal policy ranges on a complete cash-only E*TRADE portfolio without quotes', async () => {
   const portfolio = holdingsReport();
   portfolio.source = 'ETRADE';
@@ -448,12 +475,19 @@ it('uses the oldest actual held trade by instant, not source-offset text or a po
 
 it.each([
   ['rejected', 'etrade_quote_read_failed', 'Prices could not be refreshed.'],
+  ['rejected', 'etrade_sync_quote_unavailable', 'Prices could not be refreshed.'],
   ['unconfirmed', 'network_error', 'Price refresh status is unconfirmed.'],
   ['published', 'network_error', 'The saved portfolio could not be loaded.'],
 ])('explains the %s price refresh outcome before the figures', async (outcome, code, headline) => {
   const portfolio = holdingsReport();
   const published = outcome === 'published';
-  const error = new ApiError(code, 'Synthetic failure', null, 'request-reference');
+  const missingQuote = code === 'etrade_sync_quote_unavailable';
+  const error = new ApiError(
+    code,
+    'Synthetic failure',
+    missingQuote ? { tickers: ['AAA'] } : null,
+    'request-reference',
+  );
   const store = storeRef.current!;
   store.priceRefreshOutcome = outcome;
   store.actionState = {
@@ -471,6 +505,8 @@ it.each([
   expect(html.indexOf(headline)).toBeLessThan(html.indexOf('>Portfolio value</dt>'));
   expect(html.includes('The broker price refresh completed.')).toBe(published);
   expect(html.includes('Previous prices are still in use.')).toBe(outcome === 'rejected');
+  expect(html.includes('E*TRADE did not return usable prices for AAA.')).toBe(missingQuote);
+  if (missingQuote) expect(html).not.toContain('Try Refresh Prices again.');
   expect(html.includes('Reload the page to check saved prices without refreshing again.')).toBe(
     outcome === 'unconfirmed',
   );

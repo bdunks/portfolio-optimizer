@@ -1142,6 +1142,51 @@ it('requires a reviewed policy start and keeps saved tax facts locked while paus
   }
 });
 
+it('warns on Recommendations about unrefreshed tickers without blocking retained-quote planning', async () => {
+  const partial: PortfolioReadyResponse = {
+    ...portfolio,
+    unrefreshed_tickers: ['BBB'],
+    unpriced_tickers: [],
+  };
+  const { client } = transitionWorkspace({
+    getActiveOptimizerOperation: () => Promise.resolve({ starts_available: true, operation: null }),
+    getPortfolio: () => Promise.resolve(partial),
+  });
+  const { store, pinia } = workspace(client);
+  const renderRecommendations = async () => {
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/', component: { render: () => null } },
+        { path: '/recommendations', component: RecommendationsPage },
+      ],
+    });
+    await router.push('/recommendations');
+    await router.isReady();
+    return renderToString(createSSRApp(RecommendationsPage).use(pinia).use(router));
+  };
+  try {
+    await store.ensureInitialWorkspace();
+    await store.observeOptimizer();
+    await store.loadTransition();
+    const carried = await renderRecommendations();
+    expect(carried).toContain('E*TRADE did not refresh BBB.');
+    expect(carried).toContain('Plans can use the last usable quotes.');
+    expect(carried).toMatch(/<a[^>]*href="\/"[^>]*class="[^"]*underline[^"]*"[^>]*>Overview<\/a>/);
+    expect(carried).toMatch(
+      /<button(?=[^>]*name="start-optimizer")(?![^>]* disabled(?:[ =]|>))[^>]*>/,
+    );
+
+    partial.unpriced_tickers = ['BBB'];
+    await store.refreshWorkspace();
+    const unpriced = await renderRecommendations();
+    expect(unpriced).toContain('Missing prices block new plans until usable quotes are saved.');
+    expect(unpriced).not.toContain('Plans can use the last usable quotes.');
+  } finally {
+    store.$dispose();
+  }
+});
+
 it('keeps both entry points disabled when the API reports starts unavailable', async () => {
   const createRun = vi.fn<ApiClient['createRun']>();
   const { store, pinia } = workspace({
@@ -1334,7 +1379,7 @@ it('a local read already in flight does not clear a newer price rejection', asyn
     store.$dispose();
   }
 });
-it.each(['prices', 'generation'] as const)(
+it.each(['prices', 'generation', 'unrefreshed'] as const)(
   'reconciles a price conflict against changed %s without replaying the POST',
   async (changed) => {
     const { run, portfolio: prior, policy } = recommendationReviewFixture('shared-buy');
@@ -1350,7 +1395,9 @@ it.each(['prices', 'generation'] as const)(
     const winner =
       changed === 'prices'
         ? { ...prior, prices_updated_at: '2026-01-02T00:00:00Z' }
-        : { ...prior, sync: { ...prior.sync, generation: prior.sync.generation + 1 } };
+        : changed === 'unrefreshed'
+          ? { ...prior, unrefreshed_tickers: ['AAA'] }
+          : { ...prior, sync: { ...prior.sync, generation: prior.sync.generation + 1 } };
     const getPortfolio = vi
       .fn<ApiClient['getPortfolio']>()
       .mockResolvedValueOnce(prior)
@@ -1409,17 +1456,22 @@ it.each(['prices', 'generation'] as const)(
       }
       expect(store.portfolio).toEqual(winner);
       expect(store.resourceFreshness.portfolio.status).toBe('fresh');
-      expect(plan.runPresentation.value.state).toBe('stale');
-      expect(plan.canChangeSelection.value).toBe(false);
+      expect(plan.runPresentation.value.state).toBe(
+        changed === 'unrefreshed' ? 'current' : 'stale',
+      );
+      if (changed !== 'unrefreshed') expect(plan.canChangeSelection.value).toBe(false);
       expect(store.actionState.refreshPrices.error).toBe(error);
       expect(store.priceRefreshOutcome).toBe('conflict');
-      if (changed === 'prices') {
+      if (changed === 'prices' || changed === 'unrefreshed') {
         await store.refreshWorkspace();
         expect(store.portfolio).toEqual(winner);
         expect(store.priceRefreshOutcome).toBe('conflict');
         expect(store.actionState.refreshPrices.error).toBe(error);
 
-        const newer = { ...winner, prices_updated_at: '2026-01-03T00:00:00Z' };
+        const newer =
+          changed === 'unrefreshed'
+            ? { ...winner, unrefreshed_tickers: [] }
+            : { ...winner, prices_updated_at: '2026-01-03T00:00:00Z' };
         getPortfolio.mockResolvedValueOnce(newer);
         await store.refreshWorkspace();
         expect(store.portfolio).toEqual(newer);

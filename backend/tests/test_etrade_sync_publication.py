@@ -1801,7 +1801,6 @@ def test_refresh_prices_updates_overview_and_new_runs_without_syncing(
         ),
         _response(_quote_response(first_held, candidate)),
         _response(_quote_response(later_held)),
-        _response(_quote_response(_quote("AAA", timestamp=_epoch_seconds(NOW), last=None))),
         RuntimeError("synthetic broker failure"),
     ]
     oauth_services: list[EtradeOAuthService] = []
@@ -1846,11 +1845,6 @@ def test_refresh_prices_updates_overview_and_new_runs_without_syncing(
                 == lots_before[0]["remaining_shares"]
             )
 
-            failed = client.post("/api/v1/portfolio/refresh-prices")
-            assert failed.status_code == 502, failed.text
-            assert failed.json()["details"]["tickers"] == ["AAA"]
-            assert client.get("/api/v1/portfolio").json() == current
-
             unavailable = client.post("/api/v1/portfolio/refresh-prices")
             assert unavailable.status_code == 502, unavailable.text
             assert unavailable.json()["code"] == "etrade_quote_read_failed"
@@ -1892,6 +1886,151 @@ def test_refresh_prices_updates_overview_and_new_runs_without_syncing(
         engine.dispose()
 
 
+def test_refresh_prices_publishes_usable_quotes_and_allows_planning_with_retained_marks(
+    app_factory: AppFactory, tmp_path: Path
+) -> None:
+    old = _epoch_seconds(NOW - timedelta(days=3))
+    recent = _epoch_seconds(NOW)
+    bbb_position = _position("BBB", position_id="202")
+    product = bbb_position["Product"]
+    assert isinstance(product, dict)
+    product["cusip"] = "987654321"
+    responses = [
+        *_http_responses(position_rows=(_position(), bbb_position)),
+        _response(_detail(_lot(lot_id="lot-bbb-1"))),
+        _response(
+            _quote_response(
+                _quote("AAA", timestamp=old),
+                _quote("BBB", timestamp=old),
+                _quote("ITOT", timestamp=old),
+            )
+        ),
+        _response(_quote_response(_quote("AAA", timestamp=recent, last=Decimal(40)))),
+        _response(_quote_response(_quote("BBB", timestamp=recent, last=None))),
+        _response(
+            _quote_response(_quote("AAA", timestamp=recent), _quote("BBB", timestamp=recent))
+        ),
+    ]
+    app, engine, _, _, _ = _publication_app(
+        app_factory, tmp_path, responses, phase_c_worker=optimize_worker
+    )
+    try:
+        with TestClient(app, base_url="http://localhost:8000") as client:
+            activate_test_policy(client, candidate_ticker="ITOT")
+            sync_result(client)
+            prior = client.get("/api/v1/portfolio").json()
+            path = "/api/v1/portfolio/refresh-prices"
+            partial = client.post(path)
+            assert partial.status_code == 200, partial.text
+            current = client.get("/api/v1/portfolio").json()
+            assert (
+                current["unrefreshed_tickers"] == partial.json()["unrefreshed_tickers"] == ["BBB"]
+            )
+            assert current["prices_updated_at"] == partial.json()["prices_updated_at"]
+            assert current["prices_updated_at"] != prior["prices_updated_at"]
+            assert current["sync"] == prior["sync"]
+            aaa, bbb = current["positions"]
+            assert aaa["last_price_usd"] == "40"
+            assert datetime.fromisoformat(aaa["quote_as_of"]) == NOW
+            assert bbb == prior["positions"][1]
+            assert current["portfolio_total_usd"] is not None
+
+            planned = terminal_operation(client, start_fresh(client, HISTORY_END))
+            assert planned["status"] == "completed", planned
+
+            none = client.post(path)
+            assert none.status_code == 200, none.text
+            assert none.json() == {
+                "prices_updated_at": current["prices_updated_at"],
+                "unrefreshed_tickers": ["AAA", "BBB"],
+            }
+            assert client.get("/api/v1/portfolio").json()["positions"] == current["positions"]
+            recovered = client.post(path)
+            assert recovered.status_code == 200, recovered.text
+            assert client.get("/api/v1/portfolio").json()["unrefreshed_tickers"] == []
+    finally:
+        engine.dispose()
+
+
+def test_complementary_partial_price_refreshes_complete_quote_coverage(
+    app_factory: AppFactory, tmp_path: Path
+) -> None:
+    recent = _epoch_seconds(NOW)
+    responses = [
+        _response(_quote_response(_quote("AAA", timestamp=recent, last=Decimal(40)))),
+        _response(_quote_response(_quote("BBB", timestamp=recent, last=Decimal(50)))),
+    ]
+    app, engine, factory, _, _ = _publication_app(app_factory, tmp_path, responses)
+    try:
+        with TestClient(app, base_url="http://localhost:8000") as client:
+            with factory.begin() as session:
+                session.add(
+                    Account(
+                        broker_account_id_key=ACCOUNT_KEY,
+                        display_name="Synthetic account",
+                        source="ETRADE",
+                        as_of=NOW,
+                        cash_usd=Decimal(0),
+                        settled_buying_power_usd=Decimal(0),
+                    )
+                )
+                session.add(
+                    SyncState(
+                        current_generation=1,
+                        complete=True,
+                        coverage={
+                            "positions": True,
+                            "lots": True,
+                            "transactions": True,
+                            "balances": True,
+                            "quotes": False,
+                        },
+                    )
+                )
+                aaa = Security(ticker="AAA", asset_type="EQUITY", tradable=True)
+                bbb = Security(ticker="BBB", asset_type="EQUITY", tradable=True)
+                session.add_all([aaa, bbb])
+                session.flush()
+                session.add_all(
+                    [
+                        CurrentPosition(
+                            account_id=1,
+                            security_id=aaa.id,
+                            shares=Decimal(1),
+                            market_value_usd=Decimal(40),
+                            sync_generation=1,
+                            as_of=NOW,
+                        ),
+                        CurrentPosition(
+                            account_id=1,
+                            security_id=bbb.id,
+                            shares=Decimal(1),
+                            market_value_usd=Decimal(50),
+                            sync_generation=1,
+                            as_of=NOW,
+                        ),
+                    ]
+                )
+
+            first = client.post("/api/v1/portfolio/refresh-prices")
+            assert first.status_code == 200, first.text
+            after_first = client.get("/api/v1/portfolio").json()
+            assert after_first["unrefreshed_tickers"] == ["BBB"]
+            assert after_first["unpriced_tickers"] == ["BBB"]
+            assert after_first["coverage"]["quotes"] is False
+            assert after_first["portfolio_total_usd"] is None
+
+            second = client.post("/api/v1/portfolio/refresh-prices")
+            assert second.status_code == 200, second.text
+            after_second = client.get("/api/v1/portfolio").json()
+            assert after_second["unrefreshed_tickers"] == ["AAA"]
+            assert after_second["unpriced_tickers"] == []
+            assert after_second["coverage"]["quotes"] is True
+            assert after_second["portfolio_total_usd"] == "90"
+    finally:
+        engine.dispose()
+
+
 def test_refresh_prices_rejects_an_incomplete_snapshot_without_broker_reads(
     app_factory: AppFactory, tmp_path: Path
 ) -> None:
@@ -1919,12 +2058,18 @@ def test_refresh_prices_rejects_an_incomplete_snapshot_without_broker_reads(
         engine.dispose()
 
 
-@pytest.mark.parametrize("newer_action", ["sync", "refresh-prices"])
+@pytest.mark.parametrize("newer_action", ["sync", "refresh-prices", "no-usable-quotes"])
 def test_late_price_refresh_cannot_overwrite_newer_portfolio_or_prices(
     app_factory: AppFactory, tmp_path: Path, newer_action: str
 ) -> None:
     newer_quote = _response(
-        _quote_response(_quote("AAA", timestamp=_epoch_seconds(NOW), last=Decimal(50)))
+        _quote_response(
+            _quote(
+                "AAA",
+                timestamp=_epoch_seconds(NOW),
+                last=None if newer_action == "no-usable-quotes" else Decimal(50),
+            )
+        )
     )
     next_read = (
         _successful_cycle(held_price=Decimal(50)) if newer_action == "sync" else [newer_quote]
@@ -1966,7 +2111,9 @@ def test_late_price_refresh_cannot_overwrite_newer_portfolio_or_prices(
                 with pytest.raises(AppError) as rejected:
                     late.result(timeout=10)
                 assert rejected.value.code == "etrade_pricing_inputs_changed"
-            assert newer["positions"][0]["last_price_usd"] == "50"
+            assert newer["positions"][0]["last_price_usd"] == (
+                "100.25" if newer_action == "no-usable-quotes" else "50"
+            )
             assert client.get("/api/v1/portfolio").json() == newer
     finally:
         engine.dispose()

@@ -4099,6 +4099,13 @@
             "title": "Unpriced Tickers",
             "type": "array"
           },
+          "unrefreshed_tickers": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Unrefreshed Tickers",
+            "type": "array"
+          },
           "us_transition": {
             "anyOf": [
               {
@@ -4283,9 +4290,23 @@
         "additionalProperties": false,
         "properties": {
           "prices_updated_at": {
-            "format": "date-time",
-            "title": "Prices Updated At",
-            "type": "string"
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Prices Updated At"
+          },
+          "unrefreshed_tickers": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Unrefreshed Tickers",
+            "type": "array"
           }
         },
         "required": [

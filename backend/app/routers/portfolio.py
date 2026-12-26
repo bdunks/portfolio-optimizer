@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from datetime import datetime
 from typing import Any
 from uuid import UUID
 
@@ -67,14 +66,14 @@ async def sync_status(
     response_model=PriceRefreshResponse,
     responses=API_ERROR_RESPONSES,
 )
-def refresh_prices_endpoint(runtime: AppRuntime = runtime_dependency) -> dict[str, datetime]:
+def refresh_prices_endpoint(runtime: AppRuntime = runtime_dependency) -> PriceRefreshResponse:
     if not isinstance(runtime.broker, EtradeReadAdapter):
         raise AppError(
             "broker_unavailable",
             "Refresh Prices requires a configured E*TRADE read adapter",
             status_code=503,
         )
-    return {"prices_updated_at": refresh_prices(runtime.session_factory, runtime.broker)}
+    return refresh_prices(runtime.session_factory, runtime.broker)
 
 
 @router.get("/api/v1/portfolio", response_model=PortfolioResponse, responses=API_ERROR_RESPONSES)
@@ -83,6 +82,11 @@ def portfolio(
 ) -> dict[str, Any]:
     account = session.get(Account, 1)
     state = session.get(SyncState, 1)
+    coverage = (
+        {key: value for key, value in state.coverage.items() if key != "unrefreshed_tickers"}
+        if state
+        else {}
+    )
     if account is None:
         return {
             "status": "not_synced",
@@ -91,7 +95,7 @@ def portfolio(
             "cash_usd": "0",
             "portfolio_total_usd": "0",
             "positions": [],
-            "coverage": state.coverage if state else {},
+            "coverage": coverage,
             "sync": _sync_status(state),
             "allocation": {"current": None, "proposed": None, "target": None},
             "us_transition": None,
@@ -176,10 +180,11 @@ def portfolio(
         "portfolio_total_usd": str(portfolio_total) if portfolio_total is not None else None,
         "unpriced_tickers": sorted(unpriced),
         "prices_updated_at": state.prices_updated_at if state else None,
+        "unrefreshed_tickers": list(state.unrefreshed_tickers) if state else [],
         "position_count": len(positions),
         "positions": position_rows,
         "unassigned_tickers": sorted(set(unresolved)),
-        "coverage": state.coverage if state else {},
+        "coverage": coverage,
         "sync": _sync_status(state),
         "allocation": allocation,
         "current_sleeves": current_sleeves,

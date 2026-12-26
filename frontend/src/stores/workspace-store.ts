@@ -169,9 +169,12 @@ export function createWorkspaceStore(client: ApiClient = api) {
 
     const health = computed(() => healthResource.value.data);
     const portfolio = computed(() => portfolioResource.value.data);
+    const unrefreshedKey = (value: PortfolioResponse | null | undefined) =>
+      value?.status === 'ready' ? JSON.stringify(value.unrefreshed_tickers ?? []) : '[]';
     const priceRefreshFailure = shallowRef<{
       generation: number | undefined;
       pricesUpdatedAt: string | null | undefined;
+      unrefreshedTickers: string;
       published: boolean;
       awaitingWinner: boolean;
       supersedingSync?: 'unconfirmed' | number;
@@ -368,9 +371,11 @@ export function createWorkspaceStore(client: ApiClient = api) {
           priceFailure &&
           priceRefreshFailure.value === priceFailure
         ) {
+          const nextUnrefreshed = unrefreshedKey(value);
           const basisChanged =
             value.sync.generation > (priceFailure.generation ?? 0) ||
-            (value.prices_updated_at && value.prices_updated_at !== priceFailure.pricesUpdatedAt);
+            (value.prices_updated_at && value.prices_updated_at !== priceFailure.pricesUpdatedAt) ||
+            nextUnrefreshed !== priceFailure.unrefreshedTickers;
           const syncConfirmed =
             typeof priceFailure.supersedingSync === 'number' &&
             value.sync.complete &&
@@ -386,6 +391,7 @@ export function createWorkspaceStore(client: ApiClient = api) {
             // The first changed snapshot explains the conflict; it does not supersede it.
             priceFailure.generation = value.sync.generation;
             priceFailure.pricesUpdatedAt = value.prices_updated_at;
+            priceFailure.unrefreshedTickers = nextUnrefreshed;
             priceFailure.awaitingWinner = false;
           }
         }
@@ -624,6 +630,7 @@ export function createWorkspaceStore(client: ApiClient = api) {
             priceRefreshFailure.value = {
               generation: base?.sync.generation,
               pricesUpdatedAt: base?.status === 'ready' ? base.prices_updated_at : null,
+              unrefreshedTickers: unrefreshedKey(base),
               published,
               awaitingWinner: conflict,
             };

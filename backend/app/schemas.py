@@ -589,7 +589,8 @@ class OrderActivityResponse(StrictModel):
 
 
 class PriceRefreshResponse(StrictModel):
-    prices_updated_at: datetime
+    prices_updated_at: datetime | None
+    unrefreshed_tickers: list[str] = Field(default_factory=list)
 
 
 class InspectedLot(StrictModel):
@@ -715,6 +716,7 @@ class PortfolioReadyResponse(StrictModel):
     positions_market_value_usd: str | None
     portfolio_total_usd: str | None
     prices_updated_at: datetime | None = None
+    unrefreshed_tickers: list[str] = Field(default_factory=list)
     unpriced_tickers: list[str] = Field(default_factory=list)
     position_count: int
     positions: list[PositionResponse]

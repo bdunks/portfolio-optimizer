@@ -13,10 +13,6 @@ import type {
   LotPageResponse,
   OptimizerExportJSONResponse,
   OperationAccepted,
-  FundingCheckResponse,
-  OrderActivityResponse,
-  PositionCheckResponse,
-  OrderCheckResponse,
   OptimizerRecommendationsResponse,
   OptimizerRunInput,
   OptimizerSelectionInput,
@@ -521,42 +517,11 @@ export function createApiClient(fetchOverride?: typeof fetch) {
       signal,
     });
   }
-  async function checkOrderActivity(orderId: string): Promise<OrderActivityResponse> {
-    return jsonRequest({
-      operation: 'POST /api/v1/orders/check-activity',
-      path: '/api/v1/orders/check-activity',
-      method: 'POST',
-      query: { order_id: orderId },
-    });
-  }
-  async function checkPosition(ticker: string): Promise<PositionCheckResponse> {
-    return jsonRequest({
-      operation: 'POST /api/v1/orders/check-position',
-      path: '/api/v1/orders/check-position',
-      method: 'POST',
-      query: { ticker },
-    });
-  }
-  async function checkFunding(ticker: string): Promise<FundingCheckResponse> {
-    return jsonRequest({
-      operation: 'POST /api/v1/orders/check-funding',
-      path: '/api/v1/orders/check-funding',
-      method: 'POST',
-      query: { ticker },
-    });
-  }
   function getOrderSubmissions() {
     return jsonRequest({
       operation: 'GET /api/v1/orders/submissions',
       path: '/api/v1/orders/submissions',
       method: 'GET',
-    });
-  }
-  async function checkOrders(): Promise<OrderCheckResponse> {
-    return jsonRequest({
-      operation: 'POST /api/v1/orders/check',
-      path: '/api/v1/orders/check',
-      method: 'POST',
     });
   }
 
@@ -607,11 +572,7 @@ export function createApiClient(fetchOverride?: typeof fetch) {
     getWashSales,
     reviewOrder,
     previewOrder,
-    checkOrderActivity,
-    checkPosition,
-    checkFunding,
     getOrderSubmissions,
-    checkOrders,
     getActivity,
     deleteActivity,
   };

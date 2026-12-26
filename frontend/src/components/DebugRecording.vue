@@ -1,10 +1,9 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue';
+import { onMounted, onUnmounted, ref } from 'vue';
 import { Button } from '@/components/ui/button';
 import {
   active,
   debugRequest,
-  enabled,
   refreshRecorder,
   statusError,
   stopped,
@@ -12,17 +11,12 @@ import {
 } from '@/services/debug-reads';
 
 const pending = ref(false);
-watch(
-  () => enabled.value || statusError.value,
-  (poll, _, onCleanup) => {
-    if (!poll) return;
-    const timer = window.setInterval(() => {
-      void refreshRecorder();
-    }, 3000);
-    onCleanup(() => window.clearInterval(timer));
-  },
-  { immediate: true },
-);
+let timer: ReturnType<typeof setInterval> | undefined;
+onMounted(() => {
+  void refreshRecorder();
+  timer = setInterval(() => void refreshRecorder(), 3000);
+});
+onUnmounted(() => clearInterval(timer));
 
 async function stop() {
   if (!active.value) return;
@@ -43,7 +37,7 @@ async function stop() {
 </script>
 <template>
   <div
-    v-if="enabled && (active || stopped || statusError || stopError)"
+    v-if="active || stopped || statusError || stopError"
     class="sticky top-0 z-10 border-b bg-card px-4 py-2 text-sm wrap-anywhere"
   >
     <p v-if="statusError" role="alert">Recording status unavailable. Check the backend.</p>

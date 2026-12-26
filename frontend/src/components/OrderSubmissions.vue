@@ -1,6 +1,16 @@
 <template>
   <div class="grid gap-2 border-t py-2" role="region" aria-labelledby="app-submissions-title">
-    <h3 id="app-submissions-title" class="m-0 font-semibold">App order submissions</h3>
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <h3 id="app-submissions-title" class="m-0 font-semibold">App order submissions</h3>
+      <Button
+        size="sm"
+        variant="outline"
+        :disabled="store.loadingSubmissions"
+        @click="store.loadSubmissions()"
+      >
+        Refresh submissions
+      </Button>
+    </div>
     <p class="m-0 text-muted-foreground">
       Local records and last known evidence, separate from Activity filters and deletion. New
       submissions are disabled. If a restored backup may omit recent orders, verify at E*TRADE
@@ -9,7 +19,7 @@
     <ApiActionError
       :error="store.submissionsError"
       title="Local submission records could not be refreshed"
-      recovery="Refresh activity to retry the local read. Any previously loaded records are kept below."
+      recovery="Use Refresh submissions to retry the local read. Any previously loaded records are kept below."
     />
     <p v-if="store.loadingSubmissions" role="status" class="m-0 text-muted-foreground">
       Reading local submission records…
@@ -79,6 +89,7 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import ApiActionError from '@/components/ApiActionError.vue';
+import { Button } from '@/components/ui/button';
 import { useOrderInspection } from '@/stores/order-inspection';
 import { formatEasternInstant } from '@/utils/date-display';
 

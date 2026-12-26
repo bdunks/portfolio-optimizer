@@ -11,16 +11,10 @@ from tests.etrade_read_support import account, accounts, adapter, response
 BASE = "/api/v1/debug"
 
 
-def client(recorder: Recorder | None) -> TestClient:
+def client(recorder: Recorder) -> TestClient:
     app = FastAPI()
     app.include_router(debug_router(recorder))
     return TestClient(app)
-
-
-def test_disabled() -> None:
-    api = client(None)
-    assert api.get(BASE + "/sessions").status_code == 404
-    assert api.post(BASE + "/start", json={"name": "test"}).status_code == 404
 
 
 def test_record_order_attempts_and_review_offline(tmp_path: Path) -> None:

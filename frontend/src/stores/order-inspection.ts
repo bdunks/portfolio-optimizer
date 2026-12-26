@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia';
 import { computed, ref, shallowRef, shallowReactive, watch } from 'vue';
-import { active as recording, debugRequest } from '@/services/debug-reads';
+import { debugOrders, type BrokerRead } from '@/services/debug-reads';
 import { api, ApiError } from '@/services/api';
 import type {
   BrokerOrder,
@@ -12,6 +12,22 @@ import type {
 } from '@/types/api';
 
 export const useOrderInspection = defineStore('order-inspection', () => {
+  const inspection = shallowRef<BrokerRead[] | null>(null);
+  let inspectionRevision = 0;
+
+  function clearInspection() {
+    inspectionRevision += 1;
+    inspection.value = null;
+  }
+
+  function startInspection() {
+    clearInspection();
+    probeResult.value = null;
+    const revision = inspectionRevision;
+    return (reads: BrokerRead[]) => {
+      if (revision === inspectionRevision) inspection.value = reads;
+    };
+  }
   const pending = ref(false);
   const error = shallowRef<ApiError | null>(null);
   const latest = shallowRef<OrderCheckResponse | null>(null);
@@ -53,7 +69,7 @@ export const useOrderInspection = defineStore('order-inspection', () => {
     if (busy.value) return;
     pending.value = true;
     try {
-      const result = await api.checkOrders();
+      const result = await debugOrders.checkOrders(startInspection());
       recordOrders(result);
     } catch (cause) {
       error.value =
@@ -76,7 +92,7 @@ export const useOrderInspection = defineStore('order-inspection', () => {
     if (position.value?.ticker !== ticker.trim().toUpperCase()) position.value = null;
     positionError.value = null;
     try {
-      position.value = await api.checkPosition(ticker.trim());
+      position.value = await debugOrders.checkPosition(ticker.trim(), startInspection());
     } catch (cause) {
       positionError.value =
         cause instanceof ApiError
@@ -105,7 +121,7 @@ export const useOrderInspection = defineStore('order-inspection', () => {
     checkingFunding.value = true;
     clearFunding();
     try {
-      const result = await api.checkFunding(symbol);
+      const result = await debugOrders.checkFunding(symbol, startInspection());
       recordOrders(result.listing);
       if (fundingSymbol.value === result.ticker) funding.value = result;
     } catch (cause) {
@@ -128,43 +144,36 @@ export const useOrderInspection = defineStore('order-inspection', () => {
       !!checkingActivity.value ||
       !!probe.value,
   );
-  const lastProbe = shallowRef<{ session: string; key: string; status: string } | null>(null);
-  const probeResult = computed(() =>
-    lastProbe.value?.session === recording.value?.id ? lastProbe.value : null,
-  );
-
-  async function recordProbe(detail?: { orderId: string; transactionId: string }) {
-    if (!recording.value || busy.value) return;
-    const session = recording.value.id;
-    const key = detail ? `${detail.orderId}:${detail.transactionId}` : 'fills';
-    probe.value = key;
-    lastProbe.value = null;
+  async function inspectProbe(transactionId?: string) {
+    if (busy.value) return;
+    probe.value = transactionId ? `transaction:${transactionId}` : 'fills';
+    const show = startInspection();
     try {
-      const path = detail
-        ? `/transaction-details/${session}?transaction_id=${encodeURIComponent(detail.transactionId)}`
-        : `/individual-fills/${session}`;
-      const status = await debugRequest<string>(path, {});
-      lastProbe.value = { session, key, status };
-    } catch {
-      const status = detail
-        ? 'Detail check failed. Check recent activity in this recording and review Debug Tools for the response.'
-        : 'Individual fills check failed. Review the requests in Debug Tools.';
-      lastProbe.value = { session, key, status };
+      probeResult.value = await debugOrders.probe(show, transactionId);
+    } catch (cause) {
+      probeResult.value = cause instanceof ApiError ? cause.message : 'The E*TRADE probe failed.';
     } finally {
       probe.value = null;
     }
   }
+
+  const probeResult = ref<string | null>(null);
   type Activity = Omit<OrderActivityResponse, 'listing'> & { ordersObservedAt: string };
   const activities = shallowReactive<Record<string, Activity>>({});
+  const recentActivity = shallowRef<Activity | null>(null);
   const activityErrors = shallowReactive<Record<string, ApiError>>({});
 
   async function checkActivity(orderId: string) {
     if (busy.value) return;
     checkingActivity.value = orderId;
     try {
-      const { listing, ...result } = await api.checkOrderActivity(orderId);
+      const { listing, ...result } = await debugOrders.checkOrderActivity(
+        orderId,
+        startInspection(),
+      );
       recordOrders(listing);
       activities[orderId] = { ...result, ordersObservedAt: listing.observed_at };
+      recentActivity.value = activities[orderId];
       delete activityErrors[orderId];
     } catch (cause) {
       activityErrors[orderId] =
@@ -208,7 +217,10 @@ export const useOrderInspection = defineStore('order-inspection', () => {
     busy,
     probe,
     probeResult,
-    recordProbe,
+    inspectProbe,
+    inspection,
+    clearInspection,
+    recentActivity,
     checkingActivity,
     activities,
     activityErrors,

@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-from uuid import UUID
+from typing import Literal
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy.orm import Session
 
 from app.broker.etrade_read import EtradeReadAdapter
@@ -30,20 +30,56 @@ runtime_dependency = Depends(get_runtime)
 session_dependency = Depends(get_session)
 
 
-@debug_router.post("/api/v1/debug/individual-fills/{session_id}")
-def individual_fills(session_id: UUID, runtime: AppRuntime = runtime_dependency) -> str:
-    if not isinstance(runtime.broker, EtradeReadAdapter):
+@debug_router.post("/api/v1/debug/inspect/{action}")
+def inspect_order(
+    action: Literal["orders", "position", "funding", "activity", "fills", "transaction"],
+    request: Request,
+    value: str = Query(default="", max_length=128),
+    runtime: AppRuntime = runtime_dependency,
+) -> dict[str, object]:
+    broker = runtime.broker
+    if not isinstance(broker, EtradeReadAdapter) or broker.recorder is None:
         raise AppError("broker_unavailable", "Order checks require E*TRADE.", status_code=503)
-    return runtime.broker.record_order_probe(session_id, None)
+    value = value.strip()
+    if action in {"position", "funding", "activity", "transaction"} and not value:
+        raise AppError(
+            "inspection_input_required", "Enter a ticker or select a record.", status_code=422
+        )
 
-
-@debug_router.post("/api/v1/debug/transaction-details/{session_id}")
-def transaction_details(
-    session_id: UUID, transaction_id: str, runtime: AppRuntime = runtime_dependency
-) -> str:
-    if not isinstance(runtime.broker, EtradeReadAdapter):
-        raise AppError("broker_unavailable", "Transaction checks require E*TRADE.", status_code=503)
-    return runtime.broker.record_order_probe(session_id, transaction_id)
+    result: (
+        OrderCheckResponse
+        | OrderActivityResponse
+        | PositionCheckResponse
+        | FundingCheckResponse
+        | str
+    )
+    with broker.recorder.inspect() as reads:
+        try:
+            match action:
+                case "orders":
+                    with runtime.session_factory() as session:
+                        result = check_orders(runtime, session)
+                case "position":
+                    result = check_position(value, runtime)
+                case "funding":
+                    result = broker.check_funding(value)
+                case "activity":
+                    with runtime.session_factory() as session:
+                        result = check_activity(value, runtime, session)
+                case "fills" | "transaction":
+                    result = broker.inspect_order_probe(value if action == "transaction" else None)
+        except AppError as exc:
+            return {
+                "reads": reads,
+                "error": {
+                    "code": exc.code,
+                    "message": exc.message,
+                    "details": exc.details,
+                    "status": exc.status_code,
+                    "correlation_id": getattr(request.state, "correlation_id", None),
+                },
+            }
+    return {"reads": reads, "result": result}
 
 
 @router.get("/api/v1/orders/submissions", responses=API_ERROR_RESPONSES)

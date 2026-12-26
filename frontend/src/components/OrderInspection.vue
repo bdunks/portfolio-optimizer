@@ -23,19 +23,6 @@
       </Button>
     </div>
     <OrderSubmissions />
-    <div v-if="recording" class="flex flex-wrap items-center gap-2">
-      <Button
-        type="button"
-        size="sm"
-        variant="outline"
-        :disabled="store.busy"
-        @click="store.recordProbe()"
-      >
-        {{ store.probe === 'fills' ? 'Checking…' : 'Individual fills' }}
-      </Button>
-      <span class="text-muted-foreground">Debug recording · Account-wide order filter</span>
-      <p v-if="store.probeResult?.key === 'fills'" role="status">{{ store.probeResult.status }}</p>
-    </div>
     <ApiActionError :error="store.error" title="Order check failed" />
     <div v-if="store.latest" role="status">
       <strong v-if="store.error">Stale results · </strong>Last successful check:
@@ -191,29 +178,6 @@
             </p>
           </template>
           <p v-else>Transaction detail unverified.</p>
-          <template v-if="recording">
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              :disabled="store.busy"
-              @click="
-                store.recordProbe({ orderId: order.order_id, transactionId: row.transaction_id })
-              "
-            >
-              {{
-                store.probe === `${order.order_id}:${row.transaction_id}`
-                  ? 'Checking…'
-                  : 'Transaction details'
-              }}
-            </Button>
-            <p
-              v-if="store.probeResult?.key === `${order.order_id}:${row.transaction_id}`"
-              role="status"
-            >
-              {{ store.probeResult.status }}
-            </p>
-          </template>
         </div>
         <p class="text-muted-foreground">
           Unique fill IDs, per-fill fees, lot assignment, adjusted basis and actual settlement
@@ -406,7 +370,6 @@
 </template>
 
 <script setup lang="ts">
-import { active as recording } from '@/services/debug-reads';
 import { computed } from 'vue';
 import { storeToRefs } from 'pinia';
 import { Input } from '@/components/ui/input';

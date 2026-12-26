@@ -1,4 +1,23 @@
 import { ref } from 'vue';
+import { ApiError } from '@/services/api';
+import type {
+  ErrorEnvelope,
+  FundingCheckResponse,
+  OrderActivityResponse,
+  OrderCheckResponse,
+  PositionCheckResponse,
+} from '@/types/api';
+
+export interface BrokerRead {
+  number: number;
+  at: string;
+  operation: string;
+  request: string;
+  outcome: string;
+  body: string;
+}
+
+type ShowReads = (reads: BrokerRead[]) => void;
 
 export interface Session {
   id: string;
@@ -9,7 +28,6 @@ export interface Session {
   interrupted?: boolean;
 }
 
-export const enabled = ref(false);
 export const active = ref<Session | null>(null);
 export const statusError = ref(false);
 export const stopped = ref('');
@@ -29,16 +47,39 @@ export async function debugRequest<T>(path: string, body?: object): Promise<T> {
   return response.json();
 }
 
+async function inspect<T>(action: string, showReads: ShowReads, value?: string): Promise<T> {
+  const query = value === undefined ? '' : `?${new URLSearchParams({ value })}`;
+  const payload = await debugRequest<
+    | { reads: BrokerRead[]; result: T }
+    | { reads: BrokerRead[]; error: ErrorEnvelope & { status: number } }
+  >(`/inspect/${action}${query}`, {});
+  showReads(payload.reads);
+  if ('error' in payload) {
+    const { code, message, details, correlation_id, status } = payload.error;
+    throw new ApiError(code, message, details, correlation_id, status);
+  }
+  return payload.result;
+}
+
+export const debugOrders = {
+  checkOrders: (showReads: ShowReads) => inspect<OrderCheckResponse>('orders', showReads),
+  checkPosition: (ticker: string, showReads: ShowReads) =>
+    inspect<PositionCheckResponse>('position', showReads, ticker),
+  checkFunding: (ticker: string, showReads: ShowReads) =>
+    inspect<FundingCheckResponse>('funding', showReads, ticker),
+  checkOrderActivity: (orderId: string, showReads: ShowReads) =>
+    inspect<OrderActivityResponse>('activity', showReads, orderId),
+  probe: (showReads: ShowReads, transactionId?: string) =>
+    inspect<string>(transactionId ? 'transaction' : 'fills', showReads, transactionId),
+};
+
 export async function refreshRecorder() {
   try {
-    const state = await debugRequest<{ enabled: boolean; active?: Session }>('');
-    enabled.value = state.enabled;
+    const state = await debugRequest<{ active: Session | null }>('');
     active.value = state.active ?? null;
     statusError.value = false;
     if (active.value) stopped.value = '';
-    return enabled.value;
   } catch {
     statusError.value = true;
-    return false;
   }
 }

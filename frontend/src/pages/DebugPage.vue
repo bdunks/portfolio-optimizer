@@ -1,34 +1,36 @@
 <script setup lang="ts">
-import { nextTick, ref, watch } from 'vue';
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useRoute } from 'vue-router';
+import BrokerReadList from '@/components/BrokerReadList.vue';
 import DebugRecording from '@/components/DebugRecording.vue';
+import OrderInspection from '@/components/OrderInspection.vue';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import {
   active,
   debugRequest,
-  enabled,
   refreshRecorder,
   stopped,
   stopError,
+  type BrokerRead,
   type Session,
 } from '@/services/debug-reads';
+import { useOrderInspection } from '@/stores/order-inspection';
 import { formatEasternInstant } from '@/utils/date-display';
 
-interface Read {
-  number: number;
-  at: string;
-  operation: string;
-  request: string;
-  outcome: string;
-  body: string;
-}
-
 const route = useRoute();
+const orders = useOrderInspection();
+onMounted(() => void orders.loadSubmissions());
+onUnmounted(orders.clearInspection);
+const transactions = computed(() => {
+  const activity = orders.recentActivity;
+  const rows = activity ? [...activity.comparisons, ...activity.unlinked_trades] : [];
+  return [...new Map(rows.map((row) => [row.transaction_id, row])).values()];
+});
 const name = ref('');
 const sessions = ref<Session[]>([]);
 const selected = ref<Session>();
-const reads = ref<Read[]>([]);
+const reads = ref<BrokerRead[]>([]);
 const error = ref('');
 const busy = ref(false);
 
@@ -64,7 +66,7 @@ watch(
       sessions.value = list;
       const session = list.find((item) => item.id === id);
       if (!session) return;
-      const entries = await debugRequest<Read[]>('/sessions/' + session.id);
+      const entries = await debugRequest<BrokerRead[]>('/sessions/' + session.id);
       if (stale) return;
       selected.value = session;
       reads.value = entries;
@@ -85,18 +87,15 @@ watch(
 
 <template>
   <section
-    v-if="enabled"
     class="mx-auto max-w-[1200px] bg-card p-4 text-sm tabular-nums wrap-anywhere md:my-4 md:rounded-lg md:p-6"
   >
     <h1 class="border-b pb-4 text-xl font-semibold md:text-2xl">Debug Tools</h1>
     <DebugRecording class="px-0" />
     <p v-if="active" class="mt-4">
-      Use the app normally. E*TRADE reads and individual previews from all tabs are being saved
-      locally.
-      <RouterLink class="text-primary underline" to="/activity">Go to Activity →</RouterLink>
+      E*TRADE reads and individual previews from all tabs are being saved locally.
     </p>
     <template v-else>
-      <p class="mt-4"><strong>Not recording</strong> · E*TRADE reads and previews</p>
+      <p class="mt-4"><strong>Not recording</strong> · Inspect requests without saving them</p>
       <form class="mt-4 flex flex-wrap items-end gap-3" @submit.prevent="start">
         <label class="min-w-0 grow font-medium"
           >Session name<Input v-model="name" class="mt-1" maxlength="80" required pattern=".*\S.*"
@@ -104,11 +103,78 @@ watch(
         <Button :disabled="busy" type="submit">{{ busy ? 'Starting…' : 'Start recording' }}</Button>
       </form>
       <p class="mt-1 text-[13px] text-muted-foreground">
-        Responses may contain private account data. Saved locally until you remove the files. Keep
-        identifiers out of the name.
+        Recordings can contain private account data and stay on this device until you remove them.
+        Keep identifiers out of the session name.
       </p>
     </template>
     <p v-if="error" role="alert" class="mt-4 text-destructive">{{ error }}</p>
+    <OrderInspection />
+    <section aria-labelledby="broker-probes" class="mt-4 grid gap-2 rounded-md border p-3">
+      <h2 id="broker-probes" class="font-semibold">Broker probes</h2>
+      <p class="text-muted-foreground">
+        Inspect the broker exchanges without verifying fills or changing account state.
+      </p>
+      <div class="flex flex-wrap items-center gap-2">
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          :disabled="orders.busy"
+          @click="orders.inspectProbe()"
+        >
+          {{ orders.probe === 'fills' ? 'Checking…' : 'Individual fills' }}
+        </Button>
+        <span class="text-muted-foreground">Account-wide order filter</span>
+      </div>
+      <h3 class="mt-2 font-medium">Transaction details</h3>
+      <p class="text-muted-foreground">
+        Open an order above and choose <strong>Check recent activity</strong> to list transactions
+        you can inspect here.
+      </p>
+      <ul v-if="transactions.length" class="grid gap-2">
+        <li
+          v-for="row in transactions"
+          :key="row.transaction_id"
+          class="flex flex-wrap items-center gap-2"
+        >
+          <span
+            >Transaction {{ row.transaction_id }} · {{ row.ticker ?? 'Unknown ticker' }} ·
+            {{ row.trade_date }}</span
+          >
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            :aria-label="`Transaction details for ${row.transaction_id}`"
+            :disabled="orders.busy"
+            @click="orders.inspectProbe(row.transaction_id)"
+          >
+            {{
+              orders.probe === `transaction:${row.transaction_id}`
+                ? 'Checking…'
+                : 'Transaction details'
+            }}
+          </Button>
+        </li>
+      </ul>
+      <p v-if="orders.probeResult" role="status">{{ orders.probeResult }}</p>
+    </section>
+    <section
+      v-if="orders.inspection"
+      id="latest-exchange"
+      aria-labelledby="latest-exchange-title"
+      class="mt-4 grid gap-2 rounded-md border p-3"
+    >
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <h2 id="latest-exchange-title" class="font-semibold">Latest E*TRADE exchange</h2>
+        <Button size="sm" variant="outline" @click="orders.clearInspection()">Clear</Button>
+      </div>
+      <p class="text-muted-foreground">
+        This view is temporary. Only active recordings keep a copy.
+      </p>
+      <p v-if="!orders.inspection.length">No broker requests were captured for this check.</p>
+      <BrokerReadList v-else :reads="orders.inspection" />
+    </section>
     <h2 class="my-4 mt-6 text-lg font-semibold">Saved sessions · {{ sessions.length }}</h2>
     <p v-if="!sessions.length && !error">Stop a recording to review its reads here.</p>
     <div
@@ -147,17 +213,7 @@ watch(
         }}
       </p>
       <p v-if="!reads.length">No saved reads in this session.</p>
-      <details v-for="read in reads" :key="read.number" class="border-t open:[&>summary]:bg-accent">
-        <summary class="cursor-pointer p-3">
-          <strong>#{{ read.number }} · {{ read.operation }}</strong> · {{ read.outcome }} ·
-          {{ formatEasternInstant(read.at) }}
-        </summary>
-        <code class="my-3 block">{{ read.request }}</code>
-        <strong>Response</strong>
-        <pre class="my-3 rounded-md bg-background p-4 text-[13px] whitespace-pre-wrap">{{
-          read.body || (read.outcome.startsWith('HTTP') ? 'Empty body' : 'No response')
-        }}</pre>
-      </details>
+      <BrokerReadList :reads="reads" />
     </section>
   </section>
 </template>

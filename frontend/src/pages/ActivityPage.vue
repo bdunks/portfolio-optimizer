@@ -60,8 +60,6 @@
       </template>
     </WorkspacePageHeader>
 
-    <OrderInspection />
-
     <div
       v-if="
         store.actionState.loadActivity.error ||
@@ -378,7 +376,6 @@ import {
   AlertDialogTitle,
   AlertDialogTrigger,
 } from '@/components/ui/alert-dialog';
-import OrderInspection from '@/components/OrderInspection.vue';
 import ApiActionError from '@/components/ApiActionError.vue';
 import { formatEasternInstant } from '@/utils/date-display';
 import WorkspacePageHeader from '@/components/WorkspacePageHeader.vue';
@@ -413,7 +410,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
-import { useOrderInspection } from '@/stores/order-inspection';
 import { useWorkspaceStore } from '@/stores/workspace-store';
 import {
   ACTIVITY_PAGE_LIMITS,
@@ -426,7 +422,6 @@ import type { ActivityQuery } from '@/services/api';
 import type { ActivityEventResponse } from '@/types/api';
 
 const store = useWorkspaceStore();
-const orderInspection = useOrderInspection();
 const router = useRouter();
 const activity = computed(() => store.activity);
 const savedSinceBound = store.activityFilters.since ?? null;
@@ -578,7 +573,6 @@ function clearFilters(): void {
 
 function refresh(): void {
   void loadActivity(activity.value?.offset ?? 0);
-  void orderInspection.loadSubmissions();
 }
 
 async function deleteAllActivity(): Promise<void> {
@@ -592,7 +586,7 @@ async function deleteAllActivity(): Promise<void> {
   Object.assign(filters, activityFilterDefaults({}));
   sinceEdited.value = true;
   untilEdited.value = true;
-  await Promise.all([loadActivity(0), orderInspection.loadSubmissions()]);
+  await loadActivity(0);
 }
 async function reopenRun(runId: string): Promise<void> {
   try {
@@ -609,6 +603,5 @@ async function reopenRun(runId: string): Promise<void> {
 
 onMounted(() => {
   void loadActivity(store.activityFilters.offset ?? 0);
-  void orderInspection.loadSubmissions();
 });
 </script>

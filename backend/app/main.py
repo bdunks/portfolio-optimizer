@@ -19,6 +19,7 @@ from starlette.responses import Response
 
 from app.broker.debug_reads import Recorder, debug_router
 from app.broker.etrade_factory import build_etrade_services_from_env
+from app.broker.etrade_read import EtradeReadAdapter
 from app.db.migrate import upgrade_database
 from app.db.session import create_database_engine, database_owner, make_session_factory
 from app.dependencies import AppOverrides, AppRuntime
@@ -131,10 +132,9 @@ def create_app(overrides: AppOverrides | None = None) -> FastAPI:
     )
     engine = configuration.engine
     broker = configuration.broker
-    recorder = None
-    if use_environment_etrade and os.getenv("ETRADE_DEBUG_READS") == "1":
-        root = Path.home() / ".portfolio-optimizer-reads"
-        recorder = Recorder(root)
+    recorder = Recorder(Path.home() / ".portfolio-optimizer-reads")
+    if isinstance(broker, EtradeReadAdapter):
+        broker.recorder = recorder
     publication_hook = configuration.publication_hook
     etrade_oauth = configuration.etrade_oauth
     exposure_sources = (
@@ -360,8 +360,7 @@ def create_app(overrides: AppOverrides | None = None) -> FastAPI:
     application.include_router(transition.router)
     application.include_router(auth.router)
     application.include_router(orders.router)
-    if recorder:
-        application.include_router(orders.debug_router)
+    application.include_router(orders.debug_router)
     application.include_router(debug_router(recorder))
 
     return application

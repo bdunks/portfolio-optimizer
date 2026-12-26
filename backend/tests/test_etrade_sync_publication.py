@@ -1766,9 +1766,12 @@ def test_order_check_uses_persisted_binding_without_portfolio_sync(
                         settled_buying_power_usd=Decimal(0),
                     )
                 )
-            result = client.post("/api/v1/orders/check")
+            result = client.post("/api/v1/debug/inspect/orders")
             assert result.status_code == 200, result.text
-            assert result.json()["orders"] == []
+            assert result.headers["Cache-Control"] == "no-store"
+            payload = result.json()
+            assert payload["result"]["orders"] == []
+            assert payload["reads"][-1]["request"] == "GET /v1/accounts/[account]/orders?count=100"
             assert transport.calls[-1].path_url == f"/v1/accounts/{ACCOUNT_KEY}/orders?count=100"
             with factory() as session:
                 assert session.get(SyncState, 1) is None

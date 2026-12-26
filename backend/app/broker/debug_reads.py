@@ -5,6 +5,7 @@ import os
 import re
 from collections.abc import Generator
 from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -93,6 +94,49 @@ def _load(path: Path) -> dict[str, Any]:
     return json.loads(path.read_text())
 
 
+def _entry(
+    number: int,
+    at: str,
+    operation: str,
+    path: str,
+    result: requests.Response | BaseException,
+    preview_body: bytes | None,
+) -> dict[str, Any]:
+    hidden: set[str] = set()
+
+    def collect_ids(row: dict[str, Any]) -> dict[str, Any]:
+        for key, value in row.items():
+            if key.lower() in {"clientorderid", "previewid"} and value:
+                hidden.add(str(value))
+        return row
+
+    entry: dict[str, Any] = {
+        "number": number,
+        "at": at,
+        "operation": operation,
+        "request": "GET " + _path(path)
+        if preview_body is None
+        else (
+            "POST "
+            + _path(path)
+            + " "
+            + _pretty(json.loads(preview_body, parse_float=Decimal, object_hook=collect_ids))
+        ),
+        "body": "",
+    }
+    if isinstance(result, BaseException):
+        entry["outcome"] = "Timed out" if isinstance(result, requests.Timeout) else "Request failed"
+    else:
+        entry["outcome"] = f"HTTP {result.status_code}"
+        if result.content:
+            try:
+                data = json.loads(result.content, parse_float=Decimal, object_hook=collect_ids)
+                entry["body"] = _pretty(data, hidden=tuple(sorted(hidden, key=len, reverse=True)))
+            except ValueError:
+                entry["body"] = "Invalid or non-JSON body withheld."
+    return entry
+
+
 class SessionName(BaseModel):
     name: str = Field(min_length=1, max_length=80, pattern=r"\S")
 
@@ -110,37 +154,36 @@ class Recorder:
         self.lock = Lock()
         self.active: dict[str, Any] | None = None
         self.pending = 0
+        self.inspection: ContextVar[tuple[list[dict[str, Any]], bool] | None] = ContextVar(
+            "broker_inspection", default=None
+        )
         self.details: dict[tuple[str, str], str] = {}
 
     def session_id(self) -> str | None:
         with self.lock:
             return self.active["id"] if self.active else None
 
-    def remember_detail(
-        self, session_id: str, account: str, transaction: str, path: str | None
-    ) -> None:
-        with self.lock:
-            if self.active and self.active["id"] == session_id:
-                if path:
-                    self.details[account, transaction] = path
-                else:
-                    self.details.pop((account, transaction), None)
-
     @contextmanager
-    def probe(self, session_id: UUID) -> Generator[None]:
-        # Keep the recording open across account lookup, paging and retries.
+    def inspect(self) -> Generator[list[dict[str, Any]]]:
+        entries: list[dict[str, Any]] = []
         with self.lock:
-            if not self.active or self.active["id"] != str(session_id):
-                raise HTTPException(409, "Start a recording before checking broker details.")
-            self.pending += 1
+            record = self.active is not None
+            if record:
+                self.pending += 1
+        token = self.inspection.set((entries, record))
         try:
-            yield
+            yield entries
         finally:
-            with self.lock:
-                self.pending -= 1
+            self.inspection.reset(token)
+            if record:
+                with self.lock:
+                    self.pending -= 1
 
-    def begin(self) -> tuple[int, str] | None:
+    def begin(self) -> tuple[int | None, str] | None:
         with self.lock:
+            inspection = self.inspection.get()
+            if inspection is not None and not inspection[1]:
+                return None, datetime.now(UTC).isoformat()
             if not self.active:
                 return None
             self.active["attempts"] += 1
@@ -149,7 +192,7 @@ class Recorder:
 
     def finish(
         self,
-        ticket: tuple[int, str] | None,
+        ticket: tuple[int | None, str] | None,
         operation: str,
         path: str,
         result: requests.Response | BaseException,
@@ -158,57 +201,25 @@ class Recorder:
     ) -> None:
         if ticket is None:
             return
+        number, at = ticket
+        inspection = self.inspection.get()
         with self.lock:
-            session = self.active
-            assert session is not None
-            self.pending -= 1
+            session = self.active if number is not None else None
+            if session is not None:
+                self.pending -= 1
             try:
-                number, at = ticket
-                hidden: set[str] = set()
-
-                def collect_ids(row: dict[str, Any]) -> dict[str, Any]:
-                    for key, value in row.items():
-                        if key.lower() in {"clientorderid", "previewid"} and value:
-                            hidden.add(str(value))
-                    return row
-
-                entry: dict[str, Any] = {
-                    "number": number,
-                    "at": at,
-                    "operation": operation,
-                    "request": "GET " + _path(path)
-                    if preview_body is None
-                    else (
-                        "POST "
-                        + _path(path)
-                        + " "
-                        + _pretty(
-                            json.loads(preview_body, parse_float=Decimal, object_hook=collect_ids)
-                        )
-                    ),
-                    "body": "",
-                }
-                if isinstance(result, BaseException):
-                    entry["outcome"] = (
-                        "Timed out" if isinstance(result, requests.Timeout) else "Request failed"
-                    )
-                else:
-                    entry["outcome"] = f"HTTP {result.status_code}"
-                    if result.content:
-                        try:
-                            data = json.loads(
-                                result.content, parse_float=Decimal, object_hook=collect_ids
-                            )
-                            entry["body"] = _pretty(
-                                data, hidden=tuple(sorted(hidden, key=len, reverse=True))
-                            )
-                        except ValueError:
-                            entry["body"] = "Invalid or non-JSON body withheld."
-                            session["incomplete"] = True
-                _save(self.root / session["id"] / f"{number}.json", entry)
-                session["saved"] += 1
+                entry = _entry(number or 1, at, operation, path, result, preview_body)
+                if inspection is not None:
+                    entries = inspection[0]
+                    entries.append({**entry, "number": len(entries) + 1})
+                if session is not None:
+                    _save(self.root / session["id"] / f"{number}.json", entry)
+                    session["saved"] += 1
+                    if entry["body"] == "Invalid or non-JSON body withheld.":
+                        session["incomplete"] = True
             except Exception:  # noqa: BLE001 - diagnostics must not change the broker outcome
-                session["incomplete"] = True
+                if session is not None:
+                    session["incomplete"] = True
 
     def start(self, label: SessionName) -> None:
         with self.lock:
@@ -239,7 +250,6 @@ class Recorder:
                     503, "Could not save session. Check storage and retry."
                 ) from None
             self.active = None
-            self.details.clear()
 
     def directory(self, session_id: UUID) -> Path:
         self.check_storage()
@@ -249,6 +259,8 @@ class Recorder:
         return folder
 
     def sessions(self) -> list[dict[str, Any]]:
+        if not self.root.exists() and not self.root.is_symlink():
+            return []
         self.check_storage()
         results = []
         with self.lock:
@@ -286,20 +298,17 @@ class Recorder:
         )
 
 
-def debug_router(recorder: Recorder | None) -> APIRouter:
+def debug_router(recorder: Recorder) -> APIRouter:
     # Private, temporary endpoints; not part of the shipped client contract.
     router = APIRouter(prefix="/api/v1/debug", include_in_schema=False)
 
     @router.get("")
     def status() -> dict[str, Any]:
-        if not recorder:
-            return {"enabled": False}
         with recorder.lock:
-            return {"enabled": True, "active": dict(recorder.active) if recorder.active else None}
+            return {"active": dict(recorder.active) if recorder.active else None}
 
-    if recorder:
-        router.add_api_route("/start", recorder.start, methods=["POST"])
-        router.add_api_route("/stop/{session_id}", recorder.stop, methods=["POST"])
-        router.add_api_route("/sessions", recorder.sessions, methods=["GET"])
-        router.add_api_route("/sessions/{session_id}", recorder.reads, methods=["GET"])
+    router.add_api_route("/start", recorder.start, methods=["POST"])
+    router.add_api_route("/stop/{session_id}", recorder.stop, methods=["POST"])
+    router.add_api_route("/sessions", recorder.sessions, methods=["GET"])
+    router.add_api_route("/sessions/{session_id}", recorder.reads, methods=["GET"])
     return router

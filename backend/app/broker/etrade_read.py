@@ -13,7 +13,6 @@ from fractions import Fraction
 from itertools import count
 from typing import Literal, NoReturn, cast
 from urllib.parse import parse_qs, parse_qsl, quote, urlencode, urlsplit
-from uuid import UUID
 from zoneinfo import ZoneInfo
 
 import requests
@@ -932,7 +931,7 @@ class EtradeReadAdapter:
                 ]
                 start = min(start, min(dates, default=end - timedelta(days=30)))
 
-        recording = self.recorder.session_id() if self.recorder else None
+        detail_paths: dict[tuple[str, str], str] = {}
         history = self._fetch_transactions(account, start, end)
         transactions_observed_at = self._now()
         # A broker over-return fails coverage. Show only in-window observations, never clearance.
@@ -1009,7 +1008,12 @@ class EtradeReadAdapter:
             post = _reported_instant(record.post_date_source)
             settlement = _reported_instant(record.settlement_date_source)
             # Instrument agreement narrows reads only. Identity must come from broker keys.
-            path = self._activity_detail_path(account, record, recording)
+            path = self._activity_detail_path(account, record)
+            detail_key = (account.account_id_key, record.transaction_id)
+            if path:
+                detail_paths[detail_key] = path
+            else:
+                detail_paths.pop(detail_key, None)
             detail = None
             if consistent and path:
                 if requests_left > 0:
@@ -1127,6 +1131,9 @@ class EtradeReadAdapter:
             fill_status = "consistent"
         else:
             fill_status = "pending"
+        if self.recorder:
+            with self.recorder.lock:
+                self.recorder.details = detail_paths
         return OrderActivityResponse(
             order_id=order_id,
             listing=listing,
@@ -1151,7 +1158,6 @@ class EtradeReadAdapter:
         self,
         account: EtradeAccountCandidate,
         record: EtradeTransactionRecord,
-        recording: str | None,
     ) -> str | None:
         key = account.account_id_key
         tid = record.transaction_id
@@ -1163,8 +1169,6 @@ class EtradeReadAdapter:
             and re.fullmatch(r"[0-9]{1,10}", str(store))
             and record.source_fields.get("detailsURI") == self._base_url + path
         )
-        if self.recorder and recording:
-            self.recorder.remember_detail(recording, key, tid, path if valid else None)
         return path if valid else None
 
     def _activity_detail(
@@ -1252,29 +1256,27 @@ class EtradeReadAdapter:
             conflicting_fields=conflicts,
         )
 
-    def record_order_probe(self, session_id: UUID, transaction_id: str | None) -> str:
+    def inspect_order_probe(self, transaction_id: str | None) -> str:
+        if transaction_id is None:
+            self._list_orders(self._order_account(), individual_fills=True)
+            return "Individual fills request finished. This does not verify fills."
         recorder = self.recorder
-        if not recorder:
-            _fail("debug_disabled", "Debug recording is disabled.", 404)
-        with recorder.probe(session_id):
-            if transaction_id is None:
-                self._list_orders(self._order_account(), individual_fills=True)
-                return "Individual fills request finished. Review the recording; fills are not verified."
+        path = None
+        if recorder:
             with recorder.lock:
                 known = any(tid == transaction_id for _, tid in recorder.details)
-            path = None
             if known:
                 account = self._order_account()
                 with recorder.lock:
                     path = recorder.details.get((account.account_id_key, transaction_id))
-            if not path:
-                _fail(
-                    "detail_unavailable",
-                    "Check recent activity in this recording first. A valid transaction detail link is required.",
-                    409,
-                )
-            self._get_json("transaction-detail", path)
-            return "Transaction detail request finished. Review the recording; linkage is not verified."
+        if not path:
+            _fail(
+                "detail_unavailable",
+                "Use Check recent activity first. A valid transaction detail link is required.",
+                409,
+            )
+        self._get_json("transaction-detail", path)
+        return "Transaction detail request finished. This does not verify order linkage."
 
     def _list_orders(
         self,

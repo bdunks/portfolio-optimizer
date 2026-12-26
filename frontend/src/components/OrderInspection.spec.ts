@@ -1,13 +1,16 @@
 import { createPinia } from 'pinia';
 import { createSSRApp } from 'vue';
 import { renderToString } from '@vue/server-renderer';
+import { createMemoryHistory, createRouter } from 'vue-router';
+import DebugPage from '@/pages/DebugPage.vue';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { api, ApiError } from '@/services/api';
 import { useOrderInspection } from '@/stores/order-inspection';
-import { active as recording } from '@/services/debug-reads';
+import { debugOrders } from '@/services/debug-reads';
 import type { BrokerOrder, FundingCheckResponse, OrderSubmission } from '@/types/api';
 import OrderInspection from './OrderInspection.vue';
 
+vi.mock('@/components/DebugRecording.vue', () => ({ default: { render: () => null } }));
 beforeEach(() => {
   vi.spyOn(api, 'getOrderSubmissions').mockResolvedValue([]);
 });
@@ -18,7 +21,7 @@ it('keeps targeted lots separate from order status and never promises availabili
   const store = useOrderInspection(pinia);
   const observed = '2026-01-02T12:00:00Z';
   const inspect = vi
-    .spyOn(api, 'checkPosition')
+    .spyOn(debugOrders, 'checkPosition')
     .mockResolvedValueOnce({
       ticker: 'AAA',
       position_id: '101',
@@ -80,7 +83,7 @@ it('keeps an execution visible when requested transactions have not posted', asy
   const pinia = createPinia();
   const store = useOrderInspection(pinia);
   const observed_at = '2026-01-02T12:00:00Z';
-  const activity = vi.spyOn(api, 'checkOrderActivity').mockResolvedValueOnce({
+  const activity = vi.spyOn(debugOrders, 'checkOrderActivity').mockResolvedValueOnce({
     order_id: '12',
     observed_at,
     start_date: '2026-01-02',
@@ -135,40 +138,37 @@ it('keeps an execution visible when requested transactions have not posted', asy
   expect(html).toContain('does not rule out a fill');
 });
 
-it('keeps probes explicit, serial and scoped to the current recording', async () => {
+it('inspects one probe at a time without a recording, and clears temporary reads', async () => {
   const store = useOrderInspection(createPinia());
+  const reads = [
+    {
+      number: 1,
+      at: '2026-01-02T12:00:00Z',
+      operation: 'transaction-detail',
+      request: 'GET /v1/accounts/[account]/transactions/101',
+      outcome: 'HTTP 200',
+      body: '{"status":"observed"}',
+    },
+  ];
   const request = vi
-    .fn()
-    .mockResolvedValueOnce(Response.json('Detail received'))
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json({ result: 'Detail received', reads }))
     .mockRejectedValueOnce(new Error());
   vi.stubGlobal('fetch', request);
   try {
-    await store.recordProbe();
     expect(request).not.toHaveBeenCalled();
-    recording.value = {
-      id: 'session',
-      name: 'test',
-      at: '2026-01-02T12:00:00Z',
-      saved: 0,
-      incomplete: false,
-    };
-    await Promise.all([
-      store.recordProbe({ orderId: '1', transactionId: '101' }),
-      store.recordProbe(),
-      store.check(),
-    ]);
-    expect(request).toHaveBeenCalledTimes(1);
-    expect(request).toHaveBeenCalledWith(
-      '/api/v1/debug/transaction-details/session?transaction_id=101',
-      expect.objectContaining({ method: 'POST' }),
+    await Promise.all([store.inspectProbe('101'), store.inspectProbe(), store.check()]);
+    expect(request).toHaveBeenCalledExactlyOnceWith(
+      '/api/v1/debug/inspect/transaction?value=101',
+      expect.objectContaining({ method: 'POST', cache: 'no-store' }),
     );
-    expect(store.probeResult).toMatchObject({ key: '1:101', status: 'Detail received' });
-    recording.value.id = 'next';
-    expect(store.probeResult).toBeNull();
-    await store.recordProbe();
-    expect(store.probeResult?.status).toContain('Individual fills check failed');
+    expect(store.probeResult).toBe('Detail received');
+    expect(store.inspection).toEqual(reads);
+    store.clearInspection();
+    expect(store.inspection).toBeNull();
+    await store.inspectProbe();
+    expect(store.probeResult).toContain('probe failed');
   } finally {
-    recording.value = null;
     vi.unstubAllGlobals();
   }
 });
@@ -233,7 +233,7 @@ it('retains dated comparisons and marks only the failed order stale', async () =
     detail: null,
     reported_fee: '0',
   };
-  vi.spyOn(api, 'checkOrderActivity')
+  vi.spyOn(debugOrders, 'checkOrderActivity')
     .mockResolvedValueOnce({
       ...result,
       order_id: '1',
@@ -259,19 +259,38 @@ it('retains dated comparisons and marks only the failed order stale', async () =
       comparisons: [{ ...row, comparison: 'ambiguous' }],
     })
     .mockRejectedValueOnce(new ApiError('offline', 'Check connection'));
-  await store.checkActivity('1');
-  await store.checkActivity('2');
-  await store.checkActivity('2');
-  const html = await renderToString(createSSRApp(OrderInspection).use(pinia));
-  expect(html).not.toContain('Transaction details');
-  expect(html).not.toMatch(/Individual fills\s*(?:<!--.*?-->)?<\/button>/);
-  recording.value = { id: 'test', name: 'test', at: observed_at, saved: 0, incomplete: false };
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [{ path: '/debug', component: DebugPage }],
+  });
+  await router.push('/debug');
+  const renderDebug = () => renderToString(createSSRApp(DebugPage).use(router).use(pinia));
+  const request = vi
+    .fn<typeof fetch>()
+    .mockImplementation(() => Promise.resolve(Response.json([])));
+  vi.stubGlobal('fetch', request);
+  let html: string;
   try {
-    const debug = await renderToString(createSSRApp(OrderInspection).use(pinia));
-    expect(debug).toContain('Transaction details');
-    expect(debug).toMatch(/Individual fills\s*(?:<!--.*?-->)?<\/button>/);
+    const beforeCheck = await renderDebug();
+    expect(beforeCheck).toContain('App order submissions');
+    expect(beforeCheck).toContain('Check lots &amp; open orders');
+    expect(beforeCheck).toMatch(/Individual fills\s*(?:<!--.*?-->)?<\/button>/);
+    expect(beforeCheck).not.toContain('Transaction details for a');
+
+    await store.checkActivity('1');
+    await store.checkActivity('2');
+    await store.checkActivity('2');
+    html = await renderToString(createSSRApp(OrderInspection).use(pinia));
+
+    const debug = await renderDebug();
+    expect(debug).toContain('aria-label="Transaction details for a"');
+    expect(debug).toContain('aria-label="Transaction details for b"');
+    expect(request.mock.calls.map(([path]) => path)).toEqual([
+      '/api/v1/debug/sessions',
+      '/api/v1/debug/sessions',
+    ]);
   } finally {
-    recording.value = null;
+    vi.unstubAllGlobals();
   }
   const [first, second] = html.split('</details>');
   expect(first).toContain('Verified order link');
@@ -294,7 +313,7 @@ it('only checks on request and keeps dated evidence after failed or empty checks
   const store = useOrderInspection(pinia);
   const render = () => renderToString(createSSRApp(OrderInspection).use(pinia));
   const check = vi
-    .spyOn(api, 'checkOrders')
+    .spyOn(debugOrders, 'checkOrders')
     .mockResolvedValueOnce({
       observed_at: '2026-01-02T12:00:00Z',
       messages: [],
@@ -384,7 +403,7 @@ it('re-reads durable submission evidence on Check status and keeps its dated par
     .mockResolvedValueOnce([cancelled])
     .mockRejectedValueOnce(new ApiError('offline', 'Could not load saved observations.'));
   const check = vi
-    .spyOn(api, 'checkOrders')
+    .spyOn(debugOrders, 'checkOrders')
     .mockResolvedValueOnce({ observed_at: time, messages: [], orders: [] });
   await store.loadSubmissions();
   expect(check).not.toHaveBeenCalled();
@@ -411,7 +430,7 @@ it('shows conflicting and unknown fills in the summary and each order message on
     average_price: null,
     progress: 'Fill unknown',
   };
-  vi.spyOn(api, 'checkOrders').mockResolvedValueOnce({
+  vi.spyOn(debugOrders, 'checkOrders').mockResolvedValueOnce({
     observed_at: '2026-01-02T12:00:00Z',
     messages: [],
     orders: [
@@ -496,13 +515,13 @@ it('shows distinct dated funding facts and account obligations, without treating
       },
     ],
   });
-  vi.spyOn(api, 'checkOrders').mockResolvedValueOnce({
+  vi.spyOn(debugOrders, 'checkOrders').mockResolvedValueOnce({
     observed_at: '2026-01-03T16:45:00Z',
     messages: [],
     orders: [openOrder('1', 'SELL', 'CCC')],
   });
   await store.check();
-  const check = vi.spyOn(api, 'checkFunding').mockResolvedValueOnce({
+  const check = vi.spyOn(debugOrders, 'checkFunding').mockResolvedValueOnce({
     ...fundingEvidence,
     listing: { ...fundingEvidence.listing, orders: [openOrder('2', 'BUY', 'BBB')] },
   });
@@ -599,7 +618,7 @@ it('keeps exact obligation estimates separate from partial, conflicting and exec
       },
     ],
   }));
-  vi.spyOn(api, 'checkFunding').mockResolvedValueOnce({
+  vi.spyOn(debugOrders, 'checkFunding').mockResolvedValueOnce({
     ...fundingEvidence,
     listing: { ...fundingEvidence.listing, orders: [order, ...otherOrders] },
   });
@@ -672,24 +691,27 @@ it.each(['missing', 'unusable'] as const)(
       expect(pending).toContain('Checking funding…');
       expect(request).toHaveBeenCalledTimes(1);
       expect(request).toHaveBeenCalledWith(
-        '/api/v1/orders/check-funding?ticker=aaa',
+        '/api/v1/debug/inspect/funding?value=aaa',
         expect.objectContaining({ method: 'POST' }),
       );
       reply.resolve(
         Response.json({
-          ...fundingEvidence,
-          listing: {
-            ...fundingEvidence.listing,
-            orders: quote_quality === 'missing' ? [] : cleanOrders,
-          },
-          open_order_cash_usd: null,
-          cash_call_usd: null,
-          balance_as_of: null,
-          quote_quality,
-          quote_as_of: null,
-          quote_status: null,
-          last_trade_usd: quote_quality === 'unusable' ? '4.00125' : null,
-        } satisfies FundingCheckResponse),
+          reads: [],
+          result: {
+            ...fundingEvidence,
+            listing: {
+              ...fundingEvidence.listing,
+              orders: quote_quality === 'missing' ? [] : cleanOrders,
+            },
+            open_order_cash_usd: null,
+            cash_call_usd: null,
+            balance_as_of: null,
+            quote_quality,
+            quote_as_of: null,
+            quote_status: null,
+            last_trade_usd: quote_quality === 'unusable' ? '4.00125' : null,
+          } satisfies FundingCheckResponse,
+        }),
       );
       await first;
       const funding = (await render()).split('id="funding-evidence"')[1];
@@ -714,7 +736,7 @@ it.each(['missing', 'unusable'] as const)(
       const failed = await render();
       expect(failed).toContain('value=" aaa "');
       expect(failed).toContain('Funding check failed');
-      expect(failed).toContain('offline');
+      expect(failed).toContain('Unable to check E*TRADE funding evidence.');
       expect(failed).not.toContain('1024.0125');
       expect(store.latest?.observed_at).toBe(fundingEvidence.listing.observed_at);
       store.ticker = 'BBB';

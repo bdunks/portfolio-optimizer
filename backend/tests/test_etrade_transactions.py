@@ -456,31 +456,42 @@ def test_order_activity_reports_incomplete_history_reason() -> None:
     assert "quantity must be positive" in error.message
 
 
-def test_record_individual_fills_uses_bound_order_filter(tmp_path: Path) -> None:
+@pytest.mark.parametrize("recording", [False, True])
+def test_inspect_individual_fills_uses_bound_order_filter(tmp_path: Path, recording: bool) -> None:
     first = {"Order": [{"orderId": 1}, {"orderId": 1}], "marker": "more"}
     adapter, transport = _adapter(
         [_response(_account_payload()), _response({"OrdersResponse": first}), _orders()]
     )
-    recorder = Recorder(tmp_path)
+    recorder = Recorder(tmp_path / "reads")
     adapter.recorder = recorder
-    recorder.start(SessionName(name="filter"))
-    sid = UUID(str(recorder.session_id()))
+    if recording:
+        recorder.start(SessionName(name="filter"))
     app = FastAPI()
     app.include_router(debug_router)
     app.state.runtime = SimpleNamespace(broker=adapter)
     client = TestClient(app)
-    url = f"/api/v1/debug/individual-fills/{sid}"
-    assert client.post(url).status_code == 200
+    reply = client.post("/api/v1/debug/inspect/fills")
+    reply.raise_for_status()
+    reads = reply.json()["reads"]
     assert len(_api_calls(transport)) == 3
-    recorder.stop(sid)
-    assert client.post(url).status_code == 409
-    assert recorder.reads(sid)[-1]["request"].endswith(
+    assert [row["number"] for row in reads] == [1, 2, 3]
+    assert reads[-1]["request"].endswith(
         "/orders?count=100&status=INDIVIDUAL_FILLS&marker=%5Bredacted%5D"
     )
+    assert "[account]" in reads[-1]["request"]
+    assert '"OrdersResponse"' in reads[-1]["body"]
+    if recording:
+        sid = UUID(str(recorder.session_id()))
+        recorder.stop(sid)
+        assert recorder.reads(sid) == reads
+    else:
+        assert not recorder.root.exists()
 
 
 @pytest.mark.parametrize("foreign", [False, True])
-def test_record_transaction_detail_requires_exact_bound_link(tmp_path: Path, foreign: bool) -> None:
+def test_inspect_transaction_detail_requires_exact_bound_link(
+    tmp_path: Path, foreign: bool
+) -> None:
     base = "https://apisb.etrade.com/v1/accounts/"
     key = "other" if foreign else ACCOUNT_KEY
     link = f"{base}{key}/transactions/101?storeId=2"
@@ -498,18 +509,20 @@ def test_record_transaction_detail_requires_exact_bound_link(tmp_path: Path, for
     )
     recorder = Recorder(tmp_path)
     adapter.recorder = recorder
-    recorder.start(SessionName(name="detail"))
-    sid = UUID(str(recorder.session_id()))
     adapter.check_activity("123")
+    app = FastAPI()
+    app.include_router(debug_router)
+    app.state.runtime = SimpleNamespace(broker=adapter)
+    reply = TestClient(app).post("/api/v1/debug/inspect/transaction?value=101")
+    reply.raise_for_status()
+    payload = reply.json()
     if foreign:
-        _raise_code(lambda: adapter.record_order_probe(sid, "101"), "detail_unavailable")
+        assert payload["error"]["code"] == "detail_unavailable"
+        assert payload["reads"] == []
         assert len(_api_calls(transport)) == 4
     else:
-        adapter.record_order_probe(sid, "101")
         assert _api_calls(transport)[-1].url == link
-    recorder.stop(sid)
-    if not foreign:
-        assert recorder.reads(sid)[-1]["request"].endswith("/transactions/101?storeId=2")
+        assert payload["reads"][-1]["request"].endswith("/transactions/101?storeId=2")
 
 
 def test_order_activity_shows_unlinked_trade_but_rejects_coverage_on_early_rows() -> None:

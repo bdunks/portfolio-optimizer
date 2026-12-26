@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import date
+from time import sleep
 from typing import Any
 from uuid import uuid4
 
@@ -15,12 +16,14 @@ OPERATIONS = "/api/v1/optimizer/operations"
 
 def terminal_operation(client: TestClient, start: Response) -> dict[str, Any]:
     assert start.status_code == 202, start.text
+    status_url = start.json()["status_url"]
     while True:
-        response = client.get(start.json()["status_url"])
+        response = client.get(status_url)
         assert response.status_code == 200, response.text
         operation: dict[str, Any] = response.json()
         if operation["status"] not in {"active", "stopping"}:
             return operation
+        sleep(0.025)
 
 
 def sync_result(client: TestClient, *, failed: bool = False) -> dict[str, Any]:

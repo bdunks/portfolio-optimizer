@@ -7,12 +7,18 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from tests.published_plan_support import PlanTemplates
 from tests.test_support import AppFactory, PolicyPayloadBuilder, create_app, policy_payload
 
 
 @pytest.fixture
 def app_factory() -> AppFactory:
     return create_app
+
+
+@pytest.fixture(scope="session")
+def plan_templates(tmp_path_factory: pytest.TempPathFactory) -> PlanTemplates:
+    return PlanTemplates(tmp_path_factory.mktemp)
 
 
 @pytest.fixture

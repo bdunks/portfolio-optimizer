@@ -61,6 +61,10 @@ uv run ruff check .
 uv run pyrefly check
 ```
 
+The default suite includes the compact IVV stock-exit regression. Run the full-size
+variant separately with `uv run pytest -m stress`. It exercises scale, not a runtime
+threshold. The full-size stock-hold regression remains in the default suite.
+
 Automated tests cover local domain, persistence, optimizer, and API logic. **Real E\*TRADE OAuth, sync, and market-data connections must be tested manually by a human.**
 
 ## Generated API contract

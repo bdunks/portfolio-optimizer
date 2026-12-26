@@ -12,6 +12,7 @@ from uuid import UUID, uuid4
 
 import pytest
 import requests
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
@@ -49,13 +50,8 @@ from app.services.order_submission import submit_approved_order
 from tests.etrade_read_support import response
 from tests.etrade_snapshot_support import NOW
 from tests.policy_fixture import activate_test_policy
-from tests.test_optimizer_api_integration import (
-    TRANSITION,
-    _app,
-    _fresh,
-    _mixed_estimate_app,
-    _open_transition,
-)
+from tests.published_plan_support import TRANSITION, PlanTemplates
+from tests.test_optimizer_api_integration import _app, _mixed_estimate_app
 from tests.test_support import AppFactory
 
 DEBIT = Decimal("987.0100000000000000000001")
@@ -107,43 +103,51 @@ class Ticket:
 
 @pytest.fixture
 def ticket(
-    app_factory: AppFactory, tmp_path: Path, request: pytest.FixtureRequest
+    app_factory: AppFactory,
+    tmp_path: Path,
+    request: pytest.FixtureRequest,
+    plan_templates: PlanTemplates,
 ) -> Iterator[Ticket]:
     today = current_eastern_trade_date()
     scenario = getattr(request, "param", "BUY")
     sell = scenario in {"SELL", "LOSS_CARRY", "BASKET"}
-    if sell:
-        app, client, _ = _mixed_estimate_app(app_factory, tmp_path)
-    else:
-        app, client = _app(
-            app_factory,
-            tmp_path,
-            "intent.sqlite3",
-            holding="AAA",
-            snapshot_at=datetime.combine(today, NOW.timetz()),
-        )
+
+    def build(folder: Path) -> tuple[FastAPI, TestClient]:
+        if sell:
+            app, client, _ = _mixed_estimate_app(app_factory, folder)
+        else:
+            app, client = _app(
+                app_factory,
+                folder,
+                "intent.sqlite3",
+                holding="AAA",
+                snapshot_at=datetime.combine(today, NOW.timetz()),
+            )
+            activate_test_policy(client, allocation_targets=("100", "0"))
+        if scenario == "LOSS_CARRY":
+            policy = client.get("/api/v1/policy").json()["policy"]
+            policy["settings"].update(
+                ytd_realized_st_usd="0",
+                st_loss_carryforward_usd="10000",
+                target_retained_net_loss_usd="3000",
+                short_term_tax_rate="0.35",
+                gain_budget_usd="20000",
+                max_incremental_tax_cost_usd="500",
+            )
+            assert client.put("/api/v1/policy", json=policy).is_success
+        if scenario == "BASKET":
+            policy = client.get("/api/v1/policy").json()["policy"]
+            policy["settings"].update(ytd_realized_st_usd="0", max_incremental_tax_cost_usd="1")
+            assert client.put("/api/v1/policy", json=policy).is_success
+        return app, client
+
+    path = tmp_path / "intent.sqlite3"
+    plan = plan_templates.copy_to(path, f"order-{scenario.lower()}", build, trade_date=today)
+    opened, run = plan.transition, plan.basket
+    app = app_factory(database_url=f"sqlite:///{path}")
     sessions = app.state.runtime.session_factory
     try:
-        with client:
-            if not sell:
-                activate_test_policy(client, allocation_targets=("100", "0"))
-            if scenario == "LOSS_CARRY":
-                policy = client.get("/api/v1/policy").json()["policy"]
-                policy["settings"].update(
-                    ytd_realized_st_usd="0",
-                    st_loss_carryforward_usd="10000",
-                    target_retained_net_loss_usd="3000",
-                    short_term_tax_rate="0.35",
-                    gain_budget_usd="20000",
-                    max_incremental_tax_cost_usd="500",
-                )
-                assert client.put("/api/v1/policy", json=policy).is_success
-            if scenario == "BASKET":
-                policy = client.get("/api/v1/policy").json()["policy"]
-                policy["settings"].update(ytd_realized_st_usd="0", max_incremental_tax_cost_usd="1")
-                assert client.put("/api/v1/policy", json=policy).is_success
-            opened = _open_transition(client).json()
-            run = _fresh(client, trade_date=today).json()
+        with TestClient(app, base_url="http://localhost") as client:
             identity = {"run_id": run["run_id"], "basket_revision": run["basket_revision"]}
             leg = run["consolidated_legs"][0]
             review = OrderReviewResponse.model_validate(

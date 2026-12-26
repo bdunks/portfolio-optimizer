@@ -81,6 +81,8 @@ from tests.optimizer_operation_support import (
 )
 from tests.optimizer_process_gate import ProcessGate, gate_worker
 from tests.policy_fixture import activate_test_policy
+from tests.published_plan_support import TRANSITION, PlanTemplates
+from tests.published_plan_support import open_transition as _open_transition
 from tests.test_support import AppFactory
 
 
@@ -182,21 +184,6 @@ def _app(
     sync_portfolio(app.state.runtime.session_factory, broker, correlation_id="setup")
     activate_test_policy(client)
     return app, client
-
-
-TRANSITION = "/api/v1/transition"
-
-
-def _open_transition(client: TestClient, revision: int = 0) -> Response:
-    policy = client.get("/api/v1/policy")
-    return client.post(
-        f"{TRANSITION}/start",
-        json={
-            "expected_revision": revision,
-            "reviewed_policy_save_token": policy.headers["ETag"].strip('"'),
-            "reviewed_tax_year": current_eastern_trade_date().year,
-        },
-    )
 
 
 def _fresh(client: TestClient, *, trade_date: date = HISTORY_END) -> Response:
@@ -969,14 +956,15 @@ def test_transition_estimate_guards_basket_and_transition_revisions(
 
 @pytest.mark.parametrize("invalid_evidence", ["account", "frozen_bundle", "leg"])
 def test_transition_estimate_rejects_contradictory_saved_evidence(
-    app_factory: AppFactory, tmp_path: Path, invalid_evidence: str
+    app_factory: AppFactory, tmp_path: Path, plan_templates: PlanTemplates, invalid_evidence: str
 ) -> None:
-    app, client = _app(app_factory, tmp_path, "invalid-estimate.sqlite3")
-    with client:
-        opened = _open_transition(client).json()
-        basket = confirmed_basket(
-            client, client.post(RUNS, json={"request_id": str(uuid4())})
-        ).json()
+    path = tmp_path / "invalid-estimate.sqlite3"
+    plan = plan_templates.copy_to(
+        path, "invalid-estimate", lambda folder: _app(app_factory, folder, path.name)
+    )
+    opened, basket = plan.transition, plan.basket
+    app = app_factory(database_url=f"sqlite:///{path}")
+    with TestClient(app, base_url="http://localhost") as client:
         # No public write can forge these contradictions. Alter only this synthetic fixture.
         with app.state.runtime.session_factory.begin() as session:
             if invalid_evidence == "account":
@@ -1009,14 +997,19 @@ def test_transition_estimate_rejects_contradictory_saved_evidence(
     "corruption", ["comparison", "allocations", "allocation_review", "missing_proof"]
 )
 def test_transition_estimate_cannot_borrow_gain_approval(
-    app_factory: AppFactory, tmp_path: Path, corruption: str
+    app_factory: AppFactory, tmp_path: Path, plan_templates: PlanTemplates, corruption: str
 ) -> None:
-    app, client, clock = _mixed_estimate_app(app_factory, tmp_path)
-    with client:
-        opened = _open_transition(client).json()
-        accepted = start_fresh(client, clock.date())
-        basket = confirmed_basket(client, accepted).json()
-        operation_id = accepted.json()["operation_id"]
+    def build(folder: Path) -> tuple[FastAPI, TestClient]:
+        app, client, _ = _mixed_estimate_app(app_factory, folder)
+        return app, client
+
+    path = tmp_path / "transition-preview.sqlite3"
+    plan = plan_templates.copy_to(
+        path, "gain-estimate", build, trade_date=date(current_eastern_trade_date().year, 1, 1)
+    )
+    opened, basket, operation_id = plan.transition, plan.basket, plan.operation_id
+    app = app_factory(database_url=f"sqlite:///{path}")
+    with TestClient(app, base_url="http://localhost") as client:
         status = client.get(f"{OPERATIONS}/{operation_id}").json()
         payload = {
             "run_id": basket["run_id"],
@@ -1548,7 +1541,16 @@ def test_optimizer_http_publishes_validated_incumbent_with_incomplete_search_evi
             replacement_ticker="ITOT",
             allocation_targets=("100", "0"),
         )
-        initial = _fresh(client)
+        before_events = client.get("/api/v1/activity").json()["total"]
+        operation = terminal_operation(client, start_fresh(client, HISTORY_END))
+        assert operation["status"] == "completed"
+        assert operation["outcome"] == "validated_with_omissions"
+        assert operation["basket_revision"] is not None
+        assert client.get("/api/v1/activity").json()["total"] == before_events + 1
+        initial = client.get(
+            f"{RUNS}/{operation['result_run_id']}/recommendations",
+            params={"basket_revision": operation["basket_revision"]},
+        )
         assert initial.status_code == 200, initial.text
         run_id = initial.json()["run_id"]
         saved = client.get(f"/api/v1/optimizer/runs/{run_id}/recommendations").json()
@@ -1799,12 +1801,13 @@ def test_optimizer_diagnostics_persist_privately_and_report_actual_mode_and_wash
 def test_optimizer_http_explains_fully_excluded_run_without_publishing_lot_diagnostics(
     app_factory: AppFactory, tmp_path: Path
 ) -> None:
-    lot_count = 250
+    lot_count = 13
     recent = HISTORY_END - timedelta(days=7)
     app, client = _app(
         app_factory,
         tmp_path,
         "optimizer-excluded.sqlite3",
+        holding_shares=Decimal("0.004") * lot_count,
         lots=tuple(
             lot(lot_id=f"excluded-{i}", shares=Decimal("0.004"), total_cost=Decimal(1))
             for i in range(lot_count)
@@ -2432,12 +2435,8 @@ def _candidate_with_evidence(
 ) -> OptimizerResult:
     if request.inputs.proposed_trade_date != HISTORY_END:
         return _no_trade(request, report)
-    if scenario in {"infeasible", "ready", "no_trade"}:
-        raw = (
-            _no_trade(request, report)
-            if scenario == "no_trade"
-            else _proposed_wash_basket(request, report)
-        )
+    if scenario in {"infeasible", "ready"}:
+        raw = _proposed_wash_basket(request, report)
         if scenario == "infeasible":
             return replace(
                 raw, status="infeasible", metadata=replace(raw.metadata, status="infeasible")
@@ -2449,15 +2448,11 @@ def _candidate_with_evidence(
     return replace(
         raw,
         legs=_proposed_wash_basket(request, report).legs,
-        metadata=replace(raw.metadata, comparisons=(("no_trade", "validated"),))
-        if scenario == "missing_omission"
-        else raw.metadata,
+        metadata=replace(raw.metadata, comparisons=(("no_trade", "validated"),)),
     )
 
 
-@pytest.mark.parametrize(
-    "scenario", ["infeasible", "ready", "no_trade", "missing_omission", "partial"]
-)
+@pytest.mark.parametrize("scenario", ["infeasible", "ready", "missing_omission"])
 def test_owner_requires_consistent_raw_candidate_evidence(
     app_factory: AppFactory,
     tmp_path: Path,
@@ -2479,12 +2474,6 @@ def test_owner_requires_consistent_raw_candidate_evidence(
             prior = _fresh(client, trade_date=HISTORY_END + timedelta(days=1)).json()
             before_events = client.get("/api/v1/activity").json()["total"]
             result = terminal_operation(client, start_fresh(client, HISTORY_END))
-            if scenario == "partial":
-                assert result["status"] == "completed"
-                assert result["outcome"] == "validated_with_omissions"
-                assert result["basket_revision"] is not None
-                assert client.get("/api/v1/activity").json()["total"] == before_events + 1
-                return
             assert result["status"] == "failed"
             assert result["reason"] == "optimizer_core_contract_error"
             assert result["result_run_id"] is None

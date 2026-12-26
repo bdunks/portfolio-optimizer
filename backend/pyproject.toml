@@ -37,6 +37,8 @@ output-format = "min-text"
 [tool.pytest.ini_options]
 asyncio_default_fixture_loop_scope = "fixture-scope"
 pythonpath = ["."]
+addopts = "-m 'not stress'"
+markers = ["stress: scale-only regression, opt in with -m stress"]
 
 [tool.ruff]
 line-length = 100

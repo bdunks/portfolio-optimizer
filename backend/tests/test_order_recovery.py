@@ -1,6 +1,4 @@
-import sqlite3
 from collections.abc import Iterator
-from contextlib import closing
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -23,6 +21,7 @@ from tests.etrade_snapshot_support import (
     response,
     transaction,
 )
+from tests.published_plan_support import backup_database
 from tests.test_order_intent import Ticket
 from tests.test_order_intent import ticket as ticket  # noqa: PLC0414 - shared pytest fixture
 from tests.test_support import AppFactory
@@ -40,11 +39,7 @@ def restored(
             session.connection(execution_options={"sqlite_begin_mode": "IMMEDIATE"})
             record_receipt(session, ticket.account, ticket.client_id, "123", datetime.now(UTC))
     path = tmp_path / "restored.sqlite3"
-    with (
-        closing(sqlite3.connect(tmp_path / "intent.sqlite3")) as source,
-        closing(sqlite3.connect(path)) as dest,
-    ):
-        source.backup(dest)
+    backup_database(tmp_path / "intent.sqlite3", path)
     engine = create_database_engine(f"sqlite:///{path}")
     sessions = make_session_factory(engine)
     broker, transport, _ = adapter([], session_factory=sessions, clock=lambda: datetime.now(UTC))

@@ -7,6 +7,8 @@ from pathlib import Path
 from uuid import UUID, uuid4
 
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 from sqlalchemy import select
 
 from app.db.models import OrderIntent, OrderLotContribution, Policy
@@ -23,12 +25,11 @@ from app.services.order_intent import record_receipt
 from app.services.sync import refresh_prices
 from tests.etrade_snapshot_support import adapter, quote, quote_response, response
 from tests.optimizer_operation_support import RUNS, start_selection
+from tests.published_plan_support import TRANSITION, PlanTemplates
 from tests.test_optimizer_api_integration import (
-    TRANSITION,
     _fresh,
     _mixed_estimate_app,
     _mixed_partial_stock_basket,
-    _open_transition,
 )
 from tests.test_order_intent import DEBIT, Ticket
 from tests.test_support import AppFactory
@@ -207,20 +208,26 @@ def _independent_basket(request: OptimizerRequest, report: StageReporter) -> Opt
 
 
 @pytest.fixture
-def ticket(app_factory: AppFactory, tmp_path: Path) -> Iterator[Ticket]:
-    app, client, _ = _mixed_estimate_app(app_factory, tmp_path, worker=_independent_basket)
-    sessions = app.state.runtime.session_factory
+def ticket(
+    app_factory: AppFactory, tmp_path: Path, plan_templates: PlanTemplates
+) -> Iterator[Ticket]:
     day = current_eastern_trade_date()
+
+    def build(folder: Path) -> tuple[FastAPI, TestClient]:
+        app, client, _ = _mixed_estimate_app(app_factory, folder, worker=_independent_basket)
+        policy = client.get("/api/v1/policy").json()["policy"]
+        for sleeve in policy["sleeves"]:
+            sleeve["target_pct"] = "40" if sleeve["is_cash_sleeve"] else "60"
+        assert client.put("/api/v1/policy", json=policy).is_success
+        return app, client
+
+    path = tmp_path / "transition-preview.sqlite3"
+    plan = plan_templates.copy_to(path, "order-budget", build, trade_date=day)
+    opened, run = plan.transition, plan.basket
+    app = app_factory(database_url=f"sqlite:///{path}", phase_c_worker=_independent_basket)
+    sessions = app.state.runtime.session_factory
     try:
-        with client:
-            policy = client.get("/api/v1/policy").json()["policy"]
-            for sleeve in policy["sleeves"]:
-                sleeve["target_pct"] = "40" if sleeve["is_cash_sleeve"] else "60"
-            assert client.put("/api/v1/policy", json=policy).is_success
-            opened = _open_transition(client).json()
-            response = _fresh(client, trade_date=day)
-            assert response.is_success, response.text
-            run = response.json()
+        with TestClient(app, base_url="http://localhost") as client:
             payload = OrderReviewInput(
                 run_id=UUID(run["run_id"]), basket_revision=run["basket_revision"]
             )

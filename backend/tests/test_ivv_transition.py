@@ -5,6 +5,7 @@ from decimal import Decimal
 from pathlib import Path
 
 import httpx
+import pytest
 from fastapi.testclient import TestClient
 
 from app.optimizer.core import optimize_worker
@@ -19,7 +20,7 @@ AS_OF = datetime(2026, 11, 5, 20, tzinfo=UTC)
 
 
 def _holdings(count: int) -> str:
-    # First 500 market values sum to 100,000. Published percentages are deliberately unusable.
+    # Both IVV fixtures total 100,000; use market values, not the published percentages.
     sectors = (
         "Health Care",
         "Energy",
@@ -39,6 +40,8 @@ def _holdings(count: int) -> str:
     for i in range(count):
         sector = "Technology" if i < 10 else sectors[i % len(sectors)]
         value = 5000 if i == 0 else 2000 if i < 10 else 500 if i < 100 else 80 if i < 500 else 10
+        if count == 20 and i >= 10:
+            value = 7700
         # The largest ticker keeps its sector; the next one has conflicting sector labels.
         parts = ((4500, sector), (500, sector)) if i == 0 else ((value, sector),)
         if i == 1:
@@ -50,13 +53,14 @@ def _holdings(count: int) -> str:
     return "\n".join(rows)
 
 
-def _snapshot() -> BrokerSnapshot:
+def _snapshot(*, full_size: bool) -> BrokerSnapshot:
     # $1M of direct stocks, 37% technology, one unmatched name and a separate completion fund.
     positions = []
     lots = []
     quotes = [QuoteInput(ticker="VTI", last_usd=Decimal("287.25"), source="ETRADE", as_of=AS_OF)]
-    amounts = [100_000] + [30_000] * 9 + [3750] * 90 + [975] * 300 + [120_000]
-    for i, amount in enumerate(amounts):
+    tech = [100_000] + [30_000] * 9
+    rest = [3750] * 90 + [975] * 299 if full_size else [62_900] * 9 + [62_925]
+    for i, amount in (*enumerate(tech + rest), (399, 975), (400, 120_000)):
         ticker = "VB" if i == 400 else "OTHER" if i == 399 else "BRK/B" if i == 0 else f"EQ{i:04}"
         price = Decimal((50, 80, 100, 125)[i % 4])
         shares = Decimal(amount) / price
@@ -108,10 +112,20 @@ def _snapshot() -> BrokerSnapshot:
     )
 
 
-def test_ivv_guides_a_realistic_stock_exit_from_the_published_cache(
-    app_factory: AppFactory, tmp_path: Path
+@pytest.mark.parametrize(
+    "full_size",
+    [
+        pytest.param(False, id="compact"),
+        pytest.param(True, marks=pytest.mark.stress, id="full-size"),
+    ],
+)
+def test_ivv_guides_stock_exit_from_the_published_cache(
+    app_factory: AppFactory, tmp_path: Path, full_size: bool
 ) -> None:
-    files = {ITOT_URL: _holdings(3000), IVV_URL: _holdings(500)}
+    files = {
+        ITOT_URL: _holdings(3000 if full_size else 20),
+        IVV_URL: _holdings(500 if full_size else 20),
+    }
 
     def serve(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, text=files.pop(str(request.url)))
@@ -119,7 +133,7 @@ def test_ivv_guides_a_realistic_stock_exit_from_the_published_cache(
     with httpx.Client(transport=httpx.MockTransport(serve)) as transport:
         app = app_factory(
             database_url=f"sqlite:///{tmp_path / 'ivv.sqlite3'}",
-            broker=SnapshotBroker(_snapshot()),
+            broker=SnapshotBroker(_snapshot(full_size=full_size)),
             exposure_sources=DEFAULT_ISHARES_FUNDS,
             exposure_client=transport,
             exposure_clock=lambda: AS_OF,

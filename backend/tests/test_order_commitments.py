@@ -14,7 +14,7 @@ from app.services.errors import AppError
 from app.services.order_budget import VerifiedOrderSale, replace_verified_sale
 from app.services.order_commitments import Exposure, check_commitments
 from tests import test_order_budget, test_order_intent
-from tests.test_optimizer_api_integration import TRANSITION, _open_transition
+from tests.published_plan_support import TRANSITION, open_transition
 from tests.test_order_intent import Ticket
 
 ticket = test_order_intent.ticket
@@ -77,7 +77,7 @@ def test_new_transition_renews_budget_not_lot_availability(ticket: Ticket) -> No
     assert ticket.claim(uuid4()).won
     finished = ticket.client.post(f"{TRANSITION}/lifecycle/finish", json={"expected_revision": 1})
     assert finished.is_success
-    assert _open_transition(ticket.client, finished.json()["revision"]).is_success
+    assert open_transition(ticket.client, finished.json()["revision"]).is_success
     with ticket.sessions() as session:
         check_commitments(
             session, _independent_sale(ticket), Exposure(None, Fraction(100), Fraction())

@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest.mock import Mock, create_autospec
 
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app.broker.etrade_read import EtradeReadAdapter
@@ -28,12 +29,11 @@ from app.schemas import (
 )
 from tests.etrade_snapshot_support import lot
 from tests.policy_fixture import activate_test_policy
+from tests.published_plan_support import PlanTemplates
 from tests.test_optimizer_api_integration import (
     _app,
-    _fresh,
     _mixed_estimate_app,
     _mixed_partial_stock_basket,
-    _open_transition,
 )
 from tests.test_support import AppFactory
 
@@ -52,45 +52,57 @@ def _preview_basket(request: OptimizerRequest, report: StageReporter) -> Optimiz
 
 @pytest.fixture
 def ticket(
-    app_factory: AppFactory, tmp_path: Path, request: pytest.FixtureRequest
+    app_factory: AppFactory,
+    tmp_path: Path,
+    request: pytest.FixtureRequest,
+    plan_templates: PlanTemplates,
 ) -> Iterator[Ticket]:
     day = current_eastern_trade_date()
-    sell = getattr(request, "param", "BUY") == "SELL"
-    if getattr(request, "param", "") == "UNMAPPABLE":
-        app, client, clock = _mixed_estimate_app(app_factory, tmp_path)
-    elif sell:
-        clock = datetime(day.year, 1, 1, 5, tzinfo=UTC)
-        app, client = _app(
-            app_factory,
-            tmp_path,
-            "sell.sqlite3",
-            holding="AAPL",
-            holding_shares=Decimal(24),
-            snapshot_at=clock,
-            worker=_preview_basket,
-            lots=tuple(
-                lot(
-                    lot_id=name,
-                    shares=Decimal(12),
-                    total_cost=Decimal(cost),
-                    acquired_ms=int((clock - timedelta(days=age)).timestamp()) * 1000,
-                )
-                for name, cost, age in (("101", 1202, 540), ("102", 1210, 180))
-            ),
-        )
-        activate_test_policy(client, candidate_ticker="ITOT", replacement_ticker="VTI")
-        policy = client.get("/api/v1/policy").json()["policy"]
-        policy["settings"].update(stock_exit="full", ytd_realized_st_usd="-2999.9")
-        assert client.put("/api/v1/policy", json=policy).is_success
-    else:
-        clock = datetime(day.year, day.month, day.day, 16, tzinfo=UTC)
-        app, client = _app(
-            app_factory, tmp_path, "preview.sqlite3", holding="AAA", snapshot_at=clock
-        )
-        activate_test_policy(client, allocation_targets=("100", "0"))
-    with client:
-        assert _open_transition(client).is_success
-        run = _fresh(client, trade_date=day).json()
+    scenario = getattr(request, "param", "BUY")
+    sell = scenario == "SELL"
+    clock = (
+        datetime(day.year, 1, 1, 5, tzinfo=UTC)
+        if scenario != "BUY"
+        else datetime(day.year, day.month, day.day, 16, tzinfo=UTC)
+    )
+
+    def build(folder: Path) -> tuple[FastAPI, TestClient]:
+        if scenario == "UNMAPPABLE":
+            app, client, _ = _mixed_estimate_app(app_factory, folder)
+        elif sell:
+            app, client = _app(
+                app_factory,
+                folder,
+                "sell.sqlite3",
+                holding="AAPL",
+                holding_shares=Decimal(24),
+                snapshot_at=clock,
+                worker=_preview_basket,
+                lots=tuple(
+                    lot(
+                        lot_id=name,
+                        shares=Decimal(12),
+                        total_cost=Decimal(cost),
+                        acquired_ms=int((clock - timedelta(days=age)).timestamp()) * 1000,
+                    )
+                    for name, cost, age in (("101", 1202, 540), ("102", 1210, 180))
+                ),
+            )
+            activate_test_policy(client, candidate_ticker="ITOT", replacement_ticker="VTI")
+            policy = client.get("/api/v1/policy").json()["policy"]
+            policy["settings"].update(stock_exit="full", ytd_realized_st_usd="-2999.9")
+            assert client.put("/api/v1/policy", json=policy).is_success
+        else:
+            app, client = _app(
+                app_factory, folder, "preview.sqlite3", holding="AAA", snapshot_at=clock
+            )
+            activate_test_policy(client, allocation_targets=("100", "0"))
+        return app, client
+
+    path = tmp_path / "preview.sqlite3"
+    run = plan_templates.copy_to(path, f"preview-{scenario.lower()}", build, trade_date=day).basket
+    app = app_factory(database_url=f"sqlite:///{path}")
+    with TestClient(app, base_url="http://localhost") as client:
         leg = run["consolidated_legs"][0]
         url = f"/api/v1/orders/{leg['leg_id']}/preview"
         identity = {"run_id": run["run_id"], "basket_revision": run["basket_revision"]}

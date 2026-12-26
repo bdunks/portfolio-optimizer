@@ -39,9 +39,10 @@ ETRADE_DEBUG_READS=1 uv run uvicorn app.main:app --host 127.0.0.1 --port 8000 --
 
 Reload the app. In **Debug Tools**, name a session without personal information and start recording. All tabs share one recorder. Use **Activity → Check orders**, wait for completion, then **Stop recording**. Restart with the flag, reload and open the saved session. Expand a read to inspect it. Review never contacts the broker. Only the owner should run live checks; report field names and outcomes, not values.
 
+During an active recording, Activity → **Individual fills** requests the account-wide List Orders filter. For **Transaction details**, check recent activity in that recording, then use the button on the posted trade. Only a validated, same-account `detailsURI` with matching transaction and store is eligible. Requests are reconstructed on the fixed API base. Stop recording to inspect the responses, even if a check failed. Neither probe establishes a fill or changes account state.
 Private account data stays under `~/.portfolio-optimizer-reads/<uuid>/` (directories 0700, files 0600). Each numbered JSON file is one attempt. Invalid/non-JSON bodies are withheld and flagged incomplete. Interrupted sessions do not resume. Closing a tab does not stop recording. Omit the flag and restart to disable access. Files have no automatic expiry; keep them out of Git, reports and shared folders.
 
-At m-026 close remove the recorder module and its hooks in `main.py` and `etrade_read.py`, the debug test, frontend debug service/page/recording strip, route, layout and sidebar references, and this section. Confirm retention with the owner before deleting any evidence.
+At m-026 close remove the recorder module and its hooks in `main.py`, `routers/orders.py`, `etrade_read.py` and `OrderInspection.vue`, the debug test, frontend debug service/page/recording strip, route, layout and sidebar references, and this section. Confirm retention with the owner before deleting any evidence.
 ## Typical workflow
 
 1. Save a complete policy atomically via `PUT /api/v1/policy` (sleeve targets must sum to exact `100`).

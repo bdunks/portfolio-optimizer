@@ -211,6 +211,18 @@
       "BrokerOrderDetail": {
         "additionalProperties": false,
         "properties": {
+          "executed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Executed At"
+          },
           "legs": {
             "items": {
               "$ref": "#/components/schemas/BrokerOrderLeg"
@@ -224,6 +236,29 @@
             },
             "title": "Messages",
             "type": "array"
+          },
+          "order_number": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Order Number"
+          },
+          "placed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Placed At"
           },
           "status": {
             "title": "Status",
@@ -1557,6 +1592,45 @@
         "title": "ManagedTransitionResponse",
         "type": "object"
       },
+      "ObservedFill": {
+        "additionalProperties": false,
+        "properties": {
+          "executed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Executed At"
+          },
+          "price": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Price"
+          },
+          "shares": {
+            "title": "Shares",
+            "type": "string"
+          }
+        },
+        "required": [
+          "executed_at",
+          "shares",
+          "price"
+        ],
+        "title": "ObservedFill",
+        "type": "object"
+      },
       "OpeningTaxFacts": {
         "additionalProperties": false,
         "properties": {
@@ -2301,6 +2375,141 @@
         "title": "OptimizerSelectionInput",
         "type": "object"
       },
+      "OrderActivityResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "comparisons": {
+            "items": {
+              "$ref": "#/components/schemas/OrderTransaction"
+            },
+            "title": "Comparisons",
+            "type": "array"
+          },
+          "cumulative_shares": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cumulative Shares"
+          },
+          "end_date": {
+            "format": "date",
+            "title": "End Date",
+            "type": "string"
+          },
+          "evidence_notices": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Evidence Notices",
+            "type": "array"
+          },
+          "excluded_before_start": {
+            "title": "Excluded Before Start",
+            "type": "integer"
+          },
+          "fill_status": {
+            "enum": [
+              "pending",
+              "consistent",
+              "conflict"
+            ],
+            "title": "Fill Status",
+            "type": "string"
+          },
+          "fill_total": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fill Total"
+          },
+          "fills": {
+            "items": {
+              "$ref": "#/components/schemas/ObservedFill"
+            },
+            "title": "Fills",
+            "type": "array"
+          },
+          "fills_observed_at": {
+            "format": "date-time",
+            "title": "Fills Observed At",
+            "type": "string"
+          },
+          "linked_shares": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Linked Shares"
+          },
+          "listing": {
+            "$ref": "#/components/schemas/OrderCheckResponse"
+          },
+          "missing_order_numbers": {
+            "title": "Missing Order Numbers",
+            "type": "integer"
+          },
+          "observed_at": {
+            "format": "date-time",
+            "title": "Observed At",
+            "type": "string"
+          },
+          "order_id": {
+            "title": "Order Id",
+            "type": "string"
+          },
+          "start_date": {
+            "format": "date",
+            "title": "Start Date",
+            "type": "string"
+          },
+          "transaction_count": {
+            "title": "Transaction Count",
+            "type": "integer"
+          },
+          "unlinked_trades": {
+            "items": {
+              "$ref": "#/components/schemas/OrderTransaction"
+            },
+            "title": "Unlinked Trades",
+            "type": "array"
+          }
+        },
+        "required": [
+          "order_id",
+          "listing",
+          "observed_at",
+          "start_date",
+          "end_date",
+          "transaction_count",
+          "missing_order_numbers",
+          "excluded_before_start",
+          "unlinked_trades",
+          "comparisons",
+          "evidence_notices",
+          "fills_observed_at",
+          "fills",
+          "fill_total",
+          "fill_status",
+          "linked_shares",
+          "cumulative_shares"
+        ],
+        "title": "OrderActivityResponse",
+        "type": "object"
+      },
       "OrderCheckResponse": {
         "additionalProperties": false,
         "properties": {
@@ -2330,6 +2539,159 @@
           "messages"
         ],
         "title": "OrderCheckResponse",
+        "type": "object"
+      },
+      "OrderTransaction": {
+        "additionalProperties": false,
+        "properties": {
+          "amount_usd": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Amount Usd"
+          },
+          "comparison": {
+            "enum": [
+              "order number",
+              "order ID only",
+              "ambiguous",
+              "unlinked",
+              "verified"
+            ],
+            "title": "Comparison",
+            "type": "string"
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TransactionDetailEvidence"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "order_no": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Order No"
+          },
+          "post_date": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Post Date"
+          },
+          "reported_fee": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reported Fee"
+          },
+          "reported_price": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reported Price"
+          },
+          "settlement_date": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Settlement Date"
+          },
+          "shares": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Shares"
+          },
+          "ticker": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ticker"
+          },
+          "trade_date": {
+            "format": "date",
+            "title": "Trade Date",
+            "type": "string"
+          },
+          "transaction_id": {
+            "title": "Transaction Id",
+            "type": "string"
+          },
+          "transaction_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Transaction Type"
+          }
+        },
+        "required": [
+          "transaction_id",
+          "order_no",
+          "comparison",
+          "detail",
+          "trade_date",
+          "post_date",
+          "settlement_date",
+          "shares",
+          "transaction_type",
+          "ticker",
+          "amount_usd",
+          "reported_price",
+          "reported_fee"
+        ],
+        "title": "OrderTransaction",
         "type": "object"
       },
       "PolicyDocument": {
@@ -3823,6 +4185,53 @@
           "last_error_summary"
         ],
         "title": "SyncStatusResponse",
+        "type": "object"
+      },
+      "TransactionDetailEvidence": {
+        "additionalProperties": false,
+        "properties": {
+          "conflicting_fields": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Conflicting Fields",
+            "type": "array"
+          },
+          "observed_at": {
+            "format": "date-time",
+            "title": "Observed At",
+            "type": "string"
+          },
+          "order_no": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Order No"
+          },
+          "shares": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Shares"
+          }
+        },
+        "required": [
+          "observed_at",
+          "order_no",
+          "shares",
+          "conflicting_fields"
+        ],
+        "title": "TransactionDetailEvidence",
         "type": "object"
       },
       "TransitionBudget": {
@@ -6600,6 +7009,105 @@
           }
         },
         "summary": "Check Orders"
+      }
+    },
+    "/api/v1/orders/check-activity": {
+      "post": {
+        "operationId": "check_activity_api_v1_orders_check_activity_post",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "order_id",
+            "required": true,
+            "schema": {
+              "title": "Order Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrderActivityResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Consistent API error envelope"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Consistent API error envelope"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Consistent API error envelope"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Consistent API error envelope"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Consistent API error envelope"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Consistent API error envelope"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Consistent API error envelope"
+          }
+        },
+        "summary": "Check Activity"
       }
     },
     "/api/v1/orders/check-position": {

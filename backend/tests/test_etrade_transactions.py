@@ -4,13 +4,19 @@ import json
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
+from pathlib import Path
+from types import SimpleNamespace
 from typing import override
 from urllib.parse import parse_qs, urlencode, urlsplit
+from uuid import UUID
 
 import pytest
 import requests
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 from requests.adapters import BaseAdapter
 
+from app.broker.debug_reads import Recorder, SessionName
 from app.broker.etrade_oauth import EtradeOAuthService
 from app.broker.etrade_read import EtradeReadAdapter, EtradeTransactionHistory
 from app.domain.allocation import AllocationPolicy
@@ -25,6 +31,7 @@ from app.domain.financial_inputs import (
     TransactionInput as DomainTransactionInput,
 )
 from app.domain.wash import ProposedBuy, ProposedLotSale, assess_proposed_buys, assess_wash_sales
+from app.routers.orders import debug_router
 from app.services.errors import AppError
 from tests.etrade_read_support import FakePacingClock
 
@@ -325,6 +332,445 @@ def _wash_inputs(history: EtradeTransactionHistory) -> FinancialInputs:
             transaction_history_end_date=history.coverage.transaction_history_end_date,
         ),
     )
+
+
+def _orders(**detail: object) -> requests.Response:
+    return _response(
+        {
+            "OrdersResponse": {
+                "Order": [
+                    {
+                        "orderId": 123,
+                        "orderType": "EQ",
+                        "OrderDetail": [
+                            {
+                                "placedTime": _epoch_milliseconds(TRADE_DATE),
+                                "status": "EXECUTED",
+                                "Instrument": [
+                                    {
+                                        "Product": {"symbol": "xyz", "securityType": "eq"},
+                                        "orderAction": "buy",
+                                        "orderedQuantity": 1,
+                                        "filledQuantity": 1,
+                                    }
+                                ],
+                                **detail,
+                            }
+                        ],
+                    },
+                    {
+                        "orderId": 456,
+                        "orderType": "EQ",
+                        "OrderDetail": [
+                            {
+                                "placedTime": _epoch_milliseconds(TRADE_DATE - timedelta(days=2)),
+                                "status": "OPEN",
+                                "Instrument": [
+                                    {
+                                        "Product": {"symbol": "XYZ", "securityType": "EQ"},
+                                        "orderAction": "SELL",
+                                    }
+                                ],
+                            }
+                        ],
+                    },
+                ]
+            }
+        }
+    )
+
+
+@pytest.mark.parametrize(
+    ("number", "expected"), [(789, "order number"), (456, "ambiguous"), ("00456", "ambiguous")]
+)
+def test_order_activity_distinguishes_detail_number_from_order_ids(
+    number: int | str, expected: str
+) -> None:
+    adapter, _ = _adapter(
+        [
+            _response(_account_payload()),
+            _orders(orderNumber=number, placedTime=0),
+            _response(
+                _page(
+                    [
+                        _transaction(
+                            "a", order_no=number, brokerage_extra={"fee": Decimal("0.10")}
+                        ),
+                        _transaction("b", order_no=123),
+                    ]
+                )
+            ),
+            _response(status=204),
+        ]
+    )
+    result = adapter.check_activity("123")
+    assert result.start_date == TRADE_DATE - timedelta(days=30)
+    row, conflict = result.comparisons
+    assert (row.comparison, conflict.comparison) == (expected, "ambiguous")
+    assert (row.reported_fee, row.amount_usd, row.ticker, row.transaction_type) == (
+        "0.1",
+        "-10",
+        "XYZ",
+        "bought",
+    )
+
+
+def test_order_activity_rejects_excess_combined_shares() -> None:
+    adapter, _ = _adapter(
+        [
+            _response(_account_payload()),
+            _orders(),
+            _response(
+                _page(
+                    [
+                        _transaction("a", order_no=123),
+                        _transaction("b", order_no=123, quantity="0.001"),
+                    ]
+                )
+            ),
+            _response(status=204),
+        ]
+    )
+    assert [row.comparison for row in adapter.check_activity("123").comparisons] == [
+        "ambiguous",
+        "ambiguous",
+    ]
+
+
+def test_order_activity_requires_current_order_before_reading_history() -> None:
+    adapter, _ = _adapter([_response(_account_payload()), _orders()])
+    assert (
+        _raise_code(lambda: adapter.check_activity("999"), "order_not_returned").status_code == 409
+    )
+
+
+def test_order_activity_reports_incomplete_history_reason() -> None:
+    adapter, _ = _adapter(
+        [
+            _response(_account_payload()),
+            _orders(),
+            _response(_page([_transaction("a", quantity=None)])),
+        ]
+    )
+    error = _raise_code(lambda: adapter.check_activity("123"), "incomplete_transaction_history")
+    assert "quantity must be positive" in error.message
+
+
+def test_record_individual_fills_uses_bound_order_filter(tmp_path: Path) -> None:
+    first = {"Order": [{"orderId": 1}, {"orderId": 1}], "marker": "more"}
+    adapter, transport = _adapter(
+        [_response(_account_payload()), _response({"OrdersResponse": first}), _orders()]
+    )
+    recorder = Recorder(tmp_path)
+    adapter.recorder = recorder
+    recorder.start(SessionName(name="filter"))
+    sid = UUID(str(recorder.session_id()))
+    app = FastAPI()
+    app.include_router(debug_router)
+    app.state.runtime = SimpleNamespace(broker=adapter)
+    client = TestClient(app)
+    url = f"/api/v1/debug/individual-fills/{sid}"
+    assert client.post(url).status_code == 200
+    assert len(_api_calls(transport)) == 3
+    recorder.stop(sid)
+    assert client.post(url).status_code == 409
+    assert recorder.reads(sid)[-1]["request"].endswith(
+        "/orders?count=100&status=INDIVIDUAL_FILLS&marker=%5Bredacted%5D"
+    )
+
+
+@pytest.mark.parametrize("foreign", [False, True])
+def test_record_transaction_detail_requires_exact_bound_link(tmp_path: Path, foreign: bool) -> None:
+    base = "https://apisb.etrade.com/v1/accounts/"
+    key = "other" if foreign else ACCOUNT_KEY
+    link = f"{base}{key}/transactions/101?storeId=2"
+    trade = _transaction("101", extra={"storeId": 2, "detailsURI": link})
+    adapter, transport = _adapter(
+        [
+            _response(_account_payload()),
+            _orders(),
+            _response(_page([trade])),
+            *([] if foreign else [_response(status=204)]),
+            _response(status=204),
+            _response(_account_payload()),
+            _response({}, status=204),
+        ]
+    )
+    recorder = Recorder(tmp_path)
+    adapter.recorder = recorder
+    recorder.start(SessionName(name="detail"))
+    sid = UUID(str(recorder.session_id()))
+    adapter.check_activity("123")
+    if foreign:
+        _raise_code(lambda: adapter.record_order_probe(sid, "101"), "detail_unavailable")
+        assert len(_api_calls(transport)) == 4
+    else:
+        adapter.record_order_probe(sid, "101")
+        assert _api_calls(transport)[-1].url == link
+    recorder.stop(sid)
+    if not foreign:
+        assert recorder.reads(sid)[-1]["request"].endswith("/transactions/101?storeId=2")
+
+
+def test_order_activity_shows_unlinked_trade_but_rejects_coverage_on_early_rows() -> None:
+    adapter, _ = _adapter(
+        [
+            _response(_account_payload()),
+            _orders(),
+            _response(
+                _page(
+                    [
+                        _transaction(
+                            "early", trade_date=TRADE_DATE - timedelta(days=7), order_no=123
+                        ),
+                        _transaction("matching", order_no=123),
+                        _transaction("drip", transaction_type="Reinvestment"),
+                        _transaction("posted", brokerage_extra={"fee": 0, "price": 10}),
+                    ]
+                )
+            ),
+            _response(status=204),
+        ]
+    )
+    result = adapter.check_activity("123")
+    assert result.excluded_before_start == 1
+    assert result.transaction_count == 3
+    assert [(item.transaction_id, item.comparison) for item in result.comparisons] == [
+        ("matching", "ambiguous")
+    ]
+    (row,) = result.unlinked_trades
+    assert row.order_no is None
+    assert row.comparison == "unlinked"
+    assert (row.transaction_id, row.reported_fee, row.reported_price) == ("posted", "0", "10")
+
+
+def test_order_activity_compares_only_explicit_keys_after_overlap() -> None:
+    adapter, transport = _adapter(
+        [
+            _response(_account_payload()),
+            _orders(),
+            _response(
+                _page([_transaction("a", order_no=456)], marker="more", next_url=_next_url("more"))
+            ),
+            _response(
+                _page(
+                    [
+                        _transaction(
+                            "a",
+                            order_no=123,
+                            settlement_date=_epoch_milliseconds(TRADE_DATE + timedelta(days=1)),
+                        ),
+                        _transaction("b"),
+                        _transaction("c", order_no="123", ticker="ABC"),
+                        _transaction("d", order_no=123, trade_date=TRADE_DATE + timedelta(days=1)),
+                    ]
+                )
+            ),
+            _response(status=204),
+        ]
+    )
+    result = adapter.check_activity("123")
+    assert result.start_date == TRADE_DATE - timedelta(days=3)
+    assert result.end_date == TRADE_DATE
+    assert result.transaction_count == 3
+    assert result.missing_order_numbers == 1
+    assert [(r.transaction_id, r.comparison) for r in result.comparisons] == [
+        ("a", "order ID only"),
+        ("c", "ambiguous"),
+    ]
+    assert result.comparisons[0].trade_date == TRADE_DATE
+    assert result.comparisons[0].settlement_date == TRADE_DATE + timedelta(days=1)
+    assert len(_api_calls(transport)) == 5
+
+
+def _posted_trade() -> dict[str, object]:
+    uri = f"https://apisb.etrade.com/v1/accounts/{ACCOUNT_KEY}/transactions/101?storeId=2"
+    return _transaction("101", quantity="1.125", extra={"storeId": 2, "detailsURI": uri})
+
+
+@pytest.mark.parametrize(("portion", "status"), [("0.125", "consistent"), ("0.250", "conflict")])
+def test_order_activity_links_detail_independently_of_fill_and_window_discrepancies(
+    portion: str,
+    status: str,
+) -> None:
+    product = {"symbol": "XYZ", "securityType": "EQ"}
+    leg = {"Product": product, "orderAction": "BUY", "averageExecutionPrice": "10"}
+    fills: list[dict[str, object]] = [
+        {
+            "orderId": 123,
+            "orderType": "EQ",
+            "OrderDetail": [
+                {
+                    "executedTime": _epoch_milliseconds(TRADE_DATE),
+                    "status": "EXECUTED",
+                    "Instrument": [
+                        {**leg, "filledQuantity": q, "orderedQuantity": "1.125" if q == "1" else 0}
+                    ],
+                }
+            ],
+        }
+        for q in ("1", portion)
+    ]
+    fills.append({"orderId": 456, "OrderDetail": None})
+    detail = {
+        "transactionId": 101,
+        "accountId": str(ACCOUNT_ID),
+        "Brokerage": {
+            "orderNo": "123",
+            "quantity": 1,
+            "transactionType": "Bought",
+            "paymentCurrency": " usd ",
+            "settlementCurrency": None,
+            "Product": product,
+        },
+    }
+    adapter, _ = _adapter(
+        [
+            _response(_account_payload()),
+            _orders(Instrument=[{**leg, "orderedQuantity": "1.125", "filledQuantity": "1.125"}]),
+            _response(
+                _page(
+                    [
+                        _transaction("early", trade_date=TRADE_DATE - timedelta(days=7)),
+                        _posted_trade(),
+                    ]
+                )
+            ),
+            _response({"TransactionDetailsResponse": detail}),
+            _response({"OrdersResponse": {"Order": fills}}),
+        ]
+    )
+    result = adapter.check_activity("123")
+    assert result.excluded_before_start == 1
+    assert result.fill_status == status
+    assert len(result.fills) == 2
+    assert result.linked_shares == result.cumulative_shares == "1.125"
+    (row,) = result.comparisons
+    assert row.comparison == "verified"
+    assert row.shares == "1.125"
+    assert row.detail
+    assert row.detail.shares == "1"
+    assert row.detail.order_no == "123"
+
+
+@pytest.mark.parametrize(("field", "value"), [("accountId", "other"), ("transactionId", 102)])
+def test_order_activity_rejects_foreign_detail(field: str, value: object) -> None:
+    detail: dict[str, object] = {
+        "transactionId": 101,
+        "accountId": str(ACCOUNT_ID),
+        "Brokerage": {"orderNo": "123"},
+    }
+    detail[field] = value
+    adapter, _ = _adapter(
+        [
+            _response(_account_payload()),
+            _orders(),
+            _response(_page([_posted_trade()])),
+            _response({"TransactionDetailsResponse": detail}),
+        ]
+    )
+    with pytest.raises(AppError, match=r"different (account|transaction)"):
+        adapter.check_activity("123")
+
+
+def test_order_activity_rejects_contradictory_detail_fields() -> None:
+    detail = {
+        "transactionId": 101,
+        "accountId": ACCOUNT_ID,
+        "transactionType": "Sold",
+        "amount": None,
+        "transactionDate": None,
+        "Brokerage": {
+            "quantity": -1,
+            "orderNo": "123",
+            "fee": "invalid",
+            "Product": {"securityType": "OPT"},
+        },
+    }
+    adapter, _ = _adapter(
+        [
+            _response(_account_payload()),
+            _orders(),
+            _response(_page([_posted_trade()])),
+            _response({"TransactionDetailsResponse": detail}),
+            _response(status=204),
+        ]
+    )
+    result = adapter.check_activity("123")
+    (row,) = result.comparisons
+    assert result.linked_shares is None
+    assert row.comparison == "ambiguous"
+    assert row.detail
+    assert set(row.detail.conflicting_fields) == {
+        "quantity",
+        "fee",
+        "security type",
+        "transaction type",
+    }
+
+
+@pytest.mark.parametrize("list_number", [False, True])
+def test_order_activity_does_not_use_another_orders_detail(*, list_number: bool) -> None:
+    trade = _posted_trade()
+    if list_number:
+        brokerage = trade["brokerage"]
+        assert isinstance(brokerage, dict)
+        brokerage["orderNo"] = "123"
+    detail = {
+        "transactionId": 101,
+        "accountId": ACCOUNT_ID,
+        "Brokerage": {"orderNo": "456", "Product": None},
+    }
+    adapter, _ = _adapter(
+        [
+            _response(_account_payload()),
+            _orders(),
+            _response(_page([trade])),
+            _response({"TransactionDetailsResponse": detail}),
+            _response(status=204),
+        ]
+    )
+    result = adapter.check_activity("123")
+    assert result.linked_shares is None
+    assert not result.unlinked_trades
+    assert [r.comparison for r in result.comparisons] == (["ambiguous"] if list_number else [])
+
+
+def test_order_activity_bounds_optional_detail_reads_without_losing_history() -> None:
+    rows = [
+        _transaction(
+            str(tid),
+            extra={
+                "storeId": 2,
+                "detailsURI": f"https://apisb.etrade.com/v1/accounts/{ACCOUNT_KEY}/transactions/{tid}?storeId=2",
+            },
+        )
+        for tid in range(101, 107)
+    ]
+    adapter, _ = _adapter(
+        [
+            _response(_account_payload()),
+            _orders(),
+            _response(_page(rows)),
+            *[_response({}, status=404) for _ in range(5)],
+            _response({"OrdersResponse": {"Order": []}}),
+        ]
+    )
+    result = adapter.check_activity("123")
+    assert result.transaction_count == len(result.unlinked_trades) == 6
+    assert not result.comparisons
+    assert result.fill_status == "pending"
+    assert any("Limited" in notice for notice in result.evidence_notices)
+    assert any("failed" in notice for notice in result.evidence_notices)
+
+
+def test_order_activity_empty_feed_leaves_execution_unattributed() -> None:
+    adapter, _ = _adapter(
+        [_response(_account_payload()), _orders(), _response(_page([])), _response(status=204)]
+    )
+    result = adapter.check_activity("123")
+    assert result.comparisons == []
+    assert result.transaction_count == 0
 
 
 def test_paginated_history_preserves_bounds_and_ignores_changing_total_count() -> None:

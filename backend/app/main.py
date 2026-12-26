@@ -360,6 +360,8 @@ def create_app(overrides: AppOverrides | None = None) -> FastAPI:
     application.include_router(transition.router)
     application.include_router(auth.router)
     application.include_router(orders.router)
+    if recorder:
+        application.include_router(orders.debug_router)
     application.include_router(debug_router(recorder))
 
     return application

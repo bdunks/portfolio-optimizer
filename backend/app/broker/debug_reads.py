@@ -3,6 +3,8 @@
 import json
 import os
 import re
+from collections.abc import Generator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -62,6 +64,8 @@ def _path(path: str) -> str:
                 "instType",
                 "realTimeNAV",
                 "detailFlag",
+                "status",
+                "storeId",
                 "marker",
             }
         ]
@@ -102,6 +106,34 @@ class Recorder:
         self.lock = Lock()
         self.active: dict[str, Any] | None = None
         self.pending = 0
+        self.details: dict[tuple[str, str], str] = {}
+
+    def session_id(self) -> str | None:
+        with self.lock:
+            return self.active["id"] if self.active else None
+
+    def remember_detail(
+        self, session_id: str, account: str, transaction: str, path: str | None
+    ) -> None:
+        with self.lock:
+            if self.active and self.active["id"] == session_id:
+                if path:
+                    self.details[account, transaction] = path
+                else:
+                    self.details.pop((account, transaction), None)
+
+    @contextmanager
+    def probe(self, session_id: UUID) -> Generator[None]:
+        # Keep the recording open across account lookup, paging and retries.
+        with self.lock:
+            if not self.active or self.active["id"] != str(session_id):
+                raise HTTPException(409, "Start a recording before checking broker details.")
+            self.pending += 1
+        try:
+            yield
+        finally:
+            with self.lock:
+                self.pending -= 1
 
     def begin(self) -> tuple[int, str] | None:
         with self.lock:
@@ -179,6 +211,7 @@ class Recorder:
                     503, "Could not save session. Check storage and retry."
                 ) from None
             self.active = None
+            self.details.clear()
 
     def directory(self, session_id: UUID) -> Path:
         self.check_storage()

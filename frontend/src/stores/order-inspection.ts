@@ -1,7 +1,13 @@
 import { defineStore } from 'pinia';
-import { ref, shallowRef } from 'vue';
+import { computed, ref, shallowRef, shallowReactive } from 'vue';
+import { active as recording, debugRequest } from '@/services/debug-reads';
 import { api, ApiError } from '@/services/api';
-import type { BrokerOrder, OrderCheckResponse, PositionCheckResponse } from '@/types/api';
+import type {
+  BrokerOrder,
+  OrderActivityResponse,
+  OrderCheckResponse,
+  PositionCheckResponse,
+} from '@/types/api';
 
 export const useOrderInspection = defineStore('order-inspection', () => {
   const pending = ref(false);
@@ -12,23 +18,11 @@ export const useOrderInspection = defineStore('order-inspection', () => {
   );
 
   async function check() {
-    if (pending.value) return;
+    if (busy.value) return;
     pending.value = true;
     try {
       const result = await api.checkOrders();
-      const ids = new Set(result.orders.map((order) => order.order_id));
-      observations.value = [
-        ...result.orders.map((order) => ({
-          order,
-          seen: result.observed_at,
-          presentInLatest: true,
-        })),
-        ...observations.value
-          .filter(({ order }) => !ids.has(order.order_id))
-          .map((entry) => ({ ...entry, presentInLatest: false })),
-      ];
-      latest.value = result;
-      error.value = null;
+      recordOrders(result);
     } catch (cause) {
       error.value =
         cause instanceof ApiError
@@ -60,6 +54,71 @@ export const useOrderInspection = defineStore('order-inspection', () => {
     }
   }
 
+  const checkingActivity = ref<string | null>(null);
+  const probe = ref<string | null>(null);
+  const busy = computed(() => pending.value || !!checkingActivity.value || !!probe.value);
+  const lastProbe = shallowRef<{ session: string; key: string; status: string } | null>(null);
+  const probeResult = computed(() =>
+    lastProbe.value?.session === recording.value?.id ? lastProbe.value : null,
+  );
+
+  async function recordProbe(detail?: { orderId: string; transactionId: string }) {
+    if (!recording.value || busy.value) return;
+    const session = recording.value.id;
+    const key = detail ? `${detail.orderId}:${detail.transactionId}` : 'fills';
+    probe.value = key;
+    lastProbe.value = null;
+    try {
+      const path = detail
+        ? `/transaction-details/${session}?transaction_id=${encodeURIComponent(detail.transactionId)}`
+        : `/individual-fills/${session}`;
+      const status = await debugRequest<string>(path, {});
+      lastProbe.value = { session, key, status };
+    } catch {
+      const status = detail
+        ? 'Detail check failed. Check recent activity in this recording and review Debug Tools for the response.'
+        : 'Individual fills check failed. Review the requests in Debug Tools.';
+      lastProbe.value = { session, key, status };
+    } finally {
+      probe.value = null;
+    }
+  }
+  type Activity = Omit<OrderActivityResponse, 'listing'> & { ordersObservedAt: string };
+  const activities = shallowReactive<Record<string, Activity>>({});
+  const activityErrors = shallowReactive<Record<string, ApiError>>({});
+
+  async function checkActivity(orderId: string) {
+    if (busy.value) return;
+    checkingActivity.value = orderId;
+    try {
+      const { listing, ...result } = await api.checkOrderActivity(orderId);
+      recordOrders(listing);
+      activities[orderId] = { ...result, ordersObservedAt: listing.observed_at };
+      delete activityErrors[orderId];
+    } catch (cause) {
+      activityErrors[orderId] =
+        cause instanceof ApiError
+          ? cause
+          : new ApiError('activity_check_failed', 'Unable to check transactions.');
+    } finally {
+      checkingActivity.value = null;
+    }
+  }
+  function recordOrders(result: OrderCheckResponse) {
+    const ids = new Set(result.orders.map((order) => order.order_id));
+    observations.value = [
+      ...result.orders.map((order) => ({
+        order,
+        seen: result.observed_at,
+        presentInLatest: true,
+      })),
+      ...observations.value
+        .filter(({ order }) => !ids.has(order.order_id))
+        .map((entry) => ({ ...entry, presentInLatest: false })),
+    ];
+    latest.value = result;
+    error.value = null;
+  }
   return {
     pending,
     error,
@@ -69,6 +128,14 @@ export const useOrderInspection = defineStore('order-inspection', () => {
     inspecting,
     position,
     positionError,
+    busy,
+    probe,
+    probeResult,
+    recordProbe,
+    checkingActivity,
+    activities,
+    activityErrors,
+    checkActivity,
     inspect,
   };
 });

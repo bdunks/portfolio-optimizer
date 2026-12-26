@@ -47,6 +47,9 @@ export type BrokerOrderDetail = {
   "status": string;
   "messages": Array<string>;
   "legs": Array<BrokerOrderLeg>;
+  "order_number"?: string | null;
+  "placed_at"?: string | null;
+  "executed_at"?: string | null;
 };
 
 export type BrokerOrderLeg = {
@@ -235,6 +238,12 @@ export type ManagedTransitionResponse = {
   "provisional": TransitionBudgetResponse | null;
 };
 
+export type ObservedFill = {
+  "executed_at": string | null;
+  "shares": string;
+  "price": string | null;
+};
+
 export type OpeningTaxFacts = {
   "short_term_tax_rate": string | null;
   "long_term_tax_rate": string | null;
@@ -347,10 +356,46 @@ export type OptimizerSelectionInput = {
   "selected_group_ids": Array<string>;
 };
 
+export type OrderActivityResponse = {
+  "order_id": string;
+  "listing": OrderCheckResponse;
+  "observed_at": string;
+  "start_date": string;
+  "end_date": string;
+  "transaction_count": number;
+  "missing_order_numbers": number;
+  "excluded_before_start": number;
+  "unlinked_trades": Array<OrderTransaction>;
+  "comparisons": Array<OrderTransaction>;
+  "evidence_notices": Array<string>;
+  "fills_observed_at": string;
+  "fills": Array<ObservedFill>;
+  "fill_total": string | null;
+  "fill_status": "pending" | "consistent" | "conflict";
+  "linked_shares": string | null;
+  "cumulative_shares": string | null;
+};
+
 export type OrderCheckResponse = {
   "observed_at": string;
   "orders": Array<BrokerOrder>;
   "messages": Array<string>;
+};
+
+export type OrderTransaction = {
+  "transaction_id": string;
+  "order_no": string | null;
+  "comparison": "order number" | "order ID only" | "ambiguous" | "unlinked" | "verified";
+  "detail": TransactionDetailEvidence | null;
+  "trade_date": string;
+  "post_date": string | null;
+  "settlement_date": string | null;
+  "shares": string | null;
+  "transaction_type": string | null;
+  "ticker": string | null;
+  "amount_usd": string | null;
+  "reported_price": string | null;
+  "reported_fee": string | null;
 };
 
 export type PolicyDocument = {
@@ -604,6 +649,13 @@ export type SyncStatusResponse = {
   "completed_at": string | null;
   "last_error_code": string | null;
   "last_error_summary": string | null;
+};
+
+export type TransactionDetailEvidence = {
+  "observed_at": string;
+  "order_no": string | null;
+  "shares": string | null;
+  "conflicting_fields": Array<string>;
 };
 
 export type TransitionBudget = {
@@ -1254,6 +1306,23 @@ export interface ApiOperations {
     request: never;
     responses: {
       "200": OrderCheckResponse;
+      "403": ErrorEnvelope;
+      "404": ErrorEnvelope;
+      "409": ErrorEnvelope;
+      "422": ErrorEnvelope;
+      "500": ErrorEnvelope;
+      "502": ErrorEnvelope;
+      "503": ErrorEnvelope;
+    };
+  };
+  "POST /api/v1/orders/check-activity": {
+    path: Record<never, never>;
+    query: {
+  "order_id": string;
+};
+    request: never;
+    responses: {
+      "200": OrderActivityResponse;
       "403": ErrorEnvelope;
       "404": ErrorEnvelope;
       "409": ErrorEnvelope;

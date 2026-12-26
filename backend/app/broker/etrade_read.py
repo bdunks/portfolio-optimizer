@@ -13,6 +13,7 @@ from fractions import Fraction
 from itertools import count
 from typing import Literal, NoReturn, cast
 from urllib.parse import parse_qs, parse_qsl, quote, urlencode, urlsplit
+from uuid import UUID
 from zoneinfo import ZoneInfo
 
 import requests
@@ -22,7 +23,14 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.broker.debug_reads import Recorder
 from app.broker.etrade_oauth import EtradeOAuthService
-from app.db.models import Account, CurrentPosition, CurrentTaxLot, Security, canonical_decimal
+from app.db.models import (
+    Account,
+    CurrentPosition,
+    CurrentTaxLot,
+    Security,
+    SyncState,
+    canonical_decimal,
+)
 from app.domain.decimal_math import exact_sum, fraction_is_decimal_terminating, fraction_to_decimal
 from app.domain.financial_inputs import QuoteInput
 from app.domain.trade_dates import current_eastern_trade_date
@@ -34,9 +42,13 @@ from app.schemas import (
     CoverageInput,
     InspectedLot,
     LotInput,
+    ObservedFill,
+    OrderActivityResponse,
     OrderCheckResponse,
+    OrderTransaction,
     PositionCheckResponse,
     PositionInput,
+    TransactionDetailEvidence,
     TransactionInput,
     parse_exact_decimal,
 )
@@ -58,6 +70,7 @@ _UTC_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 _PAGE_SIZE = 200
 _MAX_PAGES = 100
 _TRANSACTION_PAGE_SIZE = 50
+_ACTIVITY_DETAIL_LIMIT = 5
 _MAX_QUOTE_SYMBOLS_PER_REQUEST = 25
 _MAX_QUOTE_BATCHES = 100
 _MIN_REQUEST_INTERVAL_SECONDS = 0.75
@@ -769,24 +782,417 @@ class EtradeReadAdapter:
                 _fail("etrade_lot_mismatch", "E*TRADE returned an ambiguous lot ID.")
         return lots
 
-    def check_orders(self) -> OrderCheckResponse:
+    def _order_account(self) -> EtradeAccountCandidate:
         bound = self._read_binding() if self._session_factory is not None else None
         if not bound and not self._configured_account_id_key:
             _fail(
                 "etrade_account_unbound", "Sync Portfolio to bind the managed account first.", 409
             )
-        account = self._resolve_account(self.list_accounts(), bound)
-        return self._list_orders(account)
+        return self._resolve_account(self.list_accounts(), bound)
+
+    def check_orders(self) -> OrderCheckResponse:
+        return self._list_orders(self._order_account())
+
+    def check_activity(self, order_id: str) -> OrderActivityResponse:
+        if not _valid_order_id(order_id):
+            _fail("invalid_order_id", "Select a valid E*TRADE order ID.")
+        account = self._order_account()
+        listing = self._list_orders(account)
+        selected = next((o for o in listing.orders if o.order_id == order_id), None)
+        if selected is None:
+            _fail("order_not_returned", "Order not returned. Execution remains unverified.", 409)
+        end = current_eastern_trade_date(listing.observed_at)
+        start = end
+        if self._session_factory is not None:
+            with self._session_factory() as session:
+                state = session.get(SyncState, 1)
+                if state and state.complete and isinstance(state.coverage, dict):
+                    last = state.coverage.get("transaction_history_end_date")
+                    if state.coverage.get("transactions") is True and isinstance(last, str):
+                        try:
+                            start = min(start, date.fromisoformat(last))
+                        except ValueError:
+                            _fail(
+                                "invalid_history_date",
+                                "Cannot verify the last sync date. Check E*TRADE.",
+                            )
+        for order in listing.orders:
+            for detail in order.details:
+                if order is not selected and detail.status in {
+                    "CANCELLED",
+                    "REJECTED",
+                    "EXPIRED",
+                    "EXECUTED",
+                }:
+                    continue
+                dates = [
+                    current_eastern_trade_date(t)
+                    for t in (detail.placed_at, detail.executed_at)
+                    if t
+                ]
+                start = min(start, min(dates, default=end - timedelta(days=30)))
+
+        recording = self.recorder.session_id() if self.recorder else None
+        history = self._fetch_transactions(account, start, end)
+        transactions_observed_at = self._now()
+        # A broker over-return fails coverage. Show only in-window observations, never clearance.
+        excluded = sum(record.trade_date < start for record in history.records)
+        numbers = {d.order_number for d in selected.details if d.order_number}
+        other_keys = {o.order_id for o in listing.orders if o is not selected}
+        other_keys.update(
+            d.order_number
+            for o in listing.orders
+            if o is not selected
+            for d in o.details
+            if d.order_number
+        )
+        # Padding is unverified. Surface possible collisions, never equate distinct keys.
+        selected_digits = {key.lstrip("0") for key in numbers | {order_id}}
+        other_digits = {key.lstrip("0") for key in other_keys}
+        legs = [leg for d in selected.details for leg in d.legs]
+        leg = legs[0] if len(legs) == 1 else None
+        comparisons: list[OrderTransaction] = []
+        unlinked: list[OrderTransaction] = []
+        missing = 0
+        notices: list[str] = []
+        requests_left = _ACTIVITY_DETAIL_LIMIT
+        reference = next(
+            (
+                d.executed_at or d.placed_at
+                for d in selected.details
+                if d.executed_at or d.placed_at
+            ),
+            None,
+        )
+        reference_date = current_eastern_trade_date(reference) if reference else end
+        # Prioritize likely reads, never use proximity as proof of identity.
+        for record in sorted(
+            history.records,
+            key=lambda r: (
+                _order_number(r.order_no_source) not in numbers | {order_id},
+                abs((r.trade_date - reference_date).days),
+            ),
+        ):
+            if record.trade_date < start:
+                continue
+            if record.coverage_issue:
+                _fail(
+                    "incomplete_transaction_history",
+                    f"Transaction evidence is incomplete: {record.coverage_issue}. Check E*TRADE.",
+                )
+            trade = record.transaction
+            number = _order_number(record.order_no_source)
+            is_trade = (
+                trade is not None
+                and trade.transaction_kind in {"BUY", "SELL"}
+                and record.normalized_transaction_type in {"bought", "sold", "security sold"}
+            )
+            if not number:
+                missing += 1
+                if not is_trade:
+                    continue
+            elif number.lstrip("0") not in selected_digits:
+                continue
+            consistent = (
+                leg is not None
+                and leg.security_type.strip().upper() == "EQ"
+                and trade is not None
+                and is_trade
+                and trade.ticker == leg.symbol.strip().upper()
+                and trade.transaction_kind == leg.action.strip().upper()
+            )
+            brokerage = record.source_fields.get("brokerage")
+            price = fee = None
+            if isinstance(brokerage, dict):
+                price = _optional_transaction_decimal(brokerage.get("price"), "price")
+                fee = _optional_transaction_decimal(brokerage.get("fee"), "fee")
+            post = _reported_instant(record.post_date_source)
+            settlement = _reported_instant(record.settlement_date_source)
+            # Instrument agreement narrows reads only. Identity must come from broker keys.
+            path = self._activity_detail_path(account, record, recording)
+            detail = None
+            if consistent and path:
+                if requests_left > 0:
+                    requests_left -= 1
+                    try:
+                        detail = self._activity_detail(account, record, path)
+                    except AppError as exc:
+                        if exc.code not in {
+                            "etrade_detail_unavailable",
+                            "etrade_read_transport_error",
+                        }:
+                            raise
+                        notices.append(
+                            "A transaction detail read failed. Attribution remains pending."
+                        )
+                else:
+                    notices.append(
+                        f"Limited to {_ACTIVITY_DETAIL_LIMIT} transaction detail reads. Additional rows remain unverified."
+                    )
+            detail_number = detail.order_no if detail else None
+            if detail_number and detail_number.lstrip("0") not in selected_digits and not number:
+                continue
+            mismatch = number and detail_number and number != detail_number
+            number = number or detail_number
+            comparison: Literal[
+                "unlinked", "ambiguous", "order number", "order ID only", "verified"
+            ]
+            if not number:
+                comparison = "unlinked"
+            elif (
+                not consistent
+                or mismatch
+                or (detail and detail.conflicting_fields)
+                or number.lstrip("0") in other_digits
+                or (number != order_id and number not in numbers)
+                or (numbers and number not in numbers)
+            ):
+                comparison = "ambiguous"
+            elif detail_number == order_id:
+                # An exact detail join is independent of whether the history window is complete.
+                comparison = "verified"
+            elif excluded:
+                comparison = "ambiguous"
+            else:
+                comparison = "order number" if number in numbers else "order ID only"
+            target = comparisons if number else unlinked
+            target.append(
+                OrderTransaction(
+                    transaction_id=record.transaction_id,
+                    order_no=number,
+                    comparison=comparison,
+                    detail=detail,
+                    trade_date=record.trade_date,
+                    post_date=post.date() if post else None,
+                    settlement_date=settlement.date() if settlement else None,
+                    shares=canonical_decimal(trade.shares) if trade else None,
+                    ticker=trade.ticker if trade else None,
+                    transaction_type=record.normalized_transaction_type,
+                    amount_usd=canonical_decimal(trade.amount_usd) if trade else None,
+                    reported_price=canonical_decimal(price) if price is not None else None,
+                    reported_fee=canonical_decimal(fee) if fee is not None else None,
+                )
+            )
+        if leg and leg.ordered is not None:
+            total = exact_sum(
+                Decimal(row.shares)
+                for row in comparisons
+                if row.shares and row.comparison != "ambiguous"
+            )
+            if total > Decimal(leg.ordered):
+                for row in comparisons:
+                    row.comparison = "ambiguous"
+        linked = [
+            Decimal(row.shares)
+            for row in comparisons
+            if row.comparison == "verified" and row.shares
+        ]
+        fill_listing = self._list_orders(account, individual_fills=True, fills_for=order_id)
+        notices.extend(fill_listing.messages)
+        fills: list[ObservedFill] = []
+        conflict = bool(leg and leg.progress.startswith("Conflicting"))
+        for order in fill_listing.orders:
+            notices.extend(order.messages)
+            for fill in order.details:
+                notices.extend(fill.messages)
+                part = fill.legs[0] if len(fill.legs) == 1 else None
+                if (
+                    not leg
+                    or not part
+                    or part.progress.startswith("Conflicting")
+                    or fill.status != "EXECUTED"
+                    or not part.filled
+                    or Decimal(part.filled) <= 0
+                    or part.average_price == "0"
+                    or order.order_type.strip().upper() != selected.order_type.strip().upper()
+                    or part.symbol.strip().upper() != leg.symbol.strip().upper()
+                    or part.action.strip().upper() != leg.action.strip().upper()
+                    or part.security_type.strip().upper() != leg.security_type.strip().upper()
+                ):
+                    conflict = True
+                    notices.append("Excluded a conflicting individual fill row. Verify at E*TRADE.")
+                    continue
+                fills.append(
+                    ObservedFill(
+                        executed_at=fill.executed_at, shares=part.filled, price=part.average_price
+                    )
+                )
+        cumulative = leg.filled if leg else None
+        fill_total = (
+            canonical_decimal(exact_sum(Decimal(f.shares) for f in fills)) if fills else None
+        )
+        if conflict or (fill_total and cumulative and fill_total != cumulative):
+            fill_status = "conflict"
+        elif fill_total and cumulative:
+            fill_status = "consistent"
+        else:
+            fill_status = "pending"
+        return OrderActivityResponse(
+            order_id=order_id,
+            listing=listing,
+            observed_at=transactions_observed_at,
+            start_date=start,
+            end_date=end,
+            transaction_count=len(history.records) - excluded,
+            excluded_before_start=excluded,
+            unlinked_trades=unlinked,
+            missing_order_numbers=missing,
+            comparisons=comparisons,
+            evidence_notices=list(dict.fromkeys(notices)),
+            fills_observed_at=fill_listing.observed_at,
+            fills=fills,
+            fill_total=fill_total,
+            fill_status=fill_status,
+            cumulative_shares=cumulative,
+            linked_shares=canonical_decimal(exact_sum(linked)) if linked else None,
+        )
+
+    def _activity_detail_path(
+        self,
+        account: EtradeAccountCandidate,
+        record: EtradeTransactionRecord,
+        recording: str | None,
+    ) -> str | None:
+        key = account.account_id_key
+        tid = record.transaction_id
+        store = record.source_fields.get("storeId")
+        path = f"/accounts/{key}/transactions/{tid}?storeId={store}"
+        valid = (
+            re.fullmatch(r"[0-9]{1,128}", tid)
+            and isinstance(store, (int, str))
+            and re.fullmatch(r"[0-9]{1,10}", str(store))
+            and record.source_fields.get("detailsURI") == self._base_url + path
+        )
+        if self.recorder and recording:
+            self.recorder.remember_detail(recording, key, tid, path if valid else None)
+        return path if valid else None
+
+    def _activity_detail(
+        self,
+        account: EtradeAccountCandidate,
+        record: EtradeTransactionRecord,
+        path: str,
+    ) -> TransactionDetailEvidence | None:
+        tid = record.transaction_id
+        payload = self._get_json("transaction-detail", path)
+        if payload is None:
+            return None
+        root = _as_mapping(payload, "transaction detail")
+        row = _as_mapping(root.get("TransactionDetailsResponse"), "transaction detail")
+        _check_account(root, account, orders=True)
+        _check_account(row, account, orders=True)
+        if (
+            _identifier(row.get("accountId"), "transaction account ID", maximum=128)
+            != record.account_id
+            or _identifier(row.get("transactionId"), "transaction ID", maximum=128) != tid
+        ):
+            _fail("transaction_detail_mismatch", "E*TRADE returned a different transaction.")
+        trade = record.transaction
+        assert trade is not None
+        conflicts: list[str] = []
+        broker = (
+            _as_mapping(row["Brokerage"], "transaction brokerage")
+            if row.get("Brokerage") is not None
+            else {}
+        )
+        product = (
+            _as_mapping(broker["Product"], "transaction product")
+            if broker.get("Product") is not None
+            else {}
+        )
+        _check_account(broker, account, orders=True)
+        if (
+            product.get("symbol") is not None
+            and str(product["symbol"]).strip().upper() != trade.ticker
+        ):
+            conflicts.append("symbol")
+        if (
+            product.get("securityType") is not None
+            and str(product["securityType"]).strip().upper() != "EQ"
+        ):
+            conflicts.append("security type")
+        if any(
+            value is not None and str(value).strip().lower() != record.normalized_transaction_type
+            for value in (row.get("transactionType"), broker.get("transactionType"))
+        ):
+            conflicts.append("transaction type")
+        if row.get("transactionDate") is not None:
+            try:
+                trade_date = _transaction_time(row["transactionDate"]).date()
+            except AppError:
+                trade_date = None
+            if trade_date != record.trade_date:
+                conflicts.append("trade date")
+        if (
+            row.get("amount") is not None
+            and _optional_transaction_decimal(row["amount"], "amount") != trade.amount_usd
+        ):
+            conflicts.append("cash amount")
+        source = _as_mapping(record.source_fields["brokerage"], "transaction brokerage")
+        for field in ("price", "fee"):
+            if broker.get(field) is None:
+                continue
+            value = _optional_transaction_decimal(broker[field], field)
+            if value is None or (
+                source.get(field) is not None
+                and value != _optional_transaction_decimal(source[field], field)
+            ):
+                conflicts.append(field)
+        for field in ("settlementCurrency", "paymentCurrency"):
+            if broker.get(field) is not None and str(broker[field]).strip().upper() != "USD":
+                conflicts.append("currency")
+                break
+        quantity = _optional_transaction_decimal(broker.get("quantity"), "detail quantity")
+        if broker.get("quantity") is not None and (quantity is None or quantity < 0):
+            conflicts.append("quantity")
+        return TransactionDetailEvidence(
+            observed_at=self._now(),
+            order_no=_order_number(broker.get("orderNo")),
+            shares=canonical_decimal(quantity) if quantity is not None else None,
+            conflicting_fields=conflicts,
+        )
+
+    def record_order_probe(self, session_id: UUID, transaction_id: str | None) -> str:
+        recorder = self.recorder
+        if not recorder:
+            _fail("debug_disabled", "Debug recording is disabled.", 404)
+        with recorder.probe(session_id):
+            if transaction_id is None:
+                self._list_orders(self._order_account(), individual_fills=True)
+                return "Individual fills request finished. Review the recording; fills are not verified."
+            with recorder.lock:
+                known = any(tid == transaction_id for _, tid in recorder.details)
+            path = None
+            if known:
+                account = self._order_account()
+                with recorder.lock:
+                    path = recorder.details.get((account.account_id_key, transaction_id))
+            if not path:
+                _fail(
+                    "detail_unavailable",
+                    "Check recent activity in this recording first. A valid transaction detail link is required.",
+                    409,
+                )
+            self._get_json("transaction-detail", path)
+            return "Transaction detail request finished. Review the recording; linkage is not verified."
 
     def _list_orders(
-        self, account: EtradeAccountCandidate, ticker: str | None = None
+        self,
+        account: EtradeAccountCandidate,
+        ticker: str | None = None,
+        *,
+        individual_fills: bool = False,
+        fills_for: str | None = None,
     ) -> OrderCheckResponse:
         path = f"/accounts/{account.account_id_key}/orders"
         params = {"count": "100"}
+        if individual_fills:
+            params["status"] = "INDIVIDUAL_FILLS"
         if ticker:
             params["symbol"] = ticker
         markers: set[str] = set()
         orders: dict[str, BrokerOrder] = {}
+        fills: list[BrokerOrder] = []
         messages: list[str] = []
         for _ in range(_MAX_PAGES):
             payload = self._get_json("orders", f"{path}?{urlencode(params)}")
@@ -801,6 +1207,20 @@ class EtradeReadAdapter:
             if len(rows) > 100 or (not rows and (markers or marker or page.get("next"))):
                 _fail("etrade_orders_page", "E*TRADE returned an inconsistent order page.")
             for row in rows:
+                if individual_fills:
+                    if (
+                        fills_for is not None
+                        and _identifier(row.get("orderId"), "order ID", maximum=19) == fills_for
+                    ):
+                        fills.append(_decode_order(row, account, per_fill=True))
+                        continue
+                    # Fill rows may repeat an order. Record them without interpreting them as orders.
+                    _check_account(row, account, orders=True)
+                    if row.get("OrderDetail") is None:
+                        continue
+                    for detail in _as_rows(row["OrderDetail"], "order details"):
+                        _check_account(detail, account, orders=True)
+                    continue
                 order = _decode_order(row, account)
                 if order.order_id in orders:
                     _fail("etrade_orders_duplicate", "E*TRADE repeated an order. Check again.")
@@ -834,7 +1254,7 @@ class EtradeReadAdapter:
             _fail("etrade_orders_limit", "E*TRADE order pagination exceeded the page limit.")
         return OrderCheckResponse(
             observed_at=self._now(),
-            orders=[o for o in orders.values() if o.details],
+            orders=fills if individual_fills else [o for o in orders.values() if o.details],
             messages=messages,
         )
 
@@ -1168,6 +1588,12 @@ class EtradeReadAdapter:
             self._oauth.record_activity()
             return None
         if response.status_code != 200:
+            if operation == "transaction-detail" and (
+                response.status_code == 404 or response.status_code >= 500
+            ):
+                raise AppError(
+                    "etrade_detail_unavailable", "Transaction detail unavailable.", status_code=502
+                )
             code = (
                 "etrade_read_auth_error"
                 if operation == "position-lots" and response.status_code in {401, 403}
@@ -1484,22 +1910,51 @@ def _order_messages(
     return messages
 
 
-def _decode_order(row: Mapping[str, object], account: EtradeAccountCandidate) -> BrokerOrder:
+def _valid_order_id(value: str) -> bool:
+    return bool(re.fullmatch(r"[1-9][0-9]{0,18}", value)) and int(value) < 2**63
+
+
+def _order_number(value: object) -> str | None:
+    if (
+        isinstance(value, (str, int))
+        and re.fullmatch(r"[0-9]{1,19}", str(value))
+        and int(value) > 0
+    ):
+        return str(value)
+    return None
+
+
+def _reported_instant(value: object) -> datetime | None:
+    # Do not guess units or turn a zero placeholder into a date.
+    if isinstance(value, (str, int)) and re.fullmatch(r"[1-9][0-9]{12}", str(value)):
+        return _UTC_EPOCH + timedelta(milliseconds=int(value))
+    return None
+
+
+def _decode_order(
+    row: Mapping[str, object], account: EtradeAccountCandidate, *, per_fill: bool = False
+) -> BrokerOrder:
     order_id = _identifier(row.get("orderId"), "order ID", maximum=19)
-    if not re.fullmatch(r"[1-9][0-9]*", order_id) or int(order_id) >= 2**63:
+    if not _valid_order_id(order_id):
         _fail("etrade_orders_id", "E*TRADE returned an invalid order ID.")
     messages = _order_messages(row, account, per_order=True)
     details: list[BrokerOrderDetail] = []
     for detail in _as_rows(row.get("OrderDetail"), "order details"):
         status = _optional_text(detail.get("status"), "order status") or "UNKNOWN"
         legs = [
-            _order_leg(item, status) for item in _as_rows(detail.get("Instrument"), "instruments")
+            _order_leg(item, status, per_fill=per_fill)
+            for item in _as_rows(detail.get("Instrument"), "instruments")
         ]
         if not legs:
             _fail("etrade_orders_incomplete", "E*TRADE returned no order instruments.")
         details.append(
             BrokerOrderDetail(
-                status=status, messages=_order_messages(detail, account, per_order=True), legs=legs
+                order_number=_order_number(detail.get("orderNumber")),
+                placed_at=_reported_instant(detail.get("placedTime")),
+                executed_at=_reported_instant(detail.get("executedTime")),
+                status=status,
+                messages=_order_messages(detail, account, per_order=True),
+                legs=legs,
             )
         )
     if not details:
@@ -1512,12 +1967,15 @@ def _decode_order(row: Mapping[str, object], account: EtradeAccountCandidate) ->
     )
 
 
-def _order_leg(item: Mapping[str, object], status: str) -> BrokerOrderLeg:
+def _order_leg(item: Mapping[str, object], status: str, *, per_fill: bool) -> BrokerOrderLeg:
     product = _as_mapping(item.get("Product"), "order product")
     ordered, filled, price = (
         _decimal(item[key], key) if item.get(key) is not None else None
         for key in ("orderedQuantity", "filledQuantity", "averageExecutionPrice")
     )
+    # A fill fragment is not an order; orderedQuantity may describe the whole ticket.
+    if per_fill and ordered is not None and ordered >= 0:
+        ordered = None
     if (
         (ordered is not None and ordered <= 0)
         or (filled is not None and filled < 0)

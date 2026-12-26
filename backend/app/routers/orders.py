@@ -1,15 +1,39 @@
 from __future__ import annotations
 
+from uuid import UUID
+
 from fastapi import APIRouter, Depends
 
 from app.broker.etrade_read import EtradeReadAdapter
 from app.dependencies import AppRuntime, get_runtime
 from app.routers.responses import API_ERROR_RESPONSES
-from app.schemas import ErrorEnvelope, OrderCheckResponse, PositionCheckResponse
+from app.schemas import (
+    ErrorEnvelope,
+    OrderActivityResponse,
+    OrderCheckResponse,
+    PositionCheckResponse,
+)
 from app.services.errors import AppError
 
 router = APIRouter()
+debug_router = APIRouter(include_in_schema=False)
 runtime_dependency = Depends(get_runtime)
+
+
+@debug_router.post("/api/v1/debug/individual-fills/{session_id}")
+def individual_fills(session_id: UUID, runtime: AppRuntime = runtime_dependency) -> str:
+    if not isinstance(runtime.broker, EtradeReadAdapter):
+        raise AppError("broker_unavailable", "Order checks require E*TRADE.", status_code=503)
+    return runtime.broker.record_order_probe(session_id, None)
+
+
+@debug_router.post("/api/v1/debug/transaction-details/{session_id}")
+def transaction_details(
+    session_id: UUID, transaction_id: str, runtime: AppRuntime = runtime_dependency
+) -> str:
+    if not isinstance(runtime.broker, EtradeReadAdapter):
+        raise AppError("broker_unavailable", "Transaction checks require E*TRADE.", status_code=503)
+    return runtime.broker.record_order_probe(session_id, transaction_id)
 
 
 @router.post("/api/v1/orders/check", responses=API_ERROR_RESPONSES)
@@ -17,6 +41,15 @@ def check_orders(runtime: AppRuntime = runtime_dependency) -> OrderCheckResponse
     if not isinstance(runtime.broker, EtradeReadAdapter):
         raise AppError("broker_unavailable", "Order checks require E*TRADE.", status_code=503)
     return runtime.broker.check_orders()
+
+
+@router.post("/api/v1/orders/check-activity", responses=API_ERROR_RESPONSES)
+def check_activity(
+    order_id: str, runtime: AppRuntime = runtime_dependency
+) -> OrderActivityResponse:
+    if not isinstance(runtime.broker, EtradeReadAdapter):
+        raise AppError("broker_unavailable", "Activity checks require E*TRADE.", status_code=503)
+    return runtime.broker.check_activity(order_id)
 
 
 @router.post("/api/v1/orders/check-position", responses=API_ERROR_RESPONSES)

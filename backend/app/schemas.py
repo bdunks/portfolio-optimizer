@@ -419,6 +419,9 @@ class BrokerOrderDetail(StrictModel):
     status: str
     messages: list[str]
     legs: list[BrokerOrderLeg]
+    order_number: str | None = None
+    placed_at: datetime | None = None
+    executed_at: datetime | None = None
 
 
 class BrokerOrder(StrictModel):
@@ -432,6 +435,55 @@ class OrderCheckResponse(StrictModel):
     observed_at: datetime
     orders: list[BrokerOrder]
     messages: list[str]
+
+
+class TransactionDetailEvidence(StrictModel):
+    observed_at: datetime
+    order_no: str | None
+    shares: str | None
+    conflicting_fields: list[str]
+
+
+class ObservedFill(StrictModel):
+    executed_at: datetime | None
+    shares: str
+    price: str | None
+
+
+class OrderTransaction(StrictModel):
+    transaction_id: str
+    order_no: str | None
+    comparison: Literal["order number", "order ID only", "ambiguous", "unlinked", "verified"]
+    detail: TransactionDetailEvidence | None
+    trade_date: date
+    post_date: date | None
+    settlement_date: date | None
+    shares: str | None
+    transaction_type: str | None
+    ticker: str | None
+    amount_usd: str | None
+    reported_price: str | None
+    reported_fee: str | None
+
+
+class OrderActivityResponse(StrictModel):
+    order_id: str
+    listing: OrderCheckResponse
+    observed_at: datetime
+    start_date: date
+    end_date: date
+    transaction_count: int
+    missing_order_numbers: int
+    excluded_before_start: int
+    unlinked_trades: list[OrderTransaction]
+    comparisons: list[OrderTransaction]
+    evidence_notices: list[str]
+    fills_observed_at: datetime
+    fills: list[ObservedFill]
+    fill_total: str | None
+    fill_status: Literal["pending", "consistent", "conflict"]
+    linked_shares: str | None
+    cumulative_shares: str | None
 
 
 class PriceRefreshResponse(StrictModel):

@@ -4,6 +4,7 @@ import { renderToString } from '@vue/server-renderer';
 import { expect, it, vi } from 'vitest';
 import { api, ApiError } from '@/services/api';
 import { useOrderInspection } from '@/stores/order-inspection';
+import { active as recording } from '@/services/debug-reads';
 import OrderInspection from './OrderInspection.vue';
 
 it('keeps targeted lots separate from order status and never promises availability', async () => {
@@ -69,6 +70,218 @@ it('keeps targeted lots separate from order status and never promises availabili
   await store.inspect('BBB');
   expect(store.position).toBeNull();
 });
+it('keeps an execution visible when requested transactions have not posted', async () => {
+  const pinia = createPinia();
+  const store = useOrderInspection(pinia);
+  const observed_at = '2026-01-02T12:00:00Z';
+  const activity = vi.spyOn(api, 'checkOrderActivity').mockResolvedValueOnce({
+    order_id: '12',
+    observed_at,
+    start_date: '2026-01-02',
+    end_date: '2026-01-02',
+    transaction_count: 0,
+    evidence_notices: [],
+    fills_observed_at: observed_at,
+    fills: [],
+    fill_total: null,
+    fill_status: 'pending' as const,
+    cumulative_shares: '1',
+    linked_shares: null,
+    excluded_before_start: 0,
+    unlinked_trades: [],
+    missing_order_numbers: 0,
+    comparisons: [],
+    listing: {
+      observed_at,
+      messages: [],
+      orders: [
+        {
+          order_id: '12',
+          order_type: 'EQ',
+          messages: [],
+          details: [
+            {
+              status: 'EXECUTED',
+              messages: [],
+              legs: [
+                {
+                  action: 'BUY',
+                  symbol: 'XYZ',
+                  security_type: 'EQ',
+                  ordered: '1',
+                  filled: '1',
+                  average_price: '10',
+                  progress: 'Filled',
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+  });
+  await Promise.all([store.checkActivity('12'), store.checkActivity('12')]);
+  expect(activity).toHaveBeenCalledTimes(1);
+  const html = await renderToString(createSSRApp(OrderInspection).use(pinia));
+  expect(html).toContain('Executed');
+  expect(html).toContain('Link pending');
+  expect(html).toContain('does not rule out a fill');
+});
+
+it('keeps probes explicit, serial and scoped to the current recording', async () => {
+  const store = useOrderInspection(createPinia());
+  const request = vi
+    .fn()
+    .mockResolvedValueOnce(Response.json('Detail received'))
+    .mockRejectedValueOnce(new Error());
+  vi.stubGlobal('fetch', request);
+  try {
+    await store.recordProbe();
+    expect(request).not.toHaveBeenCalled();
+    recording.value = {
+      id: 'session',
+      name: 'test',
+      at: '2026-01-02T12:00:00Z',
+      saved: 0,
+      incomplete: false,
+    };
+    await Promise.all([
+      store.recordProbe({ orderId: '1', transactionId: '101' }),
+      store.recordProbe(),
+      store.check(),
+    ]);
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(request).toHaveBeenCalledWith(
+      '/api/v1/debug/transaction-details/session?transaction_id=101',
+      expect.objectContaining({ method: 'POST' }),
+    );
+    expect(store.probeResult).toMatchObject({ key: '1:101', status: 'Detail received' });
+    recording.value.id = 'next';
+    expect(store.probeResult).toBeNull();
+    await store.recordProbe();
+    expect(store.probeResult?.status).toContain('Individual fills check failed');
+  } finally {
+    recording.value = null;
+    vi.unstubAllGlobals();
+  }
+});
+
+it('retains dated comparisons and marks only the failed order stale', async () => {
+  const pinia = createPinia();
+  const store = useOrderInspection(pinia);
+  const observed_at = '2026-01-02T12:00:00Z';
+  const orders = ['1', '2'].map((order_id) => ({
+    order_id,
+    order_type: 'EQ',
+    messages: [],
+    details: [
+      {
+        status: 'EXECUTED',
+        order_number: order_id,
+        placed_at: observed_at,
+        executed_at: observed_at,
+        messages: [],
+        legs: [
+          {
+            action: 'BUY',
+            symbol: 'XYZ',
+            security_type: 'EQ',
+            ordered: '1',
+            filled: '1',
+            average_price: '10',
+            progress: 'Filled',
+          },
+        ],
+      },
+    ],
+  }));
+  const result = {
+    listing: { orders, observed_at, messages: [] },
+    observed_at,
+    start_date: '2026-01-02',
+    end_date: '2026-01-02',
+    transaction_count: 1,
+    evidence_notices: [],
+    fills_observed_at: observed_at,
+    fills: [],
+    fill_total: null,
+    fill_status: 'pending' as const,
+    cumulative_shares: '1',
+    linked_shares: null,
+    excluded_before_start: 0,
+    unlinked_trades: [],
+    missing_order_numbers: 0,
+  };
+  const row = {
+    transaction_id: 'a',
+    order_no: '1',
+    trade_date: '2026-01-02',
+    post_date: null,
+    settlement_date: null,
+    shares: '1',
+    transaction_type: 'bought',
+    ticker: 'XYZ',
+    amount_usd: '-10',
+    reported_price: '10',
+    detail: null,
+    reported_fee: '0',
+  };
+  vi.spyOn(api, 'checkOrderActivity')
+    .mockResolvedValueOnce({
+      ...result,
+      order_id: '1',
+      fills: [{ shares: '1', price: '10', executed_at: observed_at }],
+      fill_total: '1',
+      fill_status: 'consistent',
+      linked_shares: '1',
+      comparisons: [
+        {
+          ...row,
+          comparison: 'verified',
+          detail: { order_no: '1', observed_at, shares: '0', conflicting_fields: [] },
+        },
+      ],
+    })
+    .mockResolvedValueOnce({
+      ...result,
+      order_id: '2',
+      excluded_before_start: 1,
+      transaction_count: 2,
+      missing_order_numbers: 1,
+      unlinked_trades: [{ ...row, transaction_id: 'b', order_no: null, comparison: 'unlinked' }],
+      comparisons: [{ ...row, comparison: 'ambiguous' }],
+    })
+    .mockRejectedValueOnce(new ApiError('offline', 'Check connection'));
+  await store.checkActivity('1');
+  await store.checkActivity('2');
+  await store.checkActivity('2');
+  const html = await renderToString(createSSRApp(OrderInspection).use(pinia));
+  expect(html).not.toContain('Transaction details');
+  expect(html).not.toMatch(/Individual fills\s*(?:<!--.*?-->)?<\/button>/);
+  recording.value = { id: 'test', name: 'test', at: observed_at, saved: 0, incomplete: false };
+  try {
+    const debug = await renderToString(createSSRApp(OrderInspection).use(pinia));
+    expect(debug).toContain('Transaction details');
+    expect(debug).toMatch(/Individual fills\s*(?:<!--.*?-->)?<\/button>/);
+  } finally {
+    recording.value = null;
+  }
+  const [first, second] = html.split('</details>');
+  expect(first).toContain('Verified order link');
+  expect(first).toContain('Order number 1');
+  expect(first).toContain('Quantity discrepancy');
+  expect(first).toContain('Fill quantities agree');
+  expect(first).toContain('Placed');
+  expect(first).toContain('Reported fee 0');
+  expect(first).not.toContain('Stale results');
+  expect(second).toContain('Stale results');
+  expect(second).toContain('Ambiguous');
+  expect(second).toContain('Incomplete coverage');
+  expect(second).toContain('Unlinked account activity');
+  expect(second).toContain('Check connection');
+  expect(html.match(/<p role="status">.*?<\/p>/s)?.[0]).not.toContain('Transaction a');
+});
+
 it('only checks on request and keeps dated evidence after failed or empty checks', async () => {
   const pinia = createPinia();
   const store = useOrderInspection(pinia);

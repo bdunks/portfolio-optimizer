@@ -13,6 +13,7 @@ import type {
   LotPageResponse,
   OptimizerExportJSONResponse,
   OperationAccepted,
+  OrderActivityResponse,
   PositionCheckResponse,
   OrderCheckResponse,
   OptimizerRecommendationsResponse,
@@ -493,6 +494,14 @@ export function createApiClient(fetchOverride?: typeof fetch) {
     });
   }
 
+  async function checkOrderActivity(orderId: string): Promise<OrderActivityResponse> {
+    return jsonRequest({
+      operation: 'POST /api/v1/orders/check-activity',
+      path: '/api/v1/orders/check-activity',
+      method: 'POST',
+      query: { order_id: orderId },
+    });
+  }
   async function checkPosition(ticker: string): Promise<PositionCheckResponse> {
     return jsonRequest({
       operation: 'POST /api/v1/orders/check-position',
@@ -554,6 +563,7 @@ export function createApiClient(fetchOverride?: typeof fetch) {
 
     exportRun,
     getWashSales,
+    checkOrderActivity,
     checkPosition,
     checkOrders,
     getActivity,

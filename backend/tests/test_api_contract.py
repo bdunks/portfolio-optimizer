@@ -179,7 +179,20 @@ def test_exact_decimal_openapi_input_and_runtime_float_rejection() -> None:
     )
 
 
-@pytest.mark.parametrize("path", ["check", "check-position?ticker=AAA"])
+def test_order_probes_are_unavailable_without_debug_recording(
+    seeded_client: tuple[FastAPI, TestClient],
+) -> None:
+    _, client = seeded_client
+    for probe in ("individual-fills", "transaction-details"):
+        assert (
+            client.post(f"/api/v1/debug/{probe}/00000000-0000-0000-0000-000000000000").status_code
+            == 404
+        )
+
+
+@pytest.mark.parametrize(
+    "path", ["check", "check-activity?order_id=1", "check-position?ticker=AAA"]
+)
 def test_order_check_requires_etrade(seeded_client: tuple[FastAPI, TestClient], path: str) -> None:
     _, client = seeded_client
     result = client.post(f"/api/v1/orders/{path}")

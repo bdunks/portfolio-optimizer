@@ -177,6 +177,7 @@ def _publication_app(
     tmp_path: Path,
     responses: Sequence[requests.Response | Exception],
     *,
+    history_end: date = HISTORY_END,
     before_send: Callable[[requests.PreparedRequest], None] | None = None,
     oauth_out: list[EtradeOAuthService] | None = None,
     phase_c_worker: SearchWorker | None = None,
@@ -198,7 +199,7 @@ def _publication_app(
         before_send=assert_no_open_database_connection,
         session_factory=factory,
         history_start_date=HISTORY_START,
-        history_end_date=HISTORY_END,
+        history_end_date=history_end,
     )
     if oauth_out is not None:
         oauth_out.append(oauth)
@@ -838,6 +839,48 @@ def _synced_position_client(
         with TestClient(app, base_url="http://localhost:8000") as client:
             sync_result(client)
             yield client, factory, transport
+    finally:
+        engine.dispose()
+
+
+def test_order_activity_widens_to_published_history_without_changing_snapshot(
+    app_factory: AppFactory, tmp_path: Path
+) -> None:
+    last = HISTORY_END - timedelta(days=1)
+    leg = {"Product": {"symbol": "AAA", "securityType": "EQ"}, "orderAction": "BUY"}
+    detail = {"placedTime": int(NOW.timestamp()) * 1000, "status": "OPEN", "Instrument": [leg]}
+    order = {"orderId": 1, "orderType": "EQ", "OrderDetail": [detail]}
+    responses = [
+        *_successful_cycle(),
+        _response(_accounts(_account())),
+        _response({"OrdersResponse": {"Order": [order]}}),
+        _response(
+            {
+                "TransactionListResponse": {
+                    "transactionCount": 0,
+                    "moreTransactions": False,
+                    "Transaction": [],
+                }
+            }
+        ),
+        _response({"OrdersResponse": {"Order": []}}),
+    ]
+    app, engine, factory, transport, _ = _publication_app(
+        app_factory, tmp_path, responses, history_end=last
+    )
+    try:
+        with TestClient(app, base_url="http://localhost:8000") as client:
+            sync_result(client)
+            before = _financial_signature(factory)
+            calls = len(transport.calls)
+            path = "/api/v1/orders/check-activity"
+            assert client.post(path, params={"order_id": "0"}).status_code == 422
+            assert len(transport.calls) == calls
+            result = client.post(path, params={"order_id": "1"})
+            assert result.status_code == 200, result.text
+            assert result.json()["start_date"] == last.isoformat()
+            assert f"startDate={last:%m%d%Y}" in transport.calls[-2].path_url
+            assert _financial_signature(factory) == before
     finally:
         engine.dispose()
 

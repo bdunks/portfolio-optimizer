@@ -14,11 +14,24 @@
         type="button"
         variant="outline"
         size="sm"
-        :disabled="store.pending"
+        :disabled="store.busy"
         @click="store.check()"
       >
         {{ store.pending ? 'Checking…' : 'Check orders' }}
       </Button>
+    </div>
+    <div v-if="recording" class="flex flex-wrap items-center gap-2">
+      <Button
+        type="button"
+        size="sm"
+        variant="outline"
+        :disabled="store.busy"
+        @click="store.recordProbe()"
+      >
+        {{ store.probe === 'fills' ? 'Checking…' : 'Individual fills' }}
+      </Button>
+      <span class="text-muted-foreground">Debug recording · Account-wide order filter</span>
+      <p v-if="store.probeResult?.key === 'fills'" role="status">{{ store.probeResult.status }}</p>
     </div>
     <ApiActionError :error="store.error" title="Order check failed" />
     <div v-if="store.latest" role="status">
@@ -31,7 +44,7 @@
       <p v-for="(message, index) in store.latest.messages" :key="index">{{ message }}</p>
     </div>
     <details
-      v-for="{ order, seen, presentInLatest } in store.observations"
+      v-for="{ order, seen, presentInLatest, activity, activityError } in observations"
       :key="order.order_id"
       class="border-t pt-2"
     >
@@ -50,6 +63,9 @@
       <p v-for="(message, index) in order.messages" :key="index" class="mt-2">{{ message }}</p>
       <div v-for="(detail, index) in order.details" :key="index" class="mt-2 grid gap-1">
         <strong v-if="order.details.length > 1">{{ statusLabel(detail.status) }}</strong>
+        <p v-if="detail.order_number">Order number {{ detail.order_number }}</p>
+        <p v-if="detail.placed_at">Placed {{ formatEasternInstant(detail.placed_at) }}</p>
+        <p v-if="detail.executed_at">Executed {{ formatEasternInstant(detail.executed_at) }}</p>
         <div
           v-for="(leg, legIndex) in detail.legs"
           :key="legIndex"
@@ -68,6 +84,138 @@
           <span v-if="leg.average_price">Average price: {{ leg.average_price }}</span>
         </div>
         <p v-for="(message, messageIndex) in detail.messages" :key="messageIndex">{{ message }}</p>
+      </div>
+      <Button
+        type="button"
+        size="sm"
+        variant="outline"
+        class="mt-2"
+        :disabled="store.busy"
+        @click="store.checkActivity(order.order_id)"
+      >
+        {{ store.checkingActivity === order.order_id ? 'Checking…' : 'Check recent activity' }}
+      </Button>
+      <ApiActionError v-if="activityError" :error="activityError" title="Activity check failed" />
+      <div v-if="activity" class="mt-2 grid gap-1 tabular-nums">
+        <p role="status">
+          <strong v-if="activityError">Stale results · </strong> Orders checked
+          {{ formatEasternInstant(activity.ordersObservedAt) }} · Transactions checked
+          {{ formatEasternInstant(activity.observed_at) }}
+        </p>
+        <p>
+          {{ activity.start_date }} through {{ activity.end_date }} ·
+          {{ activity.transaction_count }} account transactions ·
+          {{ activity.missing_order_numbers }} without a list order number
+        </p>
+        <p v-if="activity.excluded_before_start">
+          <strong>Incomplete coverage.</strong> E*TRADE returned
+          {{ activity.excluded_before_start }} earlier transactions. They are excluded. A verified
+          link does not establish complete history.
+        </p>
+        <p v-for="(notice, index) in activity.evidence_notices" :key="index">{{ notice }}</p>
+        <p>Individual fills checked {{ formatEasternInstant(activity.fills_observed_at) }}</p>
+        <ul v-if="activity.fills.length">
+          <li v-for="(fill, index) in activity.fills" :key="index">
+            Fill row {{ index + 1 }} · {{ fill.shares }} shares · Average price
+            {{ fill.price ?? 'unknown' }} ·
+            {{ fill.executed_at ? formatEasternInstant(fill.executed_at) : 'Time unknown' }}
+          </li>
+        </ul>
+        <p v-if="activity.fill_status === 'pending'">Fill reconciliation pending.</p>
+        <p v-else-if="activity.fill_status === 'conflict'">
+          <strong>Conflicting fill evidence. Verify at E*TRADE.</strong>
+        </p>
+        <p v-else>Fill quantities agree with the cumulative order quantity.</p>
+        <p>
+          Order filled: {{ activity.cumulative_shares ?? 'unknown' }} · Fill row total:
+          {{ activity.fill_total ?? 'unknown' }} · Verified linked list quantity:
+          {{ activity.linked_shares ?? 'pending' }}
+        </p>
+        <p
+          v-if="
+            activity.linked_shares &&
+            activity.cumulative_shares &&
+            activity.linked_shares !== activity.cumulative_shares
+          "
+        >
+          Linked transactions differ from the cumulative fill. Verify at E*TRADE.
+        </p>
+        <p v-if="!activity.comparisons.length">
+          Link pending. Missing or delayed activity does not rule out a fill.
+        </p>
+        <div
+          v-for="row in [...activity.comparisons, ...activity.unlinked_trades]"
+          :key="row.transaction_id"
+        >
+          <strong>{{
+            row.comparison === 'verified'
+              ? 'Verified order link · Transaction detail order number matches order ID'
+              : row.comparison === 'unlinked'
+                ? 'Unlinked account activity — not attributed to this order'
+                : row.comparison === 'order number'
+                  ? 'Exact order number match'
+                  : row.comparison === 'order ID only'
+                    ? 'Order ID only — link unverified'
+                    : 'Ambiguous — verify at E*TRADE'
+          }}</strong>
+          <p>
+            Transaction {{ row.transaction_id }} · Order no. {{ row.order_no ?? 'unavailable' }} ·
+            Shares
+            {{ row.shares ?? 'unknown' }}
+          </p>
+          <p>
+            {{ row.transaction_type ?? 'Unknown type' }} · {{ row.ticker ?? 'Unknown ticker' }} ·
+            Price {{ row.reported_price ?? 'unknown' }} · Cash (USD)
+            {{ row.amount_usd ?? 'unknown' }} · Reported fee
+            {{ row.reported_fee ?? 'unknown' }}
+          </p>
+          <p>
+            Trade {{ row.trade_date }} · Posted {{ row.post_date ?? 'unknown' }} · Settlement date
+            {{ row.settlement_date ?? 'unknown' }}
+          </p>
+          <template v-if="row.detail">
+            <p>
+              Detail checked {{ formatEasternInstant(row.detail.observed_at) }} · Order no.
+              {{ row.detail.order_no ?? 'pending' }} · Detail shares
+              {{ row.detail.shares ?? 'unknown' }}
+            </p>
+            <p v-if="row.detail.shares && row.shares && row.detail.shares !== row.shares">
+              <strong>Quantity discrepancy.</strong> Detail and list shares differ. No per-fill
+              attribution.
+            </p>
+            <p v-if="row.detail.conflicting_fields.length">
+              Conflicting detail: {{ row.detail.conflicting_fields.join(', ') }}
+            </p>
+          </template>
+          <p v-else>Transaction detail unverified.</p>
+          <template v-if="recording">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              :disabled="store.busy"
+              @click="
+                store.recordProbe({ orderId: order.order_id, transactionId: row.transaction_id })
+              "
+            >
+              {{
+                store.probe === `${order.order_id}:${row.transaction_id}`
+                  ? 'Checking…'
+                  : 'Transaction details'
+              }}
+            </Button>
+            <p
+              v-if="store.probeResult?.key === `${order.order_id}:${row.transaction_id}`"
+              role="status"
+            >
+              {{ store.probeResult.status }}
+            </p>
+          </template>
+        </div>
+        <p class="text-muted-foreground">
+          Unique fill IDs, per-fill fees, lot assignment, adjusted basis and actual settlement
+          remain unverified. This check does not update wash history.
+        </p>
       </div>
     </details>
     <form
@@ -130,7 +278,8 @@
 </template>
 
 <script setup lang="ts">
-import { ref } from 'vue';
+import { active as recording } from '@/services/debug-reads';
+import { computed, ref } from 'vue';
 import { Input } from '@/components/ui/input';
 import ApiActionError from '@/components/ApiActionError.vue';
 import { Button } from '@/components/ui/button';
@@ -140,6 +289,13 @@ import { formatEasternInstant } from '@/utils/date-display';
 
 const ticker = ref('');
 const store = useOrderInspection();
+const observations = computed(() =>
+  store.observations.map((entry) => ({
+    ...entry,
+    activity: store.activities[entry.order.order_id],
+    activityError: store.activityErrors[entry.order.order_id],
+  })),
+);
 const statuses = new Map([
   ['ACCEPTED', 'Accepted'],
   ['OPEN', 'Open'],

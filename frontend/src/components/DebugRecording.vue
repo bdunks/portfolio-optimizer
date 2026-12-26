@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref } from 'vue';
+import { onMounted, onUnmounted, ref, watch } from 'vue';
 import { Button } from '@/components/ui/button';
 import {
   active,
@@ -11,12 +11,22 @@ import {
 } from '@/services/debug-reads';
 
 const pending = ref(false);
-let timer: ReturnType<typeof setInterval> | undefined;
+const checkStatus = () => void refreshRecorder();
+watch(
+  () => Boolean(active.value),
+  (recording, _, onCleanup) => {
+    if (!recording) return;
+    const timer = setInterval(checkStatus, 3000);
+    onCleanup(() => clearInterval(timer));
+  },
+  { immediate: true },
+);
+
 onMounted(() => {
-  void refreshRecorder();
-  timer = setInterval(() => void refreshRecorder(), 3000);
+  checkStatus();
+  window.addEventListener('focus', checkStatus);
 });
-onUnmounted(() => clearInterval(timer));
+onUnmounted(() => window.removeEventListener('focus', checkStatus));
 
 async function stop() {
   if (!active.value) return;

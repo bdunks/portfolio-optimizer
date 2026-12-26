@@ -1,0 +1,335 @@
+"""Offline order decisions using the normal published plan and a mocked adapter boundary."""
+
+from collections.abc import Iterator
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from pathlib import Path
+from unittest.mock import Mock, create_autospec
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.broker.etrade_read import EtradeReadAdapter
+from app.domain.trade_dates import current_eastern_trade_date
+from app.optimizer.core import OptimizerRequest, OptimizerResult
+from app.optimizer.runtime import StageReporter
+from app.schemas import (
+    BrokerOrder,
+    BrokerOrderDetail,
+    BrokerOrderLeg,
+    BrokerPreviewTerms,
+    FundingCheckResponse,
+    InspectedLot,
+    OrderCheckResponse,
+    OrderPreviewResponse,
+    OrderReviewResponse,
+    PositionCheckResponse,
+)
+from tests.etrade_snapshot_support import lot
+from tests.policy_fixture import activate_test_policy
+from tests.test_optimizer_api_integration import (
+    _app,
+    _fresh,
+    _mixed_estimate_app,
+    _mixed_partial_stock_basket,
+    _open_transition,
+)
+from tests.test_support import AppFactory
+
+type Ticket = tuple[TestClient, Mock, str, dict[str, object]]
+
+
+def _preview_basket(request: OptimizerRequest, report: StageReporter) -> OptimizerResult:
+    result = _mixed_partial_stock_basket(request, report)
+    sell, buy = result.legs
+    allocations = tuple(
+        replace(allocation, broker_lot_id=name)
+        for allocation, name in zip(sell.selected_lots, ("101", "102"), strict=True)
+    )
+    return replace(result, legs=(replace(sell, selected_lots=allocations), buy))
+
+
+@pytest.fixture
+def ticket(
+    app_factory: AppFactory, tmp_path: Path, request: pytest.FixtureRequest
+) -> Iterator[Ticket]:
+    day = current_eastern_trade_date()
+    sell = getattr(request, "param", "BUY") == "SELL"
+    if getattr(request, "param", "") == "UNMAPPABLE":
+        app, client, clock = _mixed_estimate_app(app_factory, tmp_path)
+    elif sell:
+        clock = datetime(day.year, 1, 1, 5, tzinfo=UTC)
+        app, client = _app(
+            app_factory,
+            tmp_path,
+            "sell.sqlite3",
+            holding="AAPL",
+            holding_shares=Decimal(24),
+            snapshot_at=clock,
+            worker=_preview_basket,
+            lots=tuple(
+                lot(
+                    lot_id=name,
+                    shares=Decimal(12),
+                    total_cost=Decimal(cost),
+                    acquired_ms=int((clock - timedelta(days=age)).timestamp()) * 1000,
+                )
+                for name, cost, age in (("101", 1202, 540), ("102", 1210, 180))
+            ),
+        )
+        activate_test_policy(client, candidate_ticker="ITOT", replacement_ticker="VTI")
+        policy = client.get("/api/v1/policy").json()["policy"]
+        policy["settings"].update(stock_exit="full", ytd_realized_st_usd="-2999.9")
+        assert client.put("/api/v1/policy", json=policy).is_success
+    else:
+        clock = datetime(day.year, day.month, day.day, 16, tzinfo=UTC)
+        app, client = _app(
+            app_factory, tmp_path, "preview.sqlite3", holding="AAA", snapshot_at=clock
+        )
+        activate_test_policy(client, allocation_targets=("100", "0"))
+    with client:
+        assert _open_transition(client).is_success
+        run = _fresh(client, trade_date=day).json()
+        leg = run["consolidated_legs"][0]
+        url = f"/api/v1/orders/{leg['leg_id']}/preview"
+        identity = {"run_id": run["run_id"], "basket_revision": run["basket_revision"]}
+        broker = create_autospec(EtradeReadAdapter, instance=True)
+        app.state.runtime.broker = broker
+        broker.preview_session_id.return_value = "offline-session"
+        listing = OrderCheckResponse(observed_at=clock, orders=[], messages=[])
+        broker.check_funding.return_value = FundingCheckResponse(
+            ticker=leg["ticker"],
+            listing=listing,
+            investable_cash_usd="1234",
+            settled_buying_power_usd="987.654321098765432",
+            open_order_cash_usd="0",
+            withheld_purchase_power_usd="0",
+            withheld_withdrawal_usd="2000",
+            unsettled_cash_usd="0",
+            cash_call_usd="0",
+            balance_as_of=None,
+            balance_observed_at=clock,
+            quote_observed_at=clock,
+            quote_as_of=clock - timedelta(days=1),
+            quote_quality="good",
+            quote_status="CLOSING",
+            last_trade_usd="101.21",
+        )
+        if sell:
+            broker.check_position.return_value = PositionCheckResponse(
+                ticker="AAPL",
+                position_id="synthetic",
+                position_quantity="24",
+                position_as_of=clock,
+                lots_observed_at=clock,
+                open_orders=listing.model_copy(deep=True),
+                lots=[
+                    InspectedLot(
+                        lot_id=name,
+                        acquired_date=clock.date() - timedelta(days=age),
+                        remaining="12",
+                    )
+                    for name, age in (("101", 540), ("102", 180))
+                ],
+            )
+        broker.preview_order.return_value = (
+            "opaque-preview",
+            BrokerPreviewTerms(
+                preview_time=None,
+                market_session="REGULAR",
+                execution_date=None,
+                estimated_order_value_usd="987.65",
+                estimated_commission_usd=None,
+                estimated_fees_usd="0.01",
+                estimated_net_usd=None,
+                echoed_lots=None,
+                messages=["Review this estimate"],
+                disclosures=[],
+                blockers=["Unverified terms"],
+            ),
+        )
+        yield client, broker, url, identity
+    app.state.runtime.engine.dispose()
+
+
+@pytest.mark.parametrize("ticket", ["UNMAPPABLE"], indirect=True)
+def test_order_preview_rejects_unmappable_lots_before_reads(ticket: Ticket) -> None:
+    client, broker, url, identity = ticket
+    assert client.post(url, json=identity).status_code == 409
+    broker.check_funding.assert_not_called()
+    broker.check_position.assert_not_called()
+    broker.preview_order.assert_not_called()
+
+
+def test_order_preview_closing_quote_unknown_time_and_fee_shortfall(ticket: Ticket) -> None:
+    client, broker, url, identity = ticket
+    response = client.post(url, json=identity)
+    assert response.is_success, response.text
+    result = OrderPreviewResponse.model_validate(response.json())
+    broker.check_position.assert_not_called()
+    broker.preview_order.assert_called_once()
+    review, client_id, account, login = broker.preview_order.call_args.args
+    assert login == "offline-session"
+    assert review == result.review
+    assert review.side == "BUY"
+    assert all(
+        secret not in response.text
+        for secret in (account, client_id, "opaque-preview", "offline-session")
+    )
+    assert result.quote_status == "CLOSING"
+    assert result.quote_as_of == broker.check_funding.return_value.quote_as_of
+    assert result.balance_as_of is None
+    assert result.balance_observed_at == broker.check_funding.return_value.balance_observed_at
+    assert result.open_order_cash_usd == "0"
+    assert result.expires_at is not None
+    assert result.expires_at < result.observed_at + timedelta(minutes=3)
+    assert result.broker.blockers == ["Unverified terms"]
+    assert any("Date unconfirmed" in reason for reason in result.blockers)
+    assert any("exceeds" in reason for reason in result.blockers)
+    assert any("upper bound" in reason for reason in result.blockers)
+
+
+@pytest.mark.parametrize("ticket", ["SELL"], indirect=True)
+def test_order_preview_partial_lots_and_broker_time_cap(ticket: Ticket) -> None:
+    client, broker, url, identity = ticket
+    instant = datetime.now(UTC) - timedelta(seconds=45)
+    terms = broker.preview_order.return_value[1]
+    terms.preview_time = instant
+    terms.execution_date = current_eastern_trade_date().replace(
+        year=current_eastern_trade_date().year + 1, month=1, day=1
+    )
+    response = client.post(url, json=identity)
+    assert response.is_success, response.text
+    result = OrderPreviewResponse.model_validate(response.json())
+    assert result.expires_at is not None
+    assert result.expires_at < instant + timedelta(minutes=3)
+    assert any("tax year" in item for item in result.blockers)
+    assert any("attribution" in item for item in result.blockers)
+    assert broker.preview_order.call_args.args[0].lots == result.review.lots
+    assert {lot.lot_id: lot.shares for lot in result.review.lots} == {
+        "101": "10",
+        "102": "1",
+    }
+
+
+@pytest.mark.parametrize("ticket", ["SELL"], indirect=True)
+def test_order_preview_rejects_lot_change_despite_same_position_total(ticket: Ticket) -> None:
+    client, broker, url, identity = ticket
+    lots = broker.check_position.return_value.lots
+    lots[0].remaining, lots[1].remaining = "11", "13"
+    response = client.post(url, json=identity)
+    assert response.json()["code"] == "order_lots_changed"
+    broker.preview_order.assert_not_called()
+
+
+@pytest.mark.parametrize("field", ["investable_cash_usd", "settled_buying_power_usd"])
+def test_order_preview_checks_each_balance(ticket: Ticket, field: str) -> None:
+    client, broker, url, identity = ticket
+    setattr(broker.check_funding.return_value, field, "0")
+    assert client.post(url, json=identity).json()["code"] == "insufficient_order_funding"
+    broker.preview_order.assert_not_called()
+
+
+@pytest.mark.parametrize("ticket", ["SELL"], indirect=True)
+def test_order_preview_blocks_competing_pending_sale(ticket: Ticket) -> None:
+    client, broker, url, identity = ticket
+    broker.check_position.return_value.open_orders.orders.append(
+        BrokerOrder(
+            order_id="synthetic",
+            order_type="EQ",
+            messages=[],
+            details=[
+                BrokerOrderDetail(
+                    status="CANCEL_REQUESTED",
+                    messages=[],
+                    legs=[
+                        BrokerOrderLeg(
+                            symbol="AAPL",
+                            security_type="EQ",
+                            action="SELL",
+                            ordered="1",
+                            filled="0",
+                            average_price=None,
+                            progress="No fills reported",
+                        )
+                    ],
+                )
+            ],
+        )
+    )
+    assert client.post(url, json=identity).json()["code"] == "order_conflict"
+    broker.preview_order.assert_not_called()
+
+
+@pytest.mark.parametrize("source", ["order", "detail"])
+def test_order_preview_flags_messages_and_unreconciled_terminal_fills(
+    ticket: Ticket, source: str
+) -> None:
+    client, broker, url, identity = ticket
+    funding = broker.check_funding.return_value
+    unknown = source == "order"
+    detail = BrokerOrderDetail(
+        status="CANCELLED",
+        messages=[] if unknown else ["Review the remaining shares"],
+        executed_at=funding.balance_observed_at - timedelta(days=30),
+        legs=[
+            BrokerOrderLeg(
+                symbol=funding.ticker,
+                security_type="EQ",
+                action="SELL",
+                ordered="2",
+                filled=None if unknown else "1",
+                average_price=None,
+                progress="Fill unknown" if unknown else "Partially filled",
+            )
+        ],
+    )
+    funding.listing.orders.append(
+        BrokerOrder(
+            order_id="synthetic",
+            order_type="EQ",
+            details=[detail],
+            messages=["Review partial fills"] if unknown else [],
+        )
+    )
+    response = client.post(url, json=identity)
+    assert response.is_success, response.text
+    blockers = response.json()["blockers"]
+    assert any("order-list messages" in reason for reason in blockers)
+    assert any("wash" in reason and "fill" in reason for reason in blockers)
+
+
+def test_order_preview_expired_at_receipt_never_retries(ticket: Ticket) -> None:
+    client, broker, url, identity = ticket
+    broker.preview_order.return_value[1].preview_time = datetime.now(UTC) - timedelta(minutes=3)
+    assert client.post(url, json=identity).json()["code"] == "order_preview_expired"
+    broker.preview_order.assert_called_once()
+
+
+def test_order_preview_rejects_session_change_during_reads(ticket: Ticket) -> None:
+    client, broker, url, identity = ticket
+
+    def reconnect(ticker: str) -> FundingCheckResponse:
+        broker.preview_session_id.return_value = "new-session"
+        return broker.check_funding.return_value
+
+    broker.check_funding.side_effect = reconnect
+    assert client.post(url, json=identity).json()["code"] == "order_session_changed"
+    broker.preview_order.assert_not_called()
+
+
+def test_order_preview_rechecks_authority_after_broker_io(ticket: Ticket) -> None:
+    client, broker, url, identity = ticket
+
+    def change_policy(
+        review: OrderReviewResponse, client_id: str, account_key: str, login: str
+    ) -> tuple[str, BrokerPreviewTerms]:
+        policy = client.get("/api/v1/policy").json()["policy"]
+        policy["settings"].update(gain_budget_usd="0")
+        assert client.put("/api/v1/policy", json=policy).is_success
+        return broker.preview_order.return_value
+
+    broker.preview_order.side_effect = change_policy
+    assert client.post(url, json=identity).json()["code"] == "stale_optimizer_input"
+    broker.preview_order.assert_called_once()

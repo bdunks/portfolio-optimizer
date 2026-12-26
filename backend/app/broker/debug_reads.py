@@ -1,4 +1,4 @@
-"""Temporary m-026 diagnostics. Only the data-read adapter calls this recorder."""
+"""Temporary m-026 diagnostics for broker reads and individual previews."""
 
 import json
 import os
@@ -18,26 +18,30 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 _PRIVATE = re.compile(
+    r"^clientOrderId$|^previewId$|"
     r"oauth|token|secret|password|credential|authorization|cookie|header|consumer.?key|api.?key|signature|bearer\s|marker=|^marker$",
     re.IGNORECASE,
 )
 
 
-def _pretty(value: object, indent: str = "") -> str:
+def _pretty(value: object, indent: str = "", hidden: tuple[str, ...] = ()) -> str:
     # Keep JSON numbers out of both binary floats and the browser's JSON parser.
     child = indent + "  "
     if isinstance(value, dict):
         items = [
-            f"{json.dumps(key)}: {_pretty('[redacted]' if _PRIVATE.search(key) else item, child)}"
+            f"{json.dumps(key)}: {_pretty('[redacted]' if _PRIVATE.search(key) else item, child, hidden)}"
             for key, item in value.items()
         ]
         left, right = "{", "}"
     elif isinstance(value, list):
-        items = [_pretty(item, child) for item in value]
+        items = [_pretty(item, child, hidden) for item in value]
         left, right = "[", "]"
     elif isinstance(value, Decimal):
         return str(value)
     else:
+        if isinstance(value, str):
+            for identifier in hidden:
+                value = value.replace(identifier, "[redacted]")
         if isinstance(value, str) and _PRIVATE.search(value):
             return '"[redacted]"'
         return json.dumps(value)
@@ -149,6 +153,8 @@ class Recorder:
         operation: str,
         path: str,
         result: requests.Response | BaseException,
+        *,
+        preview_body: bytes | None = None,
     ) -> None:
         if ticket is None:
             return
@@ -158,11 +164,28 @@ class Recorder:
             self.pending -= 1
             try:
                 number, at = ticket
+                hidden: set[str] = set()
+
+                def collect_ids(row: dict[str, Any]) -> dict[str, Any]:
+                    for key, value in row.items():
+                        if key.lower() in {"clientorderid", "previewid"} and value:
+                            hidden.add(str(value))
+                    return row
+
                 entry: dict[str, Any] = {
                     "number": number,
                     "at": at,
                     "operation": operation,
-                    "request": "GET " + _path(path),
+                    "request": "GET " + _path(path)
+                    if preview_body is None
+                    else (
+                        "POST "
+                        + _path(path)
+                        + " "
+                        + _pretty(
+                            json.loads(preview_body, parse_float=Decimal, object_hook=collect_ids)
+                        )
+                    ),
                     "body": "",
                 }
                 if isinstance(result, BaseException):
@@ -173,7 +196,12 @@ class Recorder:
                     entry["outcome"] = f"HTTP {result.status_code}"
                     if result.content:
                         try:
-                            entry["body"] = _pretty(json.loads(result.content, parse_float=Decimal))
+                            data = json.loads(
+                                result.content, parse_float=Decimal, object_hook=collect_ids
+                            )
+                            entry["body"] = _pretty(
+                                data, hidden=tuple(sorted(hidden, key=len, reverse=True))
+                            )
                         except ValueError:
                             entry["body"] = "Invalid or non-JSON body withheld."
                             session["incomplete"] = True

@@ -1,0 +1,173 @@
+"""Bound manual observations and local recovery. No broker access or settlement inference."""
+
+from decimal import Decimal
+from typing import Literal, cast
+
+from sqlalchemy import Select, select
+from sqlalchemy.orm import Session
+
+from app.db.models import Account, OrderIntent, OrderObservation, OrderTicket, canonical_decimal
+from app.schemas import (
+    BrokerOrderDetail,
+    OrderActivityResponse,
+    OrderCheckResponse,
+    OrderSubmission,
+)
+from app.services.order_intent import record_observation
+
+_TERMINAL = {
+    "EXECUTED": "Filled",
+    "CANCELLED": "Cancelled",
+    "REJECTED": "Rejected",
+    "EXPIRED": "Expired",
+}
+
+
+def _matches(
+    ticket: OrderTicket | OrderSubmission,
+    order_id: str | None,
+    detail: BrokerOrderDetail,
+) -> bool:
+    if len(detail.legs) != 1 or detail.order_number not in (None, order_id):
+        return False
+    leg = detail.legs[0]
+    return (
+        leg.security_type == "EQ"
+        and leg.symbol == ticket.ticker
+        and leg.action == ticket.side
+        and leg.ordered is not None
+        and Decimal(leg.ordered) == Decimal(ticket.shares)
+    )
+
+
+def observe_orders(
+    session: Session, listing: OrderCheckResponse, activity: OrderActivityResponse | None = None
+) -> None:
+    """Called only after the adapter has checked the singleton binding and all pages."""
+    session.connection(execution_options={"sqlite_begin_mode": "IMMEDIATE"})
+    by_id = {order.order_id: order for order in listing.orders}
+    if not by_id:
+        return
+    for ticket, intent in session.execute(
+        _submissions().where(OrderIntent.broker_order_id.is_not(None))
+    ):
+        order = by_id.get(intent.broker_order_id or "")
+        if order is None or intent.receipt_at is None or listing.observed_at < intent.receipt_at:
+            continue
+        # Retain a conflicting listing for review, never attach fills to mismatched terms.
+        evidence = (
+            activity
+            if activity
+            and activity.order_id == order.order_id
+            and order.order_type == "EQ"
+            and len(order.details) == 1
+            and _matches(ticket, order.order_id, order.details[0])
+            else None
+        )
+        record_observation(
+            session,
+            ticket.account_key,
+            order,
+            listing.observed_at,
+            activity=evidence,
+        )
+
+
+def _submissions() -> Select[OrderTicket, OrderIntent]:
+    return (
+        select(OrderTicket, OrderIntent)
+        .join(OrderIntent, OrderTicket.client_order_id == OrderIntent.client_order_id)
+        .join(Account, Account.broker_account_id_key == OrderTicket.account_key)
+        .where(Account.source == "ETRADE")
+        .order_by(OrderIntent.claimed_at.desc(), OrderIntent.client_order_id)
+    )
+
+
+def list_submissions(session: Session) -> list[OrderSubmission]:
+    """Recover without a run, connection or broker read. Never sum across observations."""
+    results: dict[str, OrderSubmission] = {}
+    for ticket, intent in session.execute(_submissions()):
+        results[ticket.client_order_id] = OrderSubmission(
+            run_id=ticket.run_id,
+            basket_revision=ticket.basket_revision,
+            leg_id=ticket.leg_id,
+            side=cast(Literal["BUY", "SELL"], ticket.side),
+            ticker=ticket.ticker,
+            shares=canonical_decimal(ticket.shares),
+            claimed_at=intent.claimed_at,
+            broker_order_id=intent.broker_order_id,
+            receipt_at=intent.receipt_at,
+            status="Submitted · pending"
+            if intent.broker_order_id
+            else "May have been placed. Do not resubmit.",
+            filled=None,
+            observed_at=None,
+            notices=["Reservations retained. Verify at E*TRADE."],
+        )
+    if not results:
+        return []
+    for row in session.scalars(
+        select(OrderObservation).order_by(OrderObservation.observed_at, OrderObservation.id)
+    ):
+        result = results.get(row.client_order_id)
+        if result is not None:
+            _apply(result, row)
+    return list(results.values())
+
+
+def _apply(result: OrderSubmission, row: OrderObservation) -> None:
+    """Keep dated cumulative evidence through gaps, contradictions and terminal states."""
+
+    def notice(message: str) -> None:
+        if message not in result.notices:
+            result.notices.append(message)
+
+    mismatch = "Order details differ from the submitted ticket. Verify at E*TRADE."
+    if row.order_type != "EQ" or len(row.details) != 1:
+        notice(mismatch)
+        return
+    data = row.details[0].copy()
+    activity = data.pop("activity", None)
+    detail = BrokerOrderDetail.model_validate(data)
+    if not _matches(result, result.broker_order_id, detail):
+        notice(mismatch)
+        return
+    leg = detail.legs[0]
+    if activity:
+        if activity["excluded_before_start"]:
+            notice("Transaction history coverage is incomplete.")
+        if activity["fill_status"] == "conflict":
+            notice("Individual fill evidence conflicts. Check activity at E*TRADE.")
+        if activity["comparisons"]:
+            notice(
+                "Linked transaction observed. Attribution, fees and settlement remain unverified."
+            )
+    status = _TERMINAL.get(detail.status)
+    if detail.status in {"OPEN", "ACCEPTED"}:
+        status = (
+            "Partially filled" if leg.filled and Decimal(leg.filled) > 0 else detail.status.title()
+        )
+    elif detail.status == "CANCEL_REQUESTED":
+        status = "Cancellation requested"
+    if (
+        status is None
+        or leg.progress.startswith("Conflicting")
+        or (
+            detail.status == "EXECUTED"
+            and (leg.filled is None or Decimal(leg.filled) != Decimal(result.shares))
+        )
+        or (
+            result.filled is not None
+            and leg.filled is not None
+            and Decimal(leg.filled) < Decimal(result.filled)
+        )
+        or (result.status in _TERMINAL.values() and status != result.status)
+    ):
+        notice("Incomplete or contradictory order evidence. Check status at E*TRADE.")
+        return
+    result.status = status
+    if leg.filled is None and result.filled is not None:
+        notice("Fill quantity missing on a later check. Prior reported fills retained.")
+    else:
+        result.filled = leg.filled
+    result.observed_at = row.observed_at

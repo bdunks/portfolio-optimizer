@@ -131,7 +131,9 @@ def test_openapi_has_named_phase_one_success_and_error_models() -> None:
     ]
     assert lot_parameters["sort_direction"]["schema"]["enum"] == ["asc", "desc"]
 
-    disabled = specification["paths"]["/api/v1/orders/{leg_id}/preview"]["post"]["responses"]
+    preview = specification["paths"]["/api/v1/orders/{leg_id}/preview"]["post"]["responses"]
+    assert _schema_ref(_response_schema(preview["200"])).endswith("/OrderPreviewResponse")
+    disabled = specification["paths"]["/api/v1/orders/{leg_id}/submit"]["post"]["responses"]
     assert "503" in disabled
     assert "200" not in disabled
     disabled_schema = _response_schema(disabled["503"])
@@ -211,7 +213,10 @@ def test_errors_are_consistently_serialized_and_future_routes_fail_closed(
     for route, payload in (
         ("/api/v1/auth/etrade/start", None),
         ("/api/v1/auth/etrade/verify", {"verifier": "12345"}),
-        ("/api/v1/orders/demo-leg/preview", None),
+        (
+            "/api/v1/orders/demo-leg/preview",
+            {"run_id": "9137cae9-f3d1-42bb-8f54-b2ce0d8e3562", "basket_revision": 1},
+        ),
         ("/api/v1/orders/demo-leg/submit", None),
     ):
         response = client.post(route, json=payload) if payload is not None else client.post(route)

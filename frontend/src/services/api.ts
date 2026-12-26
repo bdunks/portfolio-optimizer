@@ -495,7 +495,7 @@ export function createApiClient(fetchOverride?: typeof fetch) {
     });
   }
 
-  function reviewBuyOrder(
+  function reviewOrder(
     legId: string,
     body: ApiRequest<'POST /api/v1/orders/{leg_id}/review'>,
     signal: AbortSignal,
@@ -503,6 +503,19 @@ export function createApiClient(fetchOverride?: typeof fetch) {
     return jsonRequest({
       operation: 'POST /api/v1/orders/{leg_id}/review',
       path: `/api/v1/orders/${encodeURIComponent(legId)}/review`,
+      method: 'POST',
+      body,
+      signal,
+    });
+  }
+  function previewOrder(
+    legId: string,
+    body: ApiRequest<'POST /api/v1/orders/{leg_id}/preview'>,
+    signal: AbortSignal,
+  ) {
+    return jsonRequest({
+      operation: 'POST /api/v1/orders/{leg_id}/preview',
+      path: `/api/v1/orders/${encodeURIComponent(legId)}/preview`,
       method: 'POST',
       body,
       signal,
@@ -530,6 +543,13 @@ export function createApiClient(fetchOverride?: typeof fetch) {
       path: '/api/v1/orders/check-funding',
       method: 'POST',
       query: { ticker },
+    });
+  }
+  function getOrderSubmissions() {
+    return jsonRequest({
+      operation: 'GET /api/v1/orders/submissions',
+      path: '/api/v1/orders/submissions',
+      method: 'GET',
     });
   }
   async function checkOrders(): Promise<OrderCheckResponse> {
@@ -585,10 +605,12 @@ export function createApiClient(fetchOverride?: typeof fetch) {
 
     exportRun,
     getWashSales,
-    reviewBuyOrder,
+    reviewOrder,
+    previewOrder,
     checkOrderActivity,
     checkPosition,
     checkFunding,
+    getOrderSubmissions,
     checkOrders,
     getActivity,
     deleteActivity,

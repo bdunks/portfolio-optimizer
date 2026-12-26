@@ -550,6 +550,53 @@ def test_sync_operation_upgrade_preserves_generation_without_inventing_omissions
         engine.dispose()
 
 
+def test_order_intent_upgrade_preserves_bound_account(tmp_path: Path) -> None:
+    engine = create_database_engine(f"sqlite:///{tmp_path / 'order-upgrade.sqlite3'}")
+    try:
+        _upgrade_schema(engine, "0012_sync_operation")
+        cash = Decimal("123.456789012345678901")
+        with Session(engine) as session, session.begin():
+            session.add(
+                Account(
+                    broker_account_id_key="synthetic",
+                    display_name="Test",
+                    cash_usd=cash,
+                    settled_buying_power_usd=cash,
+                    as_of=datetime.now(UTC),
+                )
+            )
+        upgrade_database(engine)
+        with Session(engine) as session:
+            account = session.get_one(Account, 1)
+            assert account.broker_account_id_key == "synthetic"
+            assert account.cash_usd == cash
+            assert session.scalar(text("SELECT count(*) FROM order_intent")) == 0
+    finally:
+        engine.dispose()
+
+
+def test_order_budget_upgrade_keeps_synchronized_state_without_assuming_fills(
+    tmp_path: Path,
+) -> None:
+    engine = create_database_engine(f"sqlite:///{tmp_path / 'budget-upgrade.sqlite3'}")
+    try:
+        _upgrade_schema(engine, "0013_order_intent")
+        with Session(engine) as session, session.begin():
+            session.add(
+                SyncState(
+                    id=1, current_generation=9, coverage={"transactions": True}, complete=True
+                )
+            )
+        upgrade_database(engine)
+        with Session(engine) as session:
+            state = session.get_one(SyncState, 1)
+            assert state.current_generation == 9
+            assert state.coverage == {"transactions": True}
+            assert session.scalar(text("SELECT count(*) FROM order_lot_contribution")) == 0
+    finally:
+        engine.dispose()
+
+
 def test_fresh_migration_schema_matches_current_sqlalchemy_metadata(tmp_path: Path) -> None:
     migrated = create_database_engine(f"sqlite:///{tmp_path / 'fresh.sqlite3'}")
     reference = create_database_engine("sqlite:///:memory:")
@@ -569,7 +616,7 @@ def test_fresh_migration_schema_matches_current_sqlalchemy_metadata(tmp_path: Pa
         with migrated.connect() as connection:
             assert (
                 connection.scalar(text("SELECT version_num FROM alembic_version"))
-                == "0012_sync_operation"
+                == "0014_order_budget"
             )
             lot_columns = {
                 str(row[1])
@@ -1038,7 +1085,7 @@ def test_alembic_cli_uses_private_protected_engine_and_environment_url(tmp_path:
             assert connection.scalar(text("PRAGMA busy_timeout")) == 5000
             assert (
                 connection.scalar(text("SELECT version_num FROM alembic_version"))
-                == "0012_sync_operation"
+                == "0014_order_budget"
             )
     finally:
         engine.dispose()

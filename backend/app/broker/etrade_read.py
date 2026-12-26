@@ -23,6 +23,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.broker.debug_reads import Recorder
 from app.broker.etrade_oauth import EtradeOAuthService
+from app.broker.etrade_preview import preview_body, verify_preview
 from app.db.models import (
     Account,
     CurrentPosition,
@@ -38,6 +39,7 @@ from app.schemas import (
     BrokerOrder,
     BrokerOrderDetail,
     BrokerOrderLeg,
+    BrokerPreviewTerms,
     BrokerSnapshot,
     CoverageInput,
     FundingCheckResponse,
@@ -46,6 +48,7 @@ from app.schemas import (
     ObservedFill,
     OrderActivityResponse,
     OrderCheckResponse,
+    OrderReviewResponse,
     OrderTransaction,
     PositionCheckResponse,
     PositionInput,
@@ -243,7 +246,7 @@ class _PositionNotFound(AppError):
 
 
 class EtradeReadAdapter:
-    """Read-only E*TRADE broker; can also compose bounded broker snapshots."""
+    """E*TRADE reads and explicit individual previews, never order placement."""
 
     mode = "etrade"
     recorder: Recorder | None = None
@@ -790,6 +793,56 @@ class EtradeReadAdapter:
                 "etrade_account_unbound", "Sync Portfolio to bind the managed account first.", 409
             )
         return self._resolve_account(self.list_accounts(), bound)
+
+    def preview_session_id(self) -> str:
+        return self._oauth.preview_session_id()
+
+    def preview_order(
+        self, review: OrderReviewResponse, client_order_id: str, account_key: str, login: str
+    ) -> tuple[str, BrokerPreviewTerms]:
+        if login != self.preview_session_id():
+            _fail("etrade_preview_session", "E*TRADE session changed. Review again.", 409)
+        body = preview_body(review, client_order_id)
+        account = self._order_account()
+        if account.account_id_key != account_key or not account.account_id:
+            _fail("etrade_preview_account", "Cannot verify the managed preview account.", 409)
+        path = f"/accounts/{account.account_id_key}/orders/preview"
+        # Preview is a single explicit POST, never part of the GET retry loop.
+        self._pace_request()
+        with self._oauth.auth_for_read(expected_session_id=login) as session:
+            if login != self.preview_session_id():
+                _fail("etrade_preview_session", "E*TRADE session changed. Review again.", 409)
+            recorder = self.recorder
+            ticket = recorder.begin() if recorder else None
+            try:
+                response = session.post(
+                    self._base_url + path,
+                    data=body,
+                    headers={"Accept": "application/json", "Content-Type": "application/json"},
+                    timeout=10,
+                    allow_redirects=False,
+                )
+            except BaseException as exc:
+                if recorder:
+                    recorder.finish(ticket, "preview", path, exc, preview_body=body)
+                if isinstance(exc, requests.RequestException):
+                    raise AppError(
+                        "etrade_preview_transport",
+                        "E*TRADE preview failed. Review again.",
+                        status_code=502,
+                    ) from None
+                raise
+            if recorder:
+                recorder.finish(ticket, "preview", path, response, preview_body=body)
+        if login != self.preview_session_id():
+            _fail("etrade_preview_session", "E*TRADE session changed. Review again.", 409)
+        if response.status_code != 200:
+            _fail(
+                "etrade_preview_http", f"E*TRADE preview failed (HTTP {response.status_code}).", 502
+            )
+        result = verify_preview(response, review, client_order_id, account_key, account.account_id)
+        self._oauth.record_activity(expected_session_id=login)
+        return result
 
     def check_orders(self) -> OrderCheckResponse:
         return self._list_orders(self._order_account())

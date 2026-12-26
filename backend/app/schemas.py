@@ -434,12 +434,20 @@ class BrokerOrder(StrictModel):
     details: list[BrokerOrderDetail]
 
 
-class BuyOrderReviewInput(StrictModel):
+class OrderReviewInput(StrictModel):
     run_id: UUID
     basket_revision: int = Field(ge=1, le=SQLITE_INT_MAX, strict=True)
 
 
-class BuyOrderReviewResponse(StrictModel):
+class OrderLot(StrictModel):
+    lot_id: str
+    shares: str
+
+
+class OrderReviewResponse(StrictModel):
+    side: Literal["BUY", "SELL"]
+    lots: list[OrderLot]
+    estimated_gain_usd: str | None
     run_id: str
     basket_revision: int
     leg_id: str
@@ -452,6 +460,58 @@ class BuyOrderReviewResponse(StrictModel):
     proposed_trade_date: date
     cash_usd: str
     settled_buying_power_usd: str
+
+
+class BrokerPreviewTerms(StrictModel):
+    preview_time: datetime | None
+    market_session: Literal["REGULAR"]
+    execution_date: date | None
+    estimated_order_value_usd: str | None
+    estimated_commission_usd: str | None
+    estimated_fees_usd: str | None
+    estimated_net_usd: str | None
+    echoed_lots: list[OrderLot] | None
+    messages: list[str]
+    disclosures: list[str]
+    blockers: list[str]
+
+
+class OrderPreviewResponse(StrictModel):
+    review: OrderReviewResponse
+    broker: BrokerPreviewTerms
+    observed_at: datetime
+    expires_at: datetime | None
+    orders_observed_at: datetime | None = None
+    lots_observed_at: datetime | None = None
+    quote_observed_at: datetime | None = None
+    balance_as_of: datetime | None = None
+    balance_observed_at: datetime | None = None
+    open_order_cash_usd: str | None = None
+    withheld_purchase_power_usd: str | None = None
+    unsettled_cash_usd: str | None = None
+    cash_call_usd: str | None = None
+    quote_as_of: datetime | None
+    quote_status: str | None
+    last_trade_usd: str | None
+    investable_cash_usd: str | None
+    settled_buying_power_usd: str | None
+    blockers: list[str]
+
+
+class OrderSubmission(StrictModel):
+    run_id: str
+    basket_revision: int
+    leg_id: str
+    side: Literal["BUY", "SELL"]
+    ticker: str
+    shares: str
+    claimed_at: datetime
+    broker_order_id: str | None
+    receipt_at: datetime | None
+    status: str
+    filled: str | None
+    observed_at: datetime | None
+    notices: list[str]
 
 
 class OrderCheckResponse(StrictModel):

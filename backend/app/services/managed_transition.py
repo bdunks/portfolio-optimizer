@@ -225,16 +225,44 @@ def _audit(session: Session, row: ManagedTransition, action: str, correlation_id
     )
 
 
+def only_verified_sale_advances(
+    session: Session, transition_id: str, previous: int, current: int
+) -> bool:
+    """A missing, duplicated or non-sale revision is not proof of continuity."""
+    if previous >= current:
+        return False
+    revision = ActivityEvent.details["revision"].as_integer()
+    events = session.execute(
+        select(revision, ActivityEvent.event_type, ActivityEvent.status)
+        .where(
+            ActivityEvent.details["transition_id"].as_string() == transition_id,
+            revision > previous,
+            revision <= current,
+        )
+        .order_by(revision)
+    )
+    expected = previous + 1
+    for number, kind, status in events:
+        if number != expected or kind != "transition_verified_sale" or status != "complete":
+            return False
+        expected += 1
+    return expected == current + 1
+
+
 def record_transition_advance(
     session: Session,
     row: ManagedTransition,
     counted: ProvisionalTotals,
     correlation_id: str,
+    *,
+    source: Literal["estimate", "verified_sale"] = "estimate",
 ) -> None:
     row.counted = cast(dict[str, Any], _TOTALS.dump_python(counted, mode="json"))
     row.revision += 1
     row.updated_at = datetime.now(UTC)
-    _audit(session, row, "advanced", correlation_id)
+    _audit(
+        session, row, "verified_sale" if source == "verified_sale" else "advanced", correlation_id
+    )
 
 
 def _opening_direct_stock_value(

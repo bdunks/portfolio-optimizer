@@ -1,0 +1,330 @@
+from collections.abc import Iterator
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from fractions import Fraction
+from pathlib import Path
+from uuid import UUID, uuid4
+
+import pytest
+from sqlalchemy import select
+
+from app.db.models import OrderIntent, OrderLotContribution, Policy
+from app.domain.trade_dates import current_eastern_trade_date
+from app.domain.transition import ProvisionalTotals
+from app.optimizer.core import OptimizerRequest, OptimizerResult
+from app.optimizer.runtime import StageReporter
+from app.schemas import BrokerPreviewTerms, OrderPreviewResponse, OrderReviewInput
+from app.services.errors import AppError
+from app.services.managed_transition import read_transition
+from app.services.optimizer_service import resolve_order
+from app.services.order_budget import VerifiedLotSale, VerifiedOrderSale, replace_verified_sale
+from app.services.order_intent import record_receipt
+from app.services.sync import refresh_prices
+from tests.etrade_snapshot_support import adapter, quote, quote_response, response
+from tests.optimizer_operation_support import RUNS, start_selection
+from tests.test_optimizer_api_integration import (
+    TRANSITION,
+    _fresh,
+    _mixed_estimate_app,
+    _mixed_partial_stock_basket,
+    _open_transition,
+)
+from tests.test_order_intent import DEBIT, Ticket
+from tests.test_support import AppFactory
+
+
+@pytest.fixture
+def sale(ticket: Ticket) -> VerifiedOrderSale:
+    return _record_sale(ticket)
+
+
+def _record_sale(ticket: Ticket) -> VerifiedOrderSale:
+    assert ticket.claim(uuid4()).won
+    with ticket.sessions.begin() as session:
+        session.connection(execution_options={"sqlite_begin_mode": "IMMEDIATE"})
+        record_receipt(session, ticket.account, ticket.client_id, "123", datetime.now(UTC))
+    day = ticket.result.review.proposed_trade_date
+    return VerifiedOrderSale(
+        account_key=ticket.account,
+        broker_order_id="123",
+        transition_id=str(ticket.confirmation["transition_id"]),
+        ticker=ticket.result.review.ticker,
+        cumulative_shares=Decimal("1.5"),
+        lots=(
+            VerifiedLotSale(
+                lot_id="gain-lt",
+                shares=Decimal(1),
+                trade_date=day,
+                holding_start=day - timedelta(days=540),
+                gross_proceeds_usd=Fraction(122),
+                adjusted_basis_usd=Fraction(601, 6),
+                fees_usd=Fraction(1, 2),
+            ),
+            VerifiedLotSale(
+                lot_id="loss-st",
+                shares=Decimal("0.5"),
+                trade_date=day,
+                holding_start=day - timedelta(days=180),
+                gross_proceeds_usd=Fraction(46),
+                adjusted_basis_usd=Fraction(605, 12),
+                fees_usd=Fraction(7, 12),
+            ),
+        ),
+    )
+
+
+def test_partial_order_budget_is_exact_replay_safe_and_keeps_all_holds(
+    ticket: Ticket, sale: VerifiedOrderSale
+) -> None:
+    with ticket.sessions() as session:
+        original = session.get_one(OrderIntent, ticket.client_id)
+        holds = (original.gross_gain_hold_usd, original.tax_hold_usd)
+    assert ticket.client.delete("/api/v1/activity").status_code == 204
+    result = replace_verified_sale(
+        ticket.sessions, sale, expected_revision=1, correlation_id="partial"
+    )
+    assert result.revision == 2
+    assert result.provisional is not None
+    assert result.provisional.budget.counted == ProvisionalTotals(
+        gross_gain_usd=Fraction(64, 3),
+        realized_st_usd=Fraction(-5),
+        realized_lt_usd=Fraction(64, 3),
+    )
+    assert result.provisional.counted_cumulative_tax_usd == Fraction("4.90")
+    assert (
+        replace_verified_sale(
+            ticket.sessions,
+            replace(sale, lots=sale.lots[::-1]),
+            expected_revision=1,
+            correlation_id="repeat",
+        )
+        == result
+    )
+    with ticket.sessions() as session:
+        intent = session.get_one(OrderIntent, ticket.client_id)
+        assert (intent.gross_gain_hold_usd, intent.tax_hold_usd) == holds
+        assert session.get_one(Policy, 1).ytd_realized_st_usd == Decimal("-2999.9")
+
+
+def test_late_order_fill_and_fee_correction_replace_instead_of_adding(
+    ticket: Ticket, sale: VerifiedOrderSale
+) -> None:
+    replace_verified_sale(ticket.sessions, sale, expected_revision=1, correlation_id="partial")
+    gain, loss = sale.lots
+    increased = replace(
+        gain,
+        shares=Decimal(2),
+        adjusted_basis_usd=Fraction(601, 3),
+        gross_proceeds_usd=Fraction(650),
+        fees_usd=Fraction(2, 3),
+    )
+    late = replace(sale, cumulative_shares=Decimal("2.5"), lots=(increased, loss))
+    after = replace_verified_sale(ticket.sessions, late, expected_revision=2, correlation_id="late")
+    assert after.provisional is not None
+    assert after.provisional.budget.counted.gross_gain_usd == 449
+    assert after.provisional.remaining_gain_budget_usd == 0
+    assert after.provisional.remaining_cumulative_tax_usd == Fraction("-33.20")
+    corrected = replace(late, lots=(replace(increased, fees_usd=Fraction(5, 3)), loss))
+    result = replace_verified_sale(
+        ticket.sessions, corrected, expected_revision=3, correlation_id="correction"
+    )
+    assert result.provisional is not None
+    assert result.provisional.budget.counted.gross_gain_usd == 448
+    assert result.provisional.counted_cumulative_tax_usd == Fraction("132.9")
+    with pytest.raises(AppError):
+        replace_verified_sale(ticket.sessions, late, expected_revision=2, correlation_id="stale")
+    with ticket.sessions() as session:
+        assert read_transition(session) == result
+
+
+def test_app_sale_preserves_other_counted_estimate(ticket: Ticket, sale: VerifiedOrderSale) -> None:
+    run = _fresh(ticket.client, trade_date=ticket.result.review.proposed_trade_date).json()
+    payload = {
+        **ticket.confirmation,
+        "run_id": run["run_id"],
+        "basket_revision": run["basket_revision"],
+    }
+    counted = ticket.client.post(f"{TRANSITION}/estimate-confirmation", json=payload)
+    assert counted.is_success, counted.text
+    with ticket.sessions() as session:
+        before = read_transition(session).provisional
+    assert before is not None
+    prior = before.budget.counted
+    assert prior.gross_gain_usd > 0
+    after = replace_verified_sale(
+        ticket.sessions, sale, expected_revision=2, correlation_id="independent"
+    )
+    assert after.provisional is not None
+    assert after.provisional.budget.counted == ProvisionalTotals(
+        gross_gain_usd=prior.gross_gain_usd + Fraction(64, 3),
+        realized_st_usd=prior.realized_st_usd - 5,
+        realized_lt_usd=prior.realized_lt_usd + Fraction(64, 3),
+    )
+    assert after.provisional.budget.opening == before.budget.opening
+    # The most recent advance is a fill, but the intervening estimate still fences review.
+    buy = next(leg["leg_id"] for leg in run["consolidated_legs"] if leg["side"] == "BUY")
+    response = ticket.client.post(
+        f"/api/v1/orders/{buy}/review",
+        json={"run_id": run["run_id"], "basket_revision": run["basket_revision"]},
+    )
+    assert response.json()["code"] == "stale_optimizer_input"
+
+
+def test_unverified_or_misbound_order_cannot_supply_a_loss(
+    ticket: Ticket, sale: VerifiedOrderSale
+) -> None:
+    gain, loss = sale.lots
+    for invalid in (
+        replace(sale, account_key="unrelated"),
+        replace(sale, broker_order_id="999"),
+        replace(sale, transition_id="other"),
+        replace(sale, lots=(loss,)),
+        replace(sale, lots=(gain, replace(loss, lot_id="other"))),
+        replace(sale, lots=(gain, replace(loss, trade_date=loss.trade_date - timedelta(days=1)))),
+        replace(sale, lots=(loss, loss), cumulative_shares=Decimal(1)),
+        replace(sale, lots=(), cumulative_shares=Decimal(0)),
+    ):
+        with pytest.raises(AppError):
+            replace_verified_sale(
+                ticket.sessions, invalid, expected_revision=1, correlation_id="invalid"
+            )
+    with ticket.sessions() as session:
+        assert session.scalar(select(OrderLotContribution)) is None
+        assert read_transition(session).revision == 1
+
+
+def _independent_basket(request: OptimizerRequest, report: StageReporter) -> OptimizerResult:
+    result = _mixed_partial_stock_basket(request, report)
+    sell, buy = result.legs
+    return replace(
+        result,
+        legs=(
+            replace(buy, sequence=0, shares=Decimal("98.5"), depends_on_leg_ids=()),
+            replace(sell, sequence=1),
+        ),
+    )
+
+
+@pytest.fixture
+def ticket(app_factory: AppFactory, tmp_path: Path) -> Iterator[Ticket]:
+    app, client, _ = _mixed_estimate_app(app_factory, tmp_path, worker=_independent_basket)
+    sessions = app.state.runtime.session_factory
+    day = current_eastern_trade_date()
+    try:
+        with client:
+            policy = client.get("/api/v1/policy").json()["policy"]
+            for sleeve in policy["sleeves"]:
+                sleeve["target_pct"] = "40" if sleeve["is_cash_sleeve"] else "60"
+            assert client.put("/api/v1/policy", json=policy).is_success
+            opened = _open_transition(client).json()
+            response = _fresh(client, trade_date=day)
+            assert response.is_success, response.text
+            run = response.json()
+            payload = OrderReviewInput(
+                run_id=UUID(run["run_id"]), basket_revision=run["basket_revision"]
+            )
+            ids = {leg["side"]: leg["leg_id"] for leg in run["consolidated_legs"]}
+            with sessions() as session:
+                proposal = resolve_order(session, ids["SELL"], payload)
+            now = datetime.now(UTC)
+            terms = BrokerPreviewTerms(
+                preview_time=now,
+                market_session="REGULAR",
+                execution_date=day,
+                estimated_order_value_usd="987",
+                estimated_net_usd=str(DEBIT),
+                estimated_fees_usd="0.0100000000000000000001",
+                estimated_commission_usd="0",
+                echoed_lots=proposal.review.lots,
+                messages=[],
+                disclosures=[],
+                blockers=[],
+            )
+            preview = OrderPreviewResponse(
+                review=proposal.review,
+                broker=terms,
+                observed_at=now,
+                expires_at=now + timedelta(minutes=3),
+                quote_as_of=now,
+                quote_status="REALTIME",
+                last_trade_usd="10",
+                investable_cash_usd=proposal.review.cash_usd,
+                settled_buying_power_usd=proposal.review.settled_buying_power_usd,
+                blockers=[],
+            )
+            confirmation = {
+                **payload.model_dump(mode="json"),
+                "transition_id": proposal.transition_id,
+                "expected_transition_revision": opened["revision"],
+                "reviewed_policy_save_token": run["policy_revision_id"],
+            }
+            yield Ticket(
+                client, sessions, proposal.account_key, preview, confirmation, "", ""
+            ).preview()
+    finally:
+        app.state.runtime.engine.dispose()
+
+
+def test_order_review_after_verified_fills_requires_fresh_preview(ticket: Ticket) -> None:
+    client = ticket.client
+    run_id = ticket.result.review.run_id
+    path = f"{RUNS}/{run_id}/recommendations"
+    run = client.get(path).json()
+    buy = next(leg["leg_id"] for leg in run["consolidated_legs"] if leg["side"] == "BUY")
+    payload = OrderReviewInput(run_id=UUID(run_id), basket_revision=run["basket_revision"])
+    with ticket.sessions() as session:
+        before = resolve_order(session, buy, payload)
+    terms = ticket.result.broker.model_copy(update={"echoed_lots": None})
+    old = replace(
+        ticket, result=ticket.result.model_copy(update={"review": before.review, "broker": terms})
+    ).preview()
+    sale = _record_sale(ticket)
+    replace_verified_sale(ticket.sessions, sale, expected_revision=1, correlation_id="fill")
+    gain, loss = sale.lots
+    correction = replace(sale, lots=(replace(gain, fees_usd=Fraction(1)), loss))
+    after = replace_verified_sale(
+        ticket.sessions, correction, expected_revision=2, correlation_id="correct"
+    )
+    with ticket.sessions() as session:
+        current = resolve_order(session, buy, payload)
+    assert current.review == before.review
+    assert after.provisional is not None
+    assert current.inputs.transition_budget == after.provisional.budget
+    assert current.inputs.transition_revision == after.revision
+    assert client.get(path).json() == run
+    assert start_selection(client, run, []).status_code == 409
+    with pytest.raises(AppError):
+        old.claim(uuid4())
+    assert old.preview().claim(uuid4()).won
+
+
+@pytest.mark.parametrize("change", ["pause_resume", "new_quote"])
+def test_order_fill_does_not_mask_other_stale_inputs(
+    ticket: Ticket, sale: VerifiedOrderSale, change: str
+) -> None:
+    client = ticket.client
+    review = ticket.result.review
+    run = client.get(f"{RUNS}/{review.run_id}/recommendations").json()
+    buy = next(leg["leg_id"] for leg in run["consolidated_legs"] if leg["side"] == "BUY")
+    replace_verified_sale(ticket.sessions, sale, expected_revision=1, correlation_id="fill")
+    if change == "pause_resume":
+        for revision, action in enumerate(("pause", "resume"), start=2):
+            assert client.post(
+                f"{TRANSITION}/lifecycle/{action}", json={"expected_revision": revision}
+            ).is_success
+    else:
+        changed = quote(
+            review.ticker, timestamp=int(datetime.now(UTC).timestamp()), last=Decimal(150)
+        )
+        broker, _, _ = adapter(
+            [response(quote_response(changed))],
+            session_factory=ticket.sessions,
+            clock=lambda: datetime.now(UTC),
+        )
+        refresh_prices(ticket.sessions, broker)
+    result = client.post(
+        f"/api/v1/orders/{buy}/review",
+        json={"run_id": review.run_id, "basket_revision": review.basket_revision},
+    )
+    assert result.json()["code"] == "stale_optimizer_input"

@@ -1,6 +1,6 @@
 # Backend
 
-Local-only FastAPI + SQLite backend (`127.0.0.1`) managing a single E\*TRADE brokerage account. Live order preview and submission are disabled (`503`).
+Local-only FastAPI + SQLite backend (`127.0.0.1`) managing a single E\*TRADE brokerage account. Individual previews require an explicit request from Recommendations. Submission remains disabled (`503`).
 
 ## Run locally
 
@@ -38,6 +38,13 @@ ETRADE_DEBUG_READS=1 uv run uvicorn app.main:app --host 127.0.0.1 --port 8000 --
 ```
 
 Reload the app. In **Debug Tools**, name a session without personal information and start recording. All tabs share one recorder. Use **Activity → Check orders**, wait for completion, then **Stop recording**. Restart with the flag, reload and open the saved session. Expand a read to inspect it. Review never contacts the broker. Only the owner should run live checks; report field names and outcomes, not values.
+
+**Stop and reconcile.** This build rejects every submit request. There is no environment switch to release placement. If a submission may have occurred, stop initiating orders. Preserve the database and backend logs. In Activity inspect **App order submissions**, compare receipts to E*TRADE online, then check status explicitly. A missing receipt, missing status, or expired preview is not a cancellation. Never retry a possibly placed order. After a restore, assume the backup can predate any receipt or dispatch; reconcile the entire gap directly at E*TRADE, including fills, open commitments and transactions, before considering any release. Keep unresolved holds. Account access, status checks and cancellation at E*TRADE are separate from local submission controls.
+**Owner-only after-hours preview check** (one recording per side; do not place anything):
+
+1. Connect in Overview. Use a current, uncounted active-transition plan for today (Eastern). In Debug Tools start `BUY-preview` or `SELL-preview`. In Recommendations → Proposed orders select **Review order** for an independently funded BUY or a SELL without competing orders. Check the proposed quantity and, for a sale, each full or partial allocation privately.
+2. Choose **Preview with E*TRADE** once. Compare to E*TRADE online without submitting. Note any mismatch, including stale or closing quotes, queued-session warnings, omitted dates, fee coverage and possible substitution. Use **Back to order** or Escape. Stop recording even on error. If no eligible proposal exists, do not change the account to manufacture one.
+3. Inspect the saved preview request and response locally. Report only field names, shapes, warning codes and match/absence: exact quantity and lot echo (`lots.lot`, ID and size), preview ID presence/count, time format/units if established, session/date, disclosures, order value, commission, fees and whether net debit/credit was explicit. Client and preview IDs are masked. Note HTTP status and whether the app rejected or displayed it. If there was no POST, report the preflight blocker. Do not share raw recordings, identifiers, balances, positions or screenshots.
 
 During an active recording, Activity → **Individual fills** requests the account-wide List Orders filter. For **Transaction details**, check recent activity in that recording, then use the button on the posted trade. Only a validated, same-account `detailsURI` with matching transaction and store is eligible. Requests are reconstructed on the fixed API base. Stop recording to inspect the responses, even if a check failed. Neither probe establishes a fill or changes account state.
 Private account data stays under `~/.portfolio-optimizer-reads/<uuid>/` (directories 0700, files 0600). Each numbered JSON file is one attempt. Invalid/non-JSON bodies are withheld and flagged incomplete. Interrupted sessions do not resume. Closing a tab does not stop recording. Omit the flag and restart to disable access. Files have no automatic expiry; keep them out of Git, reports and shared folders.

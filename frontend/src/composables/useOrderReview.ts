@@ -1,0 +1,284 @@
+import { nextTick, onScopeDispose, shallowRef, watch, type Ref } from 'vue';
+import { compareReportedUsd } from '@/pages/recommendations-state';
+import { api, ApiError } from '@/services/api';
+import type {
+  OptimizerRecommendationsResponse,
+  OrderLot,
+  OrderPreviewResponse,
+  OrderReviewResponse,
+  RecommendationLegResponse,
+} from '@/types/api';
+import { formatEasternInstant } from '@/utils/date-display';
+
+function selectedLots(leg: RecommendationLegResponse): OrderLot[] {
+  return leg.selected_lots
+    .filter((lot) => lot.selected)
+    .map((lot) => ({ lot_id: lot.broker_lot_id, shares: lot.shares }));
+}
+
+export function sameOrderLots(expected: OrderLot[], observed: OrderLot[] | null): boolean {
+  if (!Array.isArray(observed) || observed.length !== expected.length) return false;
+  const shares = new Map(observed.map((lot) => [lot?.lot_id, lot?.shares]));
+  return (
+    shares.size === expected.length &&
+    expected.every((lot) => compareReportedUsd(lot.shares, shares.get(lot.lot_id)) === 0)
+  );
+}
+
+function ticketTerms(leg: RecommendationLegResponse): string {
+  return JSON.stringify([
+    leg.leg_id,
+    leg.ticker,
+    leg.side,
+    leg.shares,
+    leg.estimated_unit_price_usd,
+    leg.estimated_notional_usd,
+    leg.net_st_realized_usd,
+    leg.net_lt_realized_usd,
+    selectedLots(leg),
+  ]);
+}
+
+function matchesReview(requested: OrderReviewResponse, result: OrderReviewResponse): boolean {
+  return Boolean(
+    result &&
+    result.run_id === requested.run_id &&
+    result.basket_revision === requested.basket_revision &&
+    result.leg_id === requested.leg_id &&
+    result.side === requested.side &&
+    result.ticker === requested.ticker &&
+    result.proposed_trade_date === requested.proposed_trade_date &&
+    compareReportedUsd(result.shares, requested.shares) === 0 &&
+    compareReportedUsd(result.estimated_unit_price_usd, requested.estimated_unit_price_usd) === 0 &&
+    compareReportedUsd(result.estimated_notional_usd, requested.estimated_notional_usd) === 0 &&
+    sameOrderLots(requested.lots, result.lots) &&
+    (requested.side === 'BUY'
+      ? result.estimated_gain_usd === null
+      : compareReportedUsd(result.estimated_gain_usd, requested.estimated_gain_usd) === 0) &&
+    result.quote_as_of === requested.quote_as_of &&
+    result.quote_status === requested.quote_status &&
+    compareReportedUsd(result.cash_usd, requested.cash_usd) === 0 &&
+    compareReportedUsd(result.settled_buying_power_usd, requested.settled_buying_power_usd) === 0,
+  );
+}
+
+export function useOrderReview(
+  run: Ref<OptimizerRecommendationsResponse>,
+  eligible: Ref<RecommendationLegResponse[]>,
+  reviewId: string,
+) {
+  const review = shallowRef<{
+    legId: string;
+    terms: string;
+    trigger: HTMLElement;
+    controller: AbortController;
+    result: OrderReviewResponse | null;
+    error: ApiError | null;
+  } | null>(null);
+  const preview = shallowRef<{
+    trigger: HTMLElement;
+    controller: AbortController;
+    result: OrderPreviewResponse | null;
+    error: ApiError | null;
+  } | null>(null);
+
+  function closePreview(restoreFocus = false) {
+    const active = preview.value;
+    if (!active) return;
+    preview.value = null;
+    active.controller.abort();
+    if (restoreFocus) {
+      void nextTick(() => {
+        if (!preview.value && review.value && active.trigger.isConnected) active.trigger.focus();
+      });
+    }
+  }
+
+  function closeReview(restoreFocus = false) {
+    const active = review.value;
+    if (!active) return;
+    closePreview();
+    review.value = null;
+    active.controller.abort();
+    if (restoreFocus) {
+      void nextTick(() => {
+        if (review.value) return;
+        if (active.trigger.isConnected) active.trigger.focus();
+        else
+          (
+            document.getElementById('order-ticker-search') ??
+            document.getElementById('orders-title')
+          )?.focus();
+      });
+    }
+  }
+
+  function invalidateReview() {
+    if (!review.value) return;
+    const focus = document.activeElement;
+    closeReview(
+      Boolean(preview.value?.result) ||
+        focus === review.value.trigger ||
+        Boolean(document.getElementById(reviewId)?.contains(focus)),
+    );
+  }
+
+  watch(
+    [() => run.value.run_id, () => run.value.basket_revision, () => run.value.proposed_trade_date],
+    invalidateReview,
+    { flush: 'sync' },
+  );
+  watch(
+    () =>
+      eligible.value.some(
+        (leg) => leg.leg_id === review.value?.legId && ticketTerms(leg) === review.value.terms,
+      ),
+    (stillEligible) => {
+      if (!stillEligible) invalidateReview();
+    },
+    { flush: 'sync' },
+  );
+  onScopeDispose(() => closeReview());
+
+  async function toggleReview(leg: RecommendationLegResponse, trigger: HTMLElement) {
+    if (review.value?.legId === leg.leg_id) {
+      closeReview(true);
+      return;
+    }
+    if (!eligible.value.includes(leg)) return;
+    closeReview();
+    const controller = new AbortController();
+    const { run_id, basket_revision, proposed_trade_date } = run.value;
+    const request = {
+      legId: leg.leg_id,
+      terms: ticketTerms(leg),
+      trigger,
+      controller,
+      result: null,
+      error: null,
+    };
+    review.value = request;
+    void nextTick(() => {
+      if (!controller.signal.aborted) document.getElementById(`${reviewId}-title`)?.focus();
+    });
+    try {
+      const result = await api.reviewOrder(
+        leg.leg_id,
+        { run_id, basket_revision },
+        controller.signal,
+      );
+      if (controller.signal.aborted) return;
+      if (
+        result?.run_id !== run_id ||
+        result.basket_revision !== basket_revision ||
+        result.leg_id !== leg.leg_id ||
+        result.ticker !== leg.ticker ||
+        result.side !== leg.side ||
+        result.proposed_trade_date !== proposed_trade_date ||
+        formatEasternInstant(result.quote_as_of) === 'Unavailable' ||
+        (result.quote_status !== null && typeof result.quote_status !== 'string') ||
+        compareReportedUsd(result.shares, leg.shares) !== 0 ||
+        compareReportedUsd(result.estimated_unit_price_usd, leg.estimated_unit_price_usd) !== 0 ||
+        compareReportedUsd(result.estimated_notional_usd, leg.estimated_notional_usd) !== 0 ||
+        !sameOrderLots(selectedLots(leg), result.lots) ||
+        (result.side === 'BUY'
+          ? result.estimated_gain_usd !== null ||
+            (compareReportedUsd(result.cash_usd, result.estimated_notional_usd) ?? -1) < 0 ||
+            (compareReportedUsd(result.settled_buying_power_usd, result.estimated_notional_usd) ??
+              -1) < 0
+          : compareReportedUsd(result.estimated_gain_usd, '0') === null)
+      ) {
+        throw new ApiError(
+          'order_review_mismatch',
+          'The review did not match the frozen order. No order was sent.',
+        );
+      }
+      review.value = { ...request, result };
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        review.value = {
+          ...request,
+          error:
+            error instanceof ApiError
+              ? error
+              : new ApiError('order_review_failed', 'Could not read the local order review.'),
+        };
+      }
+    }
+  }
+
+  async function requestPreview(trigger: HTMLElement) {
+    const ticket = review.value;
+    if (!ticket?.result || (preview.value && !preview.value.error)) return;
+    closePreview();
+    const controller = new AbortController();
+    const request = { trigger, controller, result: null, error: null };
+    preview.value = request;
+    const { run_id, basket_revision } = ticket.result;
+    try {
+      const result = await api.previewOrder(
+        ticket.legId,
+        { run_id, basket_revision },
+        controller.signal,
+      );
+      if (controller.signal.aborted) return;
+      const lots = result?.broker?.echoed_lots;
+      if (
+        !result ||
+        !matchesReview(ticket.result, result.review) ||
+        result.broker?.market_session !== 'REGULAR' ||
+        [
+          result.broker.messages,
+          result.broker.disclosures,
+          result.broker.blockers,
+          result.blockers,
+        ].some(
+          (items) => !Array.isArray(items) || items.some((item) => typeof item !== 'string'),
+        ) ||
+        (lots !== null &&
+          (!Array.isArray(lots) ||
+            lots.some(
+              (lot) =>
+                typeof lot?.lot_id !== 'string' || (compareReportedUsd(lot.shares, '0') ?? -1) <= 0,
+            ))) ||
+        formatEasternInstant(result.observed_at) === 'Unavailable'
+      ) {
+        throw new ApiError(
+          'order_preview_mismatch',
+          'The broker preview could not be matched to this order. No order was sent.',
+        );
+      }
+      preview.value = { ...request, result };
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        const failure =
+          error instanceof ApiError
+            ? error
+            : new ApiError('order_preview_failed', 'Could not preview this order with E*TRADE.');
+        if (
+          failure.status === 401 ||
+          [
+            'etrade_read_auth_error',
+            'etrade_preview_session',
+            'order_session_changed',
+            'order_changed',
+            'stale_order_plan',
+          ].includes(failure.code)
+        ) {
+          closePreview();
+          review.value = { ...ticket, result: null, error: failure };
+          if (document.activeElement === trigger) {
+            void nextTick(() => {
+              if (!ticket.controller.signal.aborted)
+                document.getElementById(`${reviewId}-title`)?.focus();
+            });
+          }
+        } else {
+          preview.value = { ...request, error: failure };
+        }
+      }
+    }
+  }
+
+  return { review, closeReview, toggleReview, preview, closePreview, requestPreview };
+}

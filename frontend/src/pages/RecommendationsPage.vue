@@ -302,7 +302,7 @@
           :run="currentRun"
           :show-orders="showOrders"
           :enable-reminders="Boolean(transitionIdentity)"
-          :enable-buy-review="!buyReviewUnavailable && route.path === '/recommendations'"
+          :enable-order-review="!orderReviewUnavailable && route.path === '/recommendations'"
         >
           <template v-if="canAdjustPlan" #actions>
             <Button
@@ -319,10 +319,10 @@
           </template>
           <template #before-list>
             <p
-              v-if="showOrders && runPresentation.currentRunMatches && buyReviewUnavailable"
+              v-if="showOrders && runPresentation.currentRunMatches && orderReviewUnavailable"
               class="my-2 text-sm text-muted-foreground"
             >
-              {{ buyReviewUnavailable }}
+              {{ orderReviewUnavailable }}
             </p>
             <section
               v-if="adjustmentDraft"
@@ -680,7 +680,7 @@ const { checkConnection, localReviewBlock } = useLocalBuyReview(
   () => transitionIdentity.value !== null,
   () => currentRun.value?.proposed_trade_date,
 );
-const buyReviewUnavailable = computed(() => {
+const orderReviewUnavailable = computed(() => {
   const run = currentRun.value;
   if (
     !showOrders.value ||

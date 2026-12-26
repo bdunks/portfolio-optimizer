@@ -17,9 +17,12 @@
         :disabled="store.busy"
         @click="store.check()"
       >
-        {{ store.pending ? 'Checking…' : 'Check orders' }}
+        {{
+          store.pending ? 'Checking…' : store.submissions?.length ? 'Check status' : 'Check orders'
+        }}
       </Button>
     </div>
+    <OrderSubmissions />
     <div v-if="recording" class="flex flex-wrap items-center gap-2">
       <Button
         type="button"
@@ -408,6 +411,7 @@ import { computed } from 'vue';
 import { storeToRefs } from 'pinia';
 import { Input } from '@/components/ui/input';
 import ApiActionError from '@/components/ApiActionError.vue';
+import OrderSubmissions from '@/components/OrderSubmissions.vue';
 import { Button } from '@/components/ui/button';
 import { useOrderInspection } from '@/stores/order-inspection';
 import type { BrokerOrder } from '@/types/api';

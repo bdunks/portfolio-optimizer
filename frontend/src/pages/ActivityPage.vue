@@ -29,7 +29,9 @@
                 This permanently deletes every Activity event and every saved optimizer run and
                 trade basket, regardless of filters or page. This cannot be undone. Brokerage data,
                 including transaction and wash-sale history, and synced account, portfolio, and
-                pricing data are not deleted. The saved allocation policy remains.
+                pricing data are not deleted. The saved allocation policy remains. Order
+                submissions, receipts, holds, and transition budgets remain. No orders are
+                cancelled.
               </AlertDialogDescription>
             </div>
             <p class="sr-only" role="status">
@@ -411,6 +413,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
+import { useOrderInspection } from '@/stores/order-inspection';
 import { useWorkspaceStore } from '@/stores/workspace-store';
 import {
   ACTIVITY_PAGE_LIMITS,
@@ -423,6 +426,7 @@ import type { ActivityQuery } from '@/services/api';
 import type { ActivityEventResponse } from '@/types/api';
 
 const store = useWorkspaceStore();
+const orderInspection = useOrderInspection();
 const router = useRouter();
 const activity = computed(() => store.activity);
 const savedSinceBound = store.activityFilters.since ?? null;
@@ -574,6 +578,7 @@ function clearFilters(): void {
 
 function refresh(): void {
   void loadActivity(activity.value?.offset ?? 0);
+  void orderInspection.loadSubmissions();
 }
 
 async function deleteAllActivity(): Promise<void> {
@@ -587,7 +592,7 @@ async function deleteAllActivity(): Promise<void> {
   Object.assign(filters, activityFilterDefaults({}));
   sinceEdited.value = true;
   untilEdited.value = true;
-  await loadActivity(0);
+  await Promise.all([loadActivity(0), orderInspection.loadSubmissions()]);
 }
 async function reopenRun(runId: string): Promise<void> {
   try {
@@ -604,5 +609,6 @@ async function reopenRun(runId: string): Promise<void> {
 
 onMounted(() => {
   void loadActivity(store.activityFilters.offset ?? 0);
+  void orderInspection.loadSubmissions();
 });
 </script>

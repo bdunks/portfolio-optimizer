@@ -7,6 +7,7 @@ import type {
   FundingCheckResponse,
   OrderActivityResponse,
   OrderCheckResponse,
+  OrderSubmission,
   PositionCheckResponse,
 } from '@/types/api';
 
@@ -18,6 +19,36 @@ export const useOrderInspection = defineStore('order-inspection', () => {
     [],
   );
 
+  const submissions = shallowRef<OrderSubmission[] | null>(null);
+  const loadingSubmissions = ref(false);
+  const submissionsError = shallowRef<ApiError | null>(null);
+  let submissionRead = 0;
+
+  async function loadSubmissions() {
+    const read = ++submissionRead;
+    loadingSubmissions.value = true;
+    try {
+      const result = await api.getOrderSubmissions();
+      if (read !== submissionRead) return;
+      if (!Array.isArray(result)) {
+        throw new ApiError(
+          'order_submissions_invalid',
+          'The local submission list could not be read.',
+        );
+      }
+      submissions.value = result;
+      submissionsError.value = null;
+    } catch (cause) {
+      if (read === submissionRead) {
+        submissionsError.value =
+          cause instanceof ApiError
+            ? cause
+            : new ApiError('order_submissions_failed', 'Unable to load local submissions.');
+      }
+    } finally {
+      if (read === submissionRead) loadingSubmissions.value = false;
+    }
+  }
   async function check() {
     if (busy.value) return;
     pending.value = true;
@@ -30,6 +61,7 @@ export const useOrderInspection = defineStore('order-inspection', () => {
           ? cause
           : new ApiError('order_check_failed', 'Unable to read E*TRADE orders.');
     } finally {
+      await loadSubmissions();
       pending.value = false;
     }
   }
@@ -140,6 +172,7 @@ export const useOrderInspection = defineStore('order-inspection', () => {
           ? cause
           : new ApiError('activity_check_failed', 'Unable to check transactions.');
     } finally {
+      await loadSubmissions();
       checkingActivity.value = null;
     }
   }
@@ -160,6 +193,10 @@ export const useOrderInspection = defineStore('order-inspection', () => {
     error.value = null;
   }
   return {
+    submissions,
+    submissionsError,
+    loadingSubmissions,
+    loadSubmissions,
     pending,
     error,
     latest,

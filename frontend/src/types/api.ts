@@ -65,24 +65,18 @@ export type BrokerOrderLeg = {
   "estimated_fees"?: string | null;
 };
 
-export type BuyOrderReviewInput = {
-  "run_id": string;
-  "basket_revision": number;
-};
-
-export type BuyOrderReviewResponse = {
-  "run_id": string;
-  "basket_revision": number;
-  "leg_id": string;
-  "ticker": string;
-  "shares": string;
-  "estimated_unit_price_usd": string;
-  "estimated_notional_usd": string;
-  "quote_as_of": string;
-  "quote_status": string | null;
-  "proposed_trade_date": string;
-  "cash_usd": string;
-  "settled_buying_power_usd": string;
+export type BrokerPreviewTerms = {
+  "preview_time": string | null;
+  "market_session": "REGULAR";
+  "execution_date": string | null;
+  "estimated_order_value_usd": string | null;
+  "estimated_commission_usd": string | null;
+  "estimated_fees_usd": string | null;
+  "estimated_net_usd": string | null;
+  "echoed_lots": Array<OrderLot> | null;
+  "messages": Array<string>;
+  "disclosures": Array<string>;
+  "blockers": Array<string>;
 };
 
 export type CoverageResponse = {
@@ -422,6 +416,72 @@ export type OrderCheckResponse = {
   "observed_at": string;
   "orders": Array<BrokerOrder>;
   "messages": Array<string>;
+};
+
+export type OrderLot = {
+  "lot_id": string;
+  "shares": string;
+};
+
+export type OrderPreviewResponse = {
+  "review": OrderReviewResponse;
+  "broker": BrokerPreviewTerms;
+  "observed_at": string;
+  "expires_at": string | null;
+  "orders_observed_at"?: string | null;
+  "lots_observed_at"?: string | null;
+  "quote_observed_at"?: string | null;
+  "balance_as_of"?: string | null;
+  "balance_observed_at"?: string | null;
+  "open_order_cash_usd"?: string | null;
+  "withheld_purchase_power_usd"?: string | null;
+  "unsettled_cash_usd"?: string | null;
+  "cash_call_usd"?: string | null;
+  "quote_as_of": string | null;
+  "quote_status": string | null;
+  "last_trade_usd": string | null;
+  "investable_cash_usd": string | null;
+  "settled_buying_power_usd": string | null;
+  "blockers": Array<string>;
+};
+
+export type OrderReviewInput = {
+  "run_id": string;
+  "basket_revision": number;
+};
+
+export type OrderReviewResponse = {
+  "side": "BUY" | "SELL";
+  "lots": Array<OrderLot>;
+  "estimated_gain_usd": string | null;
+  "run_id": string;
+  "basket_revision": number;
+  "leg_id": string;
+  "ticker": string;
+  "shares": string;
+  "estimated_unit_price_usd": string;
+  "estimated_notional_usd": string;
+  "quote_as_of": string;
+  "quote_status": string | null;
+  "proposed_trade_date": string;
+  "cash_usd": string;
+  "settled_buying_power_usd": string;
+};
+
+export type OrderSubmission = {
+  "run_id": string;
+  "basket_revision": number;
+  "leg_id": string;
+  "side": "BUY" | "SELL";
+  "ticker": string;
+  "shares": string;
+  "claimed_at": string;
+  "broker_order_id": string | null;
+  "receipt_at": string | null;
+  "status": string;
+  "filled": string | null;
+  "observed_at": string | null;
+  "notices": Array<string>;
 };
 
 export type OrderTransaction = {
@@ -1342,6 +1402,21 @@ export interface ApiOperations {
       "503": ErrorEnvelope;
     };
   };
+  "GET /api/v1/orders/submissions": {
+    path: Record<never, never>;
+    query: Record<never, never>;
+    request: never;
+    responses: {
+      "200": Array<OrderSubmission>;
+      "403": ErrorEnvelope;
+      "404": ErrorEnvelope;
+      "409": ErrorEnvelope;
+      "422": ErrorEnvelope;
+      "500": ErrorEnvelope;
+      "502": ErrorEnvelope;
+      "503": ErrorEnvelope;
+    };
+  };
   "POST /api/v1/orders/check": {
     path: Record<never, never>;
     query: Record<never, never>;
@@ -1413,9 +1488,9 @@ export interface ApiOperations {
   "leg_id": string;
 };
     query: Record<never, never>;
-    request: BuyOrderReviewInput;
+    request: OrderReviewInput;
     responses: {
-      "200": BuyOrderReviewResponse;
+      "200": OrderReviewResponse;
       "403": ErrorEnvelope;
       "404": ErrorEnvelope;
       "409": ErrorEnvelope;
@@ -1430,15 +1505,16 @@ export interface ApiOperations {
   "leg_id": string;
 };
     query: Record<never, never>;
-    request: never;
+    request: OrderReviewInput;
     responses: {
-      "503": ErrorEnvelope;
+      "200": OrderPreviewResponse;
       "403": ErrorEnvelope;
       "404": ErrorEnvelope;
       "409": ErrorEnvelope;
       "422": ErrorEnvelope;
       "500": ErrorEnvelope;
       "502": ErrorEnvelope;
+      "503": ErrorEnvelope;
     };
   };
   "POST /api/v1/orders/{leg_id}/submit": {

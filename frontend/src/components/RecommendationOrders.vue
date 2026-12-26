@@ -2,7 +2,11 @@
   <section class="min-w-0 border-t pt-3" aria-labelledby="orders-title">
     <div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
       <div class="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-1">
-        <h2 id="orders-title" class="m-0 text-base font-semibold @min-[680px]:text-lg">
+        <h2
+          id="orders-title"
+          tabindex="-1"
+          class="m-0 text-base font-semibold @min-[680px]:text-lg"
+        >
           {{ showOrders ? 'Proposed orders' : 'Order tools' }}
         </h2>
         <p v-if="showOrders" class="m-0 text-xs text-muted-foreground tabular-nums">
@@ -185,88 +189,6 @@
                     >Est. price {{ formatUsdDetail(leg.estimated_unit_price_usd) }}/share
                   </p>
                   <OrderFunding :leg="leg" :run="run" :selected-legs="selectedLegs" />
-                  <Button
-                    v-if="reviewableBuys.includes(leg)"
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    class="my-1"
-                    :aria-label="`Review order · BUY ${leg.ticker} (#${leg.sequence})`"
-                    :aria-expanded="buyReview?.legId === leg.leg_id"
-                    :aria-controls="buyReview?.legId === leg.leg_id ? reviewId : undefined"
-                    @click="toggleBuyReview(leg, $event.currentTarget as HTMLElement)"
-                    @keydown.esc="buyReview?.legId === leg.leg_id && closeBuyReview(true)"
-                  >
-                    Review order
-                    <ChevronDown
-                      aria-hidden="true"
-                      data-icon="inline-end"
-                      :class="{ 'rotate-180': buyReview?.legId === leg.leg_id }"
-                    />
-                  </Button>
-                  <section
-                    v-if="buyReview?.legId === leg.leg_id"
-                    :id="reviewId"
-                    class="my-2 grid gap-3 border-s-2 border-primary bg-muted/40 px-3 py-3 @min-[680px]:px-4"
-                    :aria-labelledby="`${reviewId}-title`"
-                    @keydown.esc.stop="closeBuyReview(true)"
-                  >
-                    <div class="flex flex-wrap items-center justify-between gap-2">
-                      <h3 :id="`${reviewId}-title`" tabindex="-1" class="m-0 text-sm font-semibold">
-                        Review BUY {{ leg.ticker }}
-                      </h3>
-                      <Button type="button" size="sm" variant="ghost" @click="closeBuyReview(true)">
-                        Close
-                      </Button>
-                    </div>
-                    <p class="m-0 text-sm">
-                      Local estimates only. Broker preview and submission are unavailable.
-                    </p>
-                    <p
-                      v-if="!buyReview.error"
-                      role="status"
-                      class="m-0 text-sm text-muted-foreground"
-                    >
-                      {{
-                        buyReview.result
-                          ? 'Frozen order details loaded.'
-                          : 'Loading local order review…'
-                      }}
-                    </p>
-                    <ApiActionError
-                      :error="buyReview.error"
-                      title="Local order review unavailable"
-                    />
-                    <template v-if="buyReview.result">
-                      <dl class="m-0 grid gap-x-4 gap-y-2 tabular-nums @min-[680px]:grid-cols-3">
-                        <div v-for="[label, value] in reviewFacts" :key="label">
-                          <dt class="text-xs text-muted-foreground">{{ label }}</dt>
-                          <dd class="m-0 font-medium">{{ value }}</dd>
-                        </div>
-                      </dl>
-                      <p class="m-0 text-sm text-muted-foreground">
-                        The proposed date is not confirmation of a trading session. The frozen quote
-                        is not executable. Opening balances are shown separately; this review does
-                        not reserve cash or verify current funds, settlement, or commitments.
-                      </p>
-                      <div class="grid gap-1 border-s-2 border-warning ps-3">
-                        <h4 class="m-0 text-sm font-semibold">Wash-sale conditions</h4>
-                        <p class="m-0 text-sm">
-                          Local review does not establish wash-sale clearance.
-                        </p>
-                        <ul v-if="reviewWashNotices.length" class="m-0 list-disc ps-5 text-sm">
-                          <li v-for="[key, notice] in reviewWashNotices" :key="key">
-                            Manual wash history review for {{ notice.proposed_trade_date }}.
-                            Verified coverage:
-                            {{ formatWashHistoryInterval(notice.verified_interval) }}. Uncovered
-                            dates:
-                            {{ formatWashHistoryMissingIntervals(notice.missing_intervals) }}.
-                            {{ notice.verification_instruction }}
-                          </li>
-                        </ul>
-                      </div>
-                    </template>
-                  </section>
                   <div v-if="checklistActive" class="mt-2 flex items-center gap-2">
                     <Checkbox
                       :id="reminderKey(leg.leg_id)"
@@ -377,6 +299,141 @@
                 </p>
               </CollapsibleContent>
             </Collapsible>
+            <div
+              v-if="reviewableOrders.includes(leg)"
+              class="order-evidence pb-2 @min-[680px]:px-3"
+            >
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                :aria-label="`Review order · ${leg.side} ${leg.ticker} (#${leg.sequence})`"
+                :aria-expanded="review?.legId === leg.leg_id"
+                :aria-controls="review?.legId === leg.leg_id ? reviewId : undefined"
+                @click="toggleReview(leg, $event.currentTarget as HTMLElement)"
+                @keydown.esc="review?.legId === leg.leg_id && closeReview(true)"
+              >
+                Review order
+                <ChevronDown
+                  aria-hidden="true"
+                  data-icon="inline-end"
+                  :class="{ 'rotate-180': review?.legId === leg.leg_id }"
+                />
+              </Button>
+              <section
+                v-if="review?.legId === leg.leg_id"
+                :id="reviewId"
+                class="my-2 grid gap-3 border-s-2 border-primary bg-muted/40 px-3 py-3 @min-[680px]:px-4"
+                :aria-labelledby="`${reviewId}-title`"
+                @keydown.esc.stop="closeReview(true)"
+              >
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <h3 :id="`${reviewId}-title`" tabindex="-1" class="m-0 text-sm font-semibold">
+                    Review {{ leg.side }} {{ leg.ticker }}
+                  </h3>
+                  <Button type="button" size="sm" variant="ghost" @click="closeReview(true)"
+                    >Close</Button
+                  >
+                </div>
+                <p class="m-0 text-sm">Preview only · Placement is disabled.</p>
+                <p v-if="!review.error" role="status" class="m-0 text-sm text-muted-foreground">
+                  {{
+                    review.result ? 'Frozen order details loaded.' : 'Loading local order review…'
+                  }}
+                </p>
+                <ApiActionError :error="review.error" title="Order review unavailable" />
+                <template v-if="review.result">
+                  <dl class="m-0 grid gap-x-4 gap-y-2 tabular-nums @min-[680px]:grid-cols-3">
+                    <div v-for="[label, value] in reviewFacts" :key="label">
+                      <dt class="text-xs text-muted-foreground">{{ label }}</dt>
+                      <dd class="m-0 font-medium">{{ value }}</dd>
+                    </div>
+                  </dl>
+                  <section
+                    v-if="leg.side === 'SELL'"
+                    aria-label="Planned specific-lot allocation"
+                    class="text-sm"
+                  >
+                    <h4 class="m-0 font-semibold">Planned specific-lot allocation</h4>
+                    <ul class="m-0 list-disc ps-5 tabular-nums">
+                      <li v-for="lot in review.result.lots" :key="lot.lot_id">
+                        Lot <span class="font-mono">{{ lot.lot_id }}</span> ·
+                        {{ lot.shares }} shares
+                      </li>
+                    </ul>
+                    <SaleWashNotices
+                      v-if="!openSales.has(leg.leg_id)"
+                      :leg="leg"
+                      :run="run"
+                      kind="conditional"
+                    />
+                  </section>
+                  <p class="m-0 text-sm text-muted-foreground">
+                    The proposed date does not confirm a trading session. The frozen quote is not
+                    executable. Opening prices may differ.
+                    <template v-if="leg.side === 'BUY'"
+                      >Opening balances are shown separately and do not verify current funds,
+                      settlement or commitments.</template
+                    >
+                    <template v-else
+                      >Remaining shares do not establish that the selected lots are available to
+                      sell.</template
+                    >
+                  </p>
+                  <div class="grid gap-1 border-s-2 border-warning ps-3">
+                    <h4 class="m-0 text-sm font-semibold">Wash-sale conditions</h4>
+                    <p class="m-0 text-sm">Local review does not establish wash-sale clearance.</p>
+                    <ul v-if="reviewWashNotices.length" class="m-0 list-disc ps-5 text-sm">
+                      <li v-for="[key, notice] in reviewWashNotices" :key="key">
+                        Manual wash history review for {{ notice.proposed_trade_date }}.
+                        <template v-if="notice.broker_lot_ids.length"
+                          >Affected lots: {{ notice.broker_lot_ids.join(', ') }}.</template
+                        >
+                        Verified coverage:
+                        {{ formatWashHistoryInterval(notice.verified_interval) }}. Uncovered dates:
+                        {{ formatWashHistoryMissingIntervals(notice.missing_intervals) }}.
+                        {{ notice.verification_instruction }}
+                      </li>
+                    </ul>
+                  </div>
+                  <div role="status" class="text-sm text-muted-foreground">
+                    <template v-if="preview && !preview.result && !preview.error"
+                      >Checking and previewing this order with E*TRADE…</template
+                    >
+                  </div>
+                  <ApiActionError
+                    :error="preview?.error ?? null"
+                    title="Broker preview unavailable"
+                  />
+                  <div>
+                    <Button
+                      type="button"
+                      aria-haspopup="dialog"
+                      class="aria-disabled:opacity-50"
+                      :aria-disabled="Boolean(preview && !preview.error)"
+                      @click="requestPreview($event.currentTarget as HTMLElement)"
+                      >Preview with E*TRADE</Button
+                    >
+                  </div>
+                  <OrderPreviewDialog
+                    v-if="preview?.result"
+                    :preview="preview.result"
+                    @dismiss="closePreview(true)"
+                  >
+                    <SaleWashNotices
+                      v-if="leg.side === 'SELL'"
+                      :leg="leg"
+                      :run="run"
+                      kind="conditional"
+                    />
+                    <p v-if="reviewWashNotices.length" class="m-0 text-sm">
+                      The frozen plan requires a manual wash-history check. Return to the order for
+                      affected dates and verification instructions.
+                    </p>
+                  </OrderPreviewDialog>
+                </template>
+              </section>
+            </div>
           </li>
         </ol>
       </div>
@@ -394,6 +451,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import ApiActionError from '@/components/ApiActionError.vue';
 import OrderFunding from '@/components/OrderFunding.vue';
+import OrderPreviewDialog from '@/components/OrderPreviewDialog.vue';
 import SaleWashNotices from '@/components/SaleWashNotices.vue';
 import {
   approximateBasisLotIds,
@@ -406,7 +464,7 @@ import {
   reportedText,
   washHistoryEvidence,
 } from '@/pages/recommendations-state';
-import { useBuyOrderReview } from '@/composables/useBuyOrderReview';
+import { useOrderReview } from '@/composables/useOrderReview';
 import type { OptimizerRecommendationsResponse } from '@/types/api';
 import { formatCalendarDate, formatEasternInstant } from '@/utils/date-display';
 import { formatSignedUsd, formatUsd, formatUsdDetail } from '@/utils/display-values';
@@ -416,7 +474,7 @@ const props = defineProps<{
   run: OptimizerRecommendationsResponse;
   showOrders: boolean;
   enableReminders?: boolean;
-  enableBuyReview?: boolean;
+  enableOrderReview?: boolean;
 }>();
 const query = ref('');
 const openSales = ref(new Set<string>());
@@ -465,26 +523,29 @@ const visibleOrders = computed(() => {
     : orders.value;
 });
 const reviewId = useId();
-const reviewableBuys = computed(() =>
-  props.enableBuyReview && props.showOrders
+const reviewableOrders = computed(() =>
+  props.enableOrderReview && props.showOrders
     ? visibleOrders.value
-        .map(({ leg }) => leg)
         .filter(
-          (leg) =>
+          ({ leg, lots }) =>
             leg.ticker &&
-            isOpeningCashFundedBuy(props.run, leg, selectedLegs.value) &&
-            (compareReportedUsd(props.run.cash_before_usd, leg.estimated_notional_usd) ?? -1) >= 0,
+            (leg.side === 'SELL'
+              ? lots.length > 0
+              : isOpeningCashFundedBuy(props.run, leg, selectedLegs.value) &&
+                (compareReportedUsd(props.run.cash_before_usd, leg.estimated_notional_usd) ?? -1) >=
+                  0),
         )
+        .map(({ leg }) => leg)
     : [],
 );
-const { buyReview, closeBuyReview, toggleBuyReview } = useBuyOrderReview(
+const { review, closeReview, toggleReview, preview, closePreview, requestPreview } = useOrderReview(
   toRef(() => props.run),
-  reviewableBuys,
+  reviewableOrders,
   reviewId,
 );
 
 const reviewFacts = computed(() => {
-  const result = buyReview.value?.result;
+  const result = review.value?.result;
   if (!result) return [];
   return [
     ['Account', 'Managed E*TRADE account'],
@@ -497,18 +558,28 @@ const reviewFacts = computed(() => {
       `${formatEasternInstant(result.quote_as_of, 'second')} · ${result.quote_status ?? 'Not provided'}`,
     ],
     ['Estimated price per share', formatUsdDetail(result.estimated_unit_price_usd)],
-    ['Estimated cost before fees', formatUsdDetail(result.estimated_notional_usd)],
+    [
+      result.side === 'BUY' ? 'Estimated cost before fees' : 'Estimated proceeds before fees',
+      formatUsdDetail(result.estimated_notional_usd),
+    ],
     ['Fees', 'Unknown'],
-    ['Funding source', 'Opening settled cash; no sale proceeds needed'],
-    ['Opening investable cash', formatUsdDetail(result.cash_usd)],
-    ['Opening settled buying power', formatUsdDetail(result.settled_buying_power_usd)],
+    ...(result.side === 'BUY'
+      ? [
+          ['Funding source', 'Opening settled cash; no sale proceeds needed'],
+          ['Opening investable cash', formatUsdDetail(result.cash_usd)],
+          ['Opening settled buying power', formatUsdDetail(result.settled_buying_power_usd)],
+        ]
+      : [['Planned gain / loss', formatUsdDetail(result.estimated_gain_usd, undefined, true)]]),
   ];
 });
 const reviewWashNotices = computed(() => [
   ...new Map(
     props.run.groups.flatMap((group) =>
       (group.wash_history_reviews ?? [])
-        .filter((notice) => notice.side === 'BUY' && notice.leg_id === buyReview.value?.legId)
+        .filter(
+          (notice) =>
+            notice.side === review.value?.result?.side && notice.leg_id === review.value?.legId,
+        )
         .map((notice) => [JSON.stringify(washHistoryEvidence(notice)), notice] as const),
     ),
   ),

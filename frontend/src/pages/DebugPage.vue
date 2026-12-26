@@ -91,11 +91,12 @@ watch(
     <h1 class="border-b pb-4 text-xl font-semibold md:text-2xl">Debug Tools</h1>
     <DebugRecording class="px-0" />
     <p v-if="active" class="mt-4">
-      Use the app normally. E*TRADE reads from all tabs are being saved locally.
+      Use the app normally. E*TRADE reads and individual previews from all tabs are being saved
+      locally.
       <RouterLink class="text-primary underline" to="/activity">Go to Activity →</RouterLink>
     </p>
     <template v-else>
-      <p class="mt-4"><strong>Not recording</strong> · E*TRADE reads only</p>
+      <p class="mt-4"><strong>Not recording</strong> · E*TRADE reads and previews</p>
       <form class="mt-4 flex flex-wrap items-end gap-3" @submit.prevent="start">
         <label class="min-w-0 grow font-medium"
           >Session name<Input v-model="name" class="mt-1" maxlength="80" required pattern=".*\S.*"

@@ -1,12 +1,17 @@
 import { createPinia } from 'pinia';
 import { createSSRApp } from 'vue';
 import { renderToString } from '@vue/server-renderer';
-import { expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { api, ApiError } from '@/services/api';
 import { useOrderInspection } from '@/stores/order-inspection';
 import { active as recording } from '@/services/debug-reads';
-import type { BrokerOrder, FundingCheckResponse } from '@/types/api';
+import type { BrokerOrder, FundingCheckResponse, OrderSubmission } from '@/types/api';
 import OrderInspection from './OrderInspection.vue';
+
+beforeEach(() => {
+  vi.spyOn(api, 'getOrderSubmissions').mockResolvedValue([]);
+});
+afterEach(() => vi.mocked(api.getOrderSubmissions).mockRestore());
 
 it('keeps targeted lots separate from order status and never promises availability', async () => {
   const pinia = createPinia();
@@ -123,6 +128,7 @@ it('keeps an execution visible when requested transactions have not posted', asy
   });
   await Promise.all([store.checkActivity('12'), store.checkActivity('12')]);
   expect(activity).toHaveBeenCalledTimes(1);
+  expect(api.getOrderSubmissions).toHaveBeenCalledOnce();
   const html = await renderToString(createSSRApp(OrderInspection).use(pinia));
   expect(html).toContain('Executed');
   expect(html).toContain('Link pending');
@@ -346,6 +352,53 @@ it('only checks on request and keeps dated evidence after failed or empty checks
   expect(missing).not.toContain('Check connection');
 });
 
+it('re-reads durable submission evidence on Check status and keeps its dated partial fill on refresh failure', async () => {
+  const pinia = createPinia();
+  const store = useOrderInspection(pinia);
+  const time = '2026-01-02T12:00:00Z';
+  const pending: OrderSubmission = {
+    run_id: 'synthetic-plan',
+    basket_revision: 1,
+    leg_id: 'synthetic-order',
+    side: 'SELL',
+    ticker: 'QXAA',
+    shares: '1.125',
+    claimed_at: time,
+    broker_order_id: 'TEST-ORDER',
+    receipt_at: time,
+    status: 'Submitted · pending',
+    filled: null,
+    observed_at: null,
+    notices: [],
+  };
+  const cancelled: OrderSubmission = {
+    ...pending,
+    status: 'Cancelled',
+    filled: '0.125',
+    observed_at: '2026-01-02T13:00:00Z',
+    notices: ['Linked transaction observed. Attribution, fees and settlement remain unverified.'],
+  };
+  const load = vi
+    .mocked(api.getOrderSubmissions)
+    .mockResolvedValueOnce([pending])
+    .mockResolvedValueOnce([cancelled])
+    .mockRejectedValueOnce(new ApiError('offline', 'Could not load saved observations.'));
+  const check = vi
+    .spyOn(api, 'checkOrders')
+    .mockResolvedValueOnce({ observed_at: time, messages: [], orders: [] });
+  await store.loadSubmissions();
+  expect(check).not.toHaveBeenCalled();
+  await store.check();
+  expect(check).toHaveBeenCalledOnce();
+  expect(load).toHaveBeenCalledTimes(2);
+  await store.loadSubmissions();
+  const html = await renderToString(createSSRApp(OrderInspection).use(pinia));
+  expect(html).toContain('Local submission records could not be refreshed');
+  expect(html).toContain('Cancelled');
+  expect(html).toContain('0.125 of 1.125 shares');
+  expect(html).toContain('Jan 2, 2026, 8:00:00 AM ET');
+  expect(html).toContain('Attribution, fees and settlement remain unverified.');
+});
 it('shows conflicting and unknown fills in the summary and each order message once', async () => {
   const pinia = createPinia();
   const store = useOrderInspection(pinia);

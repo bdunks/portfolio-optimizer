@@ -371,62 +371,38 @@
         "title": "BrokerOrderLeg",
         "type": "object"
       },
-      "BuyOrderReviewInput": {
+      "BrokerPreviewTerms": {
         "additionalProperties": false,
         "properties": {
-          "basket_revision": {
-            "maximum": 9.223372036854776e+18,
-            "minimum": 1.0,
-            "title": "Basket Revision",
-            "type": "integer"
+          "blockers": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Blockers",
+            "type": "array"
           },
-          "run_id": {
-            "format": "uuid",
-            "title": "Run Id",
-            "type": "string"
-          }
-        },
-        "required": [
-          "run_id",
-          "basket_revision"
-        ],
-        "title": "BuyOrderReviewInput",
-        "type": "object"
-      },
-      "BuyOrderReviewResponse": {
-        "additionalProperties": false,
-        "properties": {
-          "basket_revision": {
-            "title": "Basket Revision",
-            "type": "integer"
+          "disclosures": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Disclosures",
+            "type": "array"
           },
-          "cash_usd": {
-            "title": "Cash Usd",
-            "type": "string"
+          "echoed_lots": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/OrderLot"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Echoed Lots"
           },
-          "estimated_notional_usd": {
-            "title": "Estimated Notional Usd",
-            "type": "string"
-          },
-          "estimated_unit_price_usd": {
-            "title": "Estimated Unit Price Usd",
-            "type": "string"
-          },
-          "leg_id": {
-            "title": "Leg Id",
-            "type": "string"
-          },
-          "proposed_trade_date": {
-            "format": "date",
-            "title": "Proposed Trade Date",
-            "type": "string"
-          },
-          "quote_as_of": {
-            "format": "date-time",
-            "title": "Quote As Of",
-            "type": "string"
-          },
-          "quote_status": {
+          "estimated_commission_usd": {
             "anyOf": [
               {
                 "type": "string"
@@ -435,40 +411,92 @@
                 "type": "null"
               }
             ],
-            "title": "Quote Status"
+            "title": "Estimated Commission Usd"
           },
-          "run_id": {
-            "title": "Run Id",
+          "estimated_fees_usd": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Estimated Fees Usd"
+          },
+          "estimated_net_usd": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Estimated Net Usd"
+          },
+          "estimated_order_value_usd": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Estimated Order Value Usd"
+          },
+          "execution_date": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Execution Date"
+          },
+          "market_session": {
+            "const": "REGULAR",
+            "title": "Market Session",
             "type": "string"
           },
-          "settled_buying_power_usd": {
-            "title": "Settled Buying Power Usd",
-            "type": "string"
+          "messages": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Messages",
+            "type": "array"
           },
-          "shares": {
-            "title": "Shares",
-            "type": "string"
-          },
-          "ticker": {
-            "title": "Ticker",
-            "type": "string"
+          "preview_time": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Preview Time"
           }
         },
         "required": [
-          "run_id",
-          "basket_revision",
-          "leg_id",
-          "ticker",
-          "shares",
-          "estimated_unit_price_usd",
-          "estimated_notional_usd",
-          "quote_as_of",
-          "quote_status",
-          "proposed_trade_date",
-          "cash_usd",
-          "settled_buying_power_usd"
+          "preview_time",
+          "market_session",
+          "execution_date",
+          "estimated_order_value_usd",
+          "estimated_commission_usd",
+          "estimated_fees_usd",
+          "estimated_net_usd",
+          "echoed_lots",
+          "messages",
+          "disclosures",
+          "blockers"
         ],
-        "title": "BuyOrderReviewResponse",
+        "title": "BrokerPreviewTerms",
         "type": "object"
       },
       "CoverageResponse": {
@@ -2832,6 +2860,475 @@
           "messages"
         ],
         "title": "OrderCheckResponse",
+        "type": "object"
+      },
+      "OrderLot": {
+        "additionalProperties": false,
+        "properties": {
+          "lot_id": {
+            "title": "Lot Id",
+            "type": "string"
+          },
+          "shares": {
+            "title": "Shares",
+            "type": "string"
+          }
+        },
+        "required": [
+          "lot_id",
+          "shares"
+        ],
+        "title": "OrderLot",
+        "type": "object"
+      },
+      "OrderPreviewResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "balance_as_of": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Balance As Of"
+          },
+          "balance_observed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Balance Observed At"
+          },
+          "blockers": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Blockers",
+            "type": "array"
+          },
+          "broker": {
+            "$ref": "#/components/schemas/BrokerPreviewTerms"
+          },
+          "cash_call_usd": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cash Call Usd"
+          },
+          "expires_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires At"
+          },
+          "investable_cash_usd": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Investable Cash Usd"
+          },
+          "last_trade_usd": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Trade Usd"
+          },
+          "lots_observed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lots Observed At"
+          },
+          "observed_at": {
+            "format": "date-time",
+            "title": "Observed At",
+            "type": "string"
+          },
+          "open_order_cash_usd": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Open Order Cash Usd"
+          },
+          "orders_observed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Orders Observed At"
+          },
+          "quote_as_of": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Quote As Of"
+          },
+          "quote_observed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Quote Observed At"
+          },
+          "quote_status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Quote Status"
+          },
+          "review": {
+            "$ref": "#/components/schemas/OrderReviewResponse"
+          },
+          "settled_buying_power_usd": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Settled Buying Power Usd"
+          },
+          "unsettled_cash_usd": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unsettled Cash Usd"
+          },
+          "withheld_purchase_power_usd": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Withheld Purchase Power Usd"
+          }
+        },
+        "required": [
+          "review",
+          "broker",
+          "observed_at",
+          "expires_at",
+          "quote_as_of",
+          "quote_status",
+          "last_trade_usd",
+          "investable_cash_usd",
+          "settled_buying_power_usd",
+          "blockers"
+        ],
+        "title": "OrderPreviewResponse",
+        "type": "object"
+      },
+      "OrderReviewInput": {
+        "additionalProperties": false,
+        "properties": {
+          "basket_revision": {
+            "maximum": 9.223372036854776e+18,
+            "minimum": 1.0,
+            "title": "Basket Revision",
+            "type": "integer"
+          },
+          "run_id": {
+            "format": "uuid",
+            "title": "Run Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "run_id",
+          "basket_revision"
+        ],
+        "title": "OrderReviewInput",
+        "type": "object"
+      },
+      "OrderReviewResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "basket_revision": {
+            "title": "Basket Revision",
+            "type": "integer"
+          },
+          "cash_usd": {
+            "title": "Cash Usd",
+            "type": "string"
+          },
+          "estimated_gain_usd": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Estimated Gain Usd"
+          },
+          "estimated_notional_usd": {
+            "title": "Estimated Notional Usd",
+            "type": "string"
+          },
+          "estimated_unit_price_usd": {
+            "title": "Estimated Unit Price Usd",
+            "type": "string"
+          },
+          "leg_id": {
+            "title": "Leg Id",
+            "type": "string"
+          },
+          "lots": {
+            "items": {
+              "$ref": "#/components/schemas/OrderLot"
+            },
+            "title": "Lots",
+            "type": "array"
+          },
+          "proposed_trade_date": {
+            "format": "date",
+            "title": "Proposed Trade Date",
+            "type": "string"
+          },
+          "quote_as_of": {
+            "format": "date-time",
+            "title": "Quote As Of",
+            "type": "string"
+          },
+          "quote_status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Quote Status"
+          },
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          },
+          "settled_buying_power_usd": {
+            "title": "Settled Buying Power Usd",
+            "type": "string"
+          },
+          "shares": {
+            "title": "Shares",
+            "type": "string"
+          },
+          "side": {
+            "enum": [
+              "BUY",
+              "SELL"
+            ],
+            "title": "Side",
+            "type": "string"
+          },
+          "ticker": {
+            "title": "Ticker",
+            "type": "string"
+          }
+        },
+        "required": [
+          "side",
+          "lots",
+          "estimated_gain_usd",
+          "run_id",
+          "basket_revision",
+          "leg_id",
+          "ticker",
+          "shares",
+          "estimated_unit_price_usd",
+          "estimated_notional_usd",
+          "quote_as_of",
+          "quote_status",
+          "proposed_trade_date",
+          "cash_usd",
+          "settled_buying_power_usd"
+        ],
+        "title": "OrderReviewResponse",
+        "type": "object"
+      },
+      "OrderSubmission": {
+        "additionalProperties": false,
+        "properties": {
+          "basket_revision": {
+            "title": "Basket Revision",
+            "type": "integer"
+          },
+          "broker_order_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Broker Order Id"
+          },
+          "claimed_at": {
+            "format": "date-time",
+            "title": "Claimed At",
+            "type": "string"
+          },
+          "filled": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Filled"
+          },
+          "leg_id": {
+            "title": "Leg Id",
+            "type": "string"
+          },
+          "notices": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Notices",
+            "type": "array"
+          },
+          "observed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Observed At"
+          },
+          "receipt_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Receipt At"
+          },
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          },
+          "shares": {
+            "title": "Shares",
+            "type": "string"
+          },
+          "side": {
+            "enum": [
+              "BUY",
+              "SELL"
+            ],
+            "title": "Side",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "ticker": {
+            "title": "Ticker",
+            "type": "string"
+          }
+        },
+        "required": [
+          "run_id",
+          "basket_revision",
+          "leg_id",
+          "side",
+          "ticker",
+          "shares",
+          "claimed_at",
+          "broker_order_id",
+          "receipt_at",
+          "status",
+          "filled",
+          "observed_at",
+          "notices"
+        ],
+        "title": "OrderSubmission",
         "type": "object"
       },
       "OrderTransaction": {
@@ -7601,21 +8098,24 @@
         "summary": "Check Position"
       }
     },
-    "/api/v1/orders/{leg_id}/preview": {
-      "post": {
-        "operationId": "disabled_order_preview_api_v1_orders__leg_id__preview_post",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "leg_id",
-            "required": true,
-            "schema": {
-              "title": "Leg Id",
-              "type": "string"
-            }
-          }
-        ],
+    "/api/v1/orders/submissions": {
+      "get": {
+        "operationId": "submissions_api_v1_orders_submissions_get",
         "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/OrderSubmission"
+                  },
+                  "title": "Response Submissions Api V1 Orders Submissions Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
           "403": {
             "content": {
               "application/json": {
@@ -7687,7 +8187,116 @@
             "description": "Consistent API error envelope"
           }
         },
-        "summary": "Disabled Order Preview"
+        "summary": "Submissions"
+      }
+    },
+    "/api/v1/orders/{leg_id}/preview": {
+      "post": {
+        "operationId": "preview_order_api_v1_orders__leg_id__preview_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "leg_id",
+            "required": true,
+            "schema": {
+              "title": "Leg Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OrderReviewInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrderPreviewResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Consistent API error envelope"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Consistent API error envelope"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Consistent API error envelope"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Consistent API error envelope"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Consistent API error envelope"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Consistent API error envelope"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Consistent API error envelope"
+          }
+        },
+        "summary": "Preview Order"
       }
     },
     "/api/v1/orders/{leg_id}/review": {
@@ -7708,7 +8317,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/BuyOrderReviewInput"
+                "$ref": "#/components/schemas/OrderReviewInput"
               }
             }
           },
@@ -7719,7 +8328,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/BuyOrderReviewResponse"
+                  "$ref": "#/components/schemas/OrderReviewResponse"
                 }
               }
             },

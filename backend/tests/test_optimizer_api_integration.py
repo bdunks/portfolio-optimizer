@@ -1367,6 +1367,9 @@ def test_order_review_resolves_only_the_latest_frozen_buy(
         assert response.status_code == 200, response.text
         assert response.json() == {
             **identity,
+            "side": "BUY",
+            "lots": [],
+            "estimated_gain_usd": None,
             "leg_id": buy["leg_id"],
             "ticker": "VTI",
             "shares": buy["shares"],
@@ -1445,7 +1448,7 @@ def test_order_review_rejects_unverified_or_stale_buys(
     app.state.runtime.engine.dispose()
 
 
-def test_order_review_rejects_sales_and_sale_dependent_buys(
+def test_order_review_resolves_exact_sale_but_rejects_sale_dependent_buy(
     app_factory: AppFactory, tmp_path: Path
 ) -> None:
     today = current_eastern_trade_date()
@@ -1455,13 +1458,19 @@ def test_order_review_rejects_sales_and_sale_dependent_buys(
         run = _fresh(client, trade_date=today).json()
         sell, buy = run["consolidated_legs"]
         assert buy["dependencies"] == [sell["leg_id"]]
-        for leg in (sell, buy):
-            result = client.post(
-                f"/api/v1/orders/{leg['leg_id']}/review",
-                json={"run_id": run["run_id"], "basket_revision": run["basket_revision"]},
-            )
-            assert result.status_code == 409, result.text
-            assert result.json()["code"] == "unsupported_order"
+        identity = {"run_id": run["run_id"], "basket_revision": run["basket_revision"]}
+        result = client.post(f"/api/v1/orders/{sell['leg_id']}/review", json=identity)
+        assert result.status_code == 200, result.text
+        ticket = result.json()
+        assert ticket["side"] == "SELL"
+        assert Decimal(ticket["estimated_gain_usd"]) == Decimal("0.25")
+        assert {lot["lot_id"]: Decimal(lot["shares"]) for lot in ticket["lots"]} == {
+            "gain-lt": 10,
+            "loss-st": 1,
+        }
+        result = client.post(f"/api/v1/orders/{buy['leg_id']}/review", json=identity)
+        assert result.status_code == 409, result.text
+        assert result.json()["code"] == "unsupported_order"
     app.state.runtime.engine.dispose()
 
 

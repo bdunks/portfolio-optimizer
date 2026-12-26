@@ -27,9 +27,8 @@
 
 <script setup lang="ts">
 import { computed } from 'vue';
-import { compareReportedUsd, reportedRecord } from '@/pages/recommendations-state';
+import { isOpeningCashFundedBuy } from '@/pages/recommendations-state';
 import type { OptimizerRecommendationsResponse, RecommendationLegResponse } from '@/types/api';
-import { sumExactUsd } from '@/utils/exact-usd';
 
 const props = defineProps<{
   leg: RecommendationLegResponse;
@@ -45,24 +44,5 @@ const links = computed(() =>
   })),
 );
 const missingLinks = computed(() => links.value.some(({ sale }) => !sale));
-const cashFunded = computed(() => {
-  if (!props.run.constraints_satisfied || props.leg.dependencies?.length !== 0) return false;
-  // An empty dependency list alone does not prove settled funding in a saved payload.
-  const explicit = props.leg.details?.depends_on_leg_ids;
-  const review = reportedRecord(props.run.optimizer_metrics?.allocation_review);
-  const noSales =
-    !props.selectedLegs.some((leg) => leg.side === 'SELL') &&
-    compareReportedUsd(review?.sale_proceeds_usd, '0') === 0;
-  if (!(Array.isArray(explicit) ? explicit.length === 0 : explicit === undefined && noSales))
-    return false;
-  const cashBuyCost = sumExactUsd(
-    props.selectedLegs
-      .filter((leg) => leg.side === 'BUY' && leg.dependencies?.length === 0)
-      .map((leg) => leg.estimated_notional_usd),
-  );
-  return (
-    compareReportedUsd(cashBuyCost ?? undefined, '0') === 1 &&
-    (compareReportedUsd(review?.settled_buying_power_usd, cashBuyCost ?? undefined) ?? -1) >= 0
-  );
-});
+const cashFunded = computed(() => isOpeningCashFundedBuy(props.run, props.leg, props.selectedLegs));
 </script>

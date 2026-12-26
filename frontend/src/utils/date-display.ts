@@ -18,6 +18,16 @@ const calendarDatePattern = /^\d{4}-\d{2}-\d{2}$/;
 const offsetInstantPattern =
   /^(\d{4}-\d{2}-\d{2})T(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?(?:Z|[+-](?:[01]\d|2[0-3]):?[0-5]\d)$/;
 
+const easternDate = new Intl.DateTimeFormat('sv-SE', {
+  timeZone: easternTimeZone,
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+});
+
+export function easternCalendarDate(instant: number): string {
+  return easternDate.format(instant);
+}
 function isCalendarDate(value: string): boolean {
   if (!calendarDatePattern.test(value)) return false;
   const midnight = new Date(`${value}T00:00:00Z`);

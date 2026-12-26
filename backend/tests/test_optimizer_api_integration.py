@@ -1348,6 +1348,123 @@ def test_optimizer_http_persists_wash_notices_for_reopen_and_export(
     app.state.runtime.engine.dispose()
 
 
+def test_order_review_resolves_only_the_latest_frozen_buy(
+    app_factory: AppFactory, tmp_path: Path
+) -> None:
+    today = current_eastern_trade_date()
+    clock = datetime.combine(today, NOW.timetz())
+    app, client = _app(
+        app_factory, tmp_path, "order-review.sqlite3", holding="AAA", snapshot_at=clock
+    )
+    with client:
+        activate_test_policy(client, allocation_targets=("100", "0"))
+        assert _open_transition(client).status_code == 200
+        run = _fresh(client, trade_date=today).json()
+        (buy,) = run["consolidated_legs"]
+        url = f"/api/v1/orders/{buy['leg_id']}/review"
+        identity = {"run_id": run["run_id"], "basket_revision": run["basket_revision"]}
+        response = client.post(url, json=identity)
+        assert response.status_code == 200, response.text
+        assert response.json() == {
+            **identity,
+            "leg_id": buy["leg_id"],
+            "ticker": "VTI",
+            "shares": buy["shares"],
+            "estimated_unit_price_usd": buy["estimated_unit_price_usd"],
+            "estimated_notional_usd": buy["estimated_notional_usd"],
+            "quote_as_of": clock.isoformat().replace("+00:00", "Z"),
+            "quote_status": "REALTIME",
+            "proposed_trade_date": str(today),
+            "cash_usd": "1234.567890123456789",
+            "settled_buying_power_usd": "987.654321098765432",
+        }
+        assert client.post(url, json={**identity, "shares": "1"}).status_code == 422
+        assert client.post("/api/v1/orders/missing/review", json=identity).status_code == 404
+        stale = {**identity, "basket_revision": run["basket_revision"] + 1}
+        assert client.post(url, json=stale).status_code == 409
+        assert _fresh(client, trade_date=today).status_code == 200
+        assert client.post(url, json=identity).status_code == 409
+    app.state.runtime.engine.dispose()
+
+
+@pytest.mark.parametrize(
+    ("case", "code"),
+    [
+        ("unsealed", "stale_run_source"),
+        ("other_date", "stale_order_plan"),
+        ("counted", "stale_optimizer_input"),
+        ("policy", "stale_optimizer_input"),
+        ("prices", "stale_optimizer_input"),
+    ],
+)
+def test_order_review_rejects_unverified_or_stale_buys(
+    app_factory: AppFactory, tmp_path: Path, case: str, code: str
+) -> None:
+    today = current_eastern_trade_date()
+    clock = datetime.combine(today, NOW.timetz())
+    app, client = _app(
+        app_factory,
+        tmp_path,
+        "blocked-buy.sqlite3",
+        holding="AAA",
+        snapshot_at=clock,
+    )
+    with client:
+        activate_test_policy(client, allocation_targets=("100", "0"))
+        opened = _open_transition(client).json() if case != "unsealed" else None
+        other = today.replace(day=2 if today.day == 1 else 1)
+        run = _fresh(client, trade_date=other if case == "other_date" else today).json()
+        (buy,) = run["consolidated_legs"]
+        identity = {"run_id": run["run_id"], "basket_revision": run["basket_revision"]}
+        if case == "prices":
+            changed = quote("AAA", timestamp=int(clock.timestamp()), last=Decimal("200.00"))
+            app.state.runtime.broker, _, _ = adapter(
+                [response(quote_response(changed))],
+                session_factory=app.state.runtime.session_factory,
+            )
+            assert client.post("/api/v1/portfolio/refresh-prices").is_success
+        if case == "policy":
+            policy = client.get("/api/v1/policy").json()["policy"]
+            policy["settings"].update(gain_budget_usd="0")
+            assert client.put("/api/v1/policy", json=policy).is_success
+        if case == "counted":
+            assert opened is not None
+            counted = client.post(
+                f"{TRANSITION}/estimate-confirmation",
+                json={
+                    **identity,
+                    "transition_id": opened["provisional"]["budget"]["transition_id"],
+                    "expected_transition_revision": opened["revision"],
+                    "reviewed_policy_save_token": run["policy_revision_id"],
+                },
+            )
+            assert counted.is_success, counted.text
+        result = client.post(f"/api/v1/orders/{buy['leg_id']}/review", json=identity)
+        assert result.status_code == 409, result.text
+        assert result.json()["code"] == code
+    app.state.runtime.engine.dispose()
+
+
+def test_order_review_rejects_sales_and_sale_dependent_buys(
+    app_factory: AppFactory, tmp_path: Path
+) -> None:
+    today = current_eastern_trade_date()
+    app, client, _ = _mixed_estimate_app(app_factory, tmp_path)
+    with client:
+        assert _open_transition(client).is_success
+        run = _fresh(client, trade_date=today).json()
+        sell, buy = run["consolidated_legs"]
+        assert buy["dependencies"] == [sell["leg_id"]]
+        for leg in (sell, buy):
+            result = client.post(
+                f"/api/v1/orders/{leg['leg_id']}/review",
+                json={"run_id": run["run_id"], "basket_revision": run["basket_revision"]},
+            )
+            assert result.status_code == 409, result.text
+            assert result.json()["code"] == "unsupported_order"
+    app.state.runtime.engine.dispose()
+
+
 def test_cash_only_review_explains_stock_hold_and_remaining_band_need(
     app_factory: AppFactory, tmp_path: Path
 ) -> None:

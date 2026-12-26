@@ -434,6 +434,26 @@ class BrokerOrder(StrictModel):
     details: list[BrokerOrderDetail]
 
 
+class BuyOrderReviewInput(StrictModel):
+    run_id: UUID
+    basket_revision: int = Field(ge=1, le=SQLITE_INT_MAX, strict=True)
+
+
+class BuyOrderReviewResponse(StrictModel):
+    run_id: str
+    basket_revision: int
+    leg_id: str
+    ticker: str
+    shares: str
+    estimated_unit_price_usd: str
+    estimated_notional_usd: str
+    quote_as_of: datetime
+    quote_status: str | None
+    proposed_trade_date: date
+    cash_usd: str
+    settled_buying_power_usd: str
+
+
 class OrderCheckResponse(StrictModel):
     observed_at: datetime
     orders: list[BrokerOrder]

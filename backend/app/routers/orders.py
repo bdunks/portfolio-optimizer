@@ -3,11 +3,14 @@ from __future__ import annotations
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Request
+from sqlalchemy.orm import Session
 
 from app.broker.etrade_read import EtradeReadAdapter
-from app.dependencies import AppRuntime, get_runtime
+from app.dependencies import AppRuntime, get_runtime, get_session
 from app.routers.responses import API_ERROR_RESPONSES
 from app.schemas import (
+    BuyOrderReviewInput,
+    BuyOrderReviewResponse,
     ErrorEnvelope,
     FundingCheckResponse,
     OrderActivityResponse,
@@ -15,10 +18,12 @@ from app.schemas import (
     PositionCheckResponse,
 )
 from app.services.errors import AppError
+from app.services.optimizer_service import review_buy_order
 
 router = APIRouter()
 debug_router = APIRouter(include_in_schema=False)
 runtime_dependency = Depends(get_runtime)
+session_dependency = Depends(get_session)
 
 
 @debug_router.post("/api/v1/debug/individual-fills/{session_id}")
@@ -71,6 +76,14 @@ def check_position(ticker: str, runtime: AppRuntime = runtime_dependency) -> Pos
     if not isinstance(runtime.broker, EtradeReadAdapter):
         raise AppError("broker_unavailable", "Position checks require E*TRADE.", status_code=503)
     return runtime.broker.check_position(ticker.strip().upper())
+
+
+@router.post("/api/v1/orders/{leg_id}/review", responses=API_ERROR_RESPONSES)
+def review_order(
+    leg_id: str, payload: BuyOrderReviewInput, session: Session = session_dependency
+) -> BuyOrderReviewResponse:
+    with session.begin():
+        return review_buy_order(session, leg_id, payload)
 
 
 @router.post(

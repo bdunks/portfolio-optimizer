@@ -64,12 +64,22 @@ function textContent(html: string) {
 it('keeps each wash notice with its group and the shared BUY in both', async () => {
   const run = fixture();
   const reviews = run.groups[0]!.wash_history_reviews!;
+  const buyReview = reviews.find((review) => review.side === 'BUY')!;
+  buyReview.verified_interval = ['2026-07-05', '2026-07-05'];
+  buyReview.missing_intervals = [
+    ['2026-07-08', '2026-07-10'],
+    ['2026-07-06', '2026-07-06'],
+    ['2026-07-06', '2026-07-06'],
+  ];
   reviews.push(...reviews);
   const html = textContent(await renderSaved(run));
   expect(html.match(/BUY QXFU\b/g)).toHaveLength(1);
   const [, first, second] = html.split('Manual wash history review');
   expect(first).toContain('REVIEW-QXAA-1, REVIEW-QXAA-2');
   expect(first).toContain('2026-07-06 through 2026-07-10');
+  expect(first).toContain(
+    'Verified coverage: 2026-07-05 Uncovered dates: 2026-07-06; 2026-07-08 through 2026-07-10',
+  );
   expect(first?.match(/QXAA loss SELL/g)).toHaveLength(1);
   expect(second).not.toContain('QXAA loss SELL');
   for (const group of [first, second]) expect(group?.match(/QXFU BUY/g)).toHaveLength(1);

@@ -371,6 +371,106 @@
         "title": "BrokerOrderLeg",
         "type": "object"
       },
+      "BuyOrderReviewInput": {
+        "additionalProperties": false,
+        "properties": {
+          "basket_revision": {
+            "maximum": 9.223372036854776e+18,
+            "minimum": 1.0,
+            "title": "Basket Revision",
+            "type": "integer"
+          },
+          "run_id": {
+            "format": "uuid",
+            "title": "Run Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "run_id",
+          "basket_revision"
+        ],
+        "title": "BuyOrderReviewInput",
+        "type": "object"
+      },
+      "BuyOrderReviewResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "basket_revision": {
+            "title": "Basket Revision",
+            "type": "integer"
+          },
+          "cash_usd": {
+            "title": "Cash Usd",
+            "type": "string"
+          },
+          "estimated_notional_usd": {
+            "title": "Estimated Notional Usd",
+            "type": "string"
+          },
+          "estimated_unit_price_usd": {
+            "title": "Estimated Unit Price Usd",
+            "type": "string"
+          },
+          "leg_id": {
+            "title": "Leg Id",
+            "type": "string"
+          },
+          "proposed_trade_date": {
+            "format": "date",
+            "title": "Proposed Trade Date",
+            "type": "string"
+          },
+          "quote_as_of": {
+            "format": "date-time",
+            "title": "Quote As Of",
+            "type": "string"
+          },
+          "quote_status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Quote Status"
+          },
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          },
+          "settled_buying_power_usd": {
+            "title": "Settled Buying Power Usd",
+            "type": "string"
+          },
+          "shares": {
+            "title": "Shares",
+            "type": "string"
+          },
+          "ticker": {
+            "title": "Ticker",
+            "type": "string"
+          }
+        },
+        "required": [
+          "run_id",
+          "basket_revision",
+          "leg_id",
+          "ticker",
+          "shares",
+          "estimated_unit_price_usd",
+          "estimated_notional_usd",
+          "quote_as_of",
+          "quote_status",
+          "proposed_trade_date",
+          "cash_usd",
+          "settled_buying_power_usd"
+        ],
+        "title": "BuyOrderReviewResponse",
+        "type": "object"
+      },
       "CoverageResponse": {
         "additionalProperties": false,
         "properties": {
@@ -7588,6 +7688,115 @@
           }
         },
         "summary": "Disabled Order Preview"
+      }
+    },
+    "/api/v1/orders/{leg_id}/review": {
+      "post": {
+        "operationId": "review_order_api_v1_orders__leg_id__review_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "leg_id",
+            "required": true,
+            "schema": {
+              "title": "Leg Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BuyOrderReviewInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BuyOrderReviewResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Consistent API error envelope"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Consistent API error envelope"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Consistent API error envelope"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Consistent API error envelope"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Consistent API error envelope"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Consistent API error envelope"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Consistent API error envelope"
+          }
+        },
+        "summary": "Review Order"
       }
     },
     "/api/v1/orders/{leg_id}/submit": {

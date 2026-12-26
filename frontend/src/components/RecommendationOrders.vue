@@ -185,6 +185,88 @@
                     >Est. price {{ formatUsdDetail(leg.estimated_unit_price_usd) }}/share
                   </p>
                   <OrderFunding :leg="leg" :run="run" :selected-legs="selectedLegs" />
+                  <Button
+                    v-if="reviewableBuys.includes(leg)"
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    class="my-1"
+                    :aria-label="`Review order · BUY ${leg.ticker} (#${leg.sequence})`"
+                    :aria-expanded="buyReview?.legId === leg.leg_id"
+                    :aria-controls="buyReview?.legId === leg.leg_id ? reviewId : undefined"
+                    @click="toggleBuyReview(leg, $event.currentTarget as HTMLElement)"
+                    @keydown.esc="buyReview?.legId === leg.leg_id && closeBuyReview(true)"
+                  >
+                    Review order
+                    <ChevronDown
+                      aria-hidden="true"
+                      data-icon="inline-end"
+                      :class="{ 'rotate-180': buyReview?.legId === leg.leg_id }"
+                    />
+                  </Button>
+                  <section
+                    v-if="buyReview?.legId === leg.leg_id"
+                    :id="reviewId"
+                    class="my-2 grid gap-3 border-s-2 border-primary bg-muted/40 px-3 py-3 @min-[680px]:px-4"
+                    :aria-labelledby="`${reviewId}-title`"
+                    @keydown.esc.stop="closeBuyReview(true)"
+                  >
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                      <h3 :id="`${reviewId}-title`" tabindex="-1" class="m-0 text-sm font-semibold">
+                        Review BUY {{ leg.ticker }}
+                      </h3>
+                      <Button type="button" size="sm" variant="ghost" @click="closeBuyReview(true)">
+                        Close
+                      </Button>
+                    </div>
+                    <p class="m-0 text-sm">
+                      Local estimates only. Broker preview and submission are unavailable.
+                    </p>
+                    <p
+                      v-if="!buyReview.error"
+                      role="status"
+                      class="m-0 text-sm text-muted-foreground"
+                    >
+                      {{
+                        buyReview.result
+                          ? 'Frozen order details loaded.'
+                          : 'Loading local order review…'
+                      }}
+                    </p>
+                    <ApiActionError
+                      :error="buyReview.error"
+                      title="Local order review unavailable"
+                    />
+                    <template v-if="buyReview.result">
+                      <dl class="m-0 grid gap-x-4 gap-y-2 tabular-nums @min-[680px]:grid-cols-3">
+                        <div v-for="[label, value] in reviewFacts" :key="label">
+                          <dt class="text-xs text-muted-foreground">{{ label }}</dt>
+                          <dd class="m-0 font-medium">{{ value }}</dd>
+                        </div>
+                      </dl>
+                      <p class="m-0 text-sm text-muted-foreground">
+                        The proposed date is not confirmation of a trading session. The frozen quote
+                        is not executable. Opening balances are shown separately; this review does
+                        not reserve cash or verify current funds, settlement, or commitments.
+                      </p>
+                      <div class="grid gap-1 border-s-2 border-warning ps-3">
+                        <h4 class="m-0 text-sm font-semibold">Wash-sale conditions</h4>
+                        <p class="m-0 text-sm">
+                          Local review does not establish wash-sale clearance.
+                        </p>
+                        <ul v-if="reviewWashNotices.length" class="m-0 list-disc ps-5 text-sm">
+                          <li v-for="[key, notice] in reviewWashNotices" :key="key">
+                            Manual wash history review for {{ notice.proposed_trade_date }}.
+                            Verified coverage:
+                            {{ formatWashHistoryInterval(notice.verified_interval) }}. Uncovered
+                            dates:
+                            {{ formatWashHistoryMissingIntervals(notice.missing_intervals) }}.
+                            {{ notice.verification_instruction }}
+                          </li>
+                        </ul>
+                      </div>
+                    </template>
+                  </section>
                   <div v-if="checklistActive" class="mt-2 flex items-center gap-2">
                     <Checkbox
                       :id="reminderKey(leg.leg_id)"
@@ -304,20 +386,27 @@
 
 <script setup lang="ts">
 import { ChevronDown, Search } from '@lucide/vue';
-import { computed, ref, useId, watch } from 'vue';
+import { computed, ref, toRef, useId, watch } from 'vue';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import ApiActionError from '@/components/ApiActionError.vue';
 import OrderFunding from '@/components/OrderFunding.vue';
 import SaleWashNotices from '@/components/SaleWashNotices.vue';
 import {
   approximateBasisLotIds,
   approximateBasisNote,
   canonicalLegs,
+  compareReportedUsd,
+  formatWashHistoryInterval,
+  formatWashHistoryMissingIntervals,
+  isOpeningCashFundedBuy,
   reportedText,
+  washHistoryEvidence,
 } from '@/pages/recommendations-state';
+import { useBuyOrderReview } from '@/composables/useBuyOrderReview';
 import type { OptimizerRecommendationsResponse } from '@/types/api';
 import { formatCalendarDate, formatEasternInstant } from '@/utils/date-display';
 import { formatSignedUsd, formatUsd, formatUsdDetail } from '@/utils/display-values';
@@ -327,6 +416,7 @@ const props = defineProps<{
   run: OptimizerRecommendationsResponse;
   showOrders: boolean;
   enableReminders?: boolean;
+  enableBuyReview?: boolean;
 }>();
 const query = ref('');
 const openSales = ref(new Set<string>());
@@ -374,6 +464,55 @@ const visibleOrders = computed(() => {
     ? orders.value.filter(({ leg }) => leg.ticker?.toUpperCase().includes(ticker))
     : orders.value;
 });
+const reviewId = useId();
+const reviewableBuys = computed(() =>
+  props.enableBuyReview && props.showOrders
+    ? visibleOrders.value
+        .map(({ leg }) => leg)
+        .filter(
+          (leg) =>
+            leg.ticker &&
+            isOpeningCashFundedBuy(props.run, leg, selectedLegs.value) &&
+            (compareReportedUsd(props.run.cash_before_usd, leg.estimated_notional_usd) ?? -1) >= 0,
+        )
+    : [],
+);
+const { buyReview, closeBuyReview, toggleBuyReview } = useBuyOrderReview(
+  toRef(() => props.run),
+  reviewableBuys,
+  reviewId,
+);
+
+const reviewFacts = computed(() => {
+  const result = buyReview.value?.result;
+  if (!result) return [];
+  return [
+    ['Account', 'Managed E*TRADE account'],
+    ['Shares', result.shares],
+    ['Planned terms', 'Market · Regular session · DAY'],
+    ['Proposed trade date', formatCalendarDate(result.proposed_trade_date)],
+    ['Plan portfolio as of', formatEasternInstant(props.run.as_of)],
+    [
+      'Frozen quote time / status',
+      `${formatEasternInstant(result.quote_as_of, 'second')} · ${result.quote_status ?? 'Not provided'}`,
+    ],
+    ['Estimated price per share', formatUsdDetail(result.estimated_unit_price_usd)],
+    ['Estimated cost before fees', formatUsdDetail(result.estimated_notional_usd)],
+    ['Fees', 'Unknown'],
+    ['Funding source', 'Opening settled cash; no sale proceeds needed'],
+    ['Opening investable cash', formatUsdDetail(result.cash_usd)],
+    ['Opening settled buying power', formatUsdDetail(result.settled_buying_power_usd)],
+  ];
+});
+const reviewWashNotices = computed(() => [
+  ...new Map(
+    props.run.groups.flatMap((group) =>
+      (group.wash_history_reviews ?? [])
+        .filter((notice) => notice.side === 'BUY' && notice.leg_id === buyReview.value?.legId)
+        .map((notice) => [JSON.stringify(washHistoryEvidence(notice)), notice] as const),
+    ),
+  ),
+]);
 const visibleSales = computed(() => visibleOrders.value.filter(({ lots }) => lots.length));
 const allVisibleOpen = computed(
   () =>

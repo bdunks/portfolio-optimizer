@@ -495,6 +495,19 @@ export function createApiClient(fetchOverride?: typeof fetch) {
     });
   }
 
+  function reviewBuyOrder(
+    legId: string,
+    body: ApiRequest<'POST /api/v1/orders/{leg_id}/review'>,
+    signal: AbortSignal,
+  ) {
+    return jsonRequest({
+      operation: 'POST /api/v1/orders/{leg_id}/review',
+      path: `/api/v1/orders/${encodeURIComponent(legId)}/review`,
+      method: 'POST',
+      body,
+      signal,
+    });
+  }
   async function checkOrderActivity(orderId: string): Promise<OrderActivityResponse> {
     return jsonRequest({
       operation: 'POST /api/v1/orders/check-activity',
@@ -572,6 +585,7 @@ export function createApiClient(fetchOverride?: typeof fetch) {
 
     exportRun,
     getWashSales,
+    reviewBuyOrder,
     checkOrderActivity,
     checkPosition,
     checkFunding,

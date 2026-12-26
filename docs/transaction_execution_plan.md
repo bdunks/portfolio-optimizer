@@ -2,7 +2,7 @@
 
 **Direction: connect to E*TRADE first, build one working step at a time, and let the owner place several individually approved orders without a full portfolio sync between them.** The optimizer owns quantities. Execution sends the confirmed order unchanged.
 
-**Delivery: Backlog `m-026`.** Start with `t-0309`. Use one fresh session per task in the same checkout, following prerequisites rather than numeric IDs. Only the four read tasks are initially Ready. Later tasks start as Draft pending evidence and owner review. See [functional §§4–7](01_functional_specification.md), [technical §§4–11](02_technical_specification.md), `d-0004` and `d-0115`.
+**Delivery: Backlog `m-026`.** The owner accepted the four read steps. Develop BUY and specific-lot SELL previews together with session and expiry checks. Build durable intent and disabled submission safeguards in parallel where evidence supports them. Record implementation, owner verification and release separately. See [functional §§4–7](01_functional_specification.md), [technical §§4–11](02_technical_specification.md), `d-0004`, `d-0115` and `d-0116`.
 
 The owner authorizes human-operated targeted reads and individual previews for this milestone when implemented and permitted by E*TRADE. **Placement is in scope but not released.** Obtain separate explicit owner release on `t-0314` after verifying actual previews and safeguards, before enabling live submission. No agent or automated test may operate the live account. The owner must also explicitly approve each individual order.
 
@@ -45,19 +45,21 @@ The owner authorizes human-operated targeted reads and individual previews for t
 
 **Presentation and access.** Follow the [report layout](design/README.md): shared aligned headings on wide screens; wrap controls and move evidence below the subject at 680–1,023 px; below 680 px use labeled rows, identity and value first, with no page pan at 320 px. Use tabular money, full copyable lot IDs, dated ET observations, neutral BUY/SELL labels and named warnings. One filled action per task. Focus the dialog heading or safe return, contain focus, restore it on exit and announce status changes without stealing focus. Verify keyboard use, long IDs, light/dark themes, zoom and recovery after navigation.
 
-## Build against the real account, in this order
+## Implementation and owner verification
 
-Each new broker interaction requires **human verification against E*TRADE**, not a demonstration against a simulated broker. Validate the real request, returned fields and their meaning before designing the next contract. Record only sanitized findings and limitations. When evidence is missing, mark it unknown and stop that path; do not invent a response shape.
+The numbers identify delivery checkpoints, not a requirement to wait for live execution between tasks. Use the documented contract and verified evidence to implement independent work. Each new broker interaction requires **human verification against E*TRADE** before claiming support. Record sanitized findings and limitations; do not invent a response shape or treat offline examples as production evidence.
 
-| Increment | Deliver and verify before moving on |
+The owner can verify individual previews online after hours. Only **after separate release** can the owner approve a matching order within the preview window and check its receipt and List Orders status. That checkpoint does not depend on the market reopening, a transaction posting or settlement. Record later execution and reconciliation evidence separately.
+
+| Increment | Deliverable and evidence |
 | --- | --- |
 | 1. `t-0309` · Inspect orders | Compare an existing order in Activity with E*TRADE. Verify identity, status, quantities, paging and detail access. No new trade is needed. |
 | 2. `t-0310` · Check lots | Inspect the affected position and open orders. Separate remaining shares from verified executable quantities. |
 | 3. `t-0316` · Trace transactions | Verify which identifiers link orders, executions, fees and attributed lots. Record what is unavailable. |
-| 4. `t-0317` · Check funding | Compare investable cash, settled funds, holds and a fresh quote. **Stop for owner review of all four reads.** |
-| 5. `t-0311` · Preview a BUY | Use the inline ticket and `POST /api/v1/orders/{leg_id}/preview` for one eligible, funded BUY. Verify terms and messages. No Place action. |
-| 6. `t-0318` · Preview a SELL | Verify exact allocations and broker warnings. Block possible substitution, including 7086 and 7087. |
-| 7. `t-0319` · Check session and expiry | Validate the next trading date and opening risk. Enforce the three-minute submission deadline and explicit re-preview. |
+| 4. `t-0317` · Check funding | Compare investable cash, settled funds, holds and a fresh quote. Owner accepted the four read steps; see evidence below. |
+| 5. `t-0311` · Preview a BUY | Use the inline ticket and `POST /api/v1/orders/{leg_id}/preview` for one funded BUY. Verify returned terms, costs and messages. No Place action. |
+| 6. `t-0318` · Preview a SELL | Share preview handling with BUY. Request exact allocations; verify broker echoes and warnings. Block placement on possible substitution, including 7086 and 7087. |
+| 7. `t-0319` · Check session and expiry | Build with both previews. Display broker session evidence and opening risk. Enforce the three-minute submission deadline and explicit re-preview. |
 | 8. `t-0312` · Persist intent | Keep order evidence and reservations across restart and Activity deletion. No broker dispatch. |
 | 9. `t-0320` · Guard submission | Implement single-use admission and exact placement requests behind the closed release control. Verify races and replay locally. |
 | 10. `t-0321` · Recover uncertainty | Verify lost responses, crashes, restore and the manual disable control. Keep status checks available without resubmitting. |
@@ -65,7 +67,7 @@ Each new broker interaction requires **human verification against E*TRADE**, not
 | 12. `t-0322` · Update budgets | Apply verified app SELLs once under `d-0115`. Preserve external-only estimate confirmation and saved YTD. |
 | 13. `t-0323` · Recheck remaining orders | Show why independent orders can proceed and dependent orders must wait. No full sync between tickets. |
 | 14. `t-0324` · Verify before release | Check the integrated journey, regressions and safeguards locally. Give the owner the reviewed revision, real preview evidence and remaining blockers. Placement stays disabled. |
-| 15. `t-0314` · Require separate release | Only after explicit owner release for that revision and scope may the owner individually approve one intended order through `POST /api/v1/orders/{leg_id}/submit`. Check the result at E*TRADE. |
+| 15. `t-0314` · Require separate release | Only after explicit owner release for that revision and scope may the owner individually approve one intended order through `POST /api/v1/orders/{leg_id}/submit`. Verify submission and check List Orders online; pending is not a fill. |
 | 16. `t-0315` · Verify consecutive orders | Within authorized scope, confirm separate approvals, funding blocks and later full-sync reconciliation. One-order permission does not extend to subsequent orders. |
 
 **Testing boundary:** automated tests exercise local validation, serialization, state transitions, UI and failure handling with minimal synthetic inputs derived from documented or observed contracts. No network in automated tests, no parallel fake-broker product and no synthetic response accepted as integration evidence. Real sessions and all order interactions are human-operated. Never put credentials, account IDs or live payloads in fixtures, Git or reports.
@@ -87,9 +89,9 @@ Each new broker interaction requires **human verification against E*TRADE**, not
 
 ## Controls required before placement
 
-- **Server-side review.** Resolve the selected leg, account, exact lots and dependencies from persisted data. Before preview and again immediately before dispatch, check current run/selection, policy, source and transition revisions, session, Eastern trade date, quote freshness, cash, open orders, lots, wash history and dependencies. Bind the displayed terms, allocations, warnings and expiry to a single-use review. Reject changes or expiry; never silently resize, reprice, re-preview or send.
-- **Market price and date.** Request `priceType=MARKET`, `marketSession=REGULAR`, `orderTerm=GOOD_FOR_DAY`; never set a limit or stop price. Recheck current estimates, fees, funds and policy constraints. No additional cash cushion, price-change threshold or silent resizing. A changed quote alone is not a changed market instruction. Block a failed check or changed order terms. Neither preview nor preflight guarantees a fill price.
-- **Next session.** Outside regular hours, allow a queued order only when E*TRADE supports it and the actual next eligible trading session is established. Show the date and **Opening price may differ** before approval. Recheck holding period, current tax year, wash window, cash, constraints and dependencies for that date without rewriting the plan. If valid, allow a fresh preview without a solve. Block an uncertain or invalid date. The three-minute preview window limits submission, not execution.
+- **Server-side review.** Resolve the selected leg, account, exact lots and dependencies from persisted data. Before preview check current run/selection, policy, source and transition revisions, quotes, cash, open orders, lots, wash history and dependencies. Block invalid instructions and known conflicts. A preview may supply missing broker terms, fee estimates, allocation responses and warnings; never treat unknowns as approval. Bind the displayed terms, allocations, warnings and expiry to a single-use review. Never silently resize, reprice, re-preview or send.
+- **Market price and date.** Request `priceType=MARKET`, `marketSession=REGULAR`, `orderTerm=GOOD_FOR_DAY`; never set a limit or stop price. Before dispatch repeat the checks, including quote suitability, funds with fees, exact executable lots, policy and wash. Block unresolved safety checks or changed terms. No additional cash cushion or price-change threshold. A changed quote alone is not a changed market instruction. Neither preview nor preflight guarantees a fill price.
+- **After hours (`d-0116`).** Use E*TRADE’s preview, not an exchange calendar or a local clock gate. Show the broker’s session and date when supplied, otherwise mark the date unconfirmed. For possible queuing disclose **Opening price may differ**. Never infer the next trading day from the plan date, weekday or a closing mark. Recheck holding period, tax year, wash window and other date-sensitive constraints without rewriting the plan. If a missing date could change eligibility, block the affected submission, not preview or status checks. The three-minute window limits submission, not execution or settlement.
 - **Broker-managed expiry.** The [Order API](https://apisb.etrade.com/docs/api/order/api-order-v1.html) documents the DAY requirement for market orders, automatic expiry (`5002`) and possible next-session review (`1027`). Do not treat a queued order as filled. No local cancellation timers or cancel/replace calls. Direct users to E*TRADE to cancel, then **Check status**. Never infer expiry from the clock.
 - **Consecutive orders.** Reserve exact SELL lots or the estimated BUY debit including fees before dispatch. Consider commitments across plans and external open orders. Do not rely on an unfilled loss or unsettled sale proceeds. Local reservations cannot stop external trades. Allow an independent order only when all its checks pass. Re-evaluate affected dependencies from actuals and request a new plan when necessary.
 - **One dispatch.** Atomically check the affirmative request, reviewed fingerprint, unique request ID, currentness and reservations; consume approval and persist dispatch intent before sending. Use a short SQLite transaction; perform broker HTTP outside it. Only the winning request may send. Return saved status for an identical replay, reject conflicting reuse and never inherit GET retries for placement. This protects local admission, not exactly-once delivery at E*TRADE.
@@ -169,6 +171,14 @@ Comparing the baseline and pending position details by `positionLotId`, **only `
 **Limits.** An open SELL alongside zero reported open-order cash says nothing about share reservations or how a BUY affects either balance. No nonzero hold was observed. Establish inclusion separately for each balance before netting anything. Do not subtract order values, add sale proceeds, infer settlement of the BUY or derive holds from the difference between balances. The owner accepted the recorded evidence without a separate website comparison.
 
 **Quote.** The requested symbol matched one `EQ`/`ETF` row. `quoteStatus` was `CLOSING`, `dateTimeUTC` preceded the observation by a calendar date and `Fundamental.lastTrade` was positive. A new request is not necessarily a new price. Neither quote status nor a valid planning mark establishes execution freshness (`d-0064`). No portfolio publication or funding clearance.
+
+### Local BUY review · t-0311
+
+**Review order** checks the proposal against local state only. The current publication proof exists for active-transition baskets. Review requires that proof, the current revision and inputs, today's Eastern proposed date and a BUY independent of sale proceeds. Compare the exact planned cost to each opening balance separately. A counted estimate changes transition state and invalidates the review. This does not change saved plan inspection, export or the external checklist.
+
+**Owner-recorded funding recheck.** All four reads succeeded. The account matched, the requested symbol returned a positive `CLOSING` last trade from an earlier Eastern date, and the check ran on a weekend. The open, unfilled SELL was for another symbol and showed an estimated fee, not a verified cash debit. An executed BUY does not prove settlement. Investable and settled balances agreed, with no broker as-of timestamp. Open-order cash, purchase and withdrawal holds, unsettled investment cash and cash call were reported as zero. This confirms a closed-market case, not a live quote or how nonzero BUY holds affect either balance.
+
+**Next verification:** see `t-0311` for permission confirmation. The current local ticket’s Eastern-date check is not an exchange-session check. Request an explicit after-hours preview once implemented; compare the response online. Keep the closing mark dated and distinguish estimated charges from actual debits. Confirm wash coverage, fee coverage and any relevant hold reflection before placement. Neither local review nor the read observations establish broker acceptance. Preview and placement remain disabled in the current build.
 
 ### Specific-lot risk
 

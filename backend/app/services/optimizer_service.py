@@ -61,7 +61,7 @@ from app.domain.portfolio_accounting import (
     planning_mark_fraction_from_inputs,
 )
 from app.domain.tax import counted_tax_cost
-from app.domain.trade_dates import resolve_proposed_trade_date
+from app.domain.trade_dates import current_eastern_trade_date, resolve_proposed_trade_date
 from app.domain.wash import BuyWashSaleAssessment, WashHistoryReview
 from app.optimizer.core import (
     OptimizerMetadata,
@@ -83,6 +83,8 @@ from app.optimizer.validation import (
     validate_basket,
 )
 from app.schemas import (
+    BuyOrderReviewInput,
+    BuyOrderReviewResponse,
     OptimizerMode,
     OptimizerSelectionInput,
     OptimizerStage,
@@ -2366,20 +2368,9 @@ def _review_portfolio_effects(raw: object) -> object:
     }
 
 
-def _run_state(session: Session, run_id: str, revision: int) -> _RunState:
-    run = get_run(session, run_id, expected_revision=revision)
-
-    if run.status not in {"COMPLETE", "INFEASIBLE"}:
-        raise AppError(
-            "optimizer_run_not_editable",
-            "Only completed optimizer runs can be reviewed",
-            status_code=409,
-        )
-    try:
-        mode = _saved_mode(run)
-    except ValueError as exc:
-        raise _saved_input_error() from exc
-    frozen_inputs = _financial_inputs_for_saved_run(run)
+def _current_preparation(
+    session: Session, run: OptimizerRun, frozen_inputs: FinancialInputs
+) -> PreparedOptimizerRun:
     assert_transition_current(
         session, frozen_inputs.transition_revision, frozen_inputs.proposed_trade_date
     )
@@ -2402,7 +2393,7 @@ def _run_state(session: Session, run_id: str, revision: int) -> _RunState:
                 details={"basket_unchanged": True},
             )
     try:
-        prepared = prepare_optimizer_run(session, mode, run.proposed_trade_date)
+        prepared = prepare_optimizer_run(session, _saved_mode(run), run.proposed_trade_date)
     except AppError as error:
         if error.code in {
             "current_state_unavailable",
@@ -2423,6 +2414,80 @@ def _run_state(session: Session, run_id: str, revision: int) -> _RunState:
             status_code=409,
             details={"basket_unchanged": True},
         )
+    return prepared
+
+
+def review_buy_order(
+    session: Session, leg_id: str, payload: BuyOrderReviewInput
+) -> BuyOrderReviewResponse:
+    """Inspect a sealed proposal against local inputs, not executable broker terms."""
+    run = get_run(session, str(payload.run_id), expected_revision=payload.basket_revision)
+    account = session.get(Account, 1)
+    if account is None or account.source != "ETRADE" or not account.broker_account_id_key.strip():
+        raise AppError(
+            "account_unavailable", "A synced E*TRADE account is required", status_code=409
+        )
+    latest = session.scalar(
+        select(ActivityEvent.details["run_id"].as_string())
+        .where(ActivityEvent.event_type == "production_optimizer_run")
+        .order_by(ActivityEvent.created_at.desc(), ActivityEvent.id.desc())
+        .limit(1)
+    )
+    if latest != run.id or run.proposed_trade_date != current_eastern_trade_date():
+        raise AppError(
+            "stale_order_plan",
+            "Review requires the latest plan for today's Eastern date",
+            status_code=409,
+        )
+    inputs, legs, _ = read_frozen_basket(session, run, account)
+    _current_preparation(session, run, inputs)
+    leg = next((row for row in legs if row.leg_id == leg_id), None)
+    if leg is None:
+        raise AppError("order_not_found", "Order not found in this plan", status_code=404)
+    if leg.side != "BUY" or leg.depends_on_leg_ids:
+        raise AppError(
+            "unsupported_order",
+            "Review requires a BUY independent of sale proceeds",
+            status_code=409,
+        )
+    quote = inputs.quote_for(leg.ticker)
+    if not inputs.uses_etrade_market_quotes or quote is None:
+        raise _saved_input_error()
+    cost = exact_notional(inputs, leg)
+    opening = inputs.account
+    if cost > opening.cash_usd or cost > opening.settled_buying_power_usd:
+        raise AppError(
+            "insufficient_order_funding",
+            "The estimated cost exceeds opening cash or settled buying power",
+            status_code=409,
+        )
+    return BuyOrderReviewResponse(
+        run_id=run.id,
+        basket_revision=payload.basket_revision,
+        leg_id=leg.leg_id,
+        ticker=leg.ticker,
+        shares=str(leg.shares),
+        estimated_unit_price_usd=str(leg.estimated_unit_price_usd),
+        estimated_notional_usd=str(fraction_to_decimal(cost)),
+        quote_as_of=quote.as_of,
+        quote_status=quote.quote_status,
+        proposed_trade_date=inputs.proposed_trade_date,
+        cash_usd=str(opening.cash_usd),
+        settled_buying_power_usd=str(opening.settled_buying_power_usd),
+    )
+
+
+def _run_state(session: Session, run_id: str, revision: int) -> _RunState:
+    run = get_run(session, run_id, expected_revision=revision)
+
+    if run.status not in {"COMPLETE", "INFEASIBLE"}:
+        raise AppError(
+            "optimizer_run_not_editable",
+            "Only completed optimizer runs can be reviewed",
+            status_code=409,
+        )
+    frozen_inputs = _financial_inputs_for_saved_run(run)
+    prepared = _current_preparation(session, run, frozen_inputs)
     # Current inputs authorize the edit; the saved inputs supply the re-solve evidence.
     prepared = replace(prepared, inputs=frozen_inputs)
     universe, _selected_by_core, current_selected_lots = _existing_group_state(session, run)

@@ -32,6 +32,16 @@ export function approximateBasisLotIds(run: OptimizerRecommendationsResponse | n
   return Array.isArray(ids) ? ids : [];
 }
 
+export function formatWashHistoryInterval([start, end]: readonly [string, string]): string {
+  return start === end ? start : `${start} through ${end}`;
+}
+
+export function formatWashHistoryMissingIntervals(
+  intervals: WashHistoryReviewResponse['missing_intervals'],
+): string {
+  return [...new Set(intervals.map(formatWashHistoryInterval))].sort().join('; ');
+}
+
 export function washHistoryEvidence(review: WashHistoryReviewResponse) {
   return [
     review.leg_id,
@@ -255,6 +265,32 @@ export function canonicalLegs(run: OptimizerRecommendationsResponse): Recommenda
     if (!unique.has(leg.leg_id)) unique.set(leg.leg_id, leg);
   }
   return [...unique.values()].sort((left, right) => left.sequence - right.sequence);
+}
+
+export function isOpeningCashFundedBuy(
+  run: OptimizerRecommendationsResponse,
+  leg: RecommendationLegResponse,
+  selectedLegs: readonly RecommendationLegResponse[],
+): boolean {
+  if (!run.constraints_satisfied || leg.side !== 'BUY' || leg.dependencies?.length !== 0)
+    return false;
+  // An empty dependency list alone does not prove settled funding in a saved payload.
+  const explicit = leg.details?.depends_on_leg_ids;
+  const review = reportedRecord(run.optimizer_metrics?.allocation_review);
+  const noSales =
+    !selectedLegs.some((leg) => leg.side === 'SELL') &&
+    compareReportedUsd(review?.sale_proceeds_usd, '0') === 0;
+  if (!(Array.isArray(explicit) ? explicit.length === 0 : explicit === undefined && noSales))
+    return false;
+  const cashBuyCost = sumExactUsd(
+    selectedLegs
+      .filter((leg) => leg.side === 'BUY' && leg.dependencies?.length === 0)
+      .map((leg) => leg.estimated_notional_usd),
+  );
+  return (
+    compareReportedUsd(cashBuyCost ?? undefined, '0') === 1 &&
+    (compareReportedUsd(review?.settled_buying_power_usd, cashBuyCost ?? undefined) ?? -1) >= 0
+  );
 }
 
 /** Sum only negative realized P/L from API-selected lots on selected canonical SELL legs. */

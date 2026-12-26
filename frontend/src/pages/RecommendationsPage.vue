@@ -302,6 +302,7 @@
           :run="currentRun"
           :show-orders="showOrders"
           :enable-reminders="Boolean(transitionIdentity)"
+          :enable-buy-review="!buyReviewUnavailable && route.path === '/recommendations'"
         >
           <template v-if="canAdjustPlan" #actions>
             <Button
@@ -317,6 +318,12 @@
             </Button>
           </template>
           <template #before-list>
+            <p
+              v-if="showOrders && runPresentation.currentRunMatches && buyReviewUnavailable"
+              class="my-2 text-sm text-muted-foreground"
+            >
+              {{ buyReviewUnavailable }}
+            </p>
             <section
               v-if="adjustmentDraft"
               id="plan-adjustment"
@@ -521,6 +528,7 @@ import {
   FieldLegend,
   FieldSet,
 } from '@/components/ui/field';
+import { useLocalBuyReview } from '@/composables/useLocalBuyReview';
 import { usePlanAdjustment } from '@/composables/usePlanAdjustment';
 import { formatCalendarDate } from '@/utils/date-display';
 import { optimizerModeLabel } from '@/utils/optimizer-mode';
@@ -667,6 +675,28 @@ const transitionIdentity = computed<TransitionEstimatePreviewInput | null>(() =>
     expected_transition_revision: context.transition_revision,
   };
 });
+const { checkConnection, localReviewBlock } = useLocalBuyReview(
+  store,
+  () => transitionIdentity.value !== null,
+  () => currentRun.value?.proposed_trade_date,
+);
+const buyReviewUnavailable = computed(() => {
+  const run = currentRun.value;
+  if (
+    !showOrders.value ||
+    !canChangeSelection.value ||
+    workspaceReadiness.value.pending ||
+    store.actionState.savePolicy.pending ||
+    store.actionState.deleteActivity.pending ||
+    run?.status !== 'complete' ||
+    run.constraints_satisfied !== true ||
+    !run.frozen_display_context?.available ||
+    !run.proposed_trade_date
+  )
+    return 'Local order review requires a current, verified plan and an idle workspace.';
+  if (adjustmentDraft.value) return 'Apply or discard plan changes before reviewing an order.';
+  return localReviewBlock.value;
+});
 const planWarnings = computed(() => {
   const run = currentRun.value;
   if (!run) return [];
@@ -750,6 +780,7 @@ watch(
 );
 onMounted(async () => {
   const workspace = store.ensureInitialWorkspace();
+  void workspace.then(checkConnection).catch(() => undefined);
   const observation = store.observeOptimizer();
   await Promise.allSettled([workspace, observation]);
   followAdjustmentLink.value = route?.path === '/recommendations' && route.hash === '#adjust-plan';

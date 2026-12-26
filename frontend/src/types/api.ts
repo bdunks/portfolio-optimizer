@@ -65,6 +65,26 @@ export type BrokerOrderLeg = {
   "estimated_fees"?: string | null;
 };
 
+export type BuyOrderReviewInput = {
+  "run_id": string;
+  "basket_revision": number;
+};
+
+export type BuyOrderReviewResponse = {
+  "run_id": string;
+  "basket_revision": number;
+  "leg_id": string;
+  "ticker": string;
+  "shares": string;
+  "estimated_unit_price_usd": string;
+  "estimated_notional_usd": string;
+  "quote_as_of": string;
+  "quote_status": string | null;
+  "proposed_trade_date": string;
+  "cash_usd": string;
+  "settled_buying_power_usd": string;
+};
+
 export type CoverageResponse = {
   "positions": boolean;
   "lots": boolean;
@@ -1379,6 +1399,23 @@ export interface ApiOperations {
     request: never;
     responses: {
       "200": PositionCheckResponse;
+      "403": ErrorEnvelope;
+      "404": ErrorEnvelope;
+      "409": ErrorEnvelope;
+      "422": ErrorEnvelope;
+      "500": ErrorEnvelope;
+      "502": ErrorEnvelope;
+      "503": ErrorEnvelope;
+    };
+  };
+  "POST /api/v1/orders/{leg_id}/review": {
+    path: {
+  "leg_id": string;
+};
+    query: Record<never, never>;
+    request: BuyOrderReviewInput;
+    responses: {
+      "200": BuyOrderReviewResponse;
       "403": ErrorEnvelope;
       "404": ErrorEnvelope;
       "409": ErrorEnvelope;

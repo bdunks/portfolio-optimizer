@@ -139,8 +139,8 @@ def test_preview_sends_string_lot_sizes_and_blocks_fallback(code: int) -> None:
     body = api_calls(transport)[-1].body
     assert isinstance(body, bytes)
     ticket = json.loads(body)["PreviewOrderRequest"]
-    assert ticket["Order"][0]["Instrument"][0]["lots"] == {
-        "lot": [{"id": 9007199254740993, "size": "0.001"}, {"id": 2, "size": "1"}]
+    assert ticket["Order"][0]["Instrument"][0]["Lots"] == {
+        "Lot": [{"id": 9007199254740993, "size": "0.001"}, {"id": 2, "size": "1"}]
     }
     assert terms.echoed_lots == LOTS
     assert any(str(code) in blocker for blocker in terms.blockers)

@@ -62,7 +62,7 @@ from app.domain.portfolio_accounting import (
     planning_mark_fraction_from_inputs,
 )
 from app.domain.tax import counted_tax_cost
-from app.domain.trade_dates import current_eastern_trade_date, resolve_proposed_trade_date
+from app.domain.trade_dates import resolve_proposed_trade_date
 from app.domain.wash import BuyWashSaleAssessment, WashHistoryReview
 from app.optimizer.core import (
     OptimizerMetadata,
@@ -2496,12 +2496,6 @@ def check_order_plan(
     if account is None or account.source != "ETRADE" or not account.broker_account_id_key.strip():
         raise AppError(
             "account_unavailable", "A synced E*TRADE account is required", status_code=409
-        )
-    if run.proposed_trade_date != current_eastern_trade_date():
-        raise AppError(
-            "stale_order_plan",
-            "Broker preview requires a plan for today's Eastern date",
-            status_code=409,
         )
     inputs, legs, _ = read_frozen_basket(session, run, account)
     inputs = _current_preparation(session, run, inputs, for_order=True).inputs

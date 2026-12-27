@@ -23,6 +23,7 @@ from app.db.models import (
     OrderTicket,
     OrderTicketLot,
 )
+from app.domain.trade_dates import current_eastern_trade_date
 from app.schemas import (
     BrokerOrder,
     ObservedFill,
@@ -247,7 +248,8 @@ def claim_dispatch(
         )
         broker = result.broker
         if (
-            proposal.transition_id != ticket.transition_id
+            proposal.review.proposed_trade_date != current_eastern_trade_date()
+            or proposal.transition_id != ticket.transition_id
             or proposal.inputs.transition_revision != ticket.transition_revision
             or _binding(ticket, preview.preview_id, result) != approved_binding
             or result.blockers

@@ -1389,7 +1389,6 @@ def test_order_review_resolves_a_frozen_buy_even_after_a_new_run(
     ("case", "code"),
     [
         ("unsealed", "stale_run_source"),
-        ("other_date", "stale_order_plan"),
         ("counted", "stale_optimizer_input"),
         ("policy", "stale_optimizer_input"),
         ("prices", "stale_optimizer_input"),
@@ -1410,8 +1409,7 @@ def test_frozen_ticket_review_does_not_bypass_preview_checks(
     with client:
         activate_test_policy(client, allocation_targets=("100", "0"))
         opened = _open_transition(client).json() if case != "unsealed" else None
-        other = today.replace(day=2 if today.day == 1 else 1)
-        run = _fresh(client, trade_date=other if case == "other_date" else today).json()
+        run = _fresh(client, trade_date=today).json()
         (buy,) = run["consolidated_legs"]
         identity = {"run_id": run["run_id"], "basket_revision": run["basket_revision"]}
         if case == "prices":

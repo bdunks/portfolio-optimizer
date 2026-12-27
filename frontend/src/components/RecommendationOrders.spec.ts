@@ -241,60 +241,46 @@ it('withholds the preview action when the local SELL allocation differs from the
   expect(fetcher).toHaveBeenCalledOnce();
 });
 
-it.each([
-  'mismatch',
-  'gain mismatch',
-  'stale_order_plan',
-  'broker error',
-  'unexpected success envelope',
-] as const)('keeps the ticket open on preview %s', async (failure) => {
-  const example = fixture(failure === 'gain mismatch' ? 'SELL' : 'BUY');
-  const fetcher = vi
-    .fn<typeof fetch>()
-    .mockResolvedValueOnce(Response.json(example.response))
-    .mockResolvedValueOnce(
-      failure === 'mismatch'
-        ? Response.json({
-            ...example.previewResponse,
-            review: { ...example.response, shares: '1.002' },
-          })
-        : failure === 'gain mismatch'
+it.each(['mismatch', 'gain mismatch', 'broker error', 'unexpected success envelope'] as const)(
+  'keeps the ticket open on preview %s',
+  async (failure) => {
+    const example = fixture(failure === 'gain mismatch' ? 'SELL' : 'BUY');
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json(example.response))
+      .mockResolvedValueOnce(
+        failure === 'mismatch'
           ? Response.json({
               ...example.previewResponse,
-              review: { ...example.response, estimated_gain_usd: '999.00' },
+              review: { ...example.response, shares: '1.002' },
             })
-          : Response.json(
-              {
-                code:
-                  failure === 'stale_order_plan' ? 'stale_order_plan' : 'etrade_preview_rejected',
-                message:
-                  failure === 'stale_order_plan'
-                    ? "Broker preview requires a plan for today's Eastern date"
-                    : 'Broker rejected the preview.',
-                details: {},
-                correlation_id: 'offline-test',
-              },
-              {
-                status:
-                  failure === 'stale_order_plan' ? 409 : failure === 'broker error' ? 502 : 200,
-              },
-            ),
+          : failure === 'gain mismatch'
+            ? Response.json({
+                ...example.previewResponse,
+                review: { ...example.response, estimated_gain_usd: '999.00' },
+              })
+            : Response.json(
+                {
+                  code: 'etrade_preview_rejected',
+                  message: 'Broker rejected the preview.',
+                  details: {},
+                  correlation_id: 'offline-test',
+                },
+                { status: failure === 'broker error' ? 502 : 200 },
+              ),
+      );
+    vi.stubGlobal('fetch', fetcher);
+    const ui = prepare(example);
+    await ui.open();
+    await ui.request();
+    expect(ui.preview.value?.error?.code).toBe(
+      failure === 'broker error' ? 'etrade_preview_rejected' : 'order_preview_mismatch',
     );
-  vi.stubGlobal('fetch', fetcher);
-  const ui = prepare(example);
-  await ui.open();
-  await ui.request();
-  expect(ui.preview.value?.error?.code).toBe(
-    failure === 'stale_order_plan'
-      ? 'stale_order_plan'
-      : failure === 'broker error'
-        ? 'etrade_preview_rejected'
-        : 'order_preview_mismatch',
-  );
-  expect(ui.preview.value?.result).toBeNull();
-  expect(ui.review.value?.result).toEqual(example.response);
-  expect(fetcher).toHaveBeenCalledTimes(2);
-});
+    expect(ui.preview.value?.result).toBeNull();
+    expect(ui.review.value?.result).toEqual(example.response);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  },
+);
 
 it.each(['order_session_changed', 'etrade_preview_session'])(
   'requires fresh local review after preview session error %s',

@@ -100,7 +100,9 @@ def ticket(
         return app, client
 
     path = tmp_path / "preview.sqlite3"
-    run = plan_templates.copy_to(path, f"preview-{scenario.lower()}", build, trade_date=day).basket
+    run = plan_templates.copy_to(
+        path, f"preview-{scenario.lower()}", build, trade_date=clock.date() if sell else day
+    ).basket
     app = app_factory(database_url=f"sqlite:///{path}")
     with TestClient(app, base_url="http://localhost") as client:
         leg = run["consolidated_legs"][0]

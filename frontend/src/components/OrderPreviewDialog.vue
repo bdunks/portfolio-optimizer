@@ -22,10 +22,11 @@
           <dd class="m-0 font-medium">{{ value }}</dd>
         </div>
       </dl>
-      <p class="m-0 text-sm">
-        <strong>Opening prices may differ.</strong> The last trade can be a prior-session mark and
-        is not an executable price. The preview does not confirm settlement, wash-sale clearance, or
-        available cash or shares net of holds. It reserves nothing.
+      <p class="m-0 text-sm text-muted-foreground">
+        The last trade is not an execution price. The opening price may differ.
+        <template v-if="review.side === 'SELL'">
+          Negative order estimates indicate a credit, not a loss.
+        </template>
       </p>
       <slot />
       <details class="text-sm">
@@ -77,25 +78,25 @@
                 Lot <span class="font-mono">{{ lot.lot_id }}</span> · {{ lot.shares }} shares
               </li>
             </ul>
-            <p v-else class="m-0">Not provided</p>
+            <p v-else class="m-0">{{ broker.echoed_lots ? 'No lots selected' : 'Not provided' }}</p>
           </div>
         </div>
-        <p class="mt-1 mb-0">Even a matching preview does not guarantee final lot attribution.</p>
       </section>
 
-      <Alert
-        v-if="lotDiscrepancy || preview.blockers.length || broker.blockers.length"
-        variant="destructive"
-      >
+      <Alert v-if="preview.warnings?.length" variant="warning">
+        <AlertTitle>Review before placing</AlertTitle>
+        <AlertDescription>
+          <ul class="m-0 list-disc ps-5">
+            <li v-for="warning in preview.warnings" :key="warning">{{ warning }}</li>
+          </ul>
+        </AlertDescription>
+      </Alert>
+      <Alert v-if="preview.blockers.length || broker.blockers.length" variant="destructive">
         <AlertTitle>Placement blockers</AlertTitle>
         <AlertDescription>
           <ul class="m-0 list-disc ps-5">
-            <li v-if="lotDiscrepancy">{{ lotDiscrepancy }}</li>
-            <li v-for="(blocker, index) in preview.blockers" :key="`app-${index}`">
-              App checks: {{ blocker }}
-            </li>
-            <li v-for="(blocker, index) in broker.blockers" :key="`broker-${index}`">
-              Broker evidence: {{ blocker }}
+            <li v-for="(blocker, index) in [...preview.blockers, ...broker.blockers]" :key="index">
+              {{ blocker }}
             </li>
           </ul>
         </AlertDescription>
@@ -119,10 +120,6 @@
           Local preview deadline in {{ Math.floor(remainingSeconds / 60) }}:{{
             String(remainingSeconds % 60).padStart(2, '0')
           }}.
-        </p>
-        <p v-if="remainingSeconds !== null && !brokerTimeVerified" class="m-0">
-          Broker preview time is unverified. The local deadline is an upper bound, not a broker
-          expiry.
         </p>
         <p role="status" class="m-0">
           <template v-if="remainingSeconds === 0"
@@ -156,7 +153,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
-import { sameOrderLots } from '@/composables/useOrderReview';
 import { compareReportedUsd } from '@/pages/recommendations-state';
 import type { OrderPreviewResponse } from '@/types/api';
 import { formatCalendarDate, formatEasternInstant } from '@/utils/date-display';
@@ -185,22 +181,6 @@ const quoteChanged = computed(() => {
     review.value.estimated_unit_price_usd,
   );
   return comparison !== null && comparison !== 0;
-});
-const lotDiscrepancy = computed(() => {
-  if (review.value.side !== 'SELL') return null;
-  if (!broker.value.echoed_lots?.length)
-    return 'E*TRADE did not confirm the planned lot selection.';
-  if (!sameOrderLots(review.value.lots, broker.value.echoed_lots))
-    return 'The broker-reported lots or shares differ from the planned allocation.';
-  return null;
-});
-const brokerTimeVerified = computed(() => {
-  const time = broker.value.preview_time;
-  return Boolean(
-    time &&
-    formatEasternInstant(time) !== 'Unavailable' &&
-    Date.parse(time) <= Date.parse(props.preview.observed_at),
-  );
 });
 const observations = computed(() => {
   const p = props.preview;
@@ -232,10 +212,7 @@ const facts = computed(() => [
   ['Estimated order value', formatUsdDetail(broker.value.estimated_order_value_usd)],
   ['Estimated commission', formatUsdDetail(broker.value.estimated_commission_usd)],
   ['Estimated fees', formatUsdDetail(broker.value.estimated_fees_usd)],
-  [
-    review.value.side === 'SELL' ? 'Estimated net credit' : 'Estimated net debit',
-    formatUsdDetail(broker.value.estimated_net_usd),
-  ],
+  ['Estimated total', formatUsdDetail(broker.value.estimated_total_usd ?? null)],
   ...(review.value.side === 'SELL'
     ? [['Planned gain / loss', formatUsdDetail(review.value.estimated_gain_usd, undefined, true)]]
     : [
@@ -244,10 +221,7 @@ const facts = computed(() => [
       ]),
   ['Preview received', formatEasternInstant(props.preview.observed_at, 'second')],
   ['Broker preview time', formatEasternInstant(broker.value.preview_time, 'second')],
-  [
-    brokerTimeVerified.value ? 'Local preview deadline' : 'Local preview deadline (upper bound)',
-    formatEasternInstant(props.preview.expires_at, 'second'),
-  ],
+  ['Local preview deadline', formatEasternInstant(props.preview.expires_at, 'second')],
 ]);
 const deadline = computed(() => {
   const value = props.preview.expires_at;

@@ -93,8 +93,8 @@ def place_once(
             blockers,
             receipt=True,
         )
-        _allocation(leg, review, blockers)
-        if blockers:
+        lots = _allocation(leg, review, blockers)
+        if blockers or (review.side == "SELL" and lots is None):
             return None
         return PendingReceipt(order_id, received_at, tuple(messages), tuple(disclosures))
     except (

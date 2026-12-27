@@ -3,7 +3,7 @@
 import json
 import re
 from collections.abc import Iterator
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -115,6 +115,18 @@ def _estimate(order: dict[str, Any], leg: dict[str, Any], field: str) -> str | N
     return canonical_decimal(numbers.pop()) if numbers else None
 
 
+def _total(value: object, side: str) -> str | None:
+    if value is None:
+        return None
+    if isinstance(value, str) and not re.fullmatch(r"-?[0-9]+(?:\.[0-9]+)?", value):
+        raise ValueError
+    amount = parse_exact_decimal(value)
+    if not amount or (amount < 0) != (side == "SELL"):
+        raise ValueError
+    _number(amount.copy_abs())
+    return canonical_decimal(amount)
+
+
 def _allocation(
     leg: dict[str, Any], review: OrderReviewResponse, blockers: list[str]
 ) -> list[OrderLot] | None:
@@ -123,7 +135,6 @@ def _allocation(
             raise ValueError
         return None
     if leg.get("lots") is None:
-        blockers.append("E*TRADE did not confirm the requested lots.")
         return None
     rows = leg["lots"]["lot"]
     if not isinstance(rows, list):
@@ -141,9 +152,10 @@ def _allocation(
 
 
 def _preview_time(value: object) -> datetime | None:
-    # No verified epoch units. Only a self-describing instant could supply a time.
-    if value is None or (isinstance(value, (int, str)) and re.fullmatch(r"[0-9]+", str(value))):
+    if value is None:
         return None
+    if isinstance(value, (int, str)) and re.fullmatch(r"[1-9][0-9]{12}", str(value)):
+        return datetime(1970, 1, 1, tzinfo=UTC) + timedelta(milliseconds=int(value))
     if not isinstance(value, str) or "T" not in value:
         raise TypeError
     instant = datetime.fromisoformat(value)
@@ -203,8 +215,16 @@ def _notices(
                 ):
                     raise ValueError
                 messages.append(f"{kind} {code}: {safe(description)}")
+                # The default-lot reminder describes what happens without instructions.
+                if not receipt and kind == "WARNING" and code == "1078":
+                    continue
                 if code in {"7086", "7087", "9019"} or re.search(
-                    r"fifo|preference|substitut|best efforts", description, re.IGNORECASE
+                    r"fifo|preference|substitut|best efforts"
+                    if receipt
+                    else r"\b(?:fifo|first in,? first out) (?:will be|was|is) (?:applied|used)\b"
+                    r"|\blots? (?:will be|were|was) (?:substituted|assigned by preference)\b",
+                    description,
+                    re.IGNORECASE,
                 ):
                     blockers.append(f"Broker message {code}: shares or lot selection are at risk.")
                 elif receipt:
@@ -290,23 +310,21 @@ def verify_preview(
             blockers,
         )
         preview_time = _preview_time(preview.get("previewTime"))
-        if preview_time is None:
-            blockers.append("Broker preview time and submission deadline are unconfirmed.")
         if not disclosures:
             blockers.append("Broker disclosures are unconfirmed.")
-        value = _estimate(order, leg, "orderValue")
+        value = _total(preview.get("totalOrderValue"), review.side)
+        order_value = _estimate(order, leg, "orderValue")
+        if order_value is not None:
+            if review.side == "SELL":
+                order_value = f"-{order_value}"
+            if value is not None and value != order_value:
+                raise ValueError
+            value = order_value
+        total = _total(order.get("estimatedTotalAmount"), review.side)
         commission = _estimate(order, leg, "estimatedCommission")
         fees = _estimate(order, leg, "estimatedFees")
-        if value == "0":
+        if value in {"0", "-0"}:
             raise ValueError
-        if None in (value, commission, fees):
-            blockers.append("Broker value, commission or fee estimates are incomplete.")
-        # No verified net-amount or execution-date field. Never infer either.
-        blockers.append("All-in debit or net proceeds and execution date are unconfirmed.")
-        if review.side == "SELL":
-            blockers.append(
-                "A preview cannot establish executable shares or guarantee final lot selection."
-            )
         lots = _allocation(leg, review, blockers)
         return preview_id, BrokerPreviewTerms(
             preview_time=preview_time,
@@ -315,6 +333,7 @@ def verify_preview(
             estimated_order_value_usd=value,
             estimated_commission_usd=commission,
             estimated_fees_usd=fees,
+            estimated_total_usd=total,
             estimated_net_usd=None,
             echoed_lots=lots,
             messages=messages,

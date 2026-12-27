@@ -470,6 +470,7 @@ class BrokerPreviewTerms(StrictModel):
     estimated_order_value_usd: str | None
     estimated_commission_usd: str | None
     estimated_fees_usd: str | None
+    estimated_total_usd: str | None = None
     estimated_net_usd: str | None
     echoed_lots: list[OrderLot] | None
     messages: list[str]
@@ -497,6 +498,7 @@ class OrderPreviewResponse(StrictModel):
     investable_cash_usd: str | None
     settled_buying_power_usd: str | None
     blockers: list[str]
+    warnings: list[str] = Field(default_factory=list)
 
 
 class OrderSubmission(StrictModel):

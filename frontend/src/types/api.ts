@@ -72,6 +72,7 @@ export type BrokerPreviewTerms = {
   "estimated_order_value_usd": string | null;
   "estimated_commission_usd": string | null;
   "estimated_fees_usd": string | null;
+  "estimated_total_usd"?: string | null;
   "estimated_net_usd": string | null;
   "echoed_lots": Array<OrderLot> | null;
   "messages": Array<string>;
@@ -444,6 +445,7 @@ export type OrderPreviewResponse = {
   "investable_cash_usd": string | null;
   "settled_buying_power_usd": string | null;
   "blockers": Array<string>;
+  "warnings"?: Array<string>;
 };
 
 export type OrderReviewInput = {

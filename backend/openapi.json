@@ -446,6 +446,17 @@
             ],
             "title": "Estimated Order Value Usd"
           },
+          "estimated_total_usd": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Estimated Total Usd"
+          },
           "execution_date": {
             "anyOf": [
               {
@@ -3067,6 +3078,13 @@
               }
             ],
             "title": "Unsettled Cash Usd"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Warnings",
+            "type": "array"
           },
           "withheld_purchase_power_usd": {
             "anyOf": [

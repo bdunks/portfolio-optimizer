@@ -2473,12 +2473,12 @@ class OrderProposal:
     review: OrderReviewResponse
     commitments: Commitments
     exposure: Exposure
-    wash_history_gap: bool
+    wash_history_gap: WashHistoryReview | None
 
 
 def check_independent_order(
     inputs: FinancialInputs, leg: ConsolidatedLeg
-) -> tuple[PortfolioEvaluation, bool]:
+) -> tuple[PortfolioEvaluation, WashHistoryReview | None]:
     # Drift and paired reinvestment apply to the sealed basket; never borrow another leg's losses.
     standalone = validate_basket(inputs, (leg,))
     if standalone.evaluation is None or any(
@@ -2491,7 +2491,9 @@ def check_independent_order(
             status_code=409,
         )
     assessments = (*standalone.wash_assessments, *standalone.buy_wash_assessments)
-    return standalone.evaluation, any(row.history_review is not None for row in assessments)
+    return standalone.evaluation, next(
+        (row.history_review for row in assessments if row.history_review is not None), None
+    )
 
 
 def check_order_plan(

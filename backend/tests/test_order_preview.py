@@ -100,8 +100,11 @@ def ticket(
         return app, client
 
     path = tmp_path / "preview.sqlite3"
+    trade_date = clock.date() if sell else day
+    if scenario == "GAP":
+        trade_date = clock.date() + timedelta(days=1)
     run = plan_templates.copy_to(
-        path, f"preview-{scenario.lower()}", build, trade_date=clock.date() if sell else day
+        path, f"preview-{scenario.lower()}", build, trade_date=trade_date
     ).basket
     app = app_factory(database_url=f"sqlite:///{path}")
     with TestClient(app, base_url="http://localhost") as client:
@@ -176,8 +179,13 @@ def test_order_preview_rejects_unmappable_lots_before_reads(ticket: Ticket) -> N
     broker.preview_order.assert_not_called()
 
 
-def test_order_preview_closing_quote_unknown_time_and_fee_shortfall(ticket: Ticket) -> None:
+@pytest.mark.parametrize("shortfall", ["fees", "total"])
+def test_order_preview_closing_quote_and_funding_shortfall(ticket: Ticket, shortfall: str) -> None:
     client, broker, url, identity = ticket
+    if shortfall == "total":
+        terms = broker.preview_order.return_value[1]
+        terms.estimated_order_value_usd = "980"
+        terms.estimated_total_usd = "987.654321098765433"
     run_url = f"/api/v1/optimizer/runs/{identity['run_id']}"
     params = {"basket_revision": str(identity["basket_revision"])}
     reopened = client.get(f"{run_url}/recommendations", params=params)
@@ -205,9 +213,21 @@ def test_order_preview_closing_quote_unknown_time_and_fee_shortfall(ticket: Tick
     assert result.expires_at is not None
     assert result.expires_at < result.observed_at + timedelta(minutes=3)
     assert result.broker.blockers == ["Unverified terms"]
-    assert any("Date unconfirmed" in reason for reason in result.blockers)
     assert any("exceeds" in reason for reason in result.blockers)
-    assert any("upper bound" in reason for reason in result.blockers)
+
+
+@pytest.mark.parametrize("ticket", ["GAP"], indirect=True)
+def test_order_preview_shows_uncovered_wash_dates_for_review(ticket: Ticket) -> None:
+    client, broker, url, identity = ticket
+    terms = broker.preview_order.return_value[1]
+    terms.estimated_order_value_usd = "100"
+    terms.blockers.clear()
+    response = client.post(url, json=identity)
+    assert response.is_success, response.text
+    result = OrderPreviewResponse.model_validate(response.json())
+    day = result.review.proposed_trade_date
+    assert result.warnings == [f"Check missing wash history from {day} through {day}."]
+    assert not result.blockers
 
 
 @pytest.mark.parametrize("ticket", ["SELL"], indirect=True)
@@ -231,7 +251,6 @@ def test_order_preview_partial_lots_and_broker_time_cap(ticket: Ticket) -> None:
     assert result.expires_at is not None
     assert result.expires_at < instant + timedelta(minutes=3)
     assert any("tax year" in item for item in result.blockers)
-    assert any("attribution" in item for item in result.blockers)
     assert broker.preview_order.call_args.args[0].lots == result.review.lots
     assert {lot.lot_id: lot.shares for lot in result.review.lots} == {
         "101": "10",
@@ -288,7 +307,7 @@ def test_order_preview_blocks_competing_pending_sale(ticket: Ticket) -> None:
     broker.preview_order.assert_not_called()
 
 
-@pytest.mark.parametrize("source", ["order", "detail"])
+@pytest.mark.parametrize("source", ["order", "detail", "historical"])
 def test_order_preview_flags_messages_and_unreconciled_terminal_fills(
     ticket: Ticket, source: str
 ) -> None:
@@ -298,7 +317,8 @@ def test_order_preview_flags_messages_and_unreconciled_terminal_fills(
     detail = BrokerOrderDetail(
         status="CANCELLED",
         messages=[] if unknown else ["Review the remaining shares"],
-        executed_at=funding.balance_observed_at - timedelta(days=30),
+        executed_at=funding.balance_observed_at
+        + timedelta(seconds=-1 if source == "historical" else 1),
         legs=[
             BrokerOrderLeg(
                 symbol=funding.ticker,
@@ -323,7 +343,19 @@ def test_order_preview_flags_messages_and_unreconciled_terminal_fills(
     assert response.is_success, response.text
     blockers = response.json()["blockers"]
     assert any("order-list messages" in reason for reason in blockers)
-    assert any("wash" in reason and "fill" in reason for reason in blockers)
+    if unknown:
+        assert any("wash" in reason and "fill" in reason for reason in blockers)
+    else:
+        assert any("fill" in reason for reason in response.json()["warnings"]) == (
+            source == "detail"
+        )
+
+
+def test_order_preview_flags_future_broker_time(ticket: Ticket) -> None:
+    client, broker, url, identity = ticket
+    broker.preview_order.return_value[1].preview_time = datetime.now(UTC) + timedelta(minutes=1)
+    result = client.post(url, json=identity).json()
+    assert any("local clock" in reason for reason in result["blockers"])
 
 
 def test_order_preview_expired_at_receipt_never_retries(ticket: Ticket) -> None:

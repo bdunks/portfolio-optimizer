@@ -41,7 +41,8 @@ def preview(side: str = "BUY") -> dict[str, Any]:
         "accountId": "110",
         "orderType": "EQ",
         "PreviewIds": [{"previewId": 234}],
-        "previewTime": 1800000000000,
+        "previewTime": 1800000000123,
+        "totalOrderValue": Decimal("50.05000000000000001") if side == "BUY" else -50,
         "MessageList": {},
         "Disclosure": {"ahDisclosureFlag": False},
         "Order": [
@@ -50,7 +51,7 @@ def preview(side: str = "BUY") -> dict[str, Any]:
                 "priceType": "MARKET",
                 "marketSession": "REGULAR",
                 "orderTerm": "GOOD_FOR_DAY",
-                "orderValue": Decimal("50.05000000000000001"),
+                "estimatedTotalAmount": Decimal("50.06") if side == "BUY" else -50,
                 "Instrument": [
                     {
                         "Product": {"securityType": "EQ", "symbol": "AAA"},
@@ -84,10 +85,11 @@ def test_preview_buy_preserves_terms_and_unknowns_and_records_without_auth(tmp_p
     assert terms.estimated_order_value_usd == "50.05000000000000001"
     assert terms.estimated_commission_usd == "0"
     assert terms.estimated_fees_usd == "0.01"
-    assert terms.estimated_net_usd is terms.execution_date is terms.preview_time is None
+    assert terms.estimated_total_usd == "50.06"
+    assert terms.preview_time == datetime(2027, 1, 15, 8, 0, 0, 123000, tzinfo=UTC)
     assert terms.messages == ["WARNING 9012: Check [redacted] [redacted] [redacted] [redacted]"]
     assert terms.disclosures == ["ahDisclosureFlag: False"]
-    assert terms.blockers
+    assert any("9012" in blocker for blocker in terms.blockers)
     _, call = api_calls(transport)
     assert call.method == "POST"
     assert call.url == "https://apisb.etrade.com/v1/accounts/bound/orders/preview.json"
@@ -126,6 +128,33 @@ def test_preview_buy_preserves_terms_and_unknowns_and_records_without_auth(tmp_p
     assert "access-token-test" not in str(entry)
 
 
+@pytest.mark.parametrize(
+    ("kind", "description"),
+    [("INFO_HOLD", "Review"), ("INFO", "FIFO will be applied to this order.")],
+)
+def test_preview_blocks_hold_or_explicit_fallback(kind: str, description: str) -> None:
+    data = preview("SELL")
+    data["Order"][0]["messages"] = {
+        "Message": [{"type": kind, "code": 1234, "description": description}]
+    }
+    reader, *_ = adapter(
+        [response(ACCOUNTS), response({"PreviewOrderResponse": data})], configured="bound"
+    )
+    _, terms = reader.preview_order(SELL, CLIENT, "bound", reader.preview_session_id())
+    assert any("1234" in blocker for blocker in terms.blockers)
+
+
+def test_preview_sell_order_value_uses_credit_sign_without_top_level_total() -> None:
+    data = preview("SELL")
+    del data["totalOrderValue"]
+    data["Order"][0]["orderValue"] = "50.00"
+    reader, *_ = adapter(
+        [response(ACCOUNTS), response({"PreviewOrderResponse": data})], configured="bound"
+    )
+    _, terms = reader.preview_order(SELL, CLIENT, "bound", reader.preview_session_id())
+    assert terms.estimated_order_value_usd == "-50"
+
+
 @pytest.mark.parametrize("code", [7086, 7087, 9019])
 def test_preview_sends_string_lot_sizes_and_blocks_fallback(code: int) -> None:
     data = preview("SELL")
@@ -143,22 +172,20 @@ def test_preview_sends_string_lot_sizes_and_blocks_fallback(code: int) -> None:
         "Lot": [{"id": 9007199254740993, "size": "0.001"}, {"id": 2, "size": "1"}]
     }
     assert terms.echoed_lots == LOTS
+    assert terms.estimated_total_usd == "-50"
     assert any(str(code) in blocker for blocker in terms.blockers)
 
 
-@pytest.mark.parametrize("rows", [None, ALLOCATION[:1], [ALLOCATION[1], ALLOCATION[1]]])
-def test_preview_unconfirmed_allocations_are_not_clearance(
-    rows: list[dict[str, object]] | None,
-) -> None:
+@pytest.mark.parametrize("rows", [ALLOCATION[:1], [ALLOCATION[1], ALLOCATION[1]]])
+def test_preview_blocks_conflicting_allocations(rows: list[dict[str, object]]) -> None:
     data = preview("SELL")
-    if rows:
-        data["Order"][0]["Instrument"][0]["lots"] = {"lot": rows}
+    data["Order"][0]["Instrument"][0]["lots"] = {"lot": rows}
     reader, *_ = adapter(
         [response(ACCOUNTS), response({"PreviewOrderResponse": data})], configured="bound"
     )
     _, terms = reader.preview_order(SELL, CLIENT, "bound", reader.preview_session_id())
     assert terms.echoed_lots != LOTS
-    assert any("did not confirm" in b or "differ" in b for b in terms.blockers)
+    assert any("differ" in b for b in terms.blockers)
 
 
 @pytest.mark.parametrize(
@@ -192,6 +219,11 @@ def test_preview_unrepresentable_allocations_do_not_reach_broker(lot_id: str, sh
         ("order", {"estimatedFees": "1"}),
         ("preview", {"previewTime": True}),
         ("leg", {"quantity": "1"}),
+        ("preview", {"previewTime": "0000000000000"}),
+        ("preview", {"totalOrderValue": -50}),
+        ("order", {"estimatedTotalAmount": "0"}),
+        ("order", {"estimatedTotalAmount": "invalid"}),
+        ("leg", {"orderValue": "50.05"}),
         ("leg", {"orderAction": "SELL"}),
         ("leg", {"Product": {"securityType": "EQ", "symbol": "BBB"}}),
         ("leg", {"estimatedFees": "NaN"}),

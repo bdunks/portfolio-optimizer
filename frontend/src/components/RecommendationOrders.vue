@@ -426,10 +426,6 @@
                       :run="run"
                       kind="conditional"
                     />
-                    <p v-if="reviewWashNotices.length" class="m-0 text-sm">
-                      The frozen plan requires a manual wash-history check. Return to the order for
-                      affected dates and verification instructions.
-                    </p>
                   </OrderPreviewDialog>
                 </template>
               </section>

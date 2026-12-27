@@ -10,7 +10,8 @@ from sqlalchemy.orm import Session
 
 from app.broker.etrade_preview import validate_equity_order
 from app.broker.etrade_read import EtradeReadAdapter
-from app.domain.trade_dates import classify_holding_period, current_eastern_trade_date
+from app.domain.trade_dates import classify_holding_period
+from app.domain.wash import WashHistoryReview
 from app.schemas import (
     BrokerPreviewTerms,
     FundingCheckResponse,
@@ -28,8 +29,14 @@ from app.services.order_intent import begin_preview, finish_preview
 _WINDOW = timedelta(minutes=3) - timedelta(seconds=15)
 
 
+def _warn_gap(gap: WashHistoryReview | None, warnings: list[str]) -> None:
+    if gap:
+        for start, end in gap.missing_intervals:
+            warnings.append(f"Check missing wash history from {start} through {end}.")
+
+
 def _check_orders(
-    proposal: OrderProposal, listing: OrderCheckResponse, blockers: list[str]
+    proposal: OrderProposal, listing: OrderCheckResponse, blockers: list[str], warnings: list[str]
 ) -> None:
     messages = bool(listing.messages)
     for order in listing.orders:
@@ -53,13 +60,11 @@ def _check_orders(
                         (detail.status == "EXECUTED" or Decimal(instrument.filled) > 0)
                         and (
                             detail.executed_at is None
-                            # A recent fill can predate the snapshot but post to history later.
-                            or current_eastern_trade_date(detail.executed_at)
-                            >= proposal.review.proposed_trade_date - timedelta(days=30)
+                            or detail.executed_at > proposal.inputs.account.as_of
                         )
                     ):
-                        blockers.append(
-                            "A possible new fill needs wash and position reconciliation."
+                        warnings.append(
+                            "Check the possible new fill against positions and wash history."
                         )
                     continue
                 if same_symbol:
@@ -100,13 +105,13 @@ def _check_lots(proposal: OrderProposal, position: PositionCheckResponse) -> Non
 
 
 def _check_funding(
-    proposal: OrderProposal, funding: FundingCheckResponse, blockers: list[str]
+    proposal: OrderProposal, funding: FundingCheckResponse, blockers: list[str], warnings: list[str]
 ) -> Fraction:
     if funding.ticker != proposal.leg.ticker:
         raise AppError(
             "order_quote_mismatch", "The quote does not match this order.", status_code=409
         )
-    _check_orders(proposal, funding.listing, blockers)
+    _check_orders(proposal, funding.listing, blockers, warnings)
     if (
         funding.quote_quality != "good"
         or funding.last_trade_usd is None
@@ -114,10 +119,6 @@ def _check_funding(
         or funding.quote_as_of is None
     ):
         blockers.append("No usable dated last trade was reported.")
-    else:
-        blockers.append(
-            "The last trade does not establish a current execution price. Opening price may differ."
-        )
     available = min(
         proposal.commitments.uncommitted_cash,
         Fraction(funding.investable_cash_usd),
@@ -141,13 +142,15 @@ def _check_funding(
             blockers.append(
                 "Cash holds, unsettled funds or calls are nonzero or unknown. Verify both balances."
             )
-        if funding.balance_as_of is None:
-            blockers.append("E*TRADE did not report a balance timestamp.")
     return available
 
 
 def _check_terms(
-    proposal: OrderProposal, terms: BrokerPreviewTerms, available: Fraction, blockers: list[str]
+    proposal: OrderProposal,
+    terms: BrokerPreviewTerms,
+    available: Fraction,
+    blockers: list[str],
+    warnings: list[str],
 ) -> None:
     if proposal.leg.side == "BUY":
         value, commission, fees = (
@@ -155,28 +158,19 @@ def _check_terms(
             terms.estimated_commission_usd,
             terms.estimated_fees_usd,
         )
-        if value is None or commission is None or fees is None or terms.estimated_net_usd is None:
-            blockers.append("Total debit including commission and fees is unverified.")
-        # Test quoted components conservatively; no verified all-in debit field yet.
         estimate = abs(Fraction(value)) if value is not None else Fraction()
         estimate += sum(Fraction(amount) for amount in (commission, fees) if amount is not None)
-        if estimate > available or (
-            terms.estimated_net_usd is not None
-            and abs(Fraction(terms.estimated_net_usd)) > available
+        if estimate > available or any(
+            abs(Fraction(total)) > available
+            for total in (terms.estimated_total_usd, terms.estimated_net_usd)
+            if total is not None
         ):
             blockers.append(
                 "The estimate with possible additional fees exceeds investable cash or settled buying power."
             )
-    else:
-        blockers.append(
-            "Remaining quantities and a preview do not prove executable shares or final lot attribution."
-        )
     day = terms.execution_date
     planned = proposal.inputs.proposed_trade_date
     if day is None:
-        blockers.append(
-            "Date unconfirmed. Recheck tax year, holding period and wash window before placement."
-        )
         return
     if day < planned or day.year != planned.year:
         blockers.append("The broker date is outside the plan's remaining tax year.")
@@ -198,10 +192,7 @@ def _check_terms(
     except AppError as exc:
         blockers.append(exc.message)
     else:
-        if gap:
-            blockers.append(
-                "The verified wash history does not cover the broker date's full wash window."
-            )
+        _warn_gap(gap, warnings)
 
 
 def request_preview(
@@ -226,17 +217,17 @@ def request_preview(
             raise AppError("order_changed", "The order changed. Review again.", status_code=409)
         check_login()
 
-    if proposal.wash_history_gap:
-        blockers.append("Check missing wash history for the proposed date. Gaps are not clearance.")
+    warnings: list[str] = []
+    _warn_gap(proposal.wash_history_gap, warnings)
     funding = broker.check_funding(proposal.leg.ticker)
     lots_observed_at = None
     check_login()
-    available = _check_funding(proposal, funding, blockers)
+    available = _check_funding(proposal, funding, blockers, warnings)
     if proposal.leg.side == "SELL":
         position = broker.check_position(proposal.leg.ticker)
         lots_observed_at = position.lots_observed_at
         check_login()
-        _check_orders(proposal, position.open_orders, blockers)
+        _check_orders(proposal, position.open_orders, blockers, warnings)
         _check_lots(proposal, position)
     with session.begin():
         revalidate()
@@ -252,11 +243,9 @@ def request_preview(
     )
     observed = datetime.now(UTC)
     check_login()
-    _check_terms(proposal, terms, available, blockers)
-    if terms.preview_time is None or terms.preview_time > observed:
-        blockers.append(
-            "Broker preview time is unverified. The local deadline is an upper bound only."
-        )
+    _check_terms(proposal, terms, available, blockers, warnings)
+    if terms.preview_time is not None and terms.preview_time > observed:
+        blockers.append("Broker preview time is later than receipt. Check the local clock.")
     deadline = min(start, terms.preview_time or start) + _WINDOW
     with session.begin():
         revalidate()
@@ -289,6 +278,7 @@ def request_preview(
             investable_cash_usd=funding.investable_cash_usd,
             settled_buying_power_usd=funding.settled_buying_power_usd,
             blockers=list(dict.fromkeys(blockers)),
+            warnings=list(dict.fromkeys(warnings)),
         )
         finish_preview(session, client_id, preview_id, result)
     return result

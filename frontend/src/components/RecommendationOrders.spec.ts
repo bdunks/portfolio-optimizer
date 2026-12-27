@@ -65,7 +65,8 @@ function fixture(side: 'BUY' | 'SELL' = 'BUY') {
       estimated_order_value_usd: '50.05',
       estimated_commission_usd: '0',
       estimated_fees_usd: '0.01',
-      estimated_net_usd: '50.06',
+      estimated_total_usd: '50.06',
+      estimated_net_usd: null,
       echoed_lots: null,
       messages: ['Next-session review'],
       disclosures: [],
@@ -311,9 +312,9 @@ it.each(['order_session_changed', 'etrade_preview_session'])(
   },
 );
 
-it('shows both blocker sources, lot differences and an expired, unconfirmed-date SELL preview without a Place action', async () => {
+it('separates warnings from placement blockers on an expired SELL preview without a Place action', async () => {
   const { previewResponse: preview } = fixture('SELL');
-  preview.blockers = ['Recent history is unverified.'];
+  preview.warnings = ['Recent history is unverified.'];
   preview.broker.blockers = ['7086 · Substitution possible.'];
   preview.broker.disclosures = ['Broker disclosure.'];
   preview.broker.echoed_lots = [{ lot_id: 'SYNTHETIC-OTHER-LOT', shares: preview.review.shares }];
@@ -321,8 +322,6 @@ it('shows both blocker sources, lot differences and an expired, unconfirmed-date
   try {
     const render = () => renderToString(createSSRApp(OrderPreviewDialog, { preview }));
     expect(await render()).toContain('Local preview deadline in 0:50');
-    preview.broker.preview_time = null;
-    expect(await render()).toContain('upper bound, not a broker expiry');
     vi.setSystemTime(new Date('2026-07-10T22:02:51Z'));
     const html = await render();
     const titleId = html.match(/aria-labelledby="([^"]+)"/)?.[1];
@@ -331,9 +330,10 @@ it('shows both blocker sources, lot differences and an expired, unconfirmed-date
     expect(html).toContain('Preview only · SELL QXAA');
     expect(html).toContain('Lots checked');
     expect(html).toContain('Date unconfirmed');
-    expect(html).toContain('The broker-reported lots or shares differ');
+    expect(html).toContain('Review before placing');
+    expect(html).toContain('Placement blockers');
     expect(html).toContain('SYNTHETIC-OTHER-LOT');
-    expect(html).toContain('Estimated net credit');
+    expect(html).toContain('Estimated total');
     expect(html).toContain('Recent history is unverified.');
     expect(html).toContain('7086 · Substitution possible.');
     expect(html).toContain('Broker disclosure.');

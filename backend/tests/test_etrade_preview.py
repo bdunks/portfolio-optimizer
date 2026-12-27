@@ -329,10 +329,14 @@ def test_preview_requires_bound_account_before_post() -> None:
 
 def test_preview_login_survives_renewal_not_reconnect_or_disconnect() -> None:
     token = response(raw_body="oauth_token=test&oauth_token_secret=fake")
-    reader, oauth, _, clock = adapter([token, response(ACCOUNTS), token, token], configured="bound")
+    reader, oauth, _, clock = adapter(
+        [token, response(ACCOUNTS), response({"PreviewOrderResponse": preview()}), token, token],
+        configured="bound",
+    )
     login = reader.preview_session_id()
-    clock.now += timedelta(minutes=91)
-    reader.list_accounts()
+    clock.now += timedelta(hours=2)
+    preview_id, _ = reader.preview_order(BUY, CLIENT, "bound", login)
+    assert preview_id == "234"
     assert reader.preview_session_id() == login
     oauth.start()
     oauth.verify("123456")

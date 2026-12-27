@@ -25,7 +25,8 @@ uv run uvicorn app.main:app --host 127.0.0.1 --port 8000 --env-file .env
 ```
 
 - App creation, startup, and status GETs never contact E\*TRADE.
-- OAuth state is held in backend memory only and discarded on shutdown (restarts require re-authorization). First durable account binding happens on the first successful sync.
+- Completed OAuth access survives backend reloads via the OS keyring (Linux Secret Service/KWallet, macOS Keychain or Windows Credential Manager). Use the same OS user and an unlocked keyring. If unavailable, the backend warns and runs memory-only; there is no plaintext fallback. A pending verifier exchange must be restarted after reload.
+- The next requested broker operation renews access after two hours idle. Sign in again at midnight US Eastern or if authorization is rejected. Restoring access never restores an order preview. First durable account binding happens on the first successful sync.
 - Canonical ITOT and IVV look-through is registered by default for manual `POST /api/v1/market-data/exposures/refresh`; startup, cache reads, and portfolio sync do not fetch it. See `docs/01_functional_specification.md` and `docs/02_technical_specification.md`.
 - This is a single-user local app: backend runtime logs are unrestricted and may include full E\*TRADE requests, responses, and payloads for debugging.
 

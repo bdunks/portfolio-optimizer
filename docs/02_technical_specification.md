@@ -114,8 +114,8 @@ Only the backend holds E\*TRADE credentials and talks to E\*TRADE. Validate untr
 
 - Configured via `ETRADE_CONSUMER_KEY`, `ETRADE_CONSUMER_SECRET`, and optional `ETRADE_ACCOUNT_ID_KEY` in process environment (e.g. `uvicorn --env-file .env`). App construction, startup, and local status GETs never contact E\*TRADE.
 - `POST /api/v1/auth/etrade/start` fetches a temporary request token (`oauth_callback="oob"`) and returns `{authorize_url}`.
-- `POST /api/v1/auth/etrade/verify` exchanges the user's `oauth_verifier` for an access token/secret held in backend process memory only (discarded on shutdown). Authentication does not create a durable account binding; first binding publishes atomically on the first complete sync.
-- E\*TRADE tokens idle-timeout after 2 hours (auto-renew via `GET /oauth/renew_access_token` when idle > 90 min) and hard-expire at midnight US Eastern. `GET /api/v1/auth/etrade/status` reports live session state.
+- `POST /api/v1/auth/etrade/verify` exchanges the one-use verifier. Only the completed access token, secret, last activity and original expiry persist, in the OS keyring scoped to the production consumer and configured account (`d-0123`, amending `d-0011`). If unavailable warn and continue in memory; never use plaintext files or SQLite. Restore locally with a new preview session identity. Pending tokens stay in memory. Authentication does not create a durable account binding; first binding publishes atomically on the first complete sync.
+- `GET /api/v1/auth/etrade/status` reports local grant state without renewing or recording activity. `idle_expires_at` marks inactivity, not logout: after ≥2 hours idle set `renewal_due` and renew via `GET /oauth/renew_access_token` before the next requested read or explicit preview. Never extend the original next America/New_York midnight deadline (`expires_at`). Discard expired, rejected (HTTP 401) or unsuccessfully renewed grants. No background keepalive or replay.
 - E\*TRADE `accountName` is display-only (blank/absent falls back to `"E*TRADE account"`).
 
 ### 5.2 Read sync & publication (`POST /api/v1/portfolio/sync`)
@@ -221,9 +221,9 @@ All routes live under `/api/v1` (except `/health`) and return the error envelope
 | Endpoint | Contract |
 | --- | --- |
 | `GET /health` | API and schema readiness |
-| `GET /api/v1/auth/etrade/status` | In-memory E\*TRADE OAuth session and expiry status (`account_id_key` is always `null`) |
+| `GET /api/v1/auth/etrade/status` | Local E\*TRADE OAuth session, renewal and expiry status (`account_id_key` is always `null`) |
 | `POST /api/v1/auth/etrade/start` | Fetch OAuth 1.0a request token (`oob`) and return `authorize_url` |
-| `POST /api/v1/auth/etrade/verify` | Exchange `oauth_verifier` for in-memory access credentials |
+| `POST /api/v1/auth/etrade/verify` | Exchange `oauth_verifier` for backend-only access credentials |
 | `POST /api/v1/portfolio/sync` | Accept `{request_id: UUID, scope?: "all" | "holdings" | "transactions"}`; HTTP 202 with `{operation_id, status_url}` |
 | `GET /api/v1/portfolio/sync/operations/active` | Current sync operation or null in `operation` |
 | `GET /api/v1/portfolio/sync/operations/{operation_id}` | State (`active`, `completed`, `failed`), scope, stage, structured error or result `{generation, status: "complete", as_of, coverage, account, omitted_tickers: string[]}` |

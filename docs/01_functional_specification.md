@@ -146,6 +146,7 @@ Show confirmed results, outstanding commitments and remaining provisional allowa
 
 Start from the latest usable local snapshot. Steps 1 and 2 are independent manual actions, not prerequisites to repeat before each plan.
 
+After you connect E*TRADE, the backend can restore the completed login from the OS keyring across reloads. After two hours idle, the next requested broker operation renews access without a background sync. Sign in again at midnight US Eastern or if authorization fails. A restart does not restore a pending login or an order preview (`d-0123`).
 Use one split button on Overview. Start with **Sync All**. Selecting an item runs it and makes it the next primary action in this browser. Planning uses the saved inputs without waiting for any sync or warning about different read times (d-0122). Financial validation still applies.
 
 1. **Sync All:** Read the managed account’s 30-day transaction history, then balances, positions, and exact per-position lots. As the final broker read, fetch quotes for the newly validated holdings and eligible unheld BUY candidates. Keep the last decoded row per transaction ID and skip rows dated after the local history end date; skipped rows do not block sync or enter the snapshot. Use investable cash (`Computed.cashAvailableForInvestment`) and settled cash (`Computed.settledCashForInvestment`); if the balance has no broker as-of, label the snapshot using the response receipt time. Validate everything required before publishing atomically.

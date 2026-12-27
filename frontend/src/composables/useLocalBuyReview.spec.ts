@@ -73,15 +73,14 @@ it('does not query E*TRADE status in a non-E*TRADE workspace', async () => {
   expect(review.localReviewBlock.value).not.toBeNull();
 });
 
-it.each([
-  ['idle expiry', '2026-07-10T03:59:55Z', 5_000, 'Check the managed E*TRADE connection'],
-  ['hard session expiry', '2026-07-10T05:00:00Z', 10_000, 'Check the managed E*TRADE connection'],
-] as const)('withdraws local review at %s without polling', async (_, idle, delay, reason) => {
-  const review = await prepare(idle);
+it('keeps local review past idle renewal and withdraws it at midnight without polling', async () => {
+  const review = await prepare('2026-07-10T03:59:55Z');
   await review.checkConnection();
-  vi.advanceTimersByTime(delay - 1);
+  vi.advanceTimersByTime(5_000);
+  expect(review.localReviewBlock.value).toBeNull();
+  vi.advanceTimersByTime(4_999);
   expect(review.localReviewBlock.value).toBeNull();
   vi.advanceTimersByTime(1);
-  expect(review.localReviewBlock.value).toContain(reason);
+  expect(review.localReviewBlock.value).toContain('Check the managed E*TRADE connection');
   expect(review.fetcher).toHaveBeenCalledTimes(2);
 });

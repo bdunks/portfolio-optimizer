@@ -15,8 +15,10 @@ from zoneinfo import ZoneInfo
 import pytest
 import requests
 from fastapi.testclient import TestClient
+from keyring.backends.chainer import ChainerBackend
 from requests.adapters import BaseAdapter, HTTPAdapter
 
+from app.broker.etrade_credentials import system_keyring
 from app.broker.etrade_factory import build_etrade_services_from_env
 from app.broker.etrade_oauth import EtradeOAuthService
 from app.broker.etrade_read import EtradeReadAdapter
@@ -24,6 +26,52 @@ from app.dependencies import AppOverrides
 from app.main import create_app
 from app.services.errors import AppError
 from tests.test_support import AppFactory
+
+
+class FakeKeyring:
+    priority = 2
+
+    def __init__(self) -> None:
+        self.entries: dict[tuple[str, str], str] = {}
+        self.fail_writes = False
+
+    def get_password(self, service: str, username: str) -> str | None:
+        return self.entries.get((service, username))
+
+    def set_password(self, service: str, username: str, password: str) -> None:
+        if self.fail_writes:
+            raise RuntimeError("keyring-private-error")
+        self.entries[service, username] = password
+
+    def delete_password(self, service: str, username: str) -> None:
+        self.entries.pop((service, username), None)
+
+
+@pytest.fixture(autouse=True)
+def fake_keyring(monkeypatch: pytest.MonkeyPatch) -> FakeKeyring:
+    class FakeOSKeyring(FakeKeyring):
+        __module__ = "keyring.backends.SecretService"
+        priority = 1
+
+    backend = FakeOSKeyring()
+    monkeypatch.setattr("keyring.get_keyring", ChainerBackend)
+    monkeypatch.setattr("keyring.backend.get_all_keyring", lambda: [FakeKeyring(), backend])
+    return backend
+
+
+@pytest.fixture
+def configured_etrade(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ETRADE_CONSUMER_KEY", "consumer-key-test")
+    monkeypatch.setenv("ETRADE_CONSUMER_SECRET", "consumer-secret-test")
+    monkeypatch.setenv("ETRADE_ACCOUNT_ID_KEY", "synthetic-test-account")
+
+
+def test_keyring_uses_only_os_storage_from_chain(
+    fake_keyring: FakeKeyring, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert system_keyring() is fake_keyring
+    monkeypatch.setattr("keyring.get_keyring", FakeKeyring)
+    assert system_keyring() is None
 
 
 def test_default_transport_sends_an_oauth_signed_request_through_http_adapter(
@@ -435,49 +483,203 @@ def test_oauth_api_flow_signs_requests_and_keeps_sync_manual(
     assert all(value not in caplog.text for value in forbidden)
 
 
-def test_oauth_tokens_are_not_persisted_or_restored_after_restart(
-    app_factory: AppFactory, tmp_path: Path
-) -> None:
-    database_path = tmp_path / "oauth-memory-only.sqlite3"
+def _configured_services(
+    clock: FixedClock, transport: StubAdapter
+) -> tuple[EtradeOAuthService, EtradeReadAdapter]:
+    return build_etrade_services_from_env(transport=transport, oauth_clock=clock) or pytest.fail(
+        "Expected configured services"
+    )
+
+
+@pytest.fixture
+def saved_grant(configured_etrade: None) -> FixedClock:
     clock = FixedClock(datetime(2026, 11, 5, 16, 0, tzinfo=UTC))
-    service, _, _ = _service(
+    service, _ = _configured_services(
         clock,
-        [
-            _token_response("request-public-token", "request-private-secret"),
-            _token_response("access-private-token", "access-private-secret"),
-        ],
+        StubAdapter([_token_response("request", "secret"), _token_response("original", "secret")]),
     )
-    app = app_factory(
-        database_url=f"sqlite:///{database_path}",
-        etrade_oauth=service,
+    service.start()
+    service.verify("123456")
+    service.close()
+    return clock
+
+
+@pytest.mark.parametrize("setting", ["ETRADE_CONSUMER_KEY", "ETRADE_ACCOUNT_ID_KEY"])
+def test_restored_grant_is_scoped_to_consumer_and_account(
+    saved_grant: FixedClock, setting: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(setting, "different")
+    service, _ = _configured_services(saved_grant, StubAdapter([]))
+    assert not service.status()["authenticated"]
+    service.close()
+
+
+@pytest.mark.parametrize("case", ["expired", "future", "malformed"])
+def test_invalid_saved_grant_is_discarded_without_publishing_its_timestamps(
+    saved_grant: FixedClock, fake_keyring: FakeKeyring, case: str
+) -> None:
+    if case == "expired":
+        saved_grant.now = datetime(2026, 11, 6, 5, 0, tzinfo=UTC)
+    elif case == "future":
+        saved_grant.now -= timedelta(minutes=1)
+    else:
+        fake_keyring.entries[next(iter(fake_keyring.entries))] = "malformed"
+    service, _ = _configured_services(saved_grant, StubAdapter([]))
+    assert service.status()["status"] == "unauthenticated"
+    assert service.status()["expires_at"] is None
+    assert not fake_keyring.entries
+    service.close()
+
+
+def test_late_401_cannot_erase_a_renewed_grant_across_reloads(saved_grant: FixedClock) -> None:
+    transport = StubAdapter([_token_response("rotated", "new-secret"), _response(401)])
+    service, _ = _configured_services(saved_grant, transport)
+    with service.auth_for_read() as stale:
+        saved_grant.now += timedelta(hours=3)
+        service.auth_for_read().close()
+        assert stale.get("https://api.etrade.com/v1/accounts/list").status_code == 401
+    assert _oauth_parameters(transport.calls[0])["oauth_token"] == "original"
+    service.close()
+
+    after = StubAdapter([_response(204)])
+    restored, reader = _configured_services(saved_grant, after)
+    assert reader.list_accounts() == ()
+    assert _oauth_parameters(after.calls[0])["oauth_token"] == "rotated"
+    assert restored.status()["expires_at"] == datetime(2026, 11, 6, 5, 0, tzinfo=UTC)
+    restored.close()
+
+
+def test_restart_restores_only_completed_keyring_access(
+    app_factory: AppFactory,
+    tmp_path: Path,
+    configured_etrade: None,
+    fake_keyring: FakeKeyring,
+) -> None:
+    database_path = tmp_path / "oauth-keyring.sqlite3"
+    clock = FixedClock(datetime(2026, 11, 5, 16, 0, tzinfo=UTC))
+    service, reader = _configured_services(
+        clock,
+        StubAdapter(
+            [
+                _token_response("request-public-token", "request-private-secret"),
+                _token_response("access-private-token", "access-private-secret"),
+                _response(204),
+                _token_response("pending-token", "pending-secret"),
+            ]
+        ),
     )
+    app = app_factory(database_url=f"sqlite:///{database_path}", etrade_oauth=service)
     with TestClient(app, base_url="http://localhost") as client:
         assert client.post("/api/v1/auth/etrade/start").status_code == 200
-        assert (
-            client.post("/api/v1/auth/etrade/verify", json={"verifier": "246810"}).status_code
-            == 200
-        )
+        verified = client.post("/api/v1/auth/etrade/verify", json={"verifier": "246810"})
+        assert verified.status_code == 200
+        expires_at = verified.json()["expires_at"]
+        login = reader.preview_session_id()
+        clock.now += timedelta(hours=1)
+        assert reader.list_accounts() == ()
+        assert client.post("/api/v1/auth/etrade/start").status_code == 200
 
     forbidden = (
         "consumer-secret-test",
+        "request-public-token",
         "request-private-secret",
-        "access-private-token",
-        "access-private-secret",
+        "pending-token",
+        "pending-secret",
         "246810",
+        login,
     )
+    assert all(value not in entry for value in forbidden for entry in fake_keyring.entries.values())
     database_bytes = database_path.read_bytes()
-    assert all(value.encode() not in database_bytes for value in forbidden)
-
-    fresh_service, _, calls = _service(clock, [])
-    restarted = app_factory(
-        database_url=f"sqlite:///{database_path}",
-        etrade_oauth=fresh_service,
+    assert all(
+        value.encode() not in database_bytes
+        for value in (*forbidden, "access-private-token", "access-private-secret")
     )
+
+    clock.now += timedelta(hours=2)
+    tripwire = StubAdapter([])
+    fresh_service, _ = _configured_services(clock, tripwire)
+    restarted = app_factory(database_url=f"sqlite:///{database_path}", etrade_oauth=fresh_service)
     with TestClient(restarted, base_url="http://localhost") as client:
         status = client.get("/api/v1/auth/etrade/status").json()
-        assert status["status"] == "unauthenticated"
-        assert status["authenticated"] is False
-        assert calls == []
+        assert status["status"] == "authenticated"
+        assert status["last_activity_at"] == "2026-11-05T17:00:00Z"
+        assert status["expires_at"] == expires_at
+        assert status["renewal_due"] is True
+        assert status["pending_expires_at"] is None
+        assert (
+            client.post("/api/v1/auth/etrade/verify", json={"verifier": "123456"}).status_code
+            == 409
+        )
+        with pytest.raises(AppError) as stale:
+            fresh_service.auth_for_read(expected_session_id=login)
+        assert stale.value.code == "etrade_preview_session"
+        assert tripwire.calls == []
+
+
+@pytest.mark.parametrize("idle", [timedelta(), timedelta(hours=2)])
+def test_broker_authentication_rejection_invalidates_stored_access(
+    configured_etrade: None, idle: timedelta
+) -> None:
+    clock = FixedClock(datetime(2026, 11, 5, 16, 0, tzinfo=UTC))
+    transport = StubAdapter(
+        [
+            _token_response("request-token", "request-secret"),
+            _token_response("access-token", "access-secret"),
+            _response(401),
+        ]
+    )
+    service, reader = _configured_services(clock, transport)
+    try:
+        service.start()
+        service.verify("123456")
+        clock.now += idle
+        with pytest.raises(AppError) as error:
+            reader.list_accounts()
+        assert error.value.status_code == 502
+        endpoint = "/oauth/renew_access_token" if idle else "/v1/accounts/list"
+        assert urlsplit(str(transport.calls[-1].url)).path == endpoint
+        assert service.status()["status"] == "expired"
+    finally:
+        service.close()
+
+    fresh_service, _ = _configured_services(clock, StubAdapter([]))
+    try:
+        with pytest.raises(AppError) as required:
+            fresh_service.auth_for_read()
+        assert required.value.code == "etrade_auth_required"
+    finally:
+        fresh_service.close()
+
+
+def test_keyring_save_failure_keeps_access_only_in_memory(
+    configured_etrade: None, fake_keyring: FakeKeyring, caplog: pytest.LogCaptureFixture
+) -> None:
+    clock = FixedClock(datetime(2026, 11, 5, 16, 0, tzinfo=UTC))
+    service, reader = _configured_services(
+        clock,
+        StubAdapter(
+            [
+                _token_response("request-token", "request-secret"),
+                _token_response("access-token", "access-secret"),
+                _response(204),
+            ]
+        ),
+    )
+    fake_keyring.fail_writes = True
+    try:
+        service.start()
+        assert service.verify("123456")["authenticated"] is True
+        assert reader.list_accounts() == ()
+        assert "continuing in memory" in caplog.text
+        assert "keyring-private-error" not in caplog.text
+    finally:
+        service.close()
+
+    fresh_service, _ = _configured_services(clock, StubAdapter([]))
+    try:
+        assert fresh_service.status()["status"] == "unauthenticated"
+    finally:
+        fresh_service.close()
 
 
 def test_default_and_unconfigured_auth_never_fall_back_to_network(
@@ -703,7 +905,8 @@ def test_reauthorization_status_keeps_active_session_and_reports_pending_expiry(
         service.close()
 
 
-def test_renewal_idle_boundaries_activity_and_hard_expiry() -> None:
+@pytest.mark.parametrize("renewal_body", ["", "Access Token has been renewed\n"])
+def test_idle_access_renews_on_read_but_never_after_original_midnight(renewal_body: str) -> None:
     initial = datetime(2026, 11, 5, 16, 0, tzinfo=UTC)
     clock = FixedClock(initial)
     service, _, calls = _active_service(
@@ -711,47 +914,44 @@ def test_renewal_idle_boundaries_activity_and_hard_expiry() -> None:
         [
             _token_response("request-token", "request-secret"),
             _token_response("access-token", "access-secret"),
-            _token_response("rotated-access-token", "rotated-access-secret"),
+            _response(200, text=renewal_body),
+            _response(204),
         ],
     )
-    original_expiry = service.status()["expires_at"]
+    deadline = datetime(2026, 11, 6, 5, 0, tzinfo=UTC)
+    try:
+        clock.now = initial + timedelta(hours=2, seconds=-1)
+        assert service.status()["renewal_due"] is False
+        service.auth_for_read().close()
+        assert len(calls) == 2
 
-    clock.now = initial + timedelta(minutes=90)
-    assert service.status()["renewal_due"] is False
-    service.auth_for_read()
-    assert len(calls) == 2
+        clock.now += timedelta(seconds=1)
+        idle = service.status()
+        assert idle["authenticated"] is True
+        assert idle["renewal_due"] is True
+        assert idle["last_activity_at"] == initial
+        assert len(calls) == 2
 
-    clock.now += timedelta(seconds=1)
-    assert service.status()["renewal_due"] is True
-    service.auth_for_read()
-    assert len(calls) == 3
-    assert calls[2].url == "https://api.etrade.com/oauth/renew_access_token"
-    renewal_auth = _oauth_parameters(calls[2])
-    assert renewal_auth["oauth_token"] == "access-token"
-    assert renewal_auth["oauth_signature_method"] == "HMAC-SHA1"
-    renewed_status = service.status()
-    assert renewed_status["last_activity_at"] == clock.now
-    assert renewed_status["expires_at"] == original_expiry
-    assert renewed_status["renewal_due"] is False
+        with service.auth_for_read() as session:
+            assert session.get("https://api.etrade.com/v1/accounts/list").status_code == 204
+        assert calls[2].url == "https://api.etrade.com/oauth/renew_access_token"
+        assert _oauth_parameters(calls[2])["oauth_token"] == "access-token"
+        assert _oauth_parameters(calls[3])["oauth_token"] == "access-token"
+        renewed = service.status()
+        assert renewed["last_activity_at"] == clock.now
+        assert renewed["expires_at"] == deadline
+        assert renewed["renewal_due"] is False
 
-    clock.now += timedelta(minutes=45)
-    service.record_activity()
-    last_activity = clock.now
-    clock.now = last_activity + timedelta(minutes=90)
-    service.auth_for_read()
-    assert len(calls) == 3
-    assert service.status()["renewal_due"] is False
-
-    clock.now = last_activity + timedelta(hours=2)
-    expired = service.status()
-    assert expired["status"] == "expired"
-    assert expired["authenticated"] is False
-    assert expired["last_activity_at"] == last_activity
-    with pytest.raises(AppError) as error:
-        service.auth_for_read()
-    assert error.value.status_code == 401
-    assert len(calls) == 3
-    service.close()
+        clock.now = deadline - timedelta(seconds=1)
+        assert service.status()["authenticated"] is True
+        clock.now = deadline
+        with pytest.raises(AppError) as expired:
+            service.auth_for_read()
+        assert expired.value.code == "etrade_auth_expired"
+        assert service.status()["status"] == "expired"
+        assert len(calls) == 4
+    finally:
+        service.close()
 
 
 def test_malformed_renewal_response_expires_tokens_without_extending_activity(
@@ -768,7 +968,7 @@ def test_malformed_renewal_response_expires_tokens_without_extending_activity(
             _response(200, text="oauth_token"),
         ],
     )
-    clock.now += timedelta(minutes=90, seconds=1)
+    clock.now += timedelta(hours=2)
 
     with pytest.raises(AppError) as error:
         service.auth_for_read()
@@ -797,29 +997,6 @@ def test_malformed_renewal_response_expires_tokens_without_extending_activity(
     service.close()
 
 
-def test_empty_body_renewal_retains_active_tokens() -> None:
-    initial = datetime(2026, 11, 5, 16, 0, tzinfo=UTC)
-    clock = FixedClock(initial)
-    service, _, calls = _active_service(
-        clock,
-        [
-            _token_response("request-token", "request-secret"),
-            _token_response("access-token", "access-secret"),
-            _response(200),
-        ],
-    )
-    clock.now += timedelta(minutes=90, seconds=1)
-
-    session = service.auth_for_read()
-    session.close()
-    status = service.status()
-    assert status["status"] == "authenticated"
-    assert status["last_activity_at"] == clock.now
-    assert status["renewal_due"] is False
-    assert len(calls) == 3
-    service.close()
-
-
 def test_oauth_dependency_debug_logging_does_not_expose_credentials(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
@@ -837,7 +1014,7 @@ def test_oauth_dependency_debug_logging_does_not_expose_credentials(
     started = service.start()
     assert parse_qs(urlsplit(started["authorize_url"]).query)["token"] == ["request-public-token"]
     service.verify("246810")
-    clock.now += timedelta(minutes=90, seconds=1)
+    clock.now += timedelta(hours=2)
 
     session = service.auth_for_read()
     try:
@@ -855,6 +1032,11 @@ def test_oauth_dependency_debug_logging_does_not_expose_credentials(
         "https://api.etrade.com/oauth/renew_access_token",
         "https://api.etrade.com/v1/future-read?count=200",
     ]
+    rotated = _oauth_parameters(calls[-1])
+    assert rotated["oauth_token"] == "rotated-access-token"
+    assert rotated["oauth_signature"] == _expected_signature(
+        calls[-1], consumer_secret="consumer-secret-test", token_secret="rotated-access-secret"
+    )
     assert "OAuth request-token request completed (HTTP 200)" in caplog.text
     assert "OAuth access-token request completed (HTTP 200)" in caplog.text
     assert "OAuth renew-access-token request completed (HTTP 200)" in caplog.text
@@ -886,7 +1068,7 @@ def test_renewal_failure_expires_tokens_and_hides_broker_body(
             _response(500, text="oauth_token_secret=upstream-secret-marker"),
         ],
     )
-    clock.now += timedelta(minutes=90, seconds=1)
+    clock.now += timedelta(hours=2)
     with pytest.raises(AppError) as error:
         service.auth_for_read()
     assert error.value.status_code == 502

@@ -26,7 +26,7 @@ export function useLocalBuyReview(store: ReturnType<typeof useWorkspaceStore>) {
       verifyEtradeAuth.pending
     )
       return NaN;
-    return Math.min(Date.parse(auth.expires_at ?? ''), Date.parse(auth.idle_expires_at ?? ''));
+    return Date.parse(auth.expires_at ?? '');
   });
   const expired = ref(true);
   watch(

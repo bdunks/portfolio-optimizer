@@ -1605,10 +1605,10 @@ class EtradeReadAdapter:
         total_attempts = _MAX_TRANSIENT_RETRIES + 1
         response: requests.Response | None = None
         for attempt in range(total_attempts):
+            self._pace_request()
             session = self._oauth.auth_for_read()
             request_started: float | None = None
             try:
-                self._pace_request()
                 request_started = self._monotonic_clock()
                 recorder = self.recorder
                 ticket = recorder.begin() if recorder else None

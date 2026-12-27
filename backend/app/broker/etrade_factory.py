@@ -13,6 +13,7 @@ from datetime import datetime
 from requests.adapters import BaseAdapter
 from sqlalchemy.orm import Session, sessionmaker
 
+from app.broker.etrade_credentials import AccessStore, system_keyring
 from app.broker.etrade_oauth import EtradeOAuthService
 from app.broker.etrade_read import EtradeReadAdapter
 
@@ -39,8 +40,13 @@ def build_etrade_services_from_env(
     if account_id_key is not None and not account_id_key.strip():
         account_id_key = None
 
+    backend = system_keyring()
     oauth = EtradeOAuthService(
-        consumer_key, consumer_secret, transport=transport, clock=oauth_clock
+        consumer_key,
+        consumer_secret,
+        transport=transport,
+        clock=oauth_clock,
+        store=AccessStore(backend, consumer_key, account_id_key) if backend is not None else None,
     )
 
     try:

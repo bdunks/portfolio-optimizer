@@ -19,7 +19,6 @@ type ReadinessInput = {
   portfolio: PortfolioResponse | null;
   activePolicy: ActivePolicy | null;
   resourceFreshness?: Partial<WorkspaceResourceFreshness>;
-  syncPending?: boolean;
   runPending?: boolean;
   resourceReadsPending?: boolean;
   openSavedRunPending?: boolean;
@@ -166,10 +165,7 @@ export function selectWorkspaceReadiness(input: ReadinessInput) {
     portfolio?.status === 'ready' ? (portfolio.unrefreshed_tickers ?? []) : [];
   const unpricedTickers = portfolio?.status === 'ready' ? (portfolio.unpriced_tickers ?? []) : [];
   const pending = Boolean(
-    input.syncPending ||
-    input.runPending ||
-    input.openSavedRunPending ||
-    input.resourceReadsPending,
+    input.runPending || input.openSavedRunPending || input.resourceReadsPending,
   );
   return {
     dataReady,

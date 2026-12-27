@@ -76,13 +76,6 @@ def lots(
 ) -> dict[str, Any]:
     sync_state = session.get(SyncState, 1)
     account = session.get(Account, 1)
-    position_mark_source = (
-        account is not None
-        and account.source.upper() == "ETRADE"
-        and sync_state is not None
-        and sync_state.complete
-        and sync_state.coverage.get("quotes") is False
-    )
     cache_status = get_lot_cache_status(session).model_dump()
     source_generation = (
         sync_state.current_generation if sync_state is not None and sync_state.complete else None
@@ -105,6 +98,15 @@ def lots(
     active = session.scalar(select(Policy).where(Policy.id == 1))
     securities = {s.id: s for s in session.scalars(select(Security)).all()}
     quotes = {q.security_id: q for q in session.scalars(select(CurrentQuote)).all()}
+    position_mark_source = (
+        account is not None
+        and account.source.upper() == "ETRADE"
+        and sync_state is not None
+        and sync_state.complete
+        and sync_state.prices_updated_at is None
+        and not quotes
+        and sync_state.coverage.get("quotes") is False
+    )
     positions = (
         {
             position.security_id: position

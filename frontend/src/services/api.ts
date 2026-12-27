@@ -10,6 +10,7 @@ import type {
   ApiSuccessResponse,
   ErrorEnvelope,
   HealthResponse,
+  SyncRequest,
   LotPageResponse,
   OptimizerExportJSONResponse,
   OperationAccepted,
@@ -250,12 +251,12 @@ export function createApiClient(fetchOverride?: typeof fetch) {
     });
   }
 
-  function syncPortfolio(id: string) {
+  function syncPortfolio(id: string, scope?: SyncRequest['scope']) {
     return jsonRequest({
       operation: 'POST /api/v1/portfolio/sync',
       path: '/api/v1/portfolio/sync',
       method: 'POST',
-      body: { request_id: id },
+      body: scope ? { request_id: id, scope } : { request_id: id },
     });
   }
 

@@ -298,10 +298,6 @@ export type OperationAccepted = {
   "status_url": string;
 };
 
-export type OperationRequest = {
-  "request_id": string;
-};
-
 export type OptimizerActiveOperationResponse = {
   "starts_available": boolean;
   "operation": OptimizerOperationResponse | null;
@@ -733,10 +729,16 @@ export type StockExitResponse = {
 export type SyncOperationResponse = {
   "operation_id": string;
   "status_url": string;
+  "scope": "all" | "holdings" | "transactions";
   "status": "active" | "completed" | "failed";
   "stage"?: string | null;
   "result"?: SyncResponseDTO | null;
   "error"?: ErrorEnvelope | null;
+};
+
+export type SyncRequest = {
+  "request_id": string;
+  "scope"?: "all" | "holdings" | "transactions";
 };
 
 export type SyncResponseDTO = {
@@ -954,7 +956,7 @@ export interface ApiOperations {
   "POST /api/v1/portfolio/sync": {
     path: Record<never, never>;
     query: Record<never, never>;
-    request: OperationRequest;
+    request: SyncRequest;
     responses: {
       "202": OperationAccepted;
       "403": ErrorEnvelope;

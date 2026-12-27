@@ -619,6 +619,24 @@ def test_order_budget_repair_upgrades_early_0014_schema(tmp_path: Path) -> None:
         engine.dispose()
 
 
+def test_existing_sync_operations_default_to_all(tmp_path: Path) -> None:
+    engine = create_database_engine(f"sqlite:///{tmp_path / 'sync-scope.sqlite3'}")
+    try:
+        _upgrade_schema(engine, "0015_repair_order_budget")
+        with engine.begin() as connection:
+            connection.exec_driver_sql(
+                "INSERT INTO sync_operation (id, correlation_id, status) VALUES ('old', 'request', 'completed')"
+            )
+        upgrade_database(engine)
+        with engine.connect() as connection:
+            assert (
+                connection.scalar(text("SELECT scope FROM sync_operation WHERE id = 'old'"))
+                == "all"
+            )
+    finally:
+        engine.dispose()
+
+
 def test_fresh_migration_schema_matches_current_sqlalchemy_metadata(tmp_path: Path) -> None:
     migrated = create_database_engine(f"sqlite:///{tmp_path / 'fresh.sqlite3'}")
     reference = create_database_engine("sqlite:///:memory:")
@@ -631,14 +649,14 @@ def test_fresh_migration_schema_matches_current_sqlalchemy_metadata(tmp_path: Pa
         migrated_schema.pop(("table", "current_tax_lot"))
         reference_schema.pop(("table", "current_tax_lot"))
         # SQLite appends nullable columns with different whitespace in sqlite_master.
-        for table in ("sync_state", "current_quote", "policy"):
+        for table in ("sync_state", "current_quote", "policy", "sync_operation"):
             key = ("table", table)
             assert migrated_schema.pop(key).split() == reference_schema.pop(key).split()
         assert migrated_schema == reference_schema
         with migrated.connect() as connection:
             assert (
                 connection.scalar(text("SELECT version_num FROM alembic_version"))
-                == "0015_repair_order_budget"
+                == "0016_sync_scope"
             )
             lot_columns = {
                 str(row[1])
@@ -1107,7 +1125,7 @@ def test_alembic_cli_uses_private_protected_engine_and_environment_url(tmp_path:
             assert connection.scalar(text("PRAGMA busy_timeout")) == 5000
             assert (
                 connection.scalar(text("SELECT version_num FROM alembic_version"))
-                == "0015_repair_order_budget"
+                == "0016_sync_scope"
             )
     finally:
         engine.dispose()

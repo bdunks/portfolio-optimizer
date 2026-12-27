@@ -98,12 +98,13 @@
           >
             <p v-if="portfolio?.sync.omitted_tickers?.length" class="policy-wash-note">
               Tax lots were unavailable for {{ portfolio.sync.omitted_tickers.join(', ') }}. Current
-              allocation excludes these holdings. Sync Portfolio in
+              allocation excludes these holdings. Choose Holdings or Sync All in
               <RouterLink class="underline" to="/">Overview</RouterLink> to retry.
             </p>
             <p v-if="portfolio?.unpriced_tickers?.length" class="policy-wash-note">
-              Current weights need prices for {{ portfolio.unpriced_tickers.join(', ') }}. Use
-              Refresh Prices in <RouterLink class="underline" to="/">Overview</RouterLink>.
+              Current weights need prices for {{ portfolio.unpriced_tickers.join(', ') }}. Choose
+              Prices from the sync menu in
+              <RouterLink class="underline" to="/">Overview</RouterLink>.
             </p>
             <p v-if="confirmedPortfolio?.unassigned_tickers.length" class="policy-wash-note">
               Holdings without a sleeve in the saved policy:

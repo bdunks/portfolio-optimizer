@@ -249,11 +249,6 @@ async function count() {
         <TransitionBudgetTable :budget="liveBudget" report />
       </template>
       <p v-else class="m-0 text-sm">{{ missingLiveBudget }}</p>
-      <p class="m-0 text-sm">
-        After external trades, we recommend Sync Portfolio in Overview before planning again. You
-        can continue without it. Refresh Prices alone does not update holdings, lots, cash or wash
-        history.
-      </p>
       <p v-if="canPlanAfterCount" class="m-0 text-sm">
         When you’re ready, use Plan Next Batch under New plan.
       </p>

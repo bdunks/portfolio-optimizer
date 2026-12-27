@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.broker.protocol import ReadOnlyBroker
 from app.db.models import SyncOperation
-from app.schemas import OperationAccepted, SyncOperationResponse
+from app.schemas import OperationAccepted, SyncOperationResponse, SyncScope
 from app.services.errors import AppError
 from app.services.operation_admission import OperationAdmission
 from app.services.sync import sync_portfolio
@@ -49,11 +49,20 @@ class SyncOperations:
             ):
                 _interrupt(row)
 
-    def _reserve(self, operation_id: str, correlation_id: str, busy: bool, available: bool) -> bool:
+    def _reserve(
+        self, operation_id: str, scope: SyncScope, correlation_id: str, busy: bool, available: bool
+    ) -> bool:
         with self._sessions.begin() as session:
             if not busy and available:
                 session.connection(execution_options={"sqlite_begin_mode": "IMMEDIATE"})
-            if session.get(SyncOperation, operation_id) is not None:
+            existing = session.get(SyncOperation, operation_id)
+            if existing is not None:
+                if existing.scope != scope:
+                    raise AppError(
+                        "sync_scope_conflict",
+                        "This request ID already belongs to a different sync action.",
+                        status_code=409,
+                    )
                 return False
             if busy:
                 raise AppError(
@@ -67,24 +76,29 @@ class SyncOperations:
                     details={"available": False},
                 )
             session.add(
-                SyncOperation(id=operation_id, correlation_id=correlation_id, status="active")
+                SyncOperation(
+                    id=operation_id, scope=scope, correlation_id=correlation_id, status="active"
+                )
             )
             return True
 
     async def start(
         self,
         request_id: UUID,
+        scope: SyncScope,
         correlation_id: str,
         broker: ReadOnlyBroker | None,
         publication_hook: Callable[[], None] | None,
     ) -> OperationAccepted:
         return await self._admission.start(
-            str(request_id), self._accept(request_id, correlation_id, broker, publication_hook)
+            str(request_id),
+            self._accept(request_id, scope, correlation_id, broker, publication_hook),
         )
 
     async def _accept(
         self,
         request_id: UUID,
+        scope: SyncScope,
         correlation_id: str,
         broker: ReadOnlyBroker | None,
         publication_hook: Callable[[], None] | None,
@@ -96,13 +110,14 @@ class SyncOperations:
             if await asyncio.to_thread(
                 self._reserve,
                 str(request_id),
+                scope,
                 correlation_id,
                 self.active is not None,
                 broker is not None,
             ):
                 assert broker is not None
                 self.active = SyncOperationResponse(
-                    **accepted.model_dump(), status="active", stage="Reading account"
+                    **accepted.model_dump(), scope=scope, status="active", stage="Reading account"
                 )
                 self._task = asyncio.create_task(
                     self._run(self.active, correlation_id, broker, publication_hook)
@@ -130,6 +145,7 @@ class SyncOperations:
                 operation_id=str(operation.operation_id),
                 publication_hook=publication_hook,
                 report=report,
+                scope=operation.scope,
             )
         except AppError:
             # The failure and Activity event were committed together by sync_portfolio.
@@ -152,6 +168,7 @@ class SyncOperations:
             return SyncOperationResponse.model_validate(
                 {
                     **_accepted(operation_id).model_dump(),
+                    "scope": row.scope,
                     "status": row.status,
                     "result": row.result,
                     "error": row.error,

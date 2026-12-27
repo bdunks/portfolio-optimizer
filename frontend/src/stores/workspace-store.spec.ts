@@ -180,12 +180,14 @@ it('recovers sync progress after reload and refreshes the published generation w
     Promise.resolve({
       operation_id,
       status_url: '/sync',
+      scope: 'holdings' as const,
       status: 'active' as const,
       stage: 'Reading tax lots for holding 3',
     });
   status.mockImplementationOnce(reading).mockImplementationOnce(reading);
   const first = workspace(client).store;
-  const pending = first.syncPortfolio();
+  const pending = first.syncPortfolio('holdings');
+  await first.syncPortfolio('transactions');
   await vi.advanceTimersByTimeAsync(0);
   expect(first.syncStage).toBe('Reading tax lots for holding 3');
   first.$dispose();
@@ -195,10 +197,11 @@ it('recovers sync progress after reload and refreshes the published generation w
   const observed = reloaded.observeSync();
   await vi.advanceTimersByTimeAsync(0);
   expect(reloaded.actionState.syncPortfolio.pending).toBe(true);
+  expect(reloaded.activeSyncScope).toBe('holdings');
   expect(reloaded.syncStage).toBe('Reading tax lots for holding 3');
   await vi.runAllTimersAsync();
   await observed;
-  expect(start).toHaveBeenCalledTimes(1);
+  expect(start).toHaveBeenCalledExactlyOnceWith(expect.any(String), 'holdings');
   expect(status.mock.calls.every(([id]) => id === start.mock.calls[0]![0])).toBe(true);
   expect(reloaded.portfolio?.sync.generation).toBe(2);
   expect(reloaded.actionState.syncPortfolio.pending).toBe(false);
@@ -217,6 +220,7 @@ it('checks a lost start response by ID and keeps the previous portfolio on broke
       Promise.resolve({
         operation_id,
         status_url: '/sync',
+        scope: 'all',
         status: 'failed',
         error: {
           code: 'broker_sync_failed',
@@ -269,6 +273,7 @@ function transitionWorkspace(overrides: Partial<ApiClient> = {}) {
       Promise.resolve({
         operation_id,
         status_url: '/sync',
+        scope: 'all',
         status: 'completed',
         result: {
           generation: ++generation,
@@ -1264,55 +1269,73 @@ it('refreshes prices without syncing and makes an old run stale in the same gene
   expect(store.currentRunView).toBe('current');
 });
 
-it('retires an unreadable price conflict only after the recovered sync publication can be read', async () => {
-  const error = new ApiError(
-    'etrade_pricing_inputs_changed',
-    'Inputs changed',
-    null,
-    'price-conflict',
-    409,
-  );
-  const readError = new ApiError('unavailable', 'Portfolio read failed');
-  const statusError = new ApiError('network_error', 'Sync status unavailable');
-  const synced = { ...portfolio, sync: { ...portfolio.sync, generation: 2 } };
-  const getPortfolio = vi
-    .fn<ApiClient['getPortfolio']>()
-    .mockResolvedValueOnce(portfolio)
-    .mockRejectedValueOnce(readError)
-    .mockRejectedValueOnce(readError)
-    .mockResolvedValue(synced);
-  const refreshPrices = vi.fn<ApiClient['refreshPrices']>().mockRejectedValue(error);
-  const syncPortfolio = vi
-    .fn<ApiClient['syncPortfolio']>()
-    .mockRejectedValue(new ApiError('network_error', 'Sync start response lost'));
-  const { client } = transitionWorkspace({ getPortfolio, refreshPrices, syncPortfolio });
-  vi.spyOn(client, 'getSyncOperation').mockRejectedValueOnce(statusError);
-  const { store } = workspace(client);
-  try {
-    await store.ensureInitialWorkspace();
-    await expect(store.refreshPrices()).rejects.toBe(error);
-    expect(store.actionState.loadPortfolio.error).toBe(readError);
-    expect(store.priceRefreshOutcome).toBe('conflict');
+it.each(['all', 'holdings'] as const)(
+  'reconciles a prior price conflict after recovering a %s sync',
+  async (scope) => {
+    const error = new ApiError(
+      'etrade_pricing_inputs_changed',
+      'Inputs changed',
+      null,
+      'price-conflict',
+      409,
+    );
+    const readError = new ApiError('unavailable', 'Portfolio read failed');
+    const statusError = new ApiError('network_error', 'Sync status unavailable');
+    const synced = { ...portfolio, sync: { ...portfolio.sync, generation: 2 } };
+    const getPortfolio = vi
+      .fn<ApiClient['getPortfolio']>()
+      .mockResolvedValueOnce(portfolio)
+      .mockRejectedValueOnce(readError)
+      .mockRejectedValueOnce(readError)
+      .mockResolvedValue(synced);
+    const refreshPrices = vi.fn<ApiClient['refreshPrices']>().mockRejectedValue(error);
+    const syncPortfolio = vi
+      .fn<ApiClient['syncPortfolio']>()
+      .mockRejectedValue(
+        scope === 'all'
+          ? new ApiError('network_error', 'Sync start response lost')
+          : new ApiError('sync_operation_busy', 'Sync already running', null, 'busy', 409),
+      );
+    const { client } = transitionWorkspace({
+      getPortfolio,
+      refreshPrices,
+      syncPortfolio,
+      getActiveSyncOperation: () =>
+        Promise.resolve({
+          operation: { operation_id: 'other-tab', status_url: '/sync', status: 'active', scope },
+        }),
+    });
+    const readStatus = client.getSyncOperation!;
+    vi.spyOn(client, 'getSyncOperation')
+      .mockRejectedValueOnce(statusError)
+      .mockImplementation(async (id) => ({ ...(await readStatus(id)), scope }));
+    const { store } = workspace(client);
+    try {
+      await store.ensureInitialWorkspace();
+      await expect(store.refreshPrices()).rejects.toBe(error);
+      expect(store.actionState.loadPortfolio.error).toBe(readError);
+      expect(store.priceRefreshOutcome).toBe('conflict');
 
-    await expect(store.syncPortfolio()).rejects.toBe(statusError);
-    expect(store.actionState.refreshPrices.error).toBe(error);
-    await store.observeSync();
-    expect(store.priceRefreshOutcome).toBe('conflict');
-    expect(store.actionState.refreshPrices.error).toBe(error);
-    expect(store.actionState.loadPortfolio.error).toBe(readError);
-    expect(store.portfolio).toEqual(portfolio);
+      await expect(store.syncPortfolio('all')).rejects.toBe(statusError);
+      expect(store.actionState.refreshPrices.error).toBe(error);
+      await store.observeSync();
+      expect(store.priceRefreshOutcome).toBe('conflict');
+      expect(store.actionState.refreshPrices.error).toBe(error);
+      expect(store.actionState.loadPortfolio.error).toBe(readError);
+      expect(store.portfolio).toEqual(portfolio);
 
-    await store.refreshWorkspace();
-    expect(store.portfolio).toEqual(synced);
-    expect(store.priceRefreshOutcome).toBeNull();
-    expect(store.actionState.refreshPrices.error).toBeNull();
-    expect(store.actionState.loadPortfolio.error).toBeNull();
-    expect(refreshPrices).toHaveBeenCalledTimes(1);
-    expect(syncPortfolio).toHaveBeenCalledTimes(1);
-  } finally {
-    store.$dispose();
-  }
-});
+      await store.refreshWorkspace();
+      expect(store.portfolio).toEqual(synced);
+      expect(store.priceRefreshOutcome).toBe(scope === 'all' ? null : 'conflict');
+      expect(store.actionState.refreshPrices.error).toBe(scope === 'all' ? null : error);
+      expect(store.actionState.loadPortfolio.error).toBeNull();
+      expect(refreshPrices).toHaveBeenCalledTimes(1);
+      expect(syncPortfolio).toHaveBeenCalledTimes(1);
+    } finally {
+      store.$dispose();
+    }
+  },
+);
 it.each(['unconfirmed', 'published'] as const)(
   'distinguishes a %s price POST from a failed local read without replaying the POST',
   async (outcome) => {
@@ -1493,7 +1516,12 @@ it('reconciles an observed terminal sync policy conflict without reposting', asy
   const winnerPolicy = { ...previousPolicy, policy_revision_id: 'changed-policy' };
   const winner = { ...prior, sync: { ...prior.sync, last_error_code: code } };
   const failedRead = new ApiError('unavailable', 'Saved policy read failed');
-  const active = { operation_id: 'synthetic', status_url: '/sync', status: 'active' } as const;
+  const active = {
+    operation_id: 'synthetic',
+    status_url: '/sync',
+    scope: 'all',
+    status: 'active',
+  } as const;
   const getSyncOperation = vi.fn<ApiClient['getSyncOperation']>().mockResolvedValue({
     ...active,
     status: 'failed',

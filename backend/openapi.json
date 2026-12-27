@@ -2051,21 +2051,6 @@
         "title": "OperationAccepted",
         "type": "object"
       },
-      "OperationRequest": {
-        "additionalProperties": false,
-        "properties": {
-          "request_id": {
-            "format": "uuid",
-            "title": "Request Id",
-            "type": "string"
-          }
-        },
-        "required": [
-          "request_id"
-        ],
-        "title": "OperationRequest",
-        "type": "object"
-      },
       "OptimizerActiveOperationResponse": {
         "additionalProperties": false,
         "properties": {
@@ -4870,6 +4855,15 @@
               }
             ]
           },
+          "scope": {
+            "enum": [
+              "all",
+              "holdings",
+              "transactions"
+            ],
+            "title": "Scope",
+            "type": "string"
+          },
           "stage": {
             "anyOf": [
               {
@@ -4898,9 +4892,35 @@
         "required": [
           "operation_id",
           "status_url",
+          "scope",
           "status"
         ],
         "title": "SyncOperationResponse",
+        "type": "object"
+      },
+      "SyncRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "request_id": {
+            "format": "uuid",
+            "title": "Request Id",
+            "type": "string"
+          },
+          "scope": {
+            "default": "all",
+            "enum": [
+              "all",
+              "holdings",
+              "transactions"
+            ],
+            "title": "Scope",
+            "type": "string"
+          }
+        },
+        "required": [
+          "request_id"
+        ],
+        "title": "SyncRequest",
         "type": "object"
       },
       "SyncResponseDTO": {
@@ -8939,7 +8959,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/OperationRequest"
+                "$ref": "#/components/schemas/SyncRequest"
               }
             }
           },

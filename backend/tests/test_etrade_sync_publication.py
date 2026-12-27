@@ -1275,7 +1275,7 @@ def test_etrade_candidate_quote_publication_rejects_concurrent_policy_save(
             save_policy_during_quote[0] = True
             rejected = sync_result(client, failed=True)
             assert rejected["code"] == "etrade_sync_policy_changed"
-            assert "retry Sync Portfolio" in rejected["message"]
+            assert "retry Sync All" in rejected["message"]
             assert rejected["details"]["retry_sync"] is True
             assert _financial_signature(factory) == published
             assert (
@@ -1779,6 +1779,114 @@ def test_order_check_uses_persisted_binding_without_portfolio_sync(
         engine.dispose()
 
 
+def test_holdings_sync_keeps_history_and_prices_without_requesting_either(
+    app_factory: AppFactory, tmp_path: Path
+) -> None:
+    holdings = _http_responses(
+        position_rows=(_position(shares=Decimal(3)),),
+        lot_rows=(_lot(shares=Decimal(3)),),
+        balance_cash_usd=Decimal(50),
+    )
+    candidate = _quote("ITOT", timestamp=_epoch_seconds(NOW))
+    app, engine, factory, transport, _ = _publication_app(
+        app_factory,
+        tmp_path,
+        [*_successful_cycle(candidate_quotes=(candidate,)), holdings[0], *holdings[2:]],
+        phase_c_worker=optimize_worker,
+    )
+    try:
+        with TestClient(app, base_url="http://localhost:8000") as client:
+            activate_test_policy(client, candidate_ticker="ITOT")
+            sync_result(client)
+            before = client.get("/api/v1/portfolio").json()
+            calls = len(transport.calls)
+            sync_result(client, scope="holdings")
+            assert len(transport.calls) - calls == 4
+            current = client.get("/api/v1/portfolio").json()
+            assert current["cash_usd"] == "50"
+            assert current["positions"][0]["shares"] == "3"
+            assert client.get("/api/v1/lots").json()["items"][0]["remaining_shares"] == "3"
+            assert current["positions"][0]["quote_as_of"] == before["positions"][0]["quote_as_of"]
+            assert current["positions"][0]["market_value_usd"] == "300.75"
+            assert current["prices_updated_at"] == before["prices_updated_at"]
+            assert current["coverage"] == before["coverage"]
+            with factory() as session:
+                assert session.scalar(select(BrokerTransaction)) is not None
+            planned = terminal_operation(client, start_fresh(client, HISTORY_END))
+            assert planned["status"] == "completed", planned
+    finally:
+        engine.dispose()
+
+
+def test_holdings_sync_does_not_price_a_new_holding_from_broker_value(
+    app_factory: AppFactory, tmp_path: Path
+) -> None:
+    position = _position("BBB", position_id="202")
+    product = position["Product"]
+    assert isinstance(product, dict)
+    product["cusip"] = "987654321"
+    holdings = _http_responses(position_rows=(position,))
+    app, engine, _, _, _ = _publication_app(
+        app_factory, tmp_path, [*_successful_cycle(), holdings[0], *holdings[2:]]
+    )
+    try:
+        with TestClient(app, base_url="http://localhost:8000") as client:
+            sync_result(client)
+            sync_result(client, scope="holdings")
+            current = client.get("/api/v1/portfolio").json()
+            assert current["unpriced_tickers"] == ["BBB"]
+            [lot] = client.get("/api/v1/lots?ticker=BBB").json()["items"]
+            assert lot["current_price_usd"] is None
+            assert lot["unrealized_pl_usd"] is None
+            assert lot["unrealized_pl_pct"] is None
+            assert current["coverage"]["quotes"] is False
+            assert current["portfolio_total_usd"] is None
+    finally:
+        engine.dispose()
+
+
+def test_transaction_sync_only_reads_history_and_keeps_holdings_and_marks(
+    app_factory: AppFactory, tmp_path: Path
+) -> None:
+    responses = [
+        *_http_responses(),
+        _response(_quote_response(_quote("AAA", timestamp=_epoch_seconds(NOW)))),
+        *_http_responses(transaction_rows=(_transaction(),))[:2],
+    ]
+    app, engine, factory, transport, _ = _publication_app(app_factory, tmp_path, responses)
+    try:
+        with TestClient(app, base_url="http://localhost:8000") as client:
+            sync_result(client)
+            before = client.get("/api/v1/portfolio").json()
+            calls = len(transport.calls)
+            payload = {"request_id": str(uuid4()), "scope": "transactions"}
+            path = "/api/v1/portfolio/sync"
+            completed = terminal_operation(client, client.post(path, json=payload))
+            assert completed["status"] == "completed"
+            assert completed["scope"] == "transactions"
+            conflict = client.post(path, json={**payload, "scope": "all"})
+            assert conflict.status_code == 409
+            assert len(transport.calls) - calls == 2
+            with factory() as session:
+                assert session.scalars(select(BrokerTransaction)).one().amount_usd == Decimal(
+                    "-10.25"
+                )
+            current = client.get("/api/v1/portfolio").json()
+            for key in (
+                "positions",
+                "as_of",
+                "cash_usd",
+                "settled_buying_power_usd",
+                "prices_updated_at",
+            ):
+                assert current[key] == before[key]
+            assert current["sync"]["completed_at"] == before["sync"]["completed_at"]
+            assert current["sync"]["generation"] > before["sync"]["generation"]
+            assert client.get("/api/v1/lots").json()["items"]
+    finally:
+        engine.dispose()
+
+
 def test_refresh_prices_updates_overview_and_new_runs_without_syncing(
     app_factory: AppFactory, tmp_path: Path
 ) -> None:
@@ -2139,7 +2247,7 @@ def test_newly_configured_candidate_requires_another_sync(
             assert blocked["status"] == "failed"
             assert blocked["reason"] == "etrade_planning_mark_unavailable"
             assert blocked["details"]["tickers"] == ["ITOT"]
-            assert "Sync Portfolio" in blocked["message"]
+            assert "Sync All" in blocked["message"]
             assert urlsplit(transport.calls[-1].url or "").path == "/v1/market/quote/AAA"
     finally:
         engine.dispose()

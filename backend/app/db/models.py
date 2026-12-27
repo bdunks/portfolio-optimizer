@@ -262,6 +262,7 @@ class SyncOperation(Base):
     status: Mapped[str] = mapped_column(String(16), nullable=False)
     result: Mapped[dict[str, Any] | None] = mapped_column(JSON)
     error: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    scope: Mapped[str] = mapped_column(String(16), nullable=False, server_default="all")
 
 
 class SyncState(Base):

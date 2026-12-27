@@ -286,7 +286,9 @@
               <div class="grid min-w-0 gap-1">
                 <h2 class="m-0! break-words text-foreground text-base font-semibold leading-snug">
                   <Badge as="span" variant="info" class="activity-category-badge text-sm">{{
-                    eventCategoryLabel(event.event_type)
+                    event.event_type === 'sync'
+                      ? syncEventLabel(event)
+                      : eventCategoryLabel(event.event_type)
                   }}</Badge>
                 </h2>
                 <p class="m-0 break-all text-xs text-muted-foreground">
@@ -454,6 +456,15 @@ function eventCategoryLabel(code: string): string {
   return EVENT_CATEGORY_LABELS.get(code) ?? 'Other activity event';
 }
 
+function syncEventLabel(event: ActivityEventResponse): string {
+  const details = event.details;
+  const scope =
+    details && typeof details === 'object' && !Array.isArray(details) ? details.scope : null;
+  if (scope === 'transactions') return 'Transactions sync';
+  if (scope === 'holdings') return 'Holdings sync';
+  return 'Sync All';
+}
+
 function eventSummary(event: ActivityEventResponse): string {
   const details = event.details;
   if (typeof details !== 'object' || details === null || Array.isArray(details)) {
@@ -476,7 +487,7 @@ function eventSummary(event: ActivityEventResponse): string {
   if (event.event_type === 'sync' && event.status.toLowerCase() === 'complete') {
     const generation = numberValue('generation');
     const source = textValue('source');
-    return `Portfolio sync completed${generation ? ` for generation ${generation}` : ''}${source ? ` from ${source}` : ''}. This records the sync outcome, not a current-state confirmation.`;
+    return `${syncEventLabel(event)} completed${generation ? ` for generation ${generation}` : ''}${source ? ` from ${source}` : ''}. This records the sync outcome, not a current-state confirmation.`;
   }
   if (event.event_type === 'production_optimizer_run') {
     return 'A plan was saved. It does not place orders or record trades.';

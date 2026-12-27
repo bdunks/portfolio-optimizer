@@ -78,17 +78,30 @@ test('Overview publishes a full sync through the operation API', async ({
   });
   await page.goto(transitionApp.baseUrl);
   // The synthetic broker provides one held quote refresh before the second snapshot.
-  await page.getByRole('button', { name: 'Refresh Prices' }).click();
+  await page.getByRole('button', { name: 'Choose sync action' }).click();
+  await page.getByRole('menuitem', { name: 'Prices', exact: true }).click();
   await expect(
     page.getByText('Held prices updated. Holdings, lots and cash are unchanged.'),
   ).toBeVisible();
   expect(syncRequests).toHaveLength(0);
-  const sync = page.getByRole('button', { name: 'Sync Portfolio', exact: true });
+  await expect(page.getByRole('button', { name: 'Prices', exact: true })).toBeVisible();
+  await page.reload();
+  await expect(page.getByRole('button', { name: 'Prices', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Choose sync action' }).press('Enter');
+  await expect(page.getByRole('menuitem')).toHaveText([
+    'Sync All',
+    'Prices',
+    'Transactions',
+    'Holdings',
+  ]);
+  const sync = page.getByRole('menuitem', { name: 'Sync All', exact: true });
   const accepted = page.waitForResponse(
     (r) => r.request().method() === 'POST' && new URL(r.url()).pathname === `${api}/portfolio/sync`,
   );
-  await sync.click();
-  expect((await accepted).status()).toBe(202);
+  await sync.press('Enter');
+  const response = await accepted;
+  expect(response.status()).toBe(202);
+  expect(response.request().postDataJSON()).toMatchObject({ scope: 'all' });
   await page.reload();
   await page.getByRole('button', { name: 'Data & connection', exact: true }).click();
   await page.getByText('Source timestamps', { exact: true }).press('Enter');
@@ -411,7 +424,8 @@ test('two local planning modes share one explicitly advanced provisional transit
   await expect(recent).toBeFocused();
   await nav('Overview');
   const refreshing = post(refresh);
-  await page.getByRole('button', { name: 'Refresh Prices' }).click();
+  await page.getByRole('button', { name: 'Choose sync action' }).click();
+  await page.getByRole('menuitem', { name: 'Prices', exact: true }).click();
   expect((await refreshing).ok()).toBe(true);
   const staleSummary = page.getByRole('region', { name: 'Stale plan · Read-only' });
   await expect(staleSummary).toContainText('Full portfolio · 2 orders · 2 sell lots');

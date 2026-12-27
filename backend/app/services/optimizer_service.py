@@ -137,7 +137,7 @@ def _unpriced_etrade_marks(inputs: FinancialInputs) -> list[str]:
 def _etrade_marks_unavailable(inputs: FinancialInputs, tickers: Sequence[str]) -> AppError:
     affected = sorted(set(tickers))
     held = {position.ticker for position in inputs.positions}
-    action = "Refresh Prices" if set(affected) <= held else "Sync Portfolio"
+    action = "Prices" if set(affected) <= held else "Sync All"
     return AppError(
         "etrade_planning_mark_unavailable",
         f"E*TRADE planning marks are missing or unusable for {', '.join(affected)}; run {action} before creating recommendations",

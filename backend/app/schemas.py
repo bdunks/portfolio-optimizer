@@ -302,6 +302,13 @@ class OperationRequest(StrictModel):
     request_id: UUID
 
 
+SyncScope = Literal["all", "holdings", "transactions"]
+
+
+class SyncRequest(OperationRequest):
+    scope: SyncScope = "all"
+
+
 class OptimizerRunInput(OperationRequest):
     mode: OptimizerMode = "orders_20"
     proposed_trade_date: date | None = None
@@ -396,6 +403,7 @@ class SyncResponseDTO(StrictModel):
 
 
 class SyncOperationResponse(OperationAccepted):
+    scope: SyncScope
     status: Literal["active", "completed", "failed"]
     stage: str | None = None
     result: SyncResponseDTO | None = None

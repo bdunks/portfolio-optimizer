@@ -16,8 +16,6 @@ export function useRecommendationPlan(store: ReturnType<typeof useWorkspaceStore
       activePolicy: store.activePolicy,
       resourceFreshness: store.resourceFreshness,
       resourceReadsPending: store.workspaceResourceLoadPending,
-      syncPending:
-        store.actionState.syncPortfolio.pending || store.actionState.refreshPrices?.pending,
       runPending: store.actionState.runOptimizer.pending,
       openSavedRunPending: store.actionState.openSavedRun.pending,
     }),
@@ -43,7 +41,6 @@ export function useRecommendationPlan(store: ReturnType<typeof useWorkspaceStore
       runPresentation.value.currentRunMatches &&
       store.currentRunView === 'current' &&
       !workspaceReadiness.value.unclassifiedHoldings &&
-      !store.actionState.syncPortfolio.pending &&
       !planBusy.value &&
       !runPresentation.value.reviewMutationPending &&
       linkageValid.value,

@@ -293,10 +293,12 @@ class EtradeReadAdapter:
         self._history_start_date = history_start_date
         self._history_end_date = history_end_date
 
-    def fetch_snapshot(self, report: Callable[[str], None] = lambda _: None) -> BrokerSnapshot:
-        """Read durable selection inputs briefly, then fetch one complete snapshot."""
-        if self._session_factory is None:
-            raise ValueError("fetch_snapshot requires a session factory")
+    def _sync_account(self) -> EtradeAccountCandidate:
+        bound_key = self._read_binding()
+        return self._resolve_account(self.list_accounts(), bound_key)
+
+    def fetch_sync_history(self, report: Callable[[str], None]) -> EtradeTransactionHistory:
+        account = self._sync_account()
         if self._history_start_date is None:
             history_end_date = current_eastern_trade_date(self._clock())
             history_start_date = history_end_date - timedelta(days=30)
@@ -304,9 +306,6 @@ class EtradeReadAdapter:
             history_start_date = self._history_start_date
             assert self._history_end_date is not None
             history_end_date = self._history_end_date
-        bound_key = self._read_binding()
-        accounts = self.list_accounts()
-        account = self._resolve_account(accounts, bound_key)
         report("Reading transactions")
         history = self._fetch_transactions(account, history_start_date, history_end_date)
         for record in history.records:
@@ -316,6 +315,16 @@ class EtradeReadAdapter:
                     f"E*TRADE transaction {record.transaction_id!r}: {record.coverage_issue}; "
                     "current state was not changed",
                 )
+        return history
+
+    def fetch_snapshot(
+        self, report: Callable[[str], None] = lambda _: None, *, include_history: bool = True
+    ) -> BrokerSnapshot:
+        """Read holdings and balances, optionally preceded by validated history."""
+        if self._session_factory is None:
+            raise ValueError("fetch_snapshot requires a session factory")
+        history = self.fetch_sync_history(report) if include_history else None
+        account = history.account if history else self._sync_account()
         report("Reading balances")
         balance = self._fetch_balances(account)
         report("Reading holdings")
@@ -332,17 +341,17 @@ class EtradeReadAdapter:
             coverage=CoverageInput(
                 positions=True,
                 lots=True,
-                transactions=history.coverage.transactions,
+                transactions=history.coverage.transactions if history else False,
                 balances=True,
                 quotes=False,
                 lookthrough=False,
-                transaction_history_start_date=history_start_date,
-                transaction_history_end_date=history_end_date,
+                transaction_history_start_date=history.requested_start_date if history else None,
+                transaction_history_end_date=history.requested_end_date if history else None,
             ),
             positions=list(portfolio.positions),
             lots=list(portfolio.lots),
             quotes=[],
-            transactions=list(history.transactions),
+            transactions=list(history.transactions) if history else [],
             balance_as_of_source_ms=balance.as_of_source,
             balance_received_at=balance.received_at,
         )
@@ -626,11 +635,11 @@ class EtradeReadAdapter:
 
     def check_position(self, ticker: str) -> PositionCheckResponse:
         if self._session_factory is None:
-            _fail("etrade_account_unbound", "Sync Portfolio first.", 409)
+            _fail("etrade_account_unbound", "Sync All first.", 409)
         with self._session_factory() as session:
             account_row = session.get(Account, 1)
             if not account_row or not account_row.broker_account_id_key:
-                _fail("etrade_account_unbound", "Sync Portfolio first.", 409)
+                _fail("etrade_account_unbound", "Sync All first.", 409)
             bound = account_row.broker_account_id_key
             held = session.execute(
                 select(CurrentPosition, Security)
@@ -788,9 +797,7 @@ class EtradeReadAdapter:
     def _order_account(self) -> EtradeAccountCandidate:
         bound = self._read_binding() if self._session_factory is not None else None
         if not bound and not self._configured_account_id_key:
-            _fail(
-                "etrade_account_unbound", "Sync Portfolio to bind the managed account first.", 409
-            )
+            _fail("etrade_account_unbound", "Sync All to bind the managed account first.", 409)
         return self._resolve_account(self.list_accounts(), bound)
 
     def preview_session_id(self) -> str:

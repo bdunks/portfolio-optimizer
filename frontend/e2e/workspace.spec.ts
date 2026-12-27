@@ -700,7 +700,7 @@ test('E*TRADE OAuth restarts after a pending reload and verifies without syncing
   });
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(seededApp.baseUrl);
-  const sync = page.getByRole('button', { name: 'Sync Portfolio' });
+  const sync = page.getByRole('button', { name: 'Sync All', exact: true });
   await expect(
     page.getByRole('heading', { name: 'Connect E*TRADE to get started.' }),
   ).toBeVisible();

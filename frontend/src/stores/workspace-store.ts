@@ -14,6 +14,7 @@ import { defineStore } from 'pinia';
 import type {
   ActivityPageResponse,
   HealthResponse,
+  SyncRequest,
   LotPageResponse,
   OptimizerRecommendationsResponse,
   OptimizerRunInput,
@@ -152,9 +153,7 @@ export function createWorkspaceStore(client: ApiClient = api) {
         optimizerControlsAvailable.value &&
         Boolean(currentRun.value?.mode) &&
         transitionPlanningAvailable.value &&
-        reviewState.currentRunView === 'current' &&
-        !actionState.syncPortfolio.pending &&
-        !actionState.refreshPrices.pending,
+        reviewState.currentRunView === 'current',
     );
     const proposedRunIsStale = computed(() => reviewState.currentRunView === 'stale');
 
@@ -372,10 +371,11 @@ export function createWorkspaceStore(client: ApiClient = api) {
           priceRefreshFailure.value === priceFailure
         ) {
           const nextUnrefreshed = unrefreshedKey(value);
-          const basisChanged =
-            value.sync.generation > (priceFailure.generation ?? 0) ||
+          const pricesChanged =
             (value.prices_updated_at && value.prices_updated_at !== priceFailure.pricesUpdatedAt) ||
             nextUnrefreshed !== priceFailure.unrefreshedTickers;
+          const basisChanged =
+            value.sync.generation > (priceFailure.generation ?? 0) || pricesChanged;
           const syncConfirmed =
             typeof priceFailure.supersedingSync === 'number' &&
             value.sync.complete &&
@@ -383,7 +383,7 @@ export function createWorkspaceStore(client: ApiClient = api) {
           if (
             priceFailure.published ||
             syncConfirmed ||
-            (basisChanged && !priceFailure.awaitingWinner)
+            (pricesChanged && !priceFailure.awaitingWinner)
           ) {
             priceRefreshFailure.value = null;
             actionState.refreshPrices.error = null;
@@ -565,18 +565,18 @@ export function createWorkspaceStore(client: ApiClient = api) {
 
     const sync = createWorkspaceSync(client);
     const syncPublishedGeneration = ref<number | null>(null);
-    async function trackSync(start: boolean) {
-      if (actionState.syncPortfolio.pending) return;
+    async function trackSync(start: boolean, scope?: SyncRequest['scope']) {
+      if (actionState.syncPortfolio.pending || (start && actionState.refreshPrices.pending)) return;
       const priorError = actionState.syncPortfolio.error;
       const priceFailure = priceRefreshFailure.value;
       const tracksSupersedingSync =
         priceFailure &&
         (sync.syncUnconfirmed.value
           ? priceFailure.supersedingSync === 'unconfirmed'
-          : start && priceFailure.awaitingWinner && priceFailure.supersedingSync === undefined);
+          : start && priceFailure.supersedingSync === undefined);
       syncPublishedGeneration.value = null;
       await perform('syncPortfolio', async (isCurrent) => {
-        const result = await sync.run(start).catch(async (error: unknown) => {
+        const result = await sync.run(start, scope).catch(async (error: unknown) => {
           if (isCurrent()) {
             if (tracksSupersedingSync && priceRefreshFailure.value === priceFailure) {
               if (sync.syncUnconfirmed.value) priceFailure.supersedingSync = 'unconfirmed';
@@ -592,7 +592,8 @@ export function createWorkspaceStore(client: ApiClient = api) {
           syncPublishedGeneration.value = result.generation;
           if (tracksSupersedingSync && priceRefreshFailure.value === priceFailure) {
             // Remember the completed generation even if its first local read fails.
-            priceFailure.supersedingSync = result.generation;
+            if (sync.syncScope.value === 'all') priceFailure.supersedingSync = result.generation;
+            else delete priceFailure.supersedingSync;
           }
           review.observeSourceGeneration(result.generation);
           await refreshWorkspace();
@@ -749,11 +750,9 @@ export function createWorkspaceStore(client: ApiClient = api) {
           portfolio: portfolio.value,
           activePolicy: activePolicy.value,
           resourceFreshness: resourceFreshness.value,
-          syncPending: actionState.syncPortfolio.pending,
           openSavedRunPending: actionState.openSavedRun.pending,
           resourceReadsPending:
             workspaceResourceLoadPending.value ||
-            actionState.refreshPrices.pending ||
             actionState.savePolicy.pending ||
             actionState.deleteActivity.pending,
         }).canRunOptimizer,
@@ -822,8 +821,11 @@ export function createWorkspaceStore(client: ApiClient = api) {
       loadOverviewLotCount,
       ensureInitialWorkspace,
       refreshWorkspace,
-      syncPortfolio: () => trackSync(true),
+      syncPortfolio: (scope?: SyncRequest['scope']) => trackSync(true, scope),
       observeSync: () => trackSync(false).catch(() => undefined),
+      activeSyncScope: computed(() =>
+        actionState.syncPortfolio.pending ? sync.syncScope.value : null,
+      ),
       syncStage: sync.syncStage,
       syncUnconfirmed: sync.syncUnconfirmed,
       syncPublishedGeneration,

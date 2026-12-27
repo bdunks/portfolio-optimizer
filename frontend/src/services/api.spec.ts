@@ -32,6 +32,22 @@ describe('typed local API transport', () => {
     expect(fetcher.mock.calls[1]?.[0]).toBe('/api/v1/lots?fractional=false&offset=0&limit=50');
   });
 
+  it.each(['all', 'transactions', 'holdings', undefined] as const)(
+    'sends the portfolio sync scope %s with the request ID',
+    async (scope) => {
+      const request_id = 'b29693c1-8aba-4f6a-b899-322eaf8c0f49';
+      const fetcher = vi.fn<typeof fetch>(() =>
+        Promise.resolve(jsonResponse({ operation_id: request_id, status_url: '/sync' }, 202)),
+      );
+      await createApiClient(fetcher).syncPortfolio(request_id, scope);
+
+      const [url, init] = fetcher.mock.calls[0]!;
+      expect(url).toBe('/api/v1/portfolio/sync');
+      expect(init?.method).toBe('POST');
+      expect(bodyJson(init)).toEqual(scope ? { request_id, scope } : { request_id });
+    },
+  );
+
   it('sends the UUID, mode and explicit empty selection with no deadline', async () => {
     const request_id = 'b29693c1-8aba-4f6a-b899-322eaf8c0f49';
     const status_url = `/api/v1/optimizer/operations/${request_id}`;

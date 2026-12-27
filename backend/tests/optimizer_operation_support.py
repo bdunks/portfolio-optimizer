@@ -26,8 +26,8 @@ def terminal_operation(client: TestClient, start: Response) -> dict[str, Any]:
         sleep(0.025)
 
 
-def sync_result(client: TestClient, *, failed: bool = False) -> dict[str, Any]:
-    start = client.post("/api/v1/portfolio/sync", json={"request_id": str(uuid4())})
+def sync_result(client: TestClient, *, failed: bool = False, scope: str = "all") -> dict[str, Any]:
+    start = client.post("/api/v1/portfolio/sync", json={"request_id": str(uuid4()), "scope": scope})
     operation = terminal_operation(client, start)
     assert operation["status"] == ("failed" if failed else "completed"), operation
     result: dict[str, Any] = operation["error" if failed else "result"]

@@ -17,10 +17,10 @@ from app.routers.responses import API_ERROR_RESPONSES
 from app.schemas import (
     ActiveSyncResponse,
     OperationAccepted,
-    OperationRequest,
     PortfolioResponse,
     PriceRefreshResponse,
     SyncOperationResponse,
+    SyncRequest,
 )
 from app.services.errors import AppError
 from app.services.financial_input_loader import load_financial_inputs
@@ -42,10 +42,14 @@ runtime_dependency = Depends(get_runtime)
     responses=API_ERROR_RESPONSES,
 )
 async def sync_endpoint(
-    payload: OperationRequest, request: Request, runtime: AppRuntime = runtime_dependency
+    payload: SyncRequest, request: Request, runtime: AppRuntime = runtime_dependency
 ) -> OperationAccepted:
     return await runtime.sync_operations.start(
-        payload.request_id, request.state.correlation_id, runtime.broker, runtime.publication_hook
+        payload.request_id,
+        payload.scope,
+        request.state.correlation_id,
+        runtime.broker,
+        runtime.publication_hook,
     )
 
 

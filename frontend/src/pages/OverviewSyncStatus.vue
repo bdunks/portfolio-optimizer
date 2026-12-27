@@ -45,8 +45,8 @@ const pricesEvidence = computed(() => {
 });
 const diagnostics = computed(() => {
   const actions = [
-    ['Sync Portfolio', store.actionState.syncPortfolio],
-    ['Refresh Prices', store.actionState.refreshPrices],
+    ['Portfolio sync', store.actionState.syncPortfolio],
+    ['Prices', store.actionState.refreshPrices],
     ['Load portfolio or policy', store.actionState.loadPortfolio],
     ['Load local API health', store.actionState.loadHealth],
     ['Check connection', store.actionState.loadEtradeAuthStatus],
@@ -66,9 +66,10 @@ const lastSyncCode = computed(() => store.portfolio?.sync.last_error_code);
   <template v-if="portfolio">
     <div>
       <h2 class="font-semibold">Held prices</h2>
-      <p id="overview-prices-scope" class="mt-1 leading-normal">
+      <p class="mt-1 leading-normal">
         <template v-if="etrade"
-          >Refresh Prices updates held quotes only. Last trades are not executable prices.</template
+          >Choose Prices to update held quotes only. Last trades are not executable
+          prices.</template
         >
         <template v-else>Price-only refresh is available for a synced E*TRADE portfolio.</template>
       </p>
@@ -127,7 +128,7 @@ const lastSyncCode = computed(() => store.portfolio?.sync.last_error_code);
           <dd class="ms-1 inline">{{ portfolio.prices_updated_at ?? 'Unavailable' }}</dd>
         </div>
         <div>
-          <dt class="inline">Sync finished</dt>
+          <dt class="inline">Holdings sync finished</dt>
           <dd class="ms-1 inline">{{ portfolio.sync.completed_at ?? 'Unavailable' }}</dd>
         </div>
       </dl>
@@ -164,7 +165,7 @@ const lastSyncCode = computed(() => store.portfolio?.sync.last_error_code);
         v-if="
           lastSyncCode &&
           !diagnostics.some(
-            ({ label, code }) => label === 'Sync Portfolio' && code === lastSyncCode,
+            ({ label, code }) => label === 'Portfolio sync' && code === lastSyncCode,
           )
         "
       >

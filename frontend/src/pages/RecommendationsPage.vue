@@ -54,11 +54,12 @@
               role="status"
             >
               Unclassified holdings remain included in account value, but are not assigned to a
-              sleeve or treated as equity, ETF, or cash. Review the broker classification and sync
-              again; new runs and re-solves are blocked until classification is supported.
+              sleeve or treated as equity, ETF, or cash. Review the broker classification, then
+              choose Holdings or Sync All in Overview. New runs and re-solves are blocked until
+              classification is supported.
             </p>
             <p v-else class="m-0 text-sm text-muted-foreground" role="status">
-              A new run requires a ready synchronized portfolio, healthy local API, and valid active
+              A new run requires a usable saved portfolio, a healthy local API, and a valid active
               policy.
             </p>
           </section>
@@ -77,7 +78,7 @@
             Missing prices block new plans until usable quotes are saved.
           </template>
           <template v-else>Plans can use the last usable quotes.</template>
-          To try again, use Refresh Prices on
+          To try again, choose Prices from the sync menu on
           <RouterLink to="/" class="font-semibold underline underline-offset-3">Overview</RouterLink
           >.
         </AlertDescription>

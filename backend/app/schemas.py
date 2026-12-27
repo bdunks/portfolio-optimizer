@@ -455,7 +455,7 @@ class OrderReviewResponse(StrictModel):
     shares: str
     estimated_unit_price_usd: str
     estimated_notional_usd: str
-    quote_as_of: datetime
+    quote_as_of: datetime | None
     quote_status: str | None
     proposed_trade_date: date
     cash_usd: str

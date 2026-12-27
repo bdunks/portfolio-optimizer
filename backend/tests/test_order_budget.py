@@ -163,13 +163,12 @@ def test_app_sale_preserves_other_counted_estimate(ticket: Ticket, sale: Verifie
         realized_lt_usd=prior.realized_lt_usd + Fraction(64, 3),
     )
     assert after.provisional.budget.opening == before.budget.opening
-    # The most recent advance is a fill, but the intervening estimate still fences review.
+    # An intervening estimate still fences preview resolution even after a verified fill.
     buy = next(leg["leg_id"] for leg in run["consolidated_legs"] if leg["side"] == "BUY")
-    response = ticket.client.post(
-        f"/api/v1/orders/{buy}/review",
-        json={"run_id": run["run_id"], "basket_revision": run["basket_revision"]},
-    )
-    assert response.json()["code"] == "stale_optimizer_input"
+    identity = OrderReviewInput(run_id=UUID(run["run_id"]), basket_revision=run["basket_revision"])
+    with ticket.sessions() as session, pytest.raises(AppError) as blocked:
+        resolve_order(session, buy, identity)
+    assert blocked.value.code == "stale_optimizer_input"
 
 
 def test_unverified_or_misbound_order_cannot_supply_a_loss(
@@ -330,8 +329,13 @@ def test_order_fill_does_not_mask_other_stale_inputs(
             clock=lambda: datetime.now(UTC),
         )
         refresh_prices(ticket.sessions, broker)
-    result = client.post(
-        f"/api/v1/orders/{buy}/review",
-        json={"run_id": review.run_id, "basket_revision": review.basket_revision},
-    )
-    assert result.json()["code"] == "stale_optimizer_input"
+    identity = OrderReviewInput(run_id=UUID(review.run_id), basket_revision=review.basket_revision)
+    with ticket.sessions() as session, pytest.raises(AppError) as blocked:
+        resolve_order(session, buy, identity)
+    assert blocked.value.code == "stale_optimizer_input"
+    message = blocked.value.message
+    if change == "new_quote":
+        assert "quote" in message
+        assert "managed transition has changed" not in message
+    else:
+        assert "managed transition has changed" in message

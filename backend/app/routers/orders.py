@@ -20,7 +20,7 @@ from app.schemas import (
     PositionCheckResponse,
 )
 from app.services.errors import AppError
-from app.services.optimizer_service import resolve_order
+from app.services.optimizer_service import read_order_ticket
 from app.services.order_preview import request_preview
 from app.services.order_recovery import list_submissions, observe_orders
 
@@ -137,7 +137,7 @@ def review_order(
     leg_id: str, payload: OrderReviewInput, session: Session = session_dependency
 ) -> OrderReviewResponse:
     with session.begin():
-        return resolve_order(session, leg_id, payload).review
+        return read_order_ticket(session, leg_id, payload)
 
 
 @router.post("/api/v1/orders/{leg_id}/preview", responses=API_ERROR_RESPONSES)

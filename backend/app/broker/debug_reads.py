@@ -8,19 +8,27 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import UTC, datetime
 from decimal import Decimal
+from html import unescape
 from pathlib import Path
 from threading import Lock
 from typing import Any
-from urllib.parse import parse_qsl, urlencode
+from urllib.parse import parse_qsl, unquote, urlencode
 from uuid import UUID, uuid4
 
 import requests
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
-_PRIVATE = re.compile(
+_ACCOUNT_PATH = re.compile(r"^/accounts/([^/?]+)/")
+_PRIVATE_TERMS = (
     r"^clientOrderId$|^previewId$|"
-    r"oauth|token|secret|password|credential|authorization|cookie|header|consumer.?key|api.?key|signature|bearer\s|marker=|^marker$",
+    r"oauth|token|secret|password|credential|authorization|cookie|consumer.?key|api.?key|signature|bearer\s|marker=|^marker$"
+)
+_PRIVATE = re.compile(_PRIVATE_TERMS + r"|header", re.IGNORECASE)
+_PRIVATE_TEXT = re.compile(
+    _PRIVATE_TERMS
+    + r"|client.?order.?id|preview.?id|account.?id|marker\b|basic\s+\S+"
+    + r"""|\b[\w-]*headers?[\w-]*["']?\s*[:=]|</?(?!header[\s/>])[\w-]*header[\w-]*\b""",
     re.IGNORECASE,
 )
 
@@ -53,7 +61,7 @@ def _pretty(value: object, indent: str = "", hidden: tuple[str, ...] = ()) -> st
 
 def _path(path: str) -> str:
     route, _, query = path.partition("?")
-    route = re.sub(r"^/accounts/[^/]+/", "/accounts/[account]/", route)
+    route = _ACCOUNT_PATH.sub("/accounts/[account]/", route)
     route = re.sub(r"/portfolio/.*", "/portfolio/[position]", route)
     safe = urlencode(
         [
@@ -94,6 +102,24 @@ def _load(path: Path) -> dict[str, Any]:
     return json.loads(path.read_text())
 
 
+def _response_text(content: bytes, path: str, hidden: set[str]) -> str | None:
+    try:
+        text = content.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return None
+    if re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", text):
+        return None
+    if account := _ACCOUNT_PATH.match(path):
+        hidden.add(account[1])
+    for identifier in sorted(hidden, key=len, reverse=True):
+        text = text.replace(identifier, "[redacted]")
+    # Unstructured data has no reliable field boundaries. Withhold ambiguous echoes in full.
+    check = unescape(unquote(text))
+    if _PRIVATE_TEXT.search(check) or any(identifier in check for identifier in hidden):
+        return None
+    return text
+
+
 def _entry(
     number: int,
     at: str,
@@ -128,12 +154,20 @@ def _entry(
         entry["outcome"] = "Timed out" if isinstance(result, requests.Timeout) else "Request failed"
     else:
         entry["outcome"] = f"HTTP {result.status_code}"
+        media_type = result.headers.get("Content-Type", "").partition(";")[0].strip().lower()
+        if re.fullmatch(r"[a-z0-9.+-]+/[a-z0-9.+-]+", media_type):
+            entry["content_type"] = media_type
         if result.content:
             try:
                 data = json.loads(result.content, parse_float=Decimal, object_hook=collect_ids)
                 entry["body"] = _pretty(data, hidden=tuple(sorted(hidden, key=len, reverse=True)))
             except ValueError:
-                entry["body"] = "Invalid or non-JSON body withheld."
+                text = _response_text(result.content, path, hidden)
+                if text is None:
+                    entry["body_withheld"] = True
+                    entry["body"] = "Sensitive or unreadable response body withheld."
+                else:
+                    entry["body"] = text
     return entry
 
 
@@ -215,7 +249,7 @@ class Recorder:
                 if session is not None:
                     _save(self.root / session["id"] / f"{number}.json", entry)
                     session["saved"] += 1
-                    if entry["body"] == "Invalid or non-JSON body withheld.":
+                    if entry.get("body_withheld"):
                         session["incomplete"] = True
             except Exception:  # noqa: BLE001 - diagnostics must not change the broker outcome
                 if session is not None:

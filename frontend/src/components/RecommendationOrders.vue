@@ -299,14 +299,12 @@
                 </p>
               </CollapsibleContent>
             </Collapsible>
-            <div
-              v-if="reviewableOrders.includes(leg)"
-              class="order-evidence pb-2 @min-[680px]:px-3"
-            >
+            <div class="order-evidence pb-2 @min-[680px]:px-3">
               <Button
                 type="button"
                 size="sm"
                 variant="outline"
+                :disabled="!reviewableOrders.includes(leg)"
                 :aria-label="`Review order · ${leg.side} ${leg.ticker} (#${leg.sequence})`"
                 :aria-expanded="review?.legId === leg.leg_id"
                 :aria-controls="review?.legId === leg.leg_id ? reviewId : undefined"
@@ -338,7 +336,9 @@
                 <p class="m-0 text-sm">Preview only · Placement is disabled.</p>
                 <p v-if="!review.error" role="status" class="m-0 text-sm text-muted-foreground">
                   {{
-                    review.result ? 'Frozen order details loaded.' : 'Loading local order review…'
+                    review.result
+                      ? 'Frozen order details. Current inputs are checked only when you request a preview.'
+                      : 'Loading local order review…'
                   }}
                 </p>
                 <ApiActionError :error="review.error" title="Order review unavailable" />
@@ -524,7 +524,10 @@ const visibleOrders = computed(() => {
 });
 const reviewId = useId();
 const reviewableOrders = computed(() =>
-  props.enableOrderReview && props.showOrders
+  props.enableOrderReview &&
+  props.showOrders &&
+  props.run.status === 'complete' &&
+  props.run.constraints_satisfied === true
     ? visibleOrders.value
         .filter(
           ({ leg, lots }) =>
@@ -532,6 +535,8 @@ const reviewableOrders = computed(() =>
             (leg.side === 'SELL'
               ? lots.length > 0
               : isOpeningCashFundedBuy(props.run, leg, selectedLegs.value) &&
+                Array.isArray(leg.details?.depends_on_leg_ids) &&
+                leg.details.depends_on_leg_ids.length === 0 &&
                 (compareReportedUsd(props.run.cash_before_usd, leg.estimated_notional_usd) ?? -1) >=
                   0),
         )

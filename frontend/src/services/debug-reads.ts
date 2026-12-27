@@ -14,6 +14,7 @@ export interface BrokerRead {
   operation: string;
   request: string;
   outcome: string;
+  content_type?: string;
   body: string;
 }
 

@@ -805,7 +805,7 @@ class EtradeReadAdapter:
         account = self._order_account()
         if account.account_id_key != account_key or not account.account_id:
             _fail("etrade_preview_account", "Cannot verify the managed preview account.", 409)
-        path = f"/accounts/{account.account_id_key}/orders/preview"
+        path = f"/accounts/{account.account_id_key}/orders/preview.json"
         # Preview is a single explicit POST, never part of the GET retry loop.
         self._pace_request()
         with self._oauth.auth_for_read(expected_session_id=login) as session:

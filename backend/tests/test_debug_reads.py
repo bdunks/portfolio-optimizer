@@ -54,6 +54,52 @@ def test_record_order_attempts_and_review_offline(tmp_path: Path) -> None:
     assert all(not p.stat().st_mode & 0o077 for p in tmp_path.rglob("*"))
 
 
+@pytest.mark.parametrize(
+    "body",
+    [
+        "<Error><previewId>private-value</previewId></Error>",
+        "Authorization: Bearer private-value",
+        "oauth_token=private-value",
+        "Request headers: private-value",
+        "<RequestHeaders>private-value</RequestHeaders>",
+        "binary\x00private-value",
+    ],
+)
+def test_unsafe_non_json_is_not_saved_or_displayed(tmp_path: Path, body: str) -> None:
+    recorder = Recorder(tmp_path)
+    api = client(recorder)
+    api.post(BASE + "/start", json={"name": "error"}).raise_for_status()
+    with recorder.inspect() as entries:
+        recorder.finish(recorder.begin(), "orders", "/orders", response(status=400, raw_body=body))
+    active = api.get(BASE).json()["active"]
+    assert active["incomplete"]
+    assert "withheld" in entries[0]["body"]
+    assert "private-value" not in str(entries)
+    assert "private-value" not in (tmp_path / active["id"] / "1.json").read_text()
+
+
+def test_record_account_list_error_with_header_markup(tmp_path: Path) -> None:
+    body = '<html><header class="header">Request header too large</header>Account list unavailable</html>'
+    recorder = Recorder(tmp_path)
+    api = client(recorder)
+    api.post(BASE + "/start", json={"name": "account listing"}).raise_for_status()
+    with recorder.inspect():
+        recorder.finish(
+            recorder.begin(),
+            "accounts",
+            "/accounts/list",
+            response(status=400, content_type="text/html", raw_body=body),
+        )
+    active = api.get(BASE).json()["active"]
+    assert not active["incomplete"]
+    sid = active["id"]
+    api.post(BASE + "/stop/" + sid).raise_for_status()
+    reads = api.get(BASE + "/sessions/" + sid).json()
+    assert reads[0]["request"] == "GET /v1/accounts/list"
+    assert reads[0]["content_type"] == "text/html"
+    assert reads[0]["body"] == body
+
+
 def test_storage_failure_preserves_broker_result(tmp_path: Path) -> None:
     reader, *_ = adapter([response(accounts(account("bound")))])
     reader.recorder = Recorder(tmp_path)

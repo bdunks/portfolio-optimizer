@@ -461,7 +461,7 @@ export type OrderReviewResponse = {
   "shares": string;
   "estimated_unit_price_usd": string;
   "estimated_notional_usd": string;
-  "quote_as_of": string;
+  "quote_as_of": string | null;
   "quote_status": string | null;
   "proposed_trade_date": string;
   "cash_usd": string;

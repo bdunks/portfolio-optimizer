@@ -37,6 +37,7 @@ from app.db.models import (
     RecommendationSelectedLot,
     Security,
     SyncState,
+    canonical_decimal,
 )
 from app.domain.allocation import resolve_holding
 from app.domain.decimal_math import (
@@ -2371,25 +2372,27 @@ def _review_portfolio_effects(raw: object) -> object:
     }
 
 
-def _order_after_verified_sales(
+def _inputs_before_verified_sales(
     session: Session, frozen: FinancialInputs, current: FinancialInputs
-) -> bool:
+) -> FinancialInputs | None:
     before, after = frozen.transition_budget, current.transition_budget
     if (
         before is None
         or after is None
+        or before.transition_id != after.transition_id
         or frozen.transition_revision is None
         or current.transition_revision is None
+        or not only_verified_sale_advances(
+            session, before.transition_id, frozen.transition_revision, current.transition_revision
+        )
     ):
-        return False
+        return None
     # Only counted amounts and revision can evolve. Both source checksums are derived.
     return replace(
         current,
         transition_revision=frozen.transition_revision,
         transition_budget=replace(after, counted=before.counted),
         source_checksum=frozen.source_checksum,
-    ) == frozen and only_verified_sale_advances(
-        session, before.transition_id, frozen.transition_revision, current.transition_revision
     )
 
 
@@ -2433,12 +2436,21 @@ def _current_preparation(
                 details={"basket_unchanged": True},
             ) from error
         raise
-    if not _run_inputs_match(run, prepared) and not (
-        for_order and _order_after_verified_sales(session, frozen_inputs, prepared.inputs)
-    ):
+    if not _run_inputs_match(run, prepared):
+        before_sales = (
+            _inputs_before_verified_sales(session, frozen_inputs, prepared.inputs)
+            if for_order
+            else None
+        )
+        if before_sales == frozen_inputs:
+            return prepared
         raise AppError(
             "stale_optimizer_input",
-            "The saved optimizer run no longer matches current account or policy inputs",
+            "The managed transition has changed since this plan was saved, such as by counting an estimate"
+            if for_order
+            and before_sales is None
+            and prepared.inputs.transition_revision != frozen_inputs.transition_revision
+            else "The saved optimizer run no longer matches current account, quote, wash history or policy inputs",
             status_code=409,
             details={"basket_unchanged": True},
         )
@@ -2475,34 +2487,150 @@ def check_independent_order(
     return standalone.evaluation, any(row.history_review is not None for row in assessments)
 
 
-def resolve_order(session: Session, leg_id: str, payload: OrderReviewInput) -> OrderProposal:
-    """Inspect a sealed proposal against local inputs, not executable broker terms."""
-    run = get_run(session, str(payload.run_id), expected_revision=payload.basket_revision)
+def check_order_plan(
+    session: Session, run_id: str, revision: int
+) -> tuple[Account, FinancialInputs, tuple[ConsolidatedLeg, ...], str]:
+    """Validate persisted plan authority without a solve, broker call or preview."""
+    run = get_run(session, run_id, expected_revision=revision)
     account = session.get(Account, 1)
     if account is None or account.source != "ETRADE" or not account.broker_account_id_key.strip():
         raise AppError(
             "account_unavailable", "A synced E*TRADE account is required", status_code=409
         )
-    latest = session.scalar(
-        select(ActivityEvent.details["run_id"].as_string())
-        .where(ActivityEvent.event_type == "production_optimizer_run")
-        .order_by(ActivityEvent.created_at.desc(), ActivityEvent.id.desc())
-        .limit(1)
-    )
-    if latest != run.id or run.proposed_trade_date != current_eastern_trade_date():
+    if run.proposed_trade_date != current_eastern_trade_date():
         raise AppError(
             "stale_order_plan",
-            "Review requires the latest plan for today's Eastern date",
+            "Broker preview requires a plan for today's Eastern date",
             status_code=409,
         )
     inputs, legs, _ = read_frozen_basket(session, run, account)
     inputs = _current_preparation(session, run, inputs, for_order=True).inputs
-    leg = next((row for row in legs if row.leg_id == leg_id), None)
-    if leg is None:
-        raise AppError("order_not_found", "Order not found in this plan", status_code=404)
     budget = inputs.transition_budget
     if budget is None or budget.tax_year != inputs.proposed_trade_date.year:
         raise _saved_input_error()
+    return account, inputs, legs, budget.transition_id
+
+
+def read_order_ticket(
+    session: Session, leg_id: str, payload: OrderReviewInput
+) -> OrderReviewResponse:
+    """Display the saved ticket without checking its eligibility for broker preview."""
+    run_id = str(payload.run_id)
+    run = get_run(session, run_id, expected_revision=payload.basket_revision)
+    inputs = _financial_inputs_for_saved_run(run, for_review=True)
+    if inputs.transition_budget is None:
+        raise AppError(
+            "order_budget_missing",
+            "Order review requires a frozen transition budget",
+            status_code=409,
+        )
+    if run.status != "COMPLETE" or run.metrics.get("constraints_satisfied") is not True:
+        raise _saved_input_error()
+    row = session.scalar(
+        select(RecommendationLeg)
+        .join(RecommendationGroup, RecommendationGroup.id == RecommendationLeg.group_id)
+        .where(
+            RecommendationLeg.id == leg_id,
+            RecommendationGroup.run_id == run_id,
+            RecommendationGroup.selected.is_(True),
+        )
+    )
+    if row is None:
+        raise AppError("order_not_found", "Order not found in this plan", status_code=404)
+    side = row.side
+    details = row.details
+    ticker = next(
+        (
+            security.identity.ticker
+            for security in inputs.securities
+            if security.security_id == row.security_id
+        ),
+        None,
+    )
+    if (
+        not ticker
+        or side not in ("BUY", "SELL")
+        or row.account_id != inputs.account.local_account_id
+        or row.shares <= 0
+        or not isinstance(details, dict)
+    ):
+        raise _saved_input_error()
+    lots = session.scalars(
+        select(RecommendationSelectedLot)
+        .where(
+            RecommendationSelectedLot.leg_id == leg_id, RecommendationSelectedLot.selected.is_(True)
+        )
+        .order_by(RecommendationSelectedLot.broker_lot_id)
+    ).all()
+    mark = (
+        planning_mark_fraction_from_inputs(inputs, ticker)
+        if inputs.uses_etrade_planning_marks
+        else None
+    )
+    cost = (mark if mark is not None else Fraction(row.estimated_unit_price_usd)) * Fraction(
+        row.shares
+    )
+    opening = inputs.account
+    if side == "BUY":
+        dependencies = details.get("depends_on_leg_ids")
+        if not isinstance(dependencies, list) or not all(
+            isinstance(value, str) for value in dependencies
+        ):
+            raise _saved_input_error()
+        if dependencies:
+            raise AppError(
+                "unsupported_order", "This BUY depends on sales in the plan", status_code=409
+            )
+        if cost <= 0 or cost > min(
+            Fraction(opening.cash_usd), Fraction(opening.settled_buying_power_usd)
+        ):
+            raise AppError(
+                "insufficient_order_funding",
+                "This BUY exceeds opening investable or settled cash",
+                status_code=409,
+            )
+    if (
+        side == "SELL"
+        and (
+            not lots
+            or any(lot.shares <= 0 for lot in lots)
+            or exact_sum(lot.shares for lot in lots) != row.shares
+        )
+    ) or (side == "BUY" and lots):
+        raise _saved_input_error()
+    quote = inputs.quote_for(ticker)
+    return OrderReviewResponse(
+        side=side,
+        lots=[OrderLot(lot_id=lot.broker_lot_id, shares=str(lot.shares)) for lot in lots],
+        estimated_gain_usd=canonical_decimal(
+            exact_sum((row.net_st_realized_usd, row.net_lt_realized_usd))
+        )
+        if side == "SELL"
+        else None,
+        run_id=run_id,
+        basket_revision=payload.basket_revision,
+        leg_id=leg_id,
+        ticker=ticker,
+        shares=str(row.shares),
+        estimated_unit_price_usd=str(row.estimated_unit_price_usd),
+        estimated_notional_usd=str(fraction_to_decimal(cost)),
+        quote_as_of=quote.as_of if quote is not None else None,
+        quote_status=quote.quote_status if quote is not None else None,
+        proposed_trade_date=inputs.proposed_trade_date,
+        cash_usd=str(opening.cash_usd),
+        settled_buying_power_usd=str(opening.settled_buying_power_usd),
+    )
+
+
+def resolve_order(session: Session, leg_id: str, payload: OrderReviewInput) -> OrderProposal:
+    """Inspect a sealed proposal against local inputs, not executable broker terms."""
+    run_id = str(payload.run_id)
+    account, inputs, legs, transition_id = check_order_plan(
+        session, run_id, payload.basket_revision
+    )
+    leg = next((row for row in legs if row.leg_id == leg_id), None)
+    if leg is None:
+        raise AppError("order_not_found", "Order not found in this plan", status_code=404)
     if leg.depends_on_leg_ids:
         raise AppError(
             "unsupported_order",
@@ -2517,17 +2645,18 @@ def resolve_order(session: Session, leg_id: str, payload: OrderReviewInput) -> O
     evaluation, gap = check_independent_order(inputs, leg)
     gain = None
     if leg.side == "SELL":
-        st, lt = evaluation.realized_st_exact_usd, evaluation.realized_lt_exact_usd
-        if st is None or lt is None:
+        if evaluation.realized_st_exact_usd is None or evaluation.realized_lt_exact_usd is None:
             raise _saved_input_error()
-        gain = str(fraction_to_decimal(st + lt))
+        gain = canonical_decimal(
+            exact_sum((evaluation.realized_st_usd, evaluation.realized_lt_usd))
+        )
     review = OrderReviewResponse(
         side=leg.side,
         lots=[
             OrderLot(lot_id=row.broker_lot_id, shares=str(row.shares)) for row in leg.selected_lots
         ],
         estimated_gain_usd=gain,
-        run_id=run.id,
+        run_id=run_id,
         basket_revision=payload.basket_revision,
         leg_id=leg.leg_id,
         ticker=leg.ticker,
@@ -2554,7 +2683,7 @@ def resolve_order(session: Session, leg_id: str, payload: OrderReviewInput) -> O
     commitments = check_commitments(session, review, exposure, snapshot_at=opening.as_of)
     return OrderProposal(
         account.broker_account_id_key,
-        budget.transition_id,
+        transition_id,
         inputs,
         leg,
         review,

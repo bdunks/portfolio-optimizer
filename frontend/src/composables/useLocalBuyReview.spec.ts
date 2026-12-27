@@ -1,5 +1,5 @@
 import { createPinia } from 'pinia';
-import { effectScope, ref } from 'vue';
+import { effectScope } from 'vue';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createApiClient } from '@/services/api';
 import { createWorkspaceStore } from '@/stores/workspace-store';
@@ -44,25 +44,17 @@ async function prepare(idleExpiresAt: string, brokerMode = 'etrade') {
     throw new Error(`Unexpected request: ${typeof path === 'string' ? path : 'non-string URL'}`);
   });
   const store = createWorkspaceStore(createApiClient(fetcher))(createPinia());
-  const frozenTransition = ref(true);
-  const proposedTradeDate = ref('2026-07-09');
   const scope = effectScope();
   dispose = () => {
     scope.stop();
     store.$dispose();
   };
-  const review = scope.run(() =>
-    useLocalBuyReview(
-      store,
-      () => frozenTransition.value,
-      () => proposedTradeDate.value,
-    ),
-  )!;
+  const review = scope.run(() => useLocalBuyReview(store))!;
   await store.loadHealth();
-  return { ...review, fetcher, store, frozenTransition, proposedTradeDate };
+  return { ...review, fetcher, store };
 }
 
-it('checks local E*TRADE status on entry and requires a frozen transition and today’s Eastern date', async () => {
+it('checks local E*TRADE status on entry', async () => {
   const review = await prepare(midnight);
   await review.store.loadEtradeAuthStatus();
   expect(review.localReviewBlock.value).toContain('Check the managed E*TRADE connection');
@@ -72,11 +64,6 @@ it('checks local E*TRADE status on entry and requires a frozen transition and to
     { method: 'GET', mode: 'same-origin', redirect: 'error' },
   ]);
   expect(review.localReviewBlock.value).toBeNull();
-  review.frozenTransition.value = false;
-  expect(review.localReviewBlock.value).toContain('frozen transition budget');
-  review.frozenTransition.value = true;
-  review.proposedTradeDate.value = '2026-07-10';
-  expect(review.localReviewBlock.value).toContain('today’s Eastern date');
 });
 
 it('does not query E*TRADE status in a non-E*TRADE workspace', async () => {
@@ -88,7 +75,7 @@ it('does not query E*TRADE status in a non-E*TRADE workspace', async () => {
 
 it.each([
   ['idle expiry', '2026-07-10T03:59:55Z', 5_000, 'Check the managed E*TRADE connection'],
-  ['Eastern midnight', '2026-07-10T05:00:00Z', 10_000, 'today’s Eastern date'],
+  ['hard session expiry', '2026-07-10T05:00:00Z', 10_000, 'Check the managed E*TRADE connection'],
 ] as const)('withdraws local review at %s without polling', async (_, idle, delay, reason) => {
   const review = await prepare(idle);
   await review.checkConnection();

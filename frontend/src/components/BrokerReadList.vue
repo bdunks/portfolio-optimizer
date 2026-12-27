@@ -12,7 +12,7 @@ defineProps<{ reads: BrokerRead[] }>();
       {{ formatEasternInstant(read.at) }}
     </summary>
     <code class="my-3 block">{{ read.request }}</code>
-    <strong>Response</strong>
+    <strong>Response</strong><span v-if="read.content_type"> · {{ read.content_type }}</span>
     <pre
       class="my-3 max-h-96 overflow-auto rounded-md bg-background p-4 text-[13px] whitespace-pre-wrap"
       >{{ read.body || (read.outcome.startsWith('HTTP') ? 'Empty body' : 'No response') }}</pre>

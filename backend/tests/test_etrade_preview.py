@@ -90,7 +90,7 @@ def test_preview_buy_preserves_terms_and_unknowns_and_records_without_auth(tmp_p
     assert terms.blockers
     _, call = api_calls(transport)
     assert call.method == "POST"
-    assert call.url == "https://apisb.etrade.com/v1/accounts/bound/orders/preview"
+    assert call.url == "https://apisb.etrade.com/v1/accounts/bound/orders/preview.json"
     assert call.headers["Authorization"]
     assert isinstance(call.body, bytes)
     assert json.loads(call.body) == {
@@ -118,7 +118,7 @@ def test_preview_buy_preserves_terms_and_unknowns_and_records_without_auth(tmp_p
     sid = UUID(str(recorder.session_id()))
     recorder.stop(sid)
     entry = recorder.reads(sid)[-1]
-    assert entry["request"].startswith("POST /v1/accounts/[account]/orders/preview ")
+    assert entry["request"].startswith("POST /v1/accounts/[account]/orders/preview.json ")
     assert "PreviewOrderRequest" in entry["request"]
     assert "PreviewOrderResponse" in entry["body"]
     assert CLIENT not in str(entry)
@@ -127,7 +127,7 @@ def test_preview_buy_preserves_terms_and_unknowns_and_records_without_auth(tmp_p
 
 
 @pytest.mark.parametrize("code", [7086, 7087, 9019])
-def test_preview_specific_lots_preserves_number_literals_and_blocks_fallback(code: int) -> None:
+def test_preview_sends_string_lot_sizes_and_blocks_fallback(code: int) -> None:
     data = preview("SELL")
     leg = data["Order"][0]["Instrument"][0]
     leg["lots"] = {"lot": ALLOCATION}
@@ -138,8 +138,10 @@ def test_preview_specific_lots_preserves_number_literals_and_blocks_fallback(cod
     _, terms = reader.preview_order(SELL, CLIENT, "bound", reader.preview_session_id())
     body = api_calls(transport)[-1].body
     assert isinstance(body, bytes)
-    ticket = json.loads(body, parse_float=Decimal)["PreviewOrderRequest"]
-    assert ticket["Order"][0]["Instrument"][0]["lots"] == {"lot": ALLOCATION}
+    ticket = json.loads(body)["PreviewOrderRequest"]
+    assert ticket["Order"][0]["Instrument"][0]["lots"] == {
+        "lot": [{"id": 9007199254740993, "size": "0.001"}, {"id": 2, "size": "1"}]
+    }
     assert terms.echoed_lots == LOTS
     assert any(str(code) in blocker for blocker in terms.blockers)
 
@@ -215,6 +217,38 @@ def test_preview_rejects_changed_or_ambiguous_responses(
         lambda: reader.preview_order(BUY, CLIENT, "bound", reader.preview_session_id()),
         "etrade_preview_invalid",
     )
+
+
+@pytest.mark.parametrize(
+    ("media_type", "body"),
+    [
+        ("application/xml", "<Error><code>123</code><message>Invalid quantity</message></Error>"),
+        ("text/html", "<html><body>Bad request</body></html>"),
+        ("text/plain", "Order rejected"),
+        ("application/json", "Not actually JSON"),
+    ],
+)
+def test_record_rejected_preview_as_text(tmp_path: Path, media_type: str, body: str) -> None:
+    failure = response(
+        status=400, content_type=f"{media_type}; charset=utf-8", raw_body=f"{body} {CLIENT} bound"
+    )
+    failure.headers["Set-Cookie"] = "private-cookie"
+    reader, *_ = adapter([response(ACCOUNTS), failure], configured="bound")
+    recorder = reader.recorder = Recorder(tmp_path)
+    recorder.start(SessionName(name="preview"))
+    raise_code(
+        lambda: reader.preview_order(SELL, CLIENT, "bound", reader.preview_session_id()),
+        "etrade_preview_http",
+    )
+    sid = UUID(str(recorder.session_id()))
+    recorder.stop(sid)
+    offline = Recorder(tmp_path)
+    entry = offline.reads(sid)[-1]
+    assert entry["outcome"] == "HTTP 400"
+    assert entry["content_type"] == media_type
+    assert entry["body"] == f"{body} [redacted] [redacted]"
+    assert "private-cookie" not in str(entry)
+    assert not offline.sessions()[0]["incomplete"]
 
 
 @pytest.mark.parametrize(

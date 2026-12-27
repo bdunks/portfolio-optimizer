@@ -8,6 +8,7 @@ import { api, ApiError } from '@/services/api';
 import { useOrderInspection } from '@/stores/order-inspection';
 import { debugOrders } from '@/services/debug-reads';
 import type { BrokerOrder, FundingCheckResponse, OrderSubmission } from '@/types/api';
+import BrokerReadList from './BrokerReadList.vue';
 import OrderInspection from './OrderInspection.vue';
 
 vi.mock('@/components/DebugRecording.vue', () => ({ default: { render: () => null } }));
@@ -136,6 +137,22 @@ it('keeps an execution visible when requested transactions have not posted', asy
   expect(html).toContain('Executed');
   expect(html).toContain('Link pending');
   expect(html).toContain('does not rule out a fill');
+});
+
+it('shows the response type and displays broker markup as literal text', async () => {
+  const read = {
+    number: 1,
+    at: '2026-01-02T12:00:00Z',
+    operation: 'preview',
+    request: 'POST /orders/preview',
+    outcome: 'HTTP 400',
+    content_type: 'text/html',
+    body: '<b>Bad request</b>',
+  };
+  const html = await renderToString(createSSRApp(BrokerReadList, { reads: [read] }));
+  expect(html).toContain('text/html');
+  expect(html).toContain('&lt;b&gt;Bad request&lt;/b&gt;');
+  expect(html).not.toContain(read.body);
 });
 
 it('inspects one probe at a time without a recording, and clears temporary reads', async () => {

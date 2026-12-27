@@ -243,7 +243,7 @@ it('keeps approximate basis and optional reminders available on a frozen transit
   const html = await renderSaved(saved, true);
   expect(html).toContain('Start trade checklist');
   expect(html).not.toContain('role="checkbox"');
-  expect(html).toContain('Frozen plan · read-only');
+  expect(html).toContain('Frozen plan · adjustments unavailable');
   expect(html).toContain('$11.00 · Approximate');
   expect(html).not.toContain('11.000000000000000001');
   expect(html.match(/ · Approximate/g)).toHaveLength(2);
@@ -483,7 +483,7 @@ it.each(['other run', 'newer revision'] as const)(
       await store.openSavedRun(saved.run_id);
       await store.observeOptimizer();
       const html = await render(RecommendationsPage);
-      expect(html).toContain('Frozen plan · read-only');
+      expect(html).toContain('Frozen plan · adjustments unavailable');
       expect(html).toContain('Saved basket explanation');
       expect(html).not.toContain('Confirmed best-found basket ready');
       expect(html).not.toContain('Cash only: skipped or incomplete');

@@ -133,7 +133,7 @@
         >
           {{
             canReviewPlan && !planBusy && runPresentation.state === 'saved'
-              ? 'Frozen plan · read-only'
+              ? 'Frozen plan · adjustments unavailable'
               : planStatus
           }}
         </p>
@@ -337,7 +337,8 @@
           </template>
           <template #before-list>
             <p
-              v-if="showOrders && runPresentation.currentRunMatches && orderReviewUnavailable"
+              v-if="showOrders && orderReviewUnavailable"
+              role="status"
               class="my-2 text-sm text-muted-foreground"
             >
               {{ orderReviewUnavailable }}
@@ -693,28 +694,22 @@ const transitionIdentity = computed<TransitionEstimatePreviewInput | null>(() =>
     expected_transition_revision: context.transition_revision,
   };
 });
-const { checkConnection, localReviewBlock } = useLocalBuyReview(
-  store,
-  () => transitionIdentity.value !== null,
-  () => currentRun.value?.proposed_trade_date,
+const { checkConnection, localReviewBlock } = useLocalBuyReview(store);
+const hasFrozenOrderBudget = computed(() =>
+  Boolean(currentRun.value?.frozen_display_context?.provisional_transition?.budget),
 );
-const orderReviewUnavailable = computed(() => {
-  const run = currentRun.value;
-  if (
-    !showOrders.value ||
-    !canChangeSelection.value ||
-    workspaceReadiness.value.pending ||
-    store.actionState.savePolicy.pending ||
-    store.actionState.deleteActivity.pending ||
-    run?.status !== 'complete' ||
-    run.constraints_satisfied !== true ||
-    !run.frozen_display_context?.available ||
-    !run.proposed_trade_date
-  )
-    return 'Local order review requires a current, verified plan and an idle workspace.';
-  if (adjustmentDraft.value) return 'Apply or discard plan changes before reviewing an order.';
-  return localReviewBlock.value;
-});
+watch(
+  [currentRun, showOrders, hasFrozenOrderBudget, () => store.health?.broker_mode],
+  ([, visible, hasBudget]) => {
+    if (visible && hasBudget) void checkConnection();
+  },
+  { immediate: true },
+);
+const orderReviewUnavailable = computed(() =>
+  hasFrozenOrderBudget.value
+    ? localReviewBlock.value
+    : 'Order review requires a plan with a frozen transition budget.',
+);
 const planWarnings = computed(() => {
   const run = currentRun.value;
   if (!run) return [];
@@ -798,7 +793,6 @@ watch(
 );
 onMounted(async () => {
   const workspace = store.ensureInitialWorkspace();
-  void workspace.then(checkConnection).catch(() => undefined);
   const observation = store.observeOptimizer();
   await Promise.allSettled([workspace, observation]);
   followAdjustmentLink.value = route?.path === '/recommendations' && route.hash === '#adjust-plan';

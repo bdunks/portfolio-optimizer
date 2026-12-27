@@ -1341,7 +1341,7 @@ def test_optimizer_http_persists_wash_notices_for_reopen_and_export(
     app.state.runtime.engine.dispose()
 
 
-def test_order_review_resolves_only_the_latest_frozen_buy(
+def test_order_review_resolves_a_frozen_buy_even_after_a_new_run(
     app_factory: AppFactory, tmp_path: Path
 ) -> None:
     today = current_eastern_trade_date()
@@ -1378,8 +1378,10 @@ def test_order_review_resolves_only_the_latest_frozen_buy(
         assert client.post("/api/v1/orders/missing/review", json=identity).status_code == 404
         stale = {**identity, "basket_revision": run["basket_revision"] + 1}
         assert client.post(url, json=stale).status_code == 409
-        assert _fresh(client, trade_date=today).status_code == 200
-        assert client.post(url, json=identity).status_code == 409
+        newer = _fresh(client, trade_date=today)
+        assert newer.status_code == 200, newer.text
+        assert newer.json()["run_id"] != run["run_id"]
+        assert client.post(url, json=identity).json() == response.json()
     app.state.runtime.engine.dispose()
 
 
@@ -1393,7 +1395,7 @@ def test_order_review_resolves_only_the_latest_frozen_buy(
         ("prices", "stale_optimizer_input"),
     ],
 )
-def test_order_review_rejects_unverified_or_stale_buys(
+def test_frozen_ticket_review_does_not_bypass_preview_checks(
     app_factory: AppFactory, tmp_path: Path, case: str, code: str
 ) -> None:
     today = current_eastern_trade_date()
@@ -1436,8 +1438,17 @@ def test_order_review_rejects_unverified_or_stale_buys(
             )
             assert counted.is_success, counted.text
         result = client.post(f"/api/v1/orders/{buy['leg_id']}/review", json=identity)
-        assert result.status_code == 409, result.text
-        assert result.json()["code"] == code
+        if case == "unsealed":
+            assert result.status_code == 409, result.text
+            assert result.json()["code"] == "order_budget_missing"
+        else:
+            assert result.is_success, result.text
+            assert result.json()["shares"] == buy["shares"]
+            assert result.json()["estimated_notional_usd"] == buy["estimated_notional_usd"]
+
+        preview = client.post(f"/api/v1/orders/{buy['leg_id']}/preview", json=identity)
+        assert preview.status_code == 409, preview.text
+        assert preview.json()["code"] == code
     app.state.runtime.engine.dispose()
 
 

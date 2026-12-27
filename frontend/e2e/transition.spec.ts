@@ -162,6 +162,60 @@ test('an applied sale-group revision clears temporary reminders without changing
   expect(writes).toEqual([`${transition}/start`, runs, selectionPath, selectionPath]);
 });
 
+test('the same eligible order is reviewable from a new or reopened plan', async ({
+  page,
+  transitionApp,
+}) => {
+  const { baseUrl, restartBackend } = transitionApp;
+  await page.goto(`${baseUrl}/#/policy`);
+  await page.getByRole('button', { name: 'Review saved facts and limits' }).click();
+  await page.getByRole('checkbox', { name: /I reviewed my saved/ }).check();
+  const starting = page.waitForResponse((response) =>
+    response.url().endsWith(`${transition}/start`),
+  );
+  await page.getByRole('button', { name: 'Start managed transition' }).click();
+  expect((await starting).ok()).toBe(true);
+
+  const writes: string[] = [];
+  page.on('request', (request) => {
+    const path = new URL(request.url()).pathname;
+    if (path.startsWith(api) && request.method() !== 'GET') writes.push(path);
+  });
+  await page.goto(`${baseUrl}/#/recommendations`);
+  await page.getByRole('button', { name: 'Replan Locally', exact: true }).click();
+  const sellReview = page.getByRole('button', { name: /Review order · SELL AAPL/ });
+  const previewOrder = page.getByRole('button', { name: 'Preview with E*TRADE', exact: true });
+  await expect(sellReview).toBeEnabled();
+  await expect(page.getByRole('button', { name: /Review order · BUY/ })).toBeDisabled();
+
+  async function openRecent() {
+    await page.getByRole('button', { name: 'Recent plans', exact: true }).click();
+    await page
+      .getByRole('dialog', { name: 'Recent plans' })
+      .getByRole('button', { name: /^Open / })
+      .click();
+    await expect(page.getByRole('heading', { name: 'Saved plan', exact: true })).toBeVisible();
+    await expect(sellReview).toBeEnabled();
+    await expect(previewOrder).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Adjust plan', exact: true })).toHaveCount(0);
+  }
+
+  await openRecent();
+  await page.goto(`${baseUrl}/#/activity`);
+  await page.reload();
+  await page.getByRole('button', { name: 'Open saved plan', exact: true }).click();
+  await expect(sellReview).toBeEnabled();
+  await expect(previewOrder).toHaveCount(0);
+
+  await restartBackend();
+  await page.reload();
+  await openRecent();
+  expect(writes).toEqual([runs]);
+  await sellReview.click();
+  await expect(previewOrder).toBeVisible();
+  expect(writes).toEqual([runs, expect.stringMatching(/^\/api\/v1\/orders\/[^/]+\/review$/)]);
+});
+
 test('two local planning modes share one explicitly advanced provisional transition', async ({
   page,
   transitionApp,
@@ -449,6 +503,13 @@ test('two local planning modes share one explicitly advanced provisional transit
   await row.getByRole('button', { name: 'Open saved plan' }).click();
   const savedIdentity = page.getByRole('region', { name: 'Saved plan' });
   await expect(savedIdentity.getByRole('heading', { name: 'Saved plan' })).toBeFocused();
+  await page.getByRole('button', { name: /Review order · SELL AAPL/ }).click();
+  const brokerPreview = page.getByRole('button', { name: 'Preview with E*TRADE', exact: true });
+  await expect(brokerPreview).toBeVisible();
+  await brokerPreview.click();
+  await expect(
+    page.getByText(/The managed transition has changed since this plan was saved/),
+  ).toBeVisible();
 
   await expect(page.getByRole('button', { name: 'Adjust plan', exact: true })).toHaveCount(0);
   await tickerSearch.fill('ITOT');
@@ -532,6 +593,8 @@ test('two local planning modes share one explicitly advanced provisional transit
     ...writesBeforeAdvance,
     confirmation,
     runs,
+    `${api}/orders/${basket.consolidated_legs.find((leg) => leg.side === 'SELL')!.leg_id}/review`,
+    `${api}/orders/${basket.consolidated_legs.find((leg) => leg.side === 'SELL')!.leg_id}/preview`,
     `${api}/activity`,
     `${transition}/lifecycle/pause`,
     `${transition}/lifecycle/resume`,

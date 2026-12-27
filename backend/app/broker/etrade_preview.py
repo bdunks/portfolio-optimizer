@@ -44,14 +44,7 @@ def _id(value: object) -> str:
 
 
 def _wire(value: object) -> str:
-    # JSON's default encoder cannot emit exact decimal number literals for lot sizes.
-    if isinstance(value, Decimal):
-        return canonical_decimal(value)
-    if isinstance(value, dict):
-        return "{" + ",".join(json.dumps(k) + ":" + _wire(v) for k, v in value.items()) + "}"
-    if isinstance(value, list):
-        return "[" + ",".join(map(_wire, value)) + "]"
-    return json.dumps(value)
+    return json.dumps(value, separators=(",", ":"))
 
 
 def validate_equity_order(review: OrderReviewResponse) -> dict[str, object]:
@@ -69,7 +62,9 @@ def validate_equity_order(review: OrderReviewResponse) -> dict[str, object]:
             lots = {int(_id(lot.lot_id)): _shares(lot.shares) for lot in review.lots}
             if len(lots) != len(review.lots) or exact_sum(lots.values()) != quantity:
                 raise ValueError
-            instrument["lots"] = {"lot": [{"id": key, "size": size} for key, size in lots.items()]}
+            instrument["lots"] = {
+                "lot": [{"id": key, "size": canonical_decimal(size)} for key, size in lots.items()]
+            }
         elif review.lots:
             raise ValueError
     except ValueError, ArithmeticError:

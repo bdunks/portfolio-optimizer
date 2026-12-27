@@ -95,12 +95,15 @@ it('offers review on eligible SELLs and an independent funded BUY without reques
   expect(html.match(/aria-label="Review order/g)).toHaveLength(3);
   expect(html).toContain('aria-label="Review order · BUY QXFU (#3)" aria-expanded="false"');
   expect(html).toContain('aria-label="Review order · SELL QXAA (#1)" aria-expanded="false"');
-  expect(await render(false)).not.toContain('Review order');
+  const buyButton = (markup: string) =>
+    markup.match(/<button[^>]*aria-label="Review order · BUY[^>]*>/)?.[0];
+  expect(buyButton(html)).not.toMatch(/\sdisabled(?:[=>]|\s)/);
+  expect(buyButton(await render(false))).toMatch(/\sdisabled(?:[=>]|\s)/);
   run.cash_before_usd = '50.049';
-  expect(await render(true)).not.toContain('Review order · BUY');
+  expect(buyButton(await render(true))).toMatch(/\sdisabled(?:[=>]|\s)/);
   run.cash_before_usd = '65.00';
   leg.dependencies = [run.consolidated_legs[0]!.leg_id];
-  expect(await render(true)).not.toContain('Review order · BUY');
+  expect(buyButton(await render(true))).toMatch(/\sdisabled(?:[=>]|\s)/);
   expect(fetcher).not.toHaveBeenCalled();
 });
 
@@ -117,9 +120,14 @@ function prepare({ run, leg }: ReturnType<typeof fixture>) {
   const title = { focus: vi.fn() };
   const trigger = { focus: vi.fn(), isConnected: true };
   const previewTrigger = { focus: vi.fn(), isConnected: true };
+  const search = { focus: vi.fn() };
   vi.stubGlobal('document', {
     activeElement: title,
-    getElementById: (id: string) => (id === 'test-ticket-title' ? title : { contains: () => true }),
+    getElementById: (id: string) => {
+      if (id === 'test-ticket-title') return title;
+      if (id === 'order-ticker-search') return search;
+      return { contains: () => true };
+    },
   });
   scope = effectScope();
   const ui = scope.run(() => useOrderReview(current, eligible, 'test-ticket'))!;
@@ -131,6 +139,7 @@ function prepare({ run, leg }: ReturnType<typeof fixture>) {
     title,
     trigger,
     previewTrigger,
+    search,
     ...ui,
   };
 }
@@ -205,6 +214,7 @@ it.each(['close', 'filter or disconnect', 'material terms', 'revision', 'navigat
     expect(fetcher.mock.calls[1]?.[1]?.signal?.aborted).toBe(true);
     pending.resolve(Response.json(example.previewResponse));
     await requested;
+    if (by === 'filter or disconnect') expect(ui.search.focus).toHaveBeenCalledOnce();
     expect(ui.preview.value).toBeNull();
     expect(ui.review.value).toBeNull();
     expect(fetcher).toHaveBeenCalledTimes(2);
@@ -231,41 +241,60 @@ it('withholds the preview action when the local SELL allocation differs from the
   expect(fetcher).toHaveBeenCalledOnce();
 });
 
-it.each(['mismatch', 'broker error', 'unexpected success envelope'] as const)(
-  'keeps the ticket open on preview %s',
-  async (failure) => {
-    const example = fixture();
-    const fetcher = vi
-      .fn<typeof fetch>()
-      .mockResolvedValueOnce(Response.json(example.response))
-      .mockResolvedValueOnce(
-        failure === 'mismatch'
+it.each([
+  'mismatch',
+  'gain mismatch',
+  'stale_order_plan',
+  'broker error',
+  'unexpected success envelope',
+] as const)('keeps the ticket open on preview %s', async (failure) => {
+  const example = fixture(failure === 'gain mismatch' ? 'SELL' : 'BUY');
+  const fetcher = vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json(example.response))
+    .mockResolvedValueOnce(
+      failure === 'mismatch'
+        ? Response.json({
+            ...example.previewResponse,
+            review: { ...example.response, shares: '1.002' },
+          })
+        : failure === 'gain mismatch'
           ? Response.json({
               ...example.previewResponse,
-              review: { ...example.response, shares: '1.002' },
+              review: { ...example.response, estimated_gain_usd: '999.00' },
             })
           : Response.json(
               {
-                code: 'etrade_preview_rejected',
-                message: 'Broker rejected the preview.',
+                code:
+                  failure === 'stale_order_plan' ? 'stale_order_plan' : 'etrade_preview_rejected',
+                message:
+                  failure === 'stale_order_plan'
+                    ? "Broker preview requires a plan for today's Eastern date"
+                    : 'Broker rejected the preview.',
                 details: {},
                 correlation_id: 'offline-test',
               },
-              { status: failure === 'broker error' ? 502 : 200 },
+              {
+                status:
+                  failure === 'stale_order_plan' ? 409 : failure === 'broker error' ? 502 : 200,
+              },
             ),
-      );
-    vi.stubGlobal('fetch', fetcher);
-    const ui = prepare(example);
-    await ui.open();
-    await ui.request();
-    expect(ui.preview.value?.error?.code).toBe(
-      failure === 'broker error' ? 'etrade_preview_rejected' : 'order_preview_mismatch',
     );
-    expect(ui.preview.value?.result).toBeNull();
-    expect(ui.review.value?.result).toEqual(example.response);
-    expect(fetcher).toHaveBeenCalledTimes(2);
-  },
-);
+  vi.stubGlobal('fetch', fetcher);
+  const ui = prepare(example);
+  await ui.open();
+  await ui.request();
+  expect(ui.preview.value?.error?.code).toBe(
+    failure === 'stale_order_plan'
+      ? 'stale_order_plan'
+      : failure === 'broker error'
+        ? 'etrade_preview_rejected'
+        : 'order_preview_mismatch',
+  );
+  expect(ui.preview.value?.result).toBeNull();
+  expect(ui.review.value?.result).toEqual(example.response);
+  expect(fetcher).toHaveBeenCalledTimes(2);
+});
 
 it.each(['order_session_changed', 'etrade_preview_session'])(
   'requires fresh local review after preview session error %s',

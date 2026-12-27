@@ -176,6 +176,12 @@ def test_order_preview_rejects_unmappable_lots_before_reads(ticket: Ticket) -> N
 
 def test_order_preview_closing_quote_unknown_time_and_fee_shortfall(ticket: Ticket) -> None:
     client, broker, url, identity = ticket
+    run_url = f"/api/v1/optimizer/runs/{identity['run_id']}"
+    params = {"basket_revision": str(identity["basket_revision"])}
+    reopened = client.get(f"{run_url}/recommendations", params=params)
+    assert reopened.is_success, reopened.text
+    assert client.post(url.replace("/preview", "/review"), json=identity).is_success
+    assert broker.mock_calls == []
     response = client.post(url, json=identity)
     assert response.is_success, response.text
     result = OrderPreviewResponse.model_validate(response.json())
@@ -205,6 +211,8 @@ def test_order_preview_closing_quote_unknown_time_and_fee_shortfall(ticket: Tick
 @pytest.mark.parametrize("ticket", ["SELL"], indirect=True)
 def test_order_preview_partial_lots_and_broker_time_cap(ticket: Ticket) -> None:
     client, broker, url, identity = ticket
+    reviewed = client.post(url.replace("/preview", "/review"), json=identity)
+    assert reviewed.is_success, reviewed.text
     instant = datetime.now(UTC) - timedelta(seconds=45)
     terms = broker.preview_order.return_value[1]
     terms.preview_time = instant
@@ -214,6 +222,10 @@ def test_order_preview_partial_lots_and_broker_time_cap(ticket: Ticket) -> None:
     response = client.post(url, json=identity)
     assert response.is_success, response.text
     result = OrderPreviewResponse.model_validate(response.json())
+    assert result.review.estimated_gain_usd is not None
+    assert Decimal(reviewed.json()["estimated_gain_usd"]) == Decimal(
+        result.review.estimated_gain_usd
+    )
     assert result.expires_at is not None
     assert result.expires_at < instant + timedelta(minutes=3)
     assert any("tax year" in item for item in result.blockers)

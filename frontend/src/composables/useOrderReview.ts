@@ -9,6 +9,7 @@ import type {
   RecommendationLegResponse,
 } from '@/types/api';
 import { formatEasternInstant } from '@/utils/date-display';
+import { sumExactUsd } from '@/utils/exact-usd';
 
 function selectedLots(leg: RecommendationLegResponse): OrderLot[] {
   return leg.selected_lots
@@ -103,7 +104,8 @@ export function useOrderReview(
     if (restoreFocus) {
       void nextTick(() => {
         if (review.value) return;
-        if (active.trigger.isConnected) active.trigger.focus();
+        if (active.trigger.isConnected && eligible.value.some((leg) => leg.leg_id === active.legId))
+          active.trigger.focus();
         else
           (
             document.getElementById('order-ticker-search') ??
@@ -175,7 +177,8 @@ export function useOrderReview(
         result.ticker !== leg.ticker ||
         result.side !== leg.side ||
         result.proposed_trade_date !== proposed_trade_date ||
-        formatEasternInstant(result.quote_as_of) === 'Unavailable' ||
+        (result.quote_as_of !== null &&
+          formatEasternInstant(result.quote_as_of) === 'Unavailable') ||
         (result.quote_status !== null && typeof result.quote_status !== 'string') ||
         compareReportedUsd(result.shares, leg.shares) !== 0 ||
         compareReportedUsd(result.estimated_unit_price_usd, leg.estimated_unit_price_usd) !== 0 ||
@@ -186,7 +189,10 @@ export function useOrderReview(
             (compareReportedUsd(result.cash_usd, result.estimated_notional_usd) ?? -1) < 0 ||
             (compareReportedUsd(result.settled_buying_power_usd, result.estimated_notional_usd) ??
               -1) < 0
-          : compareReportedUsd(result.estimated_gain_usd, '0') === null)
+          : compareReportedUsd(
+              result.estimated_gain_usd,
+              sumExactUsd([leg.net_st_realized_usd, leg.net_lt_realized_usd]) ?? undefined,
+            ) !== 0)
       ) {
         throw new ApiError(
           'order_review_mismatch',
@@ -262,7 +268,6 @@ export function useOrderReview(
             'etrade_preview_session',
             'order_session_changed',
             'order_changed',
-            'stale_order_plan',
           ].includes(failure.code)
         ) {
           closePreview();

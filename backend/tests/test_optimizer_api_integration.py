@@ -1611,6 +1611,73 @@ def test_cash_only_recalculation_keeps_sell_groups_restorable(
     app.state.runtime.engine.dispose()
 
 
+@pytest.mark.parametrize("changed_inputs", [False, True])
+def test_saved_plan_adjustment_publishes_a_separate_cash_only_basket(
+    app_factory: AppFactory, tmp_path: Path, changed_inputs: bool
+) -> None:
+    today = current_eastern_trade_date()
+    app, client = _app(
+        app_factory,
+        tmp_path,
+        "saved-adjustment.sqlite3",
+        snapshot_at=datetime.combine(today, NOW.timetz()),
+    )
+    with client:
+        activate_test_policy(client, replacement_ticker="ITOT", allocation_targets=("100", "0"))
+        opened = _open_transition(client).json()
+        original = _fresh(client, trade_date=today).json()
+        assert any(leg["side"] == "SELL" for leg in original["consolidated_legs"])
+        newer = _fresh(client, trade_date=today).json()
+        assert newer["run_id"] != original["run_id"]
+        if changed_inputs:
+            policy = client.get("/api/v1/policy").json()["policy"]
+            policy["settings"]["gain_budget_usd"] = "0"
+            assert client.put("/api/v1/policy", json=policy).is_success
+            for action, revision in (
+                ("pause", opened["revision"]),
+                ("resume", opened["revision"] + 1),
+            ):
+                assert client.post(
+                    f"{TRANSITION}/lifecycle/{action}", json={"expected_revision": revision}
+                ).is_success
+
+        path = f"{RUNS}/{original['run_id']}"
+        payload: dict[str, object] = {
+            "request_id": str(uuid4()),
+            "basket_revision": original["basket_revision"],
+            "selected_group_ids": [],
+            "save_as_new": True,
+        }
+        adjusted = confirmed_basket(client, client.post(f"{path}/selection", json=payload)).json()
+        assert adjusted["run_id"] not in {original["run_id"], newer["run_id"]}
+        assert adjusted["basket_revision"] == 1
+        assert adjusted["input_fingerprint"] == original["input_fingerprint"]
+        assert adjusted["frozen_display_context"]["transition_revision"] == opened["revision"]
+        assert (
+            client.get(
+                f"{path}/recommendations", params={"basket_revision": original["basket_revision"]}
+            ).json()
+            == original
+        )
+        (buy,) = adjusted["consolidated_legs"]
+        assert (buy["side"], buy["ticker"], buy["dependencies"]) == ("BUY", "VTI", [])
+        identity = {"run_id": adjusted["run_id"], "basket_revision": adjusted["basket_revision"]}
+        assert client.post(f"/api/v1/orders/{buy['leg_id']}/review", json=identity).is_success
+        budget = client.post(
+            f"{TRANSITION}/estimate-preview",
+            json={
+                **identity,
+                "transition_id": opened["provisional"]["budget"]["transition_id"],
+                "expected_transition_revision": opened["revision"],
+            },
+        )
+        if changed_inputs:
+            assert budget.json()["code"] == "stale_transition_revision"
+        else:
+            assert budget.is_success, budget.text
+    app.state.runtime.engine.dispose()
+
+
 def test_optimizer_http_selection_search_incomplete_preserves_recommendations(
     app_factory: AppFactory, tmp_path: Path
 ) -> None:

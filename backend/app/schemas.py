@@ -310,6 +310,7 @@ class OptimizerRunInput(OperationRequest):
 class OptimizerSelectionInput(OperationRequest):
     basket_revision: Annotated[StrictInt, Field(ge=0)]
     selected_group_ids: list[str]
+    save_as_new: bool = False
 
     @field_validator("selected_group_ids")
     @classmethod

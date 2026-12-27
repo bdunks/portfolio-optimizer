@@ -390,6 +390,7 @@ export type OptimizerSelectionInput = {
   "request_id": string;
   "basket_revision": number;
   "selected_group_ids": Array<string>;
+  "save_as_new"?: boolean;
 };
 
 export type OrderActivityResponse = {

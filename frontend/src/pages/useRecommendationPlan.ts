@@ -61,7 +61,7 @@ export function useRecommendationPlan(store: ReturnType<typeof useWorkspaceStore
     if (planBusy.value)
       return 'The last confirmed revision is read-only while a request is unresolved. Plan totals and analysis are withheld.';
     if (runPresentation.value.state === 'saved')
-      return 'Historical saved run · frozen API context · read-only. This is not the current portfolio plan.';
+      return 'Saved plan · frozen inputs. This is not the current portfolio plan.';
     if (runPresentation.value.state === 'stale')
       return 'This plan is stale and read-only. Returned values are not current portfolio recommendations.';
     return 'Current API-confirmed plan';

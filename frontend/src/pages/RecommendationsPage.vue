@@ -131,11 +131,7 @@
           :class="{ 'sr-only': planStatus === 'Current API-confirmed plan' }"
           role="status"
         >
-          {{
-            canReviewPlan && !planBusy && runPresentation.state === 'saved'
-              ? 'Frozen plan · adjustments unavailable'
-              : planStatus
-          }}
+          {{ planStatus }}
         </p>
       </section>
 
@@ -359,6 +355,10 @@
                 <p class="m-0 text-sm text-muted-foreground">
                   Choose sale groups. Clear all to request no sales. Recalculation sizes purchases,
                   including any funded with available cash.
+                  <template v-if="store.currentRunView === 'saved'">
+                    Applying uses this plan’s frozen inputs and saves a new plan without changing
+                    this one.
+                  </template>
                 </p>
               </header>
               <FieldSet>
@@ -662,6 +662,14 @@ function sleeveLabel(key: string): string {
 const visibleUnlinkedLegs = computed(() =>
   currentRun.value ? unlinkedLegs(currentRun.value) : [],
 );
+const canAdjustSelection = computed(
+  () =>
+    canChangeSelection.value ||
+    (store.currentRunView === 'saved' &&
+      store.optimizerControlsAvailable &&
+      canReviewPlan.value &&
+      currentRun.value?.constraints_satisfied === true),
+);
 const {
   groups: adjustableGroups,
   available: canAdjustPlan,
@@ -672,7 +680,7 @@ const {
   choose: chooseGroup,
   cancel: discardAdjustment,
   apply: submitAdjustment,
-} = usePlanAdjustment(currentRun, canChangeSelection, store.recalculateSelection);
+} = usePlanAdjustment(currentRun, canAdjustSelection, store.recalculateSelection);
 const planKey = computed(() =>
   JSON.stringify([currentRun.value?.run_id, currentRun.value?.basket_revision]),
 );

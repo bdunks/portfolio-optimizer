@@ -14,6 +14,7 @@ type SavedPlanCandidate = Readonly<{
   createdAt: string | null;
   eventRevision: number | null;
   eventFingerprint: string | null;
+  original?: { runId: string; revision: number; createdAt: string | null };
 }>;
 
 type SavedPlanRead = {
@@ -68,6 +69,20 @@ export function createSavedPlanReads(
       const details = objectDetails(event.details);
       const runId = details?.run_id;
       if (typeof runId !== 'string' || !runId.trim() || candidates.has(runId)) continue;
+      const originalId = details?.source_run_id;
+      const originalRevision = revision(details?.source_basket_revision);
+      const original =
+        kind === freshEvent &&
+        typeof originalId === 'string' &&
+        originalId &&
+        originalId !== runId &&
+        originalRevision !== null
+          ? {
+              runId: originalId,
+              revision: originalRevision,
+              createdAt: createdAt.get(originalId) ?? null,
+            }
+          : null;
       candidates.set(runId, {
         runId,
         eventId: event.id,
@@ -80,6 +95,7 @@ export function createSavedPlanReads(
           kind === freshEvent && typeof details?.input_fingerprint === 'string'
             ? details.input_fingerprint
             : null,
+        ...(original ? { original } : {}),
       });
       if (candidates.size === pageLimit) break;
     }
@@ -184,8 +200,22 @@ export function useSavedPlans(
     const request = listRequest;
     const plans = await pending;
     if (!plans || disposed || request !== listRequest) return;
+    const visible = plans.slice(0, 3);
+    // Keep the source of a recent adjustment comparable even if it aged out of the list.
+    for (const { original, ...candidate } of [...visible]) {
+      if (!original || visible.some((row) => row.runId === original.runId)) continue;
+      const saved = plans.find((row) => row.runId === original.runId);
+      visible.push({
+        ...(saved ?? candidate),
+        runId: original.runId,
+        createdAt: original.createdAt,
+        eventKind: freshEvent,
+        eventRevision: original.revision,
+        eventFingerprint: candidate.eventFingerprint,
+      });
+    }
     const summaries = await Promise.all(
-      plans.slice(0, 3).map((candidate) => workspace.savedPlanReads.read(candidate)),
+      visible.map((candidate) => workspace.savedPlanReads.read(candidate)),
     );
     if (disposed || request !== listRequest) return;
     for (const row of summaries) {
@@ -198,8 +228,11 @@ export function useSavedPlans(
 
   async function loadPair(leftId: string, rightId: string) {
     if (disposed || leftId === rightId) return null;
-    const left = recentPlans.value?.find((plan) => plan.runId === leftId);
-    const right = recentPlans.value?.find((plan) => plan.runId === rightId);
+    const candidateFor = (id: string) =>
+      recentSummaries.value?.find((row) => row.candidate.runId === id)?.candidate ??
+      recentPlans.value?.find((plan) => plan.runId === id);
+    const left = candidateFor(leftId);
+    const right = candidateFor(rightId);
     if (!left || !right) return null;
     const request = ++pairRequest;
     comparedPlans.value = null;

@@ -64,6 +64,7 @@ export function frozenPlanComparison(
   compared: Plan,
   leftSleeves = sleeveEvidence(reference),
   rightSleeves = sleeveEvidence(compared),
+  savedAdjustment = false,
 ) {
   const a = reference.frozen_display_context;
   const b = compared.frozen_display_context;
@@ -174,7 +175,7 @@ export function frozenPlanComparison(
     matched: matched && compatible,
     conflictingTargets,
   };
-  const adjusted = reference.basket_revision > 1 || compared.basket_revision > 1;
+  const adjusted = savedAdjustment || reference.basket_revision > 1 || compared.basket_revision > 1;
   const revisionReason = adjusted
     ? ' At least one revision was adjusted for a fixed selection of SELL lots, not planned fresh for its scope.'
     : '';
@@ -449,12 +450,16 @@ function sleeveEvidence(plan: Plan | null) {
   );
 }
 
-export function savedPlanMeasures(reference: Plan | null, compared: Plan | null) {
+export function savedPlanMeasures(
+  reference: Plan | null,
+  compared: Plan | null,
+  savedAdjustment = false,
+) {
   const leftSleeves = sleeveEvidence(reference);
   const rightSleeves = sleeveEvidence(compared);
   const inputs =
     reference && compared
-      ? frozenPlanComparison(reference, compared, leftSleeves, rightSleeves)
+      ? frozenPlanComparison(reference, compared, leftSleeves, rightSleeves, savedAdjustment)
       : null;
   const compatible = inputs?.compatible === true;
   const a = comparisonValues(reference);

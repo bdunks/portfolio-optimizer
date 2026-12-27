@@ -2680,6 +2680,11 @@
             "title": "Request Id",
             "type": "string"
           },
+          "save_as_new": {
+            "default": false,
+            "title": "Save As New",
+            "type": "boolean"
+          },
           "selected_group_ids": {
             "items": {
               "type": "string"

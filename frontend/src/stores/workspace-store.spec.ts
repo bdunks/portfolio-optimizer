@@ -2537,6 +2537,83 @@ function browse(store: ReturnType<ReturnType<typeof createWorkspaceStore>>) {
   return { plans, location, close: () => scope.stop() };
 }
 
+it('saves a reopened plan as a separate result and compares it with its older source', async () => {
+  const original = {
+    ...optimizerRun('run-1'),
+    policy_revision_id: 'old-policy',
+    input_fingerprint: 'frozen',
+  };
+  const adjusted = { ...original, run_id: 'adjusted-copy' };
+  const reply = Promise.withResolvers<OptimizerOperationResponse>();
+  const recalculateSelection = vi.fn<ApiClient['recalculateSelection']>((_, input) =>
+    Promise.resolve(operation(input.request_id, 'active', undefined, 'selection')),
+  );
+  const getRecommendations = vi.fn<ApiClient['getRecommendations']>((id) =>
+    Promise.resolve(id === adjusted.run_id ? adjusted : original),
+  );
+  const { store } = workspace({
+    getActiveOptimizerOperation: activeLookup,
+    getOptimizerOperation: () => reply.promise,
+    getRecommendations,
+    getHealth: () => Promise.resolve(health),
+    getPortfolio: () => Promise.resolve(portfolio),
+    getPolicy: () =>
+      Promise.resolve({ policy: defaults, defaults, policy_revision_id: 'policy-1' }),
+    recalculateSelection,
+    getActivity: (query) =>
+      Promise.resolve({
+        ...activityPage,
+        items:
+          query?.event_type === 'production_recommendation_selection'
+            ? []
+            : [
+                {
+                  ...activityPage.items[0]!,
+                  event_type: 'production_optimizer_run',
+                  details: {
+                    run_id: adjusted.run_id,
+                    input_fingerprint: adjusted.input_fingerprint,
+                    source_run_id: original.run_id,
+                    source_basket_revision: original.basket_revision,
+                  },
+                },
+              ],
+      }),
+  });
+  const { plans, close } = browse(store);
+  try {
+    await store.ensureInitialWorkspace();
+    await store.openSavedRun(original.run_id);
+    const accepted = await store.recalculateSelection({ selected_group_ids: [] });
+    expect(recalculateSelection).toHaveBeenCalledExactlyOnceWith(original.run_id, {
+      request_id: accepted.operation_id,
+      basket_revision: original.basket_revision,
+      selected_group_ids: [],
+      save_as_new: true,
+    });
+    expect(store.currentRun).toBe(original);
+    reply.resolve(operation(accepted.operation_id, 'completed', adjusted, 'selection'));
+    await store.observeOptimizer();
+    expect(store.currentRun).toBe(adjusted);
+    expect(store.currentRunView).toBe('saved');
+
+    await plans.loadRecentSummaries();
+    expect(plans.recentSummaries.value?.map((row) => row.candidate.runId)).toEqual([
+      adjusted.run_id,
+      original.run_id,
+    ]);
+    const pair = await plans.loadPair(original.run_id, adjusted.run_id);
+    expect(pair).toMatchObject([
+      { status: 'confirmed', plan: original },
+      { status: 'confirmed', plan: adjusted },
+    ]);
+    expect(store.currentRun).toBe(adjusted);
+  } finally {
+    close();
+    store.$dispose();
+  }
+});
+
 it('browses bounded distinct saved plans without replacing the review, operation, transition or Activity', async () => {
   const getActivity = vi.fn<ApiClient['getActivity']>(readSavedPlanEvents);
   const displayed = optimizerRun('displayed');

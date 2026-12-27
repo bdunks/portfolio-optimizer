@@ -197,7 +197,7 @@ test('the same eligible order is reviewable from a new or reopened plan', async 
     await expect(page.getByRole('heading', { name: 'Saved plan', exact: true })).toBeVisible();
     await expect(sellReview).toBeEnabled();
     await expect(previewOrder).toHaveCount(0);
-    await expect(page.getByRole('button', { name: 'Adjust plan', exact: true })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Adjust plan', exact: true })).toBeEnabled();
   }
 
   await openRecent();
@@ -511,7 +511,7 @@ test('two local planning modes share one explicitly advanced provisional transit
     page.getByText(/The managed transition has changed since this plan was saved/),
   ).toBeVisible();
 
-  await expect(page.getByRole('button', { name: 'Adjust plan', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Adjust plan', exact: true })).toBeEnabled();
   await tickerSearch.fill('ITOT');
   const downloaded = page.waitForEvent('download');
   await exportTrigger.click();

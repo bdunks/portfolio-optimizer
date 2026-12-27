@@ -20,8 +20,7 @@ from pathlib import Path
 from typing import Any, Literal, TypeGuard, cast
 from uuid import UUID, uuid4, uuid5
 
-from sqlalchemy import delete, func, or_, select, update
-from sqlalchemy.engine import CursorResult
+from sqlalchemy import delete, or_, select
 from sqlalchemy.orm import Session
 
 from app.db.models import (
@@ -1301,15 +1300,17 @@ def _prepare_candidate_publication(
     outcome: ValidatedOptimizerCandidate,
     *,
     selected_groups: Mapping[str, bool] | None = None,
+    source_run: OptimizerRun | None = None,
 ) -> _CandidatePublicationPlan:
     candidate = outcome.candidate
     metadata = candidate.metadata
     legs: tuple[ConsolidatedLeg, ...] = candidate.legs
-    old_universe, old_selected, _old_selected_lots = _existing_group_state(session, run)
+    previous = source_run if source_run is not None else run
+    old_universe, old_selected, _old_selected_lots = _existing_group_state(session, previous)
 
     old_groups = session.scalars(
         select(RecommendationGroup)
-        .where(RecommendationGroup.run_id == run.id)
+        .where(RecommendationGroup.run_id == previous.id)
         .order_by(RecommendationGroup.rank, RecommendationGroup.id)
     ).all()
     old_groups_by_core: dict[str, list[RecommendationGroup]] = {}
@@ -1464,7 +1465,9 @@ def _prepare_candidate_publication(
             core_group_id = priority.get("core_group_id")
             if isinstance(core_group_id, str):
                 priority["core_group_id"] = ownership_remap.get(core_group_id, core_group_id)
-    metrics["basket_revision"] = basket_revision(run) + 1 if selected_groups is not None else 1
+    metrics["basket_revision"] = (
+        basket_revision(run) + 1 if selected_groups is not None and source_run is None else 1
+    )
     metrics["selection_universe"] = universe
     selected_by_core: dict[str, bool] = {}
     selected_source_lots: set[str] = set()
@@ -1514,7 +1517,11 @@ def _prepare_candidate_publication(
             },
         )
     persisted_group_ids = _allocate_public_group_ids(
-        run, old_groups, old_groups_by_core, group_ids, sources_by_group
+        run,
+        old_groups if source_run is None else (),
+        old_groups_by_core if source_run is None else {},
+        group_ids,
+        sources_by_group,
     )
     return _CandidatePublicationPlan(
         legs=legs,
@@ -2687,7 +2694,7 @@ def resolve_order(session: Session, leg_id: str, payload: OrderReviewInput) -> O
     )
 
 
-def _run_state(session: Session, run_id: str, revision: int) -> _RunState:
+def _run_state(session: Session, run_id: str, revision: int, *, save_as_new: bool) -> _RunState:
     run = get_run(session, run_id, expected_revision=revision)
 
     if run.status not in {"COMPLETE", "INFEASIBLE"}:
@@ -2697,9 +2704,21 @@ def _run_state(session: Session, run_id: str, revision: int) -> _RunState:
             status_code=409,
         )
     frozen_inputs = _financial_inputs_for_saved_run(run)
-    prepared = _current_preparation(session, run, frozen_inputs)
-    # Current inputs authorize the edit; the saved inputs supply the re-solve evidence.
-    prepared = replace(prepared, inputs=frozen_inputs)
+    if save_as_new:
+        prepared = PreparedOptimizerRun(
+            inputs=frozen_inputs,
+            batch_settings=run.batch_settings,
+            mode=_saved_mode(run),
+            frozen_input_bundle=run.frozen_input_bundle,
+            input_fingerprint=run.input_fingerprint or "",
+            policy_revision_id=run.policy_revision_id,
+            source_generation=run.source_generation,
+            as_of=run.as_of,
+            proposed_trade_date=frozen_inputs.proposed_trade_date,
+        )
+    else:
+        # Current inputs authorize an in-place edit, but do not feed the re-solve.
+        prepared = replace(_current_preparation(session, run, frozen_inputs), inputs=frozen_inputs)
     universe, _selected_by_core, current_selected_lots = _existing_group_state(session, run)
     return _RunState(
         run_id=run.id,
@@ -2734,23 +2753,11 @@ def _run_state(session: Session, run_id: str, revision: int) -> _RunState:
     )
 
 
-def _assert_same_run_state(session: Session, state: _RunState) -> None:
-    revision = func.json_extract(OptimizerRun.metrics, "$.basket_revision")
-    result = cast(
-        CursorResult[Any],
-        session.execute(
-            update(OptimizerRun)
-            .where(
-                OptimizerRun.id == state.run_id,
-                OptimizerRun.input_fingerprint == state.input_fingerprint,
-                OptimizerRun.source_generation == state.source_generation,
-                revision == state.basket_revision,
-            )
-            .values(input_fingerprint=OptimizerRun.input_fingerprint)
-            .execution_options(synchronize_session=False)
-        ),
-    )
-    if result.rowcount != 1:
+def _assert_same_run_state(run: OptimizerRun, state: _RunState) -> None:
+    if (
+        run.input_fingerprint != state.input_fingerprint
+        or run.source_generation != state.source_generation
+    ):
         raise AppError(
             "stale_optimizer_basket",
             "The saved recommendation basket changed while the requested subset was being recomputed",
@@ -2917,14 +2924,17 @@ class PreparedSelection:
     lot_ids: tuple[str, ...]
     groups: dict[str, bool]
     group_ids: tuple[str, ...]
+    save_as_new: bool
 
 
 def prepare_selection(
     session: Session, run_id: str, request: OptimizerSelectionInput
 ) -> PreparedSelection:
-    state = _run_state(session, run_id, request.basket_revision)
+    state = _run_state(session, run_id, request.basket_revision, save_as_new=request.save_as_new)
     lots, groups = _selection_payload_lots(state, request)
-    return PreparedSelection(state, lots, groups, tuple(request.selected_group_ids))
+    return PreparedSelection(
+        state, lots, groups, tuple(request.selected_group_ids), request.save_as_new
+    )
 
 
 def assert_selection_result(
@@ -2962,19 +2972,20 @@ def prepare_result_publication(
     *,
     selection: PreparedSelection | None,
 ) -> ResultPublication:
-    run = (
-        _new_run(prepared)
-        if selection is None
-        else get_run(
-            session, selection.state.run_id, expected_revision=selection.state.basket_revision
-        )
+    source = (
+        get_run(session, selection.state.run_id, expected_revision=selection.state.basket_revision)
+        if selection is not None
+        else None
     )
+    fork = selection is not None and selection.save_as_new
+    run = _new_run(prepared) if source is None or fork else source
     plan = _prepare_candidate_publication(
         session,
         run,
         prepared,
         outcome,
         selected_groups=selection.groups if selection else None,
+        source_run=source if fork else None,
     )
     return ResultPublication(run.id, plan)
 
@@ -2989,36 +3000,51 @@ def publish_optimizer_result(
     publication: ResultPublication | None = None,
 ) -> OptimizerRun:
     """Write a confirmed basket in the operation owner's publication transaction."""
-    assert_transition_current(
-        session, prepared.inputs.transition_revision, prepared.proposed_trade_date
-    )
-    if selection is None:
+    fork = selection is not None and selection.save_as_new
+    if not fork:
+        assert_transition_current(
+            session, prepared.inputs.transition_revision, prepared.proposed_trade_date
+        )
+    source = None
+    event_details: dict[str, object] = {}
+    if selection is not None:
+        state = selection.state
+        source = get_run(session, state.run_id, expected_revision=state.basket_revision)
+        _assert_same_run_state(source, state)
+        event_details.update(
+            selected_group_ids=list(selection.group_ids),
+            selected_sell_lot_ids=list(selection.lot_ids),
+        )
+        if fork:
+            event_details.update(
+                source_run_id=state.run_id, source_basket_revision=state.basket_revision
+            )
+    if source is None or fork:
         run = _new_run(prepared)
         if publication is not None:
             run.id = publication.run_id
         session.add(run)
         session.flush()
         event_type = "production_optimizer_run"
-        event_details: dict[str, object] = {
-            "status": outcome.status,
-            "input_fingerprint": prepared.input_fingerprint,
-        }
+        event_details.update(status=outcome.status, input_fingerprint=prepared.input_fingerprint)
     else:
-        state = selection.state
-        run = get_run(session, state.run_id, expected_revision=state.basket_revision)
-        _assert_same_run_state(session, state)
+        run = source
         event_type = "production_recommendation_selection"
-        event_details = {
-            "selected_group_ids": list(selection.group_ids),
-            "selected_sell_lot_ids": list(selection.lot_ids),
-        }
     _persist_candidate(
         session,
         run,
         prepared,
         outcome,
         selected_groups=selection.groups if selection is not None else None,
-        publication_plan=publication.plan if publication is not None else None,
+        publication_plan=(
+            publication.plan
+            if publication is not None
+            else _prepare_candidate_publication(
+                session, run, prepared, outcome, selected_groups=selection.groups, source_run=source
+            )
+            if fork and selection is not None
+            else None
+        ),
     )
     _add_activity(session, event_type, correlation_id, {"run_id": run.id, **event_details})
     return run

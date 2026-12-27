@@ -18,7 +18,7 @@ Open [the six annotated studies](review-mockups.html) in a browser directly from
 
 ## Read the page from top to bottom
 
-1. **Identify the plan.** Current, saved, stale or unverified; proposed date, scope and revision. Keep **Export** (CSV / JSON), **Recent plans** and **New plan** easy to find. A new scope is an input to a future request, never a filter on this result. On an eligible current plan expose **Adjust plan** once beside the orders.
+1. **Identify the plan.** Current, saved, stale or unverified; proposed date, scope and revision. Keep **Export** (CSV / JSON), **Recent plans** and **New plan** easy to find. A new scope is an input to a future request, never a filter on this result. On an eligible current or reopened plan expose **Adjust plan** once beside the orders.
 2. **Explain the outcome in a sentence.** Use the returned reason and the most relevant measure. For example, “$7,810.00 in proposed stock sales, with no projected gains.” Then explain what funds the buys and how many positions would close. A cash-only, harvest-only or no-trade result needs its own reason, not a stock-exit headline with zeros.
 3. **Summarize the trade-off.** Orders against the actual limit (or count only for Full portfolio), estimated net gain/loss, tax effect and cash after. Surface meaningful constraints and limitations before the order list. Do not equate a loss with tax savings. If the source is a *benefit*, retain that label and sign unless the tax-change direction is explicitly established.
 4. **Offer evidence.** Default to closed disclosures for comparisons, funding/tax/allocation and assumptions. Keep material exceptions visible outside them. Do not repeat the entire summary in a footer or dialog.
@@ -66,7 +66,7 @@ Source inventory: `frontend/src/pages/RecommendationsPage.vue` and `frontend/src
 
 | User action | What changes | What stays unchanged |
 | --- | --- | --- |
-| Adjust plan → Apply & recalculate | Stage group IDs locally; apply once against the confirmed revision. Replace orders, funding, notices and totals together on verified success. | Discard, cancellation and failure do not publish a replacement. No independent buy, lot picking or broker request. |
+| Adjust plan → Apply & recalculate | Stage group IDs locally; apply once against the confirmed revision. Show the resulting orders, funding, notices and totals together on verified success. For a reopened plan, Apply saves a separate plan from the frozen inputs; the original remains available for comparison. | Discard, cancellation and failure do not publish a replacement. No independent buy, lot picking or broker request. |
 | Check a reminder | One initially unchecked reminder per included sell lot and consolidated buy, keyed by stable identity. Preserve through filtering/expansion; clear when ending the checklist, leaving the review, clearing Activity, changing the plan or revision, or losing checklist availability. | No fills, writes, selection, export, budget or tax changes. |
 | Review budget impact → Review frozen estimate → Continue to confirmation | After a valid preview, explicitly count the entire eligible frozen estimate once, even for skipped, partial or unchecked trades. Back or Escape returns to the preview without counting. | No actual YTD edits, execution verification, forced sync, allowance reset or automatic next plan. |
 | Choose two saved plans | Read and compare existing results without replacing the active review. **Open** is a separate choice. | No solve, merged basket, order queue, combined export or budget effect. |

@@ -2,7 +2,7 @@
 
 **Direction: connect to E*TRADE first, build one working step at a time, and let the owner place several individually approved orders without a full portfolio sync between them.** The optimizer owns quantities. Execution sends the confirmed order unchanged.
 
-**Delivery: Backlog `m-026`.** The owner accepted the four read steps. Develop BUY and specific-lot SELL previews together with session and expiry checks. Build durable intent and disabled submission safeguards in parallel where evidence supports them. Record implementation, owner verification and release separately. See [functional §§4–7](01_functional_specification.md), [technical §§4–11](02_technical_specification.md), `d-0004`, `d-0115` and `d-0116`.
+**Delivery: Backlog `m-026`.** See [functional §§4–7](01_functional_specification.md), [technical §§4–11](02_technical_specification.md), `d-0004`, `d-0115` and `d-0116`.
 
 The owner authorizes human-operated targeted reads and individual previews for this milestone when implemented and permitted by E*TRADE. **Placement is in scope but not released.** Obtain separate explicit owner release on `t-0314` after verifying actual previews and safeguards, before enabling live submission. No agent or automated test may operate the live account. The owner must also explicitly approve each individual order.
 
@@ -48,28 +48,10 @@ The owner authorizes human-operated targeted reads and individual previews for t
 
 ## Implementation and owner verification
 
-The numbers identify delivery checkpoints, not a requirement to wait for live execution between tasks. Use the documented contract and verified evidence to implement independent work. Each new broker interaction requires **human verification against E*TRADE** before claiming support. Record sanitized findings and limitations; do not invent a response shape or treat offline examples as production evidence.
+Each new broker interaction requires **human verification against E*TRADE** before claiming support. Record sanitized findings and limitations; do not invent a response shape or treat offline examples as production evidence.
 
 The owner can verify individual previews online after hours. Only **after separate release** can the owner approve a matching order within the preview window and check its receipt and List Orders status. That checkpoint does not depend on the market reopening, a transaction posting or settlement. Record later execution and reconciliation evidence separately.
 
-| Increment | Deliverable and evidence |
-| --- | --- |
-| 1. `t-0309` · Inspect orders | Compare an existing order in Activity with E*TRADE. Verify identity, status, quantities, paging and detail access. No new trade is needed. |
-| 2. `t-0310` · Check lots | Inspect the affected position and open orders. Separate remaining shares from verified executable quantities. |
-| 3. `t-0316` · Trace transactions | Verify which identifiers link orders, executions, fees and attributed lots. Record what is unavailable. |
-| 4. `t-0317` · Check funding | Compare investable cash, settled funds, holds and a fresh quote. Owner accepted the four read steps; see evidence below. |
-| 5. `t-0311` · Preview a BUY | Use the inline ticket and `POST /api/v1/orders/{leg_id}/preview` for one funded BUY. Verify returned terms, costs and messages. No Place action. |
-| 6. `t-0318` · Preview a SELL | Share preview handling with BUY. Request exact allocations; verify broker echoes and warnings. Block placement on possible substitution, including 7086 and 7087. |
-| 7. `t-0319` · Check session and expiry | Build with both previews. Display broker session evidence and opening risk. Enforce the three-minute submission deadline and explicit re-preview. |
-| 8. `t-0312` · Persist intent | Keep order evidence and reservations across restart and Activity deletion. No broker dispatch. |
-| 9. `t-0320` · Guard submission | Implement single-use admission and exact placement requests behind the closed release control. Verify races and replay locally. |
-| 10. `t-0321` · Recover uncertainty | Verify lost responses, crashes, restore and the manual disable control. Keep status checks available without resubmitting. |
-| 11. `t-0313` · Reconcile fills | Deduplicate partial, late and corrected executions across targeted reads and full sync. Preserve unresolved holds. |
-| 12. `t-0322` · Update budgets | Apply verified app SELLs once under `d-0115`. Preserve external-only estimate confirmation and saved YTD. |
-| 13. `t-0323` · Recheck remaining orders | Show why independent orders can proceed and dependent orders must wait. No full sync between tickets. |
-| 14. `t-0324` · Verify before release | Check the integrated journey, regressions and safeguards locally. Give the owner the reviewed revision, real preview evidence and remaining blockers. Placement stays disabled. |
-| 15. `t-0314` · Require separate release | Only after explicit owner release for that revision and scope may the owner individually approve one intended order through `POST /api/v1/orders/{leg_id}/submit`. Verify submission and check List Orders online; pending is not a fill. |
-| 16. `t-0315` · Verify consecutive orders | Within authorized scope, confirm separate approvals, funding blocks and later full-sync reconciliation. One-order permission does not extend to subsequent orders. |
 
 **Testing boundary:** automated tests exercise local validation, serialization, state transitions, UI and failure handling with minimal synthetic inputs derived from documented or observed contracts. No network in automated tests, no parallel fake-broker product and no synthetic response accepted as integration evidence. Real sessions and all order interactions are human-operated. Never put credentials, account IDs or live payloads in fixtures, Git or reports.
 
@@ -149,7 +131,7 @@ Comparing the baseline and pending position details by `positionLotId`, **only `
 
 **Hypothesis, not a contract.** `availableQty` may reflect shares committed to open SELLs rather than shares free to sell. One pending order cannot establish that interpretation, attribute a hold to an order or guarantee final allocation. `d-0051` still applies: use `remainingQty` only for planning. Do not subtract `availableQty`, infer reservations or approve execution from either field.
 
-**Follow-up.** If execution evidence becomes available, compare a separately recorded targeted check before the next sync with both prior observations. Check whether the partial lot retains its ID with reduced quantity and prorated cost, the fully selected lot disappears, `availableQty` clears on surviving lots and untouched lots stay unchanged. Verify actual allocation separately with the broker; disappearance or quantity changes alone do not prove a fill. Transaction linkage belongs to `t-0316`.
+**Follow-up.** Do not request a trade or wait for a fill. If execution evidence becomes available, compare a separately recorded targeted check before the next sync with both prior observations. Check whether the partial lot retains its ID with reduced quantity and prorated cost, the fully selected lot disappears, `availableQty` clears on surviving lots and untouched lots stay unchanged. Verify actual allocation separately with the broker; disappearance or quantity changes alone do not prove a fill.
 
 ### Recent activity · t-0316 · owner-recorded executed BUY
 
@@ -161,7 +143,7 @@ Comparing the baseline and pending position details by `positionLotId`, **only `
 
 **Coverage failed.** Despite the requested `startDate`, validated marker pages included overlaps and transactions up to seven calendar days earlier. Keep the last occurrence per ID. Only Activity shows in-window observations alongside a failed-coverage notice; exclude earlier rows and never infer completeness. A separate exact transaction-detail join can verify the identity of an individual in-window row, not the window. Account, pagination and full-sync coverage checks remain strict (`d-0013`, `d-0015`). No wash clearance or publication.
 
-**Still needed.** The recent-activity check in Debug Tools reads individual fills and relevant transaction details together. The separate broker probes are not required for reconciliation. Only an exact detail `orderNo` → `orderId` join is verified, and a different `OrderDetail.orderNumber` or a competing order key makes that join ambiguous. One check requests up to five relevant transaction details, prioritizing explicit keys and then proximity to the execution or placement date. This is a read limit, never a history page limit or a matching rule. Remaining rows stay unverified. A transaction ID is not a fill ID. Neither read established lot assignment or adjusted basis. No verified per-fill attribution, loss or budget credit (`d-0115`). Post-execution SELL lot verification belongs to `t-0326`.
+**Still needed.** The recent-activity check in Debug Tools reads individual fills and relevant transaction details together. The separate broker probes are not required for reconciliation. Only an exact detail `orderNo` → `orderId` join is verified, and a different `OrderDetail.orderNumber` or a competing order key makes that join ambiguous. One check requests up to five relevant transaction details, prioritizing explicit keys and then proximity to the execution or placement date. This is a read limit, never a history page limit or a matching rule. Remaining rows stay unverified. A transaction ID is not a fill ID. Neither read established lot assignment or adjusted basis. No verified per-fill attribution, loss or budget credit (`d-0115`).
 
 ### Funding evidence · t-0317 · owner-recorded closed-market check
 
@@ -177,19 +159,19 @@ Comparing the baseline and pending position details by `positionLotId`, **only `
 
 **Review order** shows the saved proposal without revalidating its financial inputs. Check the exact stored revision and frozen budget. A BUY must not rely on sale proceeds and must fit each opening balance separately. Use local OAuth status to enable the button. A counted estimate or a changed plan date may block a broker preview, not frozen ticket inspection (`d-0119`).
 
-**Reopening checkpoint (m-026, t-0311/t-0318/t-0319).** Inspect a saved ticket via Recent plans or Activity without a new optimization or portfolio refresh. Another optimizer publication alone does not invalidate it (`d-0118`). A local session check neither renews nor calls E*TRADE. After restart, reconnect in Overview if required. Request a fresh preview only explicitly; preview keeps all existing checks, including the full broker position and lot comparison for SELL (`d-0119`). Never reopen or reuse an old preview.
+**Reopening a saved ticket.** Inspect a saved ticket via Recent plans or Activity without a new optimization or portfolio refresh. Another optimizer publication alone does not invalidate it (`d-0118`). A local session check neither renews nor calls E*TRADE. After restart, reconnect in Overview if required. Request a fresh preview only explicitly; preview keeps all existing checks, including the full broker position and lot comparison for SELL (`d-0119`). Never reopen or reuse an old preview.
 
 **Owner-recorded funding recheck.** All four reads succeeded. The account matched, the requested symbol returned a positive `CLOSING` last trade from an earlier Eastern date, and the check ran on a weekend. The open, unfilled SELL was for another symbol and showed an estimated fee, not a verified cash debit. An executed BUY does not prove settlement. Investable and settled balances agreed, with no broker as-of timestamp. Open-order cash, purchase and withdrawal holds, unsettled investment cash and cash call were reported as zero. This confirms a closed-market case, not a live quote or how nonzero BUY holds affect either balance.
 
-**Next verification:** see `t-0311` for permission confirmation. The current local ticket’s Eastern-date check is not an exchange-session check. Request an explicit after-hours preview once implemented; compare the response online. Keep the closing mark dated and distinguish estimated charges from actual debits. Confirm wash coverage, fee coverage and any relevant hold reflection before placement. Neither local review nor the read observations establish broker acceptance. Placement remains disabled.
+**After-hours preview.** When a qualifying BUY is available, the owner can compare one explicit after-hours preview with E*TRADE online. Do not change the plan or account to create a test case. Keep the closing mark dated and distinguish estimated charges from actual debits. Confirm wash coverage, fee coverage and any relevant hold reflection before placement. Placement remains disabled.
 
 ### Individual previews and local recovery · implementation, not production evidence
 
-On an explicit preview the server checks a current, sealed ticket, reads the affected resources, saves one client ID, and requests Preview Order once. An independent BUY must fit both opening and observed balances. For SELLs, the documented numeric lot model is used only for IDs that round-trip exactly; the request never substitutes FIFO or drops a lot. A changed or unverifiable response is not an approval. Follow the [owner-only recording procedure](../backend/README.md#temporary-debug-tools-t-0325) for both successful and rejected previews.
+On an explicit preview the server checks a current, sealed ticket, reads the affected resources, saves one client ID, and requests Preview Order once. An independent BUY must fit both opening and observed balances. For SELLs, the documented numeric lot model is used only for IDs that round-trip exactly; the request never substitutes FIFO or drops a lot. A changed or unverifiable response is not an approval. Follow the [owner-only recording procedure](../backend/README.md#debug-tools) for both successful and rejected previews.
 
 A local expiry is capped at 165 seconds from the earlier of request start and a verified broker instant. Numeric `previewTime` units, execution date, all-in charges and selection guarantees remain unverified. Unknown broker timing makes the local deadline an upper bound only. A dated closing mark is not an executable quote. These limitations prevent placement, not an explicit inspection. No client or preview ID is accepted from the browser.
 
-The submit route stays at 503. The offline admission and placement code has no production transport or UI action. A committed attempt without a matching receipt is uncertain. Debug Tools reads stored attempts even when disconnected; manual broker checks can add observations for an exact receipt ID. Repeated observations do not accumulate fills or release holds. Neither a restored backup nor a missing order proves no order was sent. See [stop and reconcile](../backend/README.md#temporary-debug-tools-t-0325). No live transaction feed has yet established authoritative app-fill attribution, correction identity, all-in fees or settlement.
+The submit route stays at 503. The offline admission and placement code has no production transport or UI action. A committed attempt without a matching receipt is uncertain. Debug Tools reads stored attempts even when disconnected; manual broker checks can add observations for an exact receipt ID. Repeated observations do not accumulate fills or release holds. Neither a restored backup nor a missing order proves no order was sent. See [stop and reconcile](../backend/README.md#debug-tools). No live transaction feed has yet established authoritative app-fill attribution, correction identity, all-in fees or settlement.
 
 The preview `.json` experiment does not establish the Place Order URL. Verify the placement path and response media type from broker evidence before `t-0314` release; the disabled placement transport remains unchanged.
 

@@ -463,6 +463,13 @@ export type OrderReviewResponse = {
   "settled_buying_power_usd": string;
 };
 
+export type OrderSaleAccounting = {
+  "accounted_shares": string;
+  "verified_gross_gain_usd": string;
+  "verified_net_gain_usd": string;
+  "outstanding_gain_hold_usd": string;
+};
+
 export type OrderSubmission = {
   "run_id": string;
   "basket_revision": number;
@@ -477,6 +484,7 @@ export type OrderSubmission = {
   "filled": string | null;
   "observed_at": string | null;
   "notices": Array<string>;
+  "sale_accounting"?: OrderSaleAccounting | null;
 };
 
 export type OrderTransaction = {

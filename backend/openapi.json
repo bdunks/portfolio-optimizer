@@ -3120,6 +3120,35 @@
         "title": "OrderReviewResponse",
         "type": "object"
       },
+      "OrderSaleAccounting": {
+        "additionalProperties": false,
+        "properties": {
+          "accounted_shares": {
+            "title": "Accounted Shares",
+            "type": "string"
+          },
+          "outstanding_gain_hold_usd": {
+            "title": "Outstanding Gain Hold Usd",
+            "type": "string"
+          },
+          "verified_gross_gain_usd": {
+            "title": "Verified Gross Gain Usd",
+            "type": "string"
+          },
+          "verified_net_gain_usd": {
+            "title": "Verified Net Gain Usd",
+            "type": "string"
+          }
+        },
+        "required": [
+          "accounted_shares",
+          "verified_gross_gain_usd",
+          "verified_net_gain_usd",
+          "outstanding_gain_hold_usd"
+        ],
+        "title": "OrderSaleAccounting",
+        "type": "object"
+      },
       "OrderSubmission": {
         "additionalProperties": false,
         "properties": {
@@ -3192,6 +3221,16 @@
           "run_id": {
             "title": "Run Id",
             "type": "string"
+          },
+          "sale_accounting": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OrderSaleAccounting"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "shares": {
             "title": "Shares",

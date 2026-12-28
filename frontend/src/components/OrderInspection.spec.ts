@@ -406,6 +406,12 @@ it('re-reads durable submission evidence on Check status and keeps its dated par
     filled: null,
     observed_at: null,
     notices: [],
+    sale_accounting: {
+      accounted_shares: '0',
+      verified_gross_gain_usd: '0',
+      verified_net_gain_usd: '0',
+      outstanding_gain_hold_usd: '12.34',
+    },
   };
   const cancelled: OrderSubmission = {
     ...pending,
@@ -432,6 +438,9 @@ it('re-reads durable submission evidence on Check status and keeps its dated par
   expect(html).toContain('Local submission records could not be refreshed');
   expect(html).toContain('Cancelled');
   expect(html).toContain('0.125 of 1.125 shares');
+  expect(html).toContain('Verified sale shares counted in budget');
+  expect(html).toContain('Outstanding estimated gain hold');
+  expect(html).toContain('$12.34');
   expect(html).toContain('Jan 2, 2026, 8:00:00 AM ET');
   expect(html).toContain('Attribution, fees and settlement remain unverified.');
 });

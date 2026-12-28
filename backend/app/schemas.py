@@ -506,6 +506,13 @@ class OrderPreviewResponse(StrictModel):
     blockers: list[str]
 
 
+class OrderSaleAccounting(StrictModel):
+    accounted_shares: str
+    verified_gross_gain_usd: str
+    verified_net_gain_usd: str
+    outstanding_gain_hold_usd: str
+
+
 class OrderSubmission(StrictModel):
     run_id: str
     basket_revision: int
@@ -520,6 +527,7 @@ class OrderSubmission(StrictModel):
     filled: str | None
     observed_at: datetime | None
     notices: list[str]
+    sale_accounting: OrderSaleAccounting | None = None
 
 
 class OrderCheckResponse(StrictModel):

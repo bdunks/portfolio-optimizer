@@ -170,6 +170,8 @@ The production submit route stays at 503. The Recommendations dialog can offer a
 
 A committed attempt without a matching receipt is uncertain. Debug Tools reads stored attempts even when disconnected; manual broker checks can add observations for an exact receipt ID. Repeated observations do not accumulate fills or release holds. Neither a restored backup nor a missing order proves no order was sent. See [stop and reconcile](../backend/README.md#debug-tools). No live transaction feed has yet established authoritative app-fill attribution, correction identity, all-in fees or settlement.
 
+App order submissions show verified sale contributions separately from broker-reported fills and the estimated gain still on hold. Without authoritative SELL allocation, basis, fees and correction evidence, neither a transaction refresh nor a full sync posts a verified sale to the budget. This does not affect review, preview or placement eligibility.
+
 The preview `.json` experiment does not establish the Place Order URL. Independently verify the Place path, receipt format and specific-lot handling before release.
 
 ### Specific-lot risk

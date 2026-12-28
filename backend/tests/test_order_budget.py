@@ -25,7 +25,7 @@ from app.services.order_intent import record_receipt
 from app.services.sync import refresh_prices
 from tests.etrade_snapshot_support import adapter, quote, quote_response, response
 from tests.optimizer_operation_support import RUNS, start_selection
-from tests.published_plan_support import TRANSITION, PlanTemplates
+from tests.published_plan_support import TRANSITION, PlanTemplates, open_transition
 from tests.test_optimizer_api_integration import (
     _fresh,
     _mixed_estimate_app,
@@ -81,6 +81,10 @@ def test_partial_order_budget_is_exact_replay_safe_and_keeps_all_holds(
     with ticket.sessions() as session:
         original = session.get_one(OrderIntent, ticket.client_id)
         holds = (original.gross_gain_hold_usd, original.tax_hold_usd)
+    path = "/api/v1/orders/submissions"
+    before = ticket.client.get(path).json()[0]["sale_accounting"]
+    assert before["accounted_shares"] == "0"
+    assert before["outstanding_gain_hold_usd"] == "0.833333333333"
     assert ticket.client.delete("/api/v1/activity").status_code == 204
     result = replace_verified_sale(
         ticket.sessions, sale, expected_revision=1, correlation_id="partial"
@@ -106,6 +110,33 @@ def test_partial_order_budget_is_exact_replay_safe_and_keeps_all_holds(
         intent = session.get_one(OrderIntent, ticket.client_id)
         assert (intent.gross_gain_hold_usd, intent.tax_hold_usd) == holds
         assert session.get_one(Policy, 1).ytd_realized_st_usd == Decimal("-2999.9")
+    accounting = ticket.client.get(path).json()[0]["sale_accounting"]
+    assert accounting["accounted_shares"] == "1.5"
+    assert accounting["verified_gross_gain_usd"] == "21.333333333333"
+    assert accounting["verified_net_gain_usd"] == "16.333333333333"
+    assert accounting["outstanding_gain_hold_usd"] == "0.75"
+
+
+def test_sale_accounting_does_not_carry_into_a_new_transition(
+    ticket: Ticket, sale: VerifiedOrderSale
+) -> None:
+    client = ticket.client
+    path = "/api/v1/orders/submissions"
+    result = replace_verified_sale(
+        ticket.sessions, sale, expected_revision=1, correlation_id="fill"
+    )
+    assert client.get(path).json()[0]["sale_accounting"] is not None
+
+    finished = client.post(
+        f"{TRANSITION}/lifecycle/finish", json={"expected_revision": result.revision}
+    )
+    assert finished.is_success
+    assert client.get(path).json()[0]["sale_accounting"] is None
+
+    assert open_transition(client, finished.json()["revision"]).is_success
+    old = client.get(path).json()[0]
+    assert old["broker_order_id"] == sale.broker_order_id
+    assert old["sale_accounting"] is None
 
 
 def test_late_order_fill_and_fee_correction_replace_instead_of_adding(

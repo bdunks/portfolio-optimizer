@@ -124,6 +124,8 @@ Retain no-trade, infeasible, stale-data, and incomplete-tax-profile states hones
 
 **External-only plans (`d-0100`).** Review the frozen basket and explicitly confirm counting **its entire estimate once**, regardless of checkboxes, skipped or partial trades. Review the provisional budget projection first, then choose whether to count in a focused confirmation; dismissing it counts nothing. No portfolio sync is required for confirmation. Do not prompt for a sync before planning. Plan Next Batch is a separate explicit request. No automatic reads, solves, or matching of outside trades. Counted revisions cannot be traded through the app.
 
+If an external-only estimate includes a lot used by an app SELL, the owner compares E*TRADE trade records before confirming and counts the estimate only if the external sale is separate. The app does not match the sales or add another confirmation or placement check.
+
 **Plans traded in-app (§5, `d-0115`).** Replace whole-estimate confirmation for that revision with automatic accounting on a user-requested transaction-history refresh. Apply only verified SELL fills from the app’s orders in this transition. Count each filled portion once, not skipped trades or unfilled remainders. Keep other counted revisions. Never write fills into saved YTD or change frozen recommendations.
 
 Show confirmed results, outstanding commitments and remaining provisional allowances separately. Reserve uncertain exposure without crediting unverified losses. If lot attribution, adjusted basis or fees are missing, explain how to recheck and block only actions that need the missing facts. Reflect actual overruns even when they exceed a planning limit.

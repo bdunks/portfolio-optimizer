@@ -1,16 +1,28 @@
 """Bound manual observations and local recovery. No broker access or settlement inference."""
 
 from decimal import Decimal
+from fractions import Fraction
 from typing import Literal, cast
 
 from sqlalchemy import Select, select
 from sqlalchemy.orm import Session
 
-from app.db.models import Account, OrderIntent, OrderObservation, OrderTicket, canonical_decimal
+from app.db.models import (
+    Account,
+    ManagedTransition,
+    OrderIntent,
+    OrderLotContribution,
+    OrderObservation,
+    OrderTicket,
+    OrderTicketLot,
+    canonical_decimal,
+)
+from app.domain.decimal_math import fraction_to_decimal
 from app.schemas import (
     BrokerOrderDetail,
     OrderActivityResponse,
     OrderCheckResponse,
+    OrderSaleAccounting,
     OrderSubmission,
 )
 from app.services.order_intent import record_observation
@@ -83,8 +95,37 @@ def _submissions() -> Select[OrderTicket, OrderIntent]:
     )
 
 
+def _sale_accounting(session: Session, intent: OrderIntent) -> OrderSaleAccounting:
+    shares = gross = net = Fraction()
+    held = Fraction(intent.gross_gain_hold_usd)
+    for lot, fill in session.execute(
+        select(OrderTicketLot, OrderLotContribution)
+        .join(OrderLotContribution)
+        .where(OrderTicketLot.client_order_id == intent.client_order_id)
+    ):
+        gain = (
+            Fraction(fill.gross_proceeds_usd)
+            - Fraction(fill.adjusted_basis_usd)
+            - Fraction(fill.fees_usd)
+        )
+        shares += Fraction(fill.shares)
+        gross += max(Fraction(), gain)
+        net += gain
+        # The actual replaces the planned slice, not an equal dollar amount of the hold.
+        held -= (
+            Fraction(lot.planned_positive_usd or "0") * Fraction(fill.shares) / Fraction(lot.shares)
+        )
+    return OrderSaleAccounting(
+        accounted_shares=canonical_decimal(fraction_to_decimal(shares)),
+        verified_gross_gain_usd=canonical_decimal(fraction_to_decimal(gross)),
+        verified_net_gain_usd=canonical_decimal(fraction_to_decimal(net)),
+        outstanding_gain_hold_usd=canonical_decimal(fraction_to_decimal(held)),
+    )
+
+
 def list_submissions(session: Session) -> list[OrderSubmission]:
     """Recover without a run, connection or broker read. Never sum across observations."""
+    transition = session.get(ManagedTransition, 1)
     results: dict[str, OrderSubmission] = {}
     for ticket, intent in session.execute(_submissions()):
         results[ticket.client_order_id] = OrderSubmission(
@@ -103,6 +144,12 @@ def list_submissions(session: Session) -> list[OrderSubmission]:
             filled=None,
             observed_at=None,
             notices=["Reservations retained. Verify at E*TRADE."],
+            sale_accounting=_sale_accounting(session, intent)
+            if ticket.side == "SELL"
+            and transition is not None
+            and transition.status != "finished"
+            and ticket.transition_id == transition.transition_id
+            else None,
         )
     if not results:
         return []

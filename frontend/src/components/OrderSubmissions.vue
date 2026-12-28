@@ -76,6 +76,29 @@
                 }}
               </dd>
             </div>
+            <template v-if="order.sale_accounting">
+              <div>
+                <dt class="text-xs text-muted-foreground">
+                  Verified sale shares counted in budget
+                </dt>
+                <dd class="m-0">{{ order.sale_accounting.accounted_shares }}</dd>
+              </div>
+              <div>
+                <dt class="text-xs text-muted-foreground">
+                  Verified gross gain / net gain or loss
+                </dt>
+                <dd class="m-0">
+                  {{ transitionUsd(order.sale_accounting.verified_gross_gain_usd) }} /
+                  {{ transitionUsd(order.sale_accounting.verified_net_gain_usd) }}
+                </dd>
+              </div>
+              <div>
+                <dt class="text-xs text-muted-foreground">Outstanding estimated gain hold</dt>
+                <dd class="m-0">
+                  {{ transitionUsd(order.sale_accounting.outstanding_gain_hold_usd) }}
+                </dd>
+              </div>
+            </template>
           </dl>
           <ul v-if="order.notices.length" class="m-0 list-disc ps-5">
             <li v-for="(notice, noticeIndex) in order.notices" :key="noticeIndex">{{ notice }}</li>
@@ -92,6 +115,7 @@ import ApiActionError from '@/components/ApiActionError.vue';
 import { Button } from '@/components/ui/button';
 import { useOrderInspection } from '@/stores/order-inspection';
 import { formatEasternInstant } from '@/utils/date-display';
+import { transitionUsd } from '@/utils/transition-display';
 
 const store = useOrderInspection();
 const ordered = computed(() =>

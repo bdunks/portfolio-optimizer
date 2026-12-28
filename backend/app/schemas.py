@@ -936,6 +936,14 @@ class SelectedLotResponse(StrictModel):
     selected: bool
 
 
+class PlanLotResponse(StrictModel):
+    broker_lot_id: str
+    acquired_date: date
+    available_shares: str
+    cost_per_share_usd: str
+    st_lt: Literal["ST", "LT"]
+
+
 class RecommendationLegResponse(StrictModel):
     leg_id: str
     side: Literal["BUY", "SELL"]
@@ -950,6 +958,7 @@ class RecommendationLegResponse(StrictModel):
     sequence: int
     dependencies: list[str]
     selected_lots: list[SelectedLotResponse]
+    plan_lots: list[PlanLotResponse] = Field(default_factory=list)
     details: dict[str, JSONValue]
 
 
@@ -1111,26 +1120,3 @@ class EtradeAuthStatusResponse(StrictModel):
     pending_expires_at: datetime | None = None
     last_activity_at: datetime | None = None
     renewal_due: bool = False
-
-
-class OptimizerExportMetadataResponse(StrictModel):
-    run_id: str
-    basket_revision: int
-    mode: OptimizerMode | None = None
-    policy_revision_id: str
-    source_generation: int
-    as_of: datetime
-    proposed_trade_date: date | None
-    solver_version: str
-
-    actionable: Literal[False]
-    input_fingerprint: str | None
-    source_checksum: str | None
-    warnings: list[str]
-    frozen_display_context: FrozenRunDisplayContextResponse
-    optimizer_metrics: dict[str, JSONValue] = Field(default_factory=dict)
-
-
-class OptimizerExportJSONResponse(StrictModel):
-    metadata: OptimizerExportMetadataResponse
-    run: OptimizerRecommendationsResponse

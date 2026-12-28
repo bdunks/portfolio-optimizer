@@ -46,7 +46,7 @@ export function useLocalBuyReview(store: ReturnType<typeof useWorkspaceStore>) {
 
   const localReviewBlock = computed(() => {
     if (expired.value)
-      return 'Check the managed E*TRADE connection in Overview before reviewing an order.';
+      return 'Check the managed E*TRADE connection in Overview before previewing an order.';
     return null;
   });
   return { checkConnection, localReviewBlock };

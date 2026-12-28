@@ -51,6 +51,7 @@ from app.domain.financial_inputs import (
     PolicySettings,
     configured_buy_candidates,
     financial_inputs_from_provenance,
+    lot_basis_ratio,
     lot_basis_ratio_is_approximate,
     lot_unit_basis_report,
 )
@@ -62,7 +63,7 @@ from app.domain.portfolio_accounting import (
     planning_mark_fraction_from_inputs,
 )
 from app.domain.tax import counted_tax_cost
-from app.domain.trade_dates import resolve_proposed_trade_date
+from app.domain.trade_dates import classify_holding_period, resolve_proposed_trade_date
 from app.domain.wash import BuyWashSaleAssessment, WashHistoryReview
 from app.optimizer.core import (
     OptimizerMetadata,
@@ -2480,24 +2481,6 @@ def resolve_order(session: Session, leg_id: str, payload: OrderReviewInput) -> O
     )
 
 
-def read_order_ticket(
-    session: Session, leg_id: str, payload: OrderReviewInput
-) -> OrderReviewResponse:
-    """Display the saved ticket without checking its eligibility for broker preview."""
-    run_id = str(payload.run_id)
-    run = get_run(session, run_id, expected_revision=payload.basket_revision)
-    inputs = _financial_inputs_for_saved_run(run, for_review=True)
-    if inputs.transition_budget is None:
-        raise AppError(
-            "order_budget_missing",
-            "Order review requires a frozen transition budget",
-            status_code=409,
-        )
-    if run.status != "COMPLETE" or run.metrics.get("constraints_satisfied") is not True:
-        raise _saved_input_error()
-    return _ticket(session, leg_id, payload, inputs)
-
-
 def _ticket(
     session: Session, leg_id: str, payload: OrderReviewInput, inputs: FinancialInputs
 ) -> OrderReviewResponse:
@@ -2997,6 +2980,24 @@ def _run_summary(run: OptimizerRun, inputs: FinancialInputs) -> dict[str, object
     }
 
 
+def _plan_lots(inputs: FinancialInputs, ticker: str) -> list[dict[str, object]]:
+    rows: list[dict[str, object]] = []
+    for lot in inputs.lots:
+        if lot.ticker != ticker:
+            continue
+        basis = lot_basis_ratio(lot.broker_total_cost_usd, lot.shares, lot.adjusted_unit_basis_usd)
+        rows.append(
+            {
+                "broker_lot_id": lot.broker_lot_id,
+                "acquired_date": lot.acquired_date,
+                "available_shares": canonical_decimal(lot.shares),
+                "cost_per_share_usd": format(basis, ".6f"),
+                "st_lt": classify_holding_period(lot.acquired_date, inputs.proposed_trade_date),
+            }
+        )
+    return rows
+
+
 def real_run_recommendations(session: Session, run: OptimizerRun) -> dict[str, object]:
     frozen_inputs = _financial_inputs_for_saved_run(run, for_review=True)
     response = _run_summary(run, frozen_inputs)
@@ -3085,6 +3086,9 @@ def real_run_recommendations(session: Session, run: OptimizerRun) -> dict[str, o
                 "group_ids": list(details.get("group_ids", [])),
                 "sequence": leg.sequence,
                 "dependencies": list(details.get("depends_on_leg_ids", [])),
+                "plan_lots": _plan_lots(frozen_inputs, security.ticker)
+                if leg.side == "SELL"
+                else [],
                 "selected_lots": [
                     {
                         "broker_lot_id": row.broker_lot_id,

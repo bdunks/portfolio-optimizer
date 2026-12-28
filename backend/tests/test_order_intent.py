@@ -33,9 +33,10 @@ from app.schemas import (
     BrokerPreviewTerms,
     ObservedFill,
     OrderPreviewResponse,
-    OrderReviewResponse,
+    OrderReviewInput,
 )
 from app.services.errors import AppError
+from app.services.optimizer_service import resolve_order
 from app.services.order_intent import (
     Claim,
     begin_preview,
@@ -140,17 +141,17 @@ def ticket(
         with TestClient(app, base_url="http://localhost") as client:
             identity = {"run_id": run["run_id"], "basket_revision": run["basket_revision"]}
             leg = run["consolidated_legs"][0]
-            review = OrderReviewResponse.model_validate(
-                client.post(f"/api/v1/orders/{leg['leg_id']}/review", json=identity).json()
-            )
+            with sessions() as session:
+                review = resolve_order(
+                    session, leg["leg_id"], OrderReviewInput.model_validate(identity)
+                ).review
+                account = session.get_one(Account, 1).broker_account_id_key
             confirmation = {
                 **identity,
                 "transition_id": opened["provisional"]["budget"]["transition_id"],
                 "expected_transition_revision": opened["revision"],
                 "reviewed_policy_save_token": run["policy_revision_id"],
             }
-            with sessions() as session:
-                account = session.get_one(Account, 1).broker_account_id_key
             now = datetime.now(UTC)
             result = OrderPreviewResponse(
                 review=review,

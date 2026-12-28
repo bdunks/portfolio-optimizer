@@ -363,7 +363,7 @@ test('policy saves exact gain ceiling, retained-loss credit and explicit exit in
     min_tlh_loss_pct: '0',
     min_tlh_loss_usd: '0',
   });
-  await expect(page.getByText('No order submission')).toBeVisible();
+  await expect(page.getByText('Manual orders only')).toBeVisible();
   await page.setViewportSize({ width: 390, height: 844 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
     true,

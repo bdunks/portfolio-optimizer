@@ -1,8 +1,5 @@
 from __future__ import annotations
 
-import csv
-import io
-import json
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
@@ -39,7 +36,6 @@ from app.schemas import (
 )
 from app.services import optimizer_service
 from app.services.errors import AppError
-from app.services.run_export import export_run
 from tests.optimizer_test_support import frozen_run_payload
 from tests.optimizer_test_support import shared_funding_case as _shared_funding_case
 
@@ -313,7 +309,6 @@ def test_wash_review_uses_exact_sell_lots_and_shared_buy_funding_groups(
             run = session.get(OptimizerRun, run_id)
             assert run is not None
             saved = _recommendations(session, run)
-            _, exported = export_run(session, run, "csv")
         fund_leg, other_leg, buy_leg = (
             next(leg for leg in saved["consolidated_legs"] if leg["ticker"] == ticker)
             for ticker in ("FUND", "SECOND", "NEWETF")
@@ -338,12 +333,6 @@ def test_wash_review_uses_exact_sell_lots_and_shared_buy_funding_groups(
                 (start - timedelta(days=1)).isoformat(),
             ],
             [(end + timedelta(days=1)).isoformat(), trade_date.isoformat()],
-        ]
-
-        (buy_row,) = [row for row in csv.DictReader(io.StringIO(exported)) if row["side"] == "BUY"]
-        csv_notices = json.loads(buy_row["wash_history_reviews_json"])
-        assert sorted(csv_notices, key=lambda notice: notice["group_id"]) == [
-            {**buy_notice, "group_id": group_id} for group_id in sorted((fund_id, other_id))
         ]
 
         resized = replace(

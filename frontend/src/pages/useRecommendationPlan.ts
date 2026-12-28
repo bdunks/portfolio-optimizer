@@ -54,7 +54,7 @@ export function useRecommendationPlan(store: ReturnType<typeof useWorkspaceStore
   });
   const planStatus = computed(() => {
     if (!canReviewPlan.value)
-      return 'Run provenance or recommendation linkage could not be verified. Totals, order review and adjustments are unavailable. Reopen the plan from Activity or check Technical details.';
+      return 'Run provenance or recommendation linkage could not be verified. Totals, order preview and adjustments are unavailable. Reopen the plan from Activity or check Technical details.';
     if (planBusy.value)
       return 'The last confirmed revision is read-only while a request is unresolved. Plan totals and analysis are withheld.';
     if (runPresentation.value.state === 'saved')

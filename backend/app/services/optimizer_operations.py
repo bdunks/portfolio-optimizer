@@ -364,7 +364,7 @@ class OptimizerOperations:
         if worker is None or not self.starts_available:
             raise AppError(
                 "optimizer_starts_unavailable",
-                "Optimizer starts are unavailable. Saved baskets can still be reviewed and exported.",
+                "Optimizer starts are unavailable. Saved baskets can still be reviewed.",
                 status_code=503,
             )
         return await self._admission.start(

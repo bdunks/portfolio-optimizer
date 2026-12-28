@@ -5,14 +5,12 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy.orm import Session
-from starlette.responses import Response
 
 from app.dependencies import AppRuntime, get_runtime, get_session
 from app.routers.responses import API_ERROR_RESPONSES
 from app.schemas import (
     OperationAccepted,
     OptimizerActiveOperationResponse,
-    OptimizerExportJSONResponse,
     OptimizerOperationResponse,
     OptimizerRecommendationsResponse,
     OptimizerRunInput,
@@ -20,21 +18,11 @@ from app.schemas import (
     WashSalesResponse,
 )
 from app.services.optimizer_service import get_run, real_run_recommendations
-from app.services.run_export import export_run
 from app.services.wash_sales import wash_sales
 
 router = APIRouter()
 session_dependency = Depends(get_session)
 runtime_dependency = Depends(get_runtime)
-
-EXPORT_RESPONSES: dict[int | str, dict[str, Any]] = {
-    **API_ERROR_RESPONSES,
-    200: {
-        "model": OptimizerExportJSONResponse,
-        "description": "JSON document or CSV download; selected by the format query parameter",
-        "content": {"text/csv": {"schema": {"type": "string"}}},
-    },
-}
 
 
 @router.post(
@@ -121,25 +109,6 @@ def optimizer_run_recommendations(
     with session.begin():
         run = get_run(session, run_id, expected_revision=basket_revision)
         return real_run_recommendations(session, run)
-
-
-@router.get(
-    "/api/v1/optimizer/runs/{run_id}/export", response_model=None, responses=EXPORT_RESPONSES
-)
-def export_optimizer_run(
-    run_id: str,
-    basket_revision: int = Query(ge=0),
-    format: str = Query(default="json", pattern="^(json|csv)$"),
-    session: Session = session_dependency,
-) -> Response:
-    with session.begin():
-        run = get_run(session, run_id, expected_revision=basket_revision)
-        media_type, content = export_run(session, run, format)
-    return Response(
-        content=content,
-        media_type=media_type,
-        headers={"Content-Disposition": f'attachment; filename="optimizer-run-{run.id}.{format}"'},
-    )
 
 
 @router.get("/api/v1/wash-sales", response_model=WashSalesResponse, responses=API_ERROR_RESPONSES)

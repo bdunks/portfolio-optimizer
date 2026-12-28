@@ -10,31 +10,31 @@ The owner confirmed account permissions and current E*TRADE terms and authorized
 
 [Open the interactive order study](design/order-execution.html) · [Visual standard](design/README.md) · [Existing plan review](recommendations/review-design.md). This is a proposed extension of the current six routes. The drawing uses fictional orders and has no broker connection.
 
-**Recommendations → Proposed orders is the only place to initiate a trade.** Keep the plan's finding, figures, cautions, analysis and export intact. The owner should be able to read a recommendation, inspect its lots, place it and move to another row without opening a different workspace. No new Trade page, global Execute button or second copy of the basket.
+**Recommendations → Proposed orders is the only place to initiate a trade.** Keep the plan's finding, figures, cautions and analysis intact. The owner should be able to read a recommendation, inspect its lots, place it and move to another row without opening a different workspace. No new Trade page, global Execute button or second copy of the basket.
 
-**Try the drawing:** choose **Overview · current plan** → **Review plan** → **Review order** on QXAA → **Preview with E*TRADE**. Dismiss with Escape, or place the illustrative sale and review QXBB immediately. QXEF still needs funding. **View order status** opens Activity without sending anything. Use **Start from** to compare **Preview only**, **Next regular session**, **Lot selection at risk** and the recovery scenarios.
+The original drawing is historical. Use the one-dialog flow below for current behavior.
 
 | Starting point | Destination and behavior |
 | --- | --- |
 | Overview → Review plan | Open the same plan and revision in Recommendations. If there are outstanding submissions, show a compact **View order status** link to Debug Tools beside the account context, not a second order list. Keep Connect and Sync Portfolio in Overview. |
-| Recommendations → Proposed orders | Keep search, totals, sequence, lot expansion, funding and Adjust plan. Add a **Broker status** column with the row action. Preserve the frozen estimated values even after fills. Show the account and last full sync once above the rows; label each broker observation with its own time. |
+| Recommendations → Proposed orders | Keep search, totals, sequence, lot expansion, funding and Adjust plan. Show the row action beside **Plan value** and submission status on the same order. Preserve the frozen estimated values even after fills. Show the account and last full sync once above the rows; label each broker observation with its own time. |
 | Debug Tools → E*TRADE orders | Open read-only receipt, status, fills and any unresolved evidence. **Check status** is a targeted read. Link to the matching plan when available. Keep outstanding orders reachable independently of deletable plan history, including after restart or clearing Activity. Explain that deletion cannot cancel an order. |
-| Recent plans or Activity → Open saved plan | Open the frozen revision in Recommendations. **Review order** has the same frozen-budget and local-login requirements as a newly generated plan, including after reload or restart. Never start a solve, broker request or preview on open. Adjustments and budget confirmation remain separate. |
+| Recent plans or Activity → Open saved plan | Open the frozen revision in Recommendations. **Preview with E*TRADE** has the same frozen-budget and local-login requirements as a newly generated plan, including after reload or restart. Never start a solve, broker request or preview on open. Adjustments and budget confirmation remain separate. |
 | Comparison, Tax Lots, Wash Sales and Policy | Inspection and planning only. Link to relevant evidence. Do not start orders from these views, change a policy from a ticket, or turn a reminder into approval. |
 
 ### One order, one decision
 
-1. **Review order** opens one inline ticket below its parent row. This is local inspection, not a broker request. Show immutable side, ticker, shares, exact SELL lots or BUY funding, planned price/time, estimated gain or loss and wash conditions. Show **Market · Regular session · DAY**, not a price input. A price is an estimate, not an instruction or guarantee. **Close** returns to the row.
-2. **Preview with E*TRADE** requests one preview for the verified managed account. Name the operation while it runs. On failure keep the ticket open with the cause and correction. Never silently change the proposal. Changing terms, plan revision, session or release authority invalidates the preview. Filtering an active ticket out of view closes its review, not any submitted order.
-3. **Place SELL 12 QXAA** is the one affirmative action in a titled preview dialog. Show the managed account, quantity, price and terms, session, selected lots, saved plan date, reported estimates and fees, planned tax and wash context, broker messages and expiry before the buttons. Keep long analysis on the page. **Back to order** or Escape dismisses before submission without sending. No preselected approval, extra blanket confirmation or auto-renewal. If the terms differ, expire or cannot be verified, remove Place and explain how to request a fresh preview.
-4. **Return to the same row.** On submission replace Place immediately with a pending state. Show the receipt and last known status inline, not only in a toast. Restore the same list position, filter and row focus. Closing or leaving cannot cancel the request. Never move focus to a new trade or open the next preview automatically.
+1. **Preview with E*TRADE** explicitly requests one fresh preview directly from the order row (`d-0125`). Opening a plan and expanding lots stay local. Show pending or failure at the row. Changing terms, plan revision or session invalidates the preview. Filtering the row away closes the preview, never a submission.
+2. **Compare the order** in one dialog. Show positive proceeds or cost, fees and BUY funding or the requested SELL allocation. Use frozen availability, acquisition date, six-decimal adjusted cost/share, sale quantity, term and planned gain/loss. Show all lots or selected only. Preserve exact IDs, routine messages, disclosures and tax reminders in details. Missing echoes are routine, not broker verification. Keep blockers visible.
+3. **Place SELL 12 QXAA** is the one affirmative action in a titled preview dialog. Show the managed account, quantity, price and terms, session, selected lots, saved plan date, reported estimates and fees, planned tax and wash context, broker messages and expiry before the buttons. Keep long analysis on the page. **Back to orders** or Escape dismisses before submission without sending. No preselected approval, extra blanket confirmation or auto-renewal. If the terms differ, expire or cannot be verified, remove Place. On expiry show **Refresh preview** in the same dialog; never renew or submit automatically.
+4. **Return to the same row.** On submission replace Place immediately with a pending state. Show the receipt and last known status inline, with **Check status**. Restore the same list position, filter and row focus. Closing or leaving cannot cancel the request. Never move focus to a new trade or open the next preview automatically.
 5. **Review another row** without a fill or sync prerequisite. Show funding dependencies so the owner can decide when to buy.
 
 ### State, wording and recovery
 
 | What is known | What appears at the order |
 | --- | --- |
-| Saved ticket | Show **Review order** with a frozen budget and local login. Display dependencies without a funding gate. |
+| Saved ticket | Show **Preview with E*TRADE** with a frozen budget and local login. Display dependencies without a funding gate. |
 | Disconnected | **Reconnect in Overview**. Never reissue a request on return. |
 | Sending, open or partial | **Submitting…**, **Open · 0 of 12 filled**, or **Partially filled · 8 of 12**. Show **Check status** instead of another placement action. Keep earlier verified facts and their original time visible if refresh fails. |
 | Filled, cancelled, rejected or expired | Distinguish the actual filled quantity, average price and remaining unfilled amount. Show **Lot attribution pending** or **Settlement pending** independently. Never label an accepted order filled. Explain discrepancies and offer a new review only after revalidation. |
@@ -156,7 +156,7 @@ Comparing the baseline and pending position details by `positionLotId`, **only `
 
 ### Local BUY review · t-0311
 
-**Review order** displays the saved proposal, including any sale dependencies. Opening balances are historical. Reopen through Recent plans or Activity without a new optimization, refresh or automatic preview. Only explicit owner action requests a new broker preview.
+The preview displays the saved proposal, including any sale dependencies. Opening balances are historical. Reopen through Recent plans or Activity without a new optimization, refresh or automatic preview. Only explicit owner action requests a new broker preview.
 
 **Owner-recorded funding recheck.** All four reads succeeded. The account matched, the requested symbol returned a positive `CLOSING` last trade from an earlier Eastern date, and the check ran on a weekend. The open, unfilled SELL was for another symbol and showed an estimated fee, not a verified cash debit. An executed BUY does not prove settlement. Investable and settled balances agreed, with no broker as-of timestamp. Open-order cash, purchase and withdrawal holds, unsettled investment cash and cash call were reported as zero. This confirms a closed-market case, not a live quote or how nonzero BUY holds affect either balance.
 

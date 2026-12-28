@@ -69,13 +69,13 @@ Status text on a tinted surface uses its matching `*-foreground` and `*-surface`
 
 - Numbers use tabular digits. Labels and identifiers align left; comparable amounts and their headings align right. The sign, currency symbol and amount read as one value. Units appear in the label or with each value, not only in a tooltip.
 - USD uses grouped dollars and cents (`$12,340.00`). Changes show direction (`+$18.00`, `−$18.00`); zero is `$0.00`. Percentages and percentage-point differences are distinct (`12.50%`, `+0.25 pp`). Approximate values and nonzero sub-cent amounts remain identifiable (`≈ $3.33`, `<$0.01`). Rounding is display-only.
-- Show exact reported shares for both sides and full broker lot IDs for sales. Long identifiers wrap and remain copyable. Exact evidence and exports retain their source precision.
+- Show exact reported shares for both sides. Keep full broker IDs copyable in details. Show acquisition dates and cost per share in the sale table.
 - `Unavailable` means unknown, `Not provided` means omitted, `Uncapped` means no limit, and `—` means not applicable. None means zero. Estimates, actual holdings, proposed changes and counted amounts have distinct labels.
 - Calendar dates keep their original day (`2026-04-06`). Instants use `America/New_York` with `ET` (`Apr 6, 2026, 10:29 AM ET`). Labels distinguish trade date, price time, portfolio sync and calculation time.
 
 ## Controls and states
 
-**Actions.** A task area has at most one filled primary action. In a result header, for example, **Recent plans** is a text action, **New plan** is secondary and **Export** opens a choice of formats. An action that changes a particular group sits with that group. Destructive actions are separated from routine ones. A disabled action has a nearby reason. Icons convey behavior, not decoration.
+**Actions.** A task area has at most one filled primary action. In a result header, for example, **Recent plans** is a text action and **New plan** is secondary. An action that changes a particular group sits with that group. Destructive actions are separated from routine ones. A disabled action has a nearby reason. Icons convey behavior, not decoration.
 
 **Tables.** A shared heading names each column and stays in view on long lists. Ordinary rows start at 44–48 px, dense nested rows at 36–40 px. These are resting sizes, not clipping heights. The parent remains visible above its detail; a small inset and quiet tint connect the two. Shared facts appear once with their exact scope. A narrow row keeps identity and value first, then labeled quantities, changes and actions. Narrow comparisons repeat the subject labels for each measure.
 
@@ -95,7 +95,7 @@ Status text on a tinted surface uses its matching `*-foreground` and `*-surface`
 
 [Recommendations · results and expanded sale](recommendations.html) is the scale reference for hierarchy, spacing, color and density. The file opens directly in a browser. **13 lots** expands QXAA. The theme switch below the report belongs to the drawing. Other actions are illustrations. The 19 orders and all identifiers are synthetic.
 
-[Manual order review · proposed flow](order-execution.html) extends the Recommendations layout with an inline ticket, a one-order preview dialog and read-only follow-up in Activity. Choose **Overview · current plan** to enter through **Review plan**, or try the preview-only, next-session, lot-substitution, partial-fill, unknown-outcome and expired-preview scenes. Header tools and unrelated report sections are omitted. All orders and terms are illustrative; the drawing sends nothing. See the [execution plan](../transaction_execution_plan.md) for behavior and release boundaries.
+[Original manual order study](order-execution.html) illustrates fictional orders and recovery states. The current flow uses the single preview and inline status actions in the [execution plan](../transaction_execution_plan.md), not the study’s earlier inline ticket.
 
 [Saved-plan comparison](saved-plan-comparison.html) shows two Full portfolio proposals with different gross-gain limits. The finding leads, the reference and direction stay explicit, and each disclosure answers one question. The allocation example separates the proposed weight from its gap to target. Open the file locally, expand the sections and use **Dark theme** below the report.
 

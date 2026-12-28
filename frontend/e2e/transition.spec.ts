@@ -1,8 +1,6 @@
-import { readFile } from 'node:fs/promises';
 import { expect, test } from './fixtures';
 import type {
   ManagedTransitionResponse,
-  OptimizerExportJSONResponse,
   OperationAccepted,
   OptimizerOperationResponse,
   OptimizerRecommendationsResponse,
@@ -140,7 +138,7 @@ test('an applied sale-group revision clears temporary reminders without changing
     name: /Reminder for SELL AAPL lot opening-one/,
   });
   await startChecklist.click();
-  await orders.getByRole('button', { name: /Show 2 SELL lots for AAPL/ }).click();
+  await orders.getByRole('button', { name: /View planned lots · 2 SELL lots for AAPL/ }).click();
   await lotReminder.check();
   await expect(
     orders.getByRole('checkbox', { name: /SELL AAPL lot opening-two/ }),
@@ -169,13 +167,13 @@ test('an applied sale-group revision clears temporary reminders without changing
   expect(restored.status(), await restored.text()).toBe(202);
   expect(restored.request().postDataJSON()).toMatchObject({ basket_revision: 2 });
   await startChecklist.click();
-  await orders.getByRole('button', { name: /Show 2 SELL lots for AAPL/ }).click();
+  await orders.getByRole('button', { name: /View planned lots · 2 SELL lots for AAPL/ }).click();
   await expect(lotReminder).not.toBeChecked();
   const selectionPath = new URL(response.url()).pathname;
   expect(writes).toEqual([`${transition}/start`, runs, selectionPath, selectionPath]);
 });
 
-test('the same eligible order is reviewable from a new or reopened plan', async ({
+test('the same eligible order is available for preview from a new or reopened plan', async ({
   page,
   transitionApp,
 }) => {
@@ -196,10 +194,18 @@ test('the same eligible order is reviewable from a new or reopened plan', async 
   });
   await page.goto(`${baseUrl}/#/recommendations`);
   await page.getByRole('button', { name: 'Replan Locally', exact: true }).click();
-  const sellReview = page.getByRole('button', { name: /Review order · SELL AAPL/ });
-  const previewOrder = page.getByRole('button', { name: 'Preview with E*TRADE', exact: true });
-  await expect(sellReview).toBeEnabled();
-  await expect(page.getByRole('button', { name: /Review order · BUY/ })).toBeDisabled();
+  const sellPreview = page.getByRole('button', { name: /Preview with E\*TRADE · SELL AAPL/ });
+  await expect(sellPreview).toBeEnabled();
+  await expect(page.getByRole('button', { name: /Preview with E\*TRADE · BUY/ })).toBeEnabled();
+  const orders = page.getByRole('region', { name: 'Proposed orders' });
+  const lots = orders.getByRole('table', { name: /AAPL SELL lots/ });
+  await expect(lots).toBeHidden();
+  await orders.getByRole('button', { name: /View planned lots/ }).click();
+  await expect(lots).toBeVisible();
+  const funding = orders.getByText(/Est\. price .*\/share/);
+  await expect(funding).toBeHidden();
+  await orders.getByText('View planned funding', { exact: false }).click();
+  await expect(funding).toBeVisible();
 
   async function openRecent() {
     await page.getByRole('button', { name: 'Recent plans', exact: true }).click();
@@ -208,8 +214,7 @@ test('the same eligible order is reviewable from a new or reopened plan', async 
       .getByRole('button', { name: /^Open / })
       .click();
     await expect(page.getByRole('heading', { name: 'Saved plan', exact: true })).toBeVisible();
-    await expect(sellReview).toBeEnabled();
-    await expect(previewOrder).toHaveCount(0);
+    await expect(sellPreview).toBeEnabled();
     await expect(page.getByRole('button', { name: 'Adjust plan', exact: true })).toBeEnabled();
   }
 
@@ -217,16 +222,12 @@ test('the same eligible order is reviewable from a new or reopened plan', async 
   await page.goto(`${baseUrl}/#/activity`);
   await page.reload();
   await page.getByRole('button', { name: 'Open saved plan', exact: true }).click();
-  await expect(sellReview).toBeEnabled();
-  await expect(previewOrder).toHaveCount(0);
+  await expect(sellPreview).toBeEnabled();
 
   await restartBackend();
   await page.reload();
   await openRecent();
   expect(writes).toEqual([runs]);
-  await sellReview.click();
-  await expect(previewOrder).toBeVisible();
-  expect(writes).toEqual([runs, expect.stringMatching(/^\/api\/v1\/orders\/[^/]+\/review$/)]);
 });
 
 test('two local planning modes share one explicitly advanced provisional transition', async ({
@@ -234,8 +235,6 @@ test('two local planning modes share one explicitly advanced provisional transit
   transitionApp,
 }) => {
   const writes: string[] = [];
-  const downloads: string[] = [];
-  page.on('download', (download) => downloads.push(download.suggestedFilename()));
   page.on('request', (request) => {
     const path = new URL(request.url()).pathname;
     if (path.startsWith(api) && request.method() !== 'GET') writes.push(path);
@@ -265,8 +264,6 @@ test('two local planning modes share one explicitly advanced provisional transit
   });
   const lockedYtd = page.locator('#policy-setting-ytd_realized_lt_usd');
   const identity = page.locator('[aria-labelledby="plan-identity-title"]');
-  const exportTrigger = page.getByRole('button', { name: 'Export', exact: true });
-  const exportMenu = page.getByRole('menu');
   const newPlan = page.getByRole('button', { name: 'New plan', exact: true });
   const budgetToggle = page.getByRole('button', { name: 'Review budget impact' });
   const estimateReview = page.getByRole('region', {
@@ -340,7 +337,7 @@ test('two local planning modes share one explicitly advanced provisional transit
   await currentSummary.getByRole('link', { name: 'Review plan', exact: true }).click();
   await expect(identity.getByRole('heading', { name: 'Current plan' })).toBeFocused();
 
-  // A second local client publishes a newer selection while this review still shows the old one.
+  // Keep a cash-only revision for the saved-plan comparison below.
   await planned(
     await page.request.post(`${transitionApp.apiBaseUrl}${first.path}/selection`, {
       data: {
@@ -350,22 +347,6 @@ test('two local planning modes share one explicitly advanced provisional transit
       },
     }),
   );
-  const conflicted = page.waitForResponse(
-    (response) => new URL(response.url()).pathname === `${first.path}/export`,
-  );
-  await expect(exportTrigger).toBeEnabled();
-  await exportTrigger.press('Enter');
-  const exportJson = exportMenu.getByRole('menuitem', { name: 'Export JSON' });
-  await expect(exportJson).toBeVisible();
-  await exportJson.click();
-  const conflict = await conflicted;
-  expect(conflict.status()).toBe(409);
-  expect(new URL(conflict.url()).searchParams.get('basket_revision')).toBe(
-    String(first.basket.basket_revision),
-  );
-  await expect(page.getByRole('alert')).toContainText('Reopen the plan from Activity');
-  await expect(exportTrigger).toBeFocused();
-  expect(downloads).toEqual([]);
   await newPlan.click();
   await page.getByRole('button', { name: 'Full portfolio', exact: true }).click();
   const secondStart = post(runs);
@@ -384,19 +365,6 @@ test('two local planning modes share one explicitly advanced provisional transit
   const tickerSearch = orders.getByLabel('Find ticker');
   await tickerSearch.fill(' aapl ');
   await expect(orders.getByText('ITOT', { exact: true })).toHaveCount(0);
-  const csvRequest = page.waitForRequest(
-    (request) => new URL(request.url()).pathname === `${path}/export`,
-  );
-  const csvDownload = page.waitForEvent('download');
-  await exportTrigger.focus();
-  await page.keyboard.press('Enter');
-  await expect(exportMenu.getByRole('menuitem', { name: 'Export CSV' })).toBeFocused();
-  await page.keyboard.press('Enter');
-  const downloadCsv = await csvDownload;
-  expect(new URL((await csvRequest).url()).searchParams.get('basket_revision')).toBe(
-    String(basket.basket_revision),
-  );
-  expect(await readFile((await downloadCsv.path())!, 'utf8')).toContain('ITOT');
   await orders.getByRole('button', { name: 'Clear search' }).click();
   const recent = page.getByRole('button', { name: 'Recent plans', exact: true });
   const history = page.getByRole('dialog', { name: 'Recent plans' });
@@ -517,24 +485,12 @@ test('two local planning modes share one explicitly advanced provisional transit
   await row.getByRole('button', { name: 'Open saved plan' }).click();
   const savedIdentity = page.getByRole('region', { name: 'Saved plan' });
   await expect(savedIdentity.getByRole('heading', { name: 'Saved plan' })).toBeFocused();
-  await page.getByRole('button', { name: /Review order · SELL AAPL/ }).click();
-  const brokerPreview = page.getByRole('button', { name: 'Preview with E*TRADE', exact: true });
-  await expect(brokerPreview).toBeVisible();
-  await brokerPreview.click();
-  await expect(
-    page.getByText(/The managed transition has changed since this plan was saved/),
-  ).toBeVisible();
+  await page.getByRole('button', { name: /Preview with E\*TRADE · SELL AAPL/ }).click();
+  await expect(page.getByRole('alert')).toContainText(
+    'The transition changed or the estimate was counted.',
+  );
 
   await expect(page.getByRole('button', { name: 'Adjust plan', exact: true })).toBeEnabled();
-  await tickerSearch.fill('ITOT');
-  const downloaded = page.waitForEvent('download');
-  await exportTrigger.click();
-  await exportMenu.getByRole('menuitem', { name: 'Export JSON' }).click();
-  const download = await downloaded;
-  const exported = JSON.parse(
-    await readFile((await download.path())!, 'utf8'),
-  ) as OptimizerExportJSONResponse;
-  expect(exported.run).toEqual(basket);
 
   await nav('Activity');
   await page.getByRole('button', { name: 'Delete all activity', exact: true }).click();
@@ -544,7 +500,9 @@ test('two local planning modes share one explicitly advanced provisional transit
   await expect(reset).toBeHidden();
   await expect(reopen).toHaveCount(0);
   expect(
-    (await page.request.get(`${transitionApp.apiBaseUrl}${path}/export?${guard}`)).status(),
+    (
+      await page.request.get(`${transitionApp.apiBaseUrl}${path}/recommendations?${guard}`)
+    ).status(),
   ).toBe(404);
   expect(await state()).toEqual(advanced);
   await nav('Allocation Policy');
@@ -607,7 +565,6 @@ test('two local planning modes share one explicitly advanced provisional transit
     ...writesBeforeAdvance,
     confirmation,
     runs,
-    `${api}/orders/${basket.consolidated_legs.find((leg) => leg.side === 'SELL')!.leg_id}/review`,
     `${api}/orders/${basket.consolidated_legs.find((leg) => leg.side === 'SELL')!.leg_id}/preview`,
     `${api}/activity`,
     `${transition}/lifecycle/pause`,

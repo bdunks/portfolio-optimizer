@@ -70,14 +70,6 @@ def test_openapi_has_named_phase_one_success_and_error_models() -> None:
                     status_code,
                     schema,
                 )
-            if path == "/api/v1/optimizer/runs/{run_id}/export":
-                export_response = operation["responses"]["200"]
-                assert set(export_response["content"]) == {"application/json", "text/csv"}
-                assert _schema_ref(_response_schema(export_response)).endswith(
-                    "/OptimizerExportJSONResponse"
-                )
-                assert export_response["content"]["text/csv"]["schema"]["type"] == "string"
-                continue
             success_status = next(
                 (status for status in operation["responses"] if 200 <= int(status) < 300), None
             )
@@ -133,11 +125,8 @@ def test_openapi_has_named_phase_one_success_and_error_models() -> None:
 
     preview = specification["paths"]["/api/v1/orders/{leg_id}/preview"]["post"]["responses"]
     assert _schema_ref(_response_schema(preview["200"])).endswith("/OrderPreviewResponse")
-    disabled = specification["paths"]["/api/v1/orders/{leg_id}/submit"]["post"]["responses"]
-    assert "503" in disabled
-    assert _schema_ref(_response_schema(disabled["200"])).endswith("/OrderReceipt")
-    disabled_schema = _response_schema(disabled["503"])
-    assert _schema_ref(disabled_schema).endswith("/ErrorEnvelope")
+    submit = specification["paths"]["/api/v1/orders/{leg_id}/submit"]["post"]["responses"]
+    assert _schema_ref(_response_schema(submit["200"])).endswith("/OrderReceipt")
     exact_decimal = schemas["PolicySettingsInput"]["properties"]["target_retained_net_loss_usd"]
     assert exact_decimal["type"] == "string"
 
@@ -203,13 +192,16 @@ def test_order_check_requires_etrade(seeded_client: tuple[FastAPI, TestClient], 
     assert result.json()["code"] == "broker_unavailable"
 
 
-def test_errors_are_consistently_serialized_and_future_routes_fail_closed(
+def test_errors_are_consistently_serialized_and_broker_actions_fail_closed(
     seeded_client: tuple[FastAPI, TestClient],
 ) -> None:
     _, client = seeded_client
     invalid = client.post("/api/v1/optimizer/runs", json={"mode": "not-a-mode"})
     assert invalid.status_code == 422
     assert set(invalid.json()) == {"code", "message", "details", "correlation_id"}
+    unapproved = client.post("/api/v1/orders/demo-leg/submit")
+    assert unapproved.status_code == 422
+    assert set(unapproved.json()) == {"code", "message", "details", "correlation_id"}
     for route, payload in (
         ("/api/v1/auth/etrade/start", None),
         ("/api/v1/auth/etrade/verify", {"verifier": "12345"}),
@@ -217,7 +209,6 @@ def test_errors_are_consistently_serialized_and_future_routes_fail_closed(
             "/api/v1/orders/demo-leg/preview",
             {"run_id": "9137cae9-f3d1-42bb-8f54-b2ce0d8e3562", "basket_revision": 1},
         ),
-        ("/api/v1/orders/demo-leg/submit", None),
     ):
         response = client.post(route, json=payload) if payload is not None else client.post(route)
         assert response.status_code == 503

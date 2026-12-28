@@ -25,12 +25,6 @@
             New plan
             <ChevronDown aria-hidden="true" data-icon="inline-end" />
           </Button>
-          <RecommendationExport
-            v-if="currentRun && canReviewPlan"
-            :key="planKey"
-            :run-id="currentRun.run_id"
-            :revision="currentRun.basket_revision"
-          />
           <Button v-if="!currentRun" as-child variant="outline">
             <RouterLink to="/activity">Open Activity</RouterLink>
           </Button>
@@ -445,7 +439,7 @@
                       ? 'No unapplied changes.'
                       : `${unappliedChanges} unapplied ${unappliedChanges === 1 ? 'change' : 'changes'}.`
                   }}
-                  Orders, totals and exports stay confirmed until recalculation succeeds.
+                  Orders and totals stay confirmed until recalculation succeeds.
                 </p>
                 <div class="flex flex-wrap items-center gap-2">
                   <Button type="button" variant="outline" @click="cancelAdjustment">
@@ -526,7 +520,6 @@ import AllocationReview from '@/components/AllocationReview.vue';
 import RecommendationOutcome from '@/components/RecommendationOutcome.vue';
 import ApiActionError from '@/components/ApiActionError.vue';
 import ResourceFreshnessNotice from '@/components/ResourceFreshnessNotice.vue';
-import RecommendationExport from '@/components/RecommendationExport.vue';
 import TransitionEstimateReview from '@/components/TransitionEstimateReview.vue';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import RecommendationOrders from '@/components/RecommendationOrders.vue';
@@ -717,7 +710,7 @@ watch(
 const orderReviewUnavailable = computed(() =>
   hasFrozenOrderBudget.value
     ? localReviewBlock.value
-    : 'Order review requires a plan with a frozen transition budget.',
+    : 'Order preview requires a plan with a frozen transition budget.',
 );
 const planWarnings = computed(() => {
   const run = currentRun.value;

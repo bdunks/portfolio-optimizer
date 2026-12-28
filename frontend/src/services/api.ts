@@ -12,7 +12,6 @@ import type {
   HealthResponse,
   SyncRequest,
   LotPageResponse,
-  OptimizerExportJSONResponse,
   OperationAccepted,
   OptimizerRecommendationsResponse,
   OptimizerRunInput,
@@ -32,15 +31,6 @@ import type {
 export type PortfolioResponse = PortfolioNotSyncedResponse | PortfolioReadyResponse;
 export type LotQuery = ApiQuery<'GET /api/v1/lots'>;
 export type ActivityQuery = ApiQuery<'GET /api/v1/activity'>;
-export type ExportFormat = 'csv' | 'json';
-
-export interface ExportDownload {
-  blob: Blob;
-  filename: string;
-  contentType: string;
-  format: ExportFormat;
-  json?: OptimizerExportJSONResponse;
-}
 
 export class ApiError extends Error {
   readonly code: string;
@@ -157,11 +147,6 @@ function throwHttpError(status: number, payload: unknown): never {
     null,
     status,
   );
-}
-
-function safeRunId(runId: string): string {
-  const safe = runId.replace(/[^A-Za-z0-9_-]/g, '_').replace(/^_+|_+$/g, '');
-  return safe || 'saved-run';
 }
 
 function getFetch(override?: typeof fetch): typeof fetch {
@@ -419,55 +404,6 @@ export function createApiClient(fetchOverride?: typeof fetch) {
     });
   }
 
-  async function exportRun(
-    runId: string,
-    revision: number,
-    format: ExportFormat = 'json',
-  ): Promise<ExportDownload> {
-    const response = await send({
-      operation: 'GET /api/v1/optimizer/runs/{run_id}/export',
-      path: `/api/v1/optimizer/runs/${encodeURIComponent(runId)}/export`,
-      method: 'GET',
-      query: { format, basket_revision: revision },
-    });
-    const contentType = response.headers.get('content-type') ?? 'application/octet-stream';
-    const filename = `optimizer-run-${safeRunId(runId)}.${format}`;
-
-    if (!response.ok) {
-      let text: string;
-      try {
-        text = await response.text();
-      } catch {
-        throw new ApiError('network_error', 'The local API error response could not be read');
-      }
-      throwHttpError(response.status, parseJson(text, response.status, 'run export'));
-    }
-
-    if (format === 'csv') {
-      try {
-        return { blob: await response.blob(), filename, contentType, format };
-      } catch {
-        throw new ApiError('network_error', 'The local CSV export could not be read');
-      }
-    }
-
-    let text: string;
-    try {
-      text = await response.text();
-    } catch {
-      throw new ApiError('network_error', 'The local JSON export could not be read');
-    }
-    const payload = parseJson(text, response.status, 'run export');
-    const blob = new Blob([text], { type: contentType });
-    return {
-      blob,
-      filename,
-      contentType,
-      format,
-      json: payload as OptimizerExportJSONResponse,
-    };
-  }
-
   async function getExposureCache(): Promise<ExposureCacheTickerResponse[]> {
     return jsonRequest({
       operation: 'GET /api/v1/market-data/exposures/cache',
@@ -492,17 +428,11 @@ export function createApiClient(fetchOverride?: typeof fetch) {
     });
   }
 
-  function reviewOrder(
-    legId: string,
-    body: ApiRequest<'POST /api/v1/orders/{leg_id}/review'>,
-    signal: AbortSignal,
-  ) {
+  function checkOrders() {
     return jsonRequest({
-      operation: 'POST /api/v1/orders/{leg_id}/review',
-      path: `/api/v1/orders/${encodeURIComponent(legId)}/review`,
+      operation: 'POST /api/v1/orders/check',
+      path: '/api/v1/orders/check',
       method: 'POST',
-      body,
-      signal,
     });
   }
   function submitOrder(legId: string, body: ApiRequest<'POST /api/v1/orders/{leg_id}/submit'>) {
@@ -577,9 +507,8 @@ export function createApiClient(fetchOverride?: typeof fetch) {
     getOptimizerOperation,
     cancelOptimizerOperation,
 
-    exportRun,
     getWashSales,
-    reviewOrder,
+    checkOrders,
     previewOrder,
     submitOrder,
     getOrderSubmissions,

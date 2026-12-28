@@ -171,7 +171,7 @@ function closeOnMobileNavigation(): void {
     <SidebarFooter>
       <Separator />
       <div class="workspace-sidebar-footer flex flex-col gap-2 px-2 pb-2">
-        <p class="m-0! text-xs text-sidebar-foreground/70">No order submission</p>
+        <p class="m-0! text-xs text-sidebar-foreground/70">Manual orders only</p>
       </div>
     </SidebarFooter>
   </Sidebar>

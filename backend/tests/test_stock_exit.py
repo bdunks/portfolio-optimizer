@@ -1,8 +1,5 @@
 """Tax-aware individual stock exits with advisory IVV concentration checks."""
 
-import csv
-import io
-import json
 from dataclasses import replace
 from decimal import Decimal
 from functools import partial
@@ -36,7 +33,6 @@ from app.services.optimizer_service import (
     real_run_recommendations,
     run_validated_candidate,
 )
-from app.services.run_export import export_run
 from tests.optimizer_test_support import frozen_run_payload
 from tests.us_exposure_cases import alignment_inputs, conversion
 
@@ -668,25 +664,17 @@ def _assert_fallback_publication(
                 == by_ticker["C"]["group_ids"]
                 == by_ticker["ITOT"]["group_ids"]
             )
-            metrics = json.loads(export_run(session, run, "json")[1])["run"]["optimizer_metrics"]
-            assert metrics == saved["optimizer_metrics"]
-            review = metrics["allocation_review"]
+            metrics = cast(dict[str, object], saved["optimizer_metrics"])
+            review = cast(dict[str, dict[str, str]], metrics["allocation_review"])
             assert review["loss_first_source"] == "funded_no_gain"
             assert review["funded_no_gain"] == review["loss_first"]
             assert review["proposed"]["retired_usd"] == "1300"
             assert review["proposed"]["gross_gain_usd"] == "0"
             assert metrics["selected_lot_ids"] == ["A", "C"]
             assert metrics["warnings"] == saved["warnings"]
-            assert (
-                "gain_candidate_not_selected:insufficient_additional_stock_retirement"
-                in metrics["warnings"]
+            assert "gain_candidate_not_selected:insufficient_additional_stock_retirement" in cast(
+                list[str], saved["warnings"]
             )
-            csv_rows = csv.DictReader(io.StringIO(export_run(session, run, "csv")[1]))
-            assert json.loads(next(csv_rows)["optimizer_metrics_json"]) == metrics
-            exported_buys = [row for row in csv_rows if row["side"] == "BUY"]
-            assert [json.loads(row["dependencies"]) for row in exported_buys] == [
-                by_ticker["ITOT"]["dependencies"]
-            ]
     finally:
         engine.dispose()
 

@@ -27,7 +27,6 @@ import {
   ApiError,
   type ApiClient,
   type ActivityQuery,
-  type ExportFormat,
   type LotQuery,
   type PortfolioResponse,
 } from '../services/api';
@@ -61,7 +60,6 @@ const actionNames = [
   'recalculateSelection',
 
   'savePolicy',
-  'exportRun',
 ] as const;
 
 export type WorkspaceAction = (typeof actionNames)[number];
@@ -728,10 +726,6 @@ export function createWorkspaceStore(client: ApiClient = api) {
       });
     }
 
-    function exportRun(runId: string, revision: number, format: ExportFormat = 'json') {
-      return perform('exportRun', () => client.exportRun(runId, revision, format));
-    }
-
     const reviewRefs = toRefs(reviewState);
     const transitionPlanningAvailable = computed(
       () =>
@@ -833,7 +827,6 @@ export function createWorkspaceStore(client: ApiClient = api) {
       priceRefreshOutcome,
       refreshExposureCache,
       savePolicy,
-      exportRun,
       runOptimizer: review.runOptimizer,
       openSavedRun: review.openSavedRun,
       recalculateSelection: review.recalculateSelection,

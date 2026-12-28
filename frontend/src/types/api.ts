@@ -303,28 +303,6 @@ export type OptimizerActiveOperationResponse = {
   "operation": OptimizerOperationResponse | null;
 };
 
-export type OptimizerExportJSONResponse = {
-  "metadata": OptimizerExportMetadataResponse;
-  "run": OptimizerRecommendationsResponse;
-};
-
-export type OptimizerExportMetadataResponse = {
-  "run_id": string;
-  "basket_revision": number;
-  "mode"?: "orders_20" | "full_portfolio" | null;
-  "policy_revision_id": string;
-  "source_generation": number;
-  "as_of": string;
-  "proposed_trade_date": string | null;
-  "solver_version": string;
-  "actionable": false;
-  "input_fingerprint": string | null;
-  "source_checksum": string | null;
-  "warnings": Array<string>;
-  "frozen_display_context": FrozenRunDisplayContextResponse;
-  "optimizer_metrics"?: Record<string, JSONValue>;
-};
-
 export type OptimizerOperationResponse = {
   "operation_id": string;
   "status_url": string;
@@ -503,6 +481,14 @@ export type OrderTransaction = {
   "reported_fee": string | null;
 };
 
+export type PlanLotResponse = {
+  "broker_lot_id": string;
+  "acquired_date": string;
+  "available_shares": string;
+  "cost_per_share_usd": string;
+  "st_lt": "ST" | "LT";
+};
+
 export type PolicyDocument = {
   "settings": PolicySettingsResponse;
   "sleeves": Array<PolicySleeveResponse>;
@@ -674,6 +660,7 @@ export type RecommendationLegResponse = {
   "sequence": number;
   "dependencies": Array<string>;
   "selected_lots": Array<SelectedLotResponse>;
+  "plan_lots"?: Array<PlanLotResponse>;
   "details": Record<string, JSONValue>;
 };
 
@@ -1256,26 +1243,6 @@ export interface ApiOperations {
       "503": ErrorEnvelope;
     };
   };
-  "GET /api/v1/optimizer/runs/{run_id}/export": {
-    path: {
-  "run_id": string;
-};
-    query: {
-  "basket_revision": number;
-  "format"?: string;
-};
-    request: never;
-    responses: {
-      "200": OptimizerExportJSONResponse | string;
-      "403": ErrorEnvelope;
-      "404": ErrorEnvelope;
-      "409": ErrorEnvelope;
-      "422": ErrorEnvelope;
-      "500": ErrorEnvelope;
-      "502": ErrorEnvelope;
-      "503": ErrorEnvelope;
-    };
-  };
   "GET /api/v1/wash-sales": {
     path: Record<never, never>;
     query: Record<never, never>;
@@ -1485,23 +1452,6 @@ export interface ApiOperations {
     request: never;
     responses: {
       "200": PositionCheckResponse;
-      "403": ErrorEnvelope;
-      "404": ErrorEnvelope;
-      "409": ErrorEnvelope;
-      "422": ErrorEnvelope;
-      "500": ErrorEnvelope;
-      "502": ErrorEnvelope;
-      "503": ErrorEnvelope;
-    };
-  };
-  "POST /api/v1/orders/{leg_id}/review": {
-    path: {
-  "leg_id": string;
-};
-    query: Record<never, never>;
-    request: OrderReviewInput;
-    responses: {
-      "200": OrderReviewResponse;
       "403": ErrorEnvelope;
       "404": ErrorEnvelope;
       "409": ErrorEnvelope;

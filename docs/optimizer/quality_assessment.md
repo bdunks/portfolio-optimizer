@@ -47,7 +47,7 @@ SELECT id, json_extract(metrics, '$._decision_diagnostics') AS evidence
 FROM optimizer_run;
 ```
 
-- A successful selection replaces the saved evidence; a rejected selection does not. Older rows may lack it. Revision metadata is not proof of a clean checkout. Diagnostics are not an API, export or extra solve.
+- A successful selection replaces the saved evidence; a rejected selection does not. Older rows may lack it. Revision metadata is not proof of a clean checkout. Diagnostics are not an API or extra solve.
 - Read `screening`, each variant's `sell_pass` and `winning_shortlist_final_counts`. SELL counts are lots; BUY counts are ranked candidates. Ticker counts are distinct within a row, not additive across stages. Use untyped subtotals because types overlap.
 - A pruning reason describes the first failed check for a trigger and its clearances. It cannot prove that relaxing that check would select the trade. Distinguish rank choice from lack of order capacity.
 - Trace `winning_region.solver_quantities` through repair and final validation. Samples are bounded: check truncation and skipped-region counts separately. A truncated sample is not necessarily an incomplete search.

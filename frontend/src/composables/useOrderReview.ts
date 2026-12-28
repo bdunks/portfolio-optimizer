@@ -5,7 +5,6 @@ import type {
   OptimizerRecommendationsResponse,
   OrderLot,
   OrderPreviewResponse,
-  OrderReviewResponse,
   RecommendationLegResponse,
 } from '@/types/api';
 import { formatEasternInstant } from '@/utils/date-display';
@@ -17,7 +16,7 @@ function selectedLots(leg: RecommendationLegResponse): OrderLot[] {
     .map((lot) => ({ lot_id: lot.broker_lot_id, shares: lot.shares }));
 }
 
-export function sameOrderLots(expected: OrderLot[], observed: OrderLot[] | null): boolean {
+function sameOrderLots(expected: OrderLot[], observed: OrderLot[] | null): boolean {
   if (!Array.isArray(observed) || observed.length !== expected.length) return false;
   const shares = new Map(observed.map((lot) => [lot?.lot_id, lot?.shares]));
   return (
@@ -40,26 +39,41 @@ function ticketTerms(leg: RecommendationLegResponse): string {
   ]);
 }
 
-function matchesReview(requested: OrderReviewResponse, result: OrderReviewResponse): boolean {
-  return Boolean(
-    result &&
-    result.run_id === requested.run_id &&
-    result.basket_revision === requested.basket_revision &&
-    result.leg_id === requested.leg_id &&
-    result.side === requested.side &&
-    result.ticker === requested.ticker &&
-    result.proposed_trade_date === requested.proposed_trade_date &&
-    compareReportedUsd(result.shares, requested.shares) === 0 &&
-    compareReportedUsd(result.estimated_unit_price_usd, requested.estimated_unit_price_usd) === 0 &&
-    compareReportedUsd(result.estimated_notional_usd, requested.estimated_notional_usd) === 0 &&
-    sameOrderLots(requested.lots, result.lots) &&
-    (requested.side === 'BUY'
-      ? result.estimated_gain_usd === null
-      : compareReportedUsd(result.estimated_gain_usd, requested.estimated_gain_usd) === 0) &&
-    result.quote_as_of === requested.quote_as_of &&
-    result.quote_status === requested.quote_status &&
-    compareReportedUsd(result.cash_usd, requested.cash_usd) === 0 &&
-    compareReportedUsd(result.settled_buying_power_usd, requested.settled_buying_power_usd) === 0,
+function matchesOrder(
+  leg: RecommendationLegResponse,
+  run: OptimizerRecommendationsResponse,
+  preview: OrderPreviewResponse,
+) {
+  const { run_id, basket_revision, proposed_trade_date } = run;
+  const result = preview?.review;
+  const broker = preview?.broker;
+  if (
+    result?.run_id !== run_id ||
+    result.basket_revision !== basket_revision ||
+    result.leg_id !== leg.leg_id ||
+    result.ticker !== leg.ticker ||
+    result.side !== leg.side ||
+    result.proposed_trade_date !== proposed_trade_date ||
+    (result.quote_as_of !== null && formatEasternInstant(result.quote_as_of) === 'Unavailable') ||
+    (result.quote_status !== null && typeof result.quote_status !== 'string') ||
+    compareReportedUsd(result.shares, leg.shares) !== 0 ||
+    compareReportedUsd(result.estimated_unit_price_usd, leg.estimated_unit_price_usd) !== 0 ||
+    compareReportedUsd(result.estimated_notional_usd, leg.estimated_notional_usd) !== 0 ||
+    !sameOrderLots(selectedLots(leg), result.lots) ||
+    (result.side === 'BUY'
+      ? result.estimated_gain_usd !== null
+      : compareReportedUsd(
+          result.estimated_gain_usd,
+          sumExactUsd([leg.net_st_realized_usd, leg.net_lt_realized_usd]) ?? undefined,
+        ) !== 0)
+  )
+    return false;
+  return (
+    broker?.market_session === 'REGULAR' &&
+    [broker.messages, broker.disclosures, broker.blockers, preview.blockers].every(
+      (items) => Array.isArray(items) && items.every((item) => typeof item === 'string'),
+    ) &&
+    formatEasternInstant(preview.observed_at) !== 'Unavailable'
   );
 }
 
@@ -68,18 +82,13 @@ export function useOrderReview(
   eligible: Ref<RecommendationLegResponse[]>,
   reviewId: string,
 ) {
-  const review = shallowRef<{
+  const preview = shallowRef<{
     legId: string;
     terms: string;
     trigger: HTMLElement;
     controller: AbortController;
-    result: OrderReviewResponse | null;
-    error: ApiError | null;
-  } | null>(null);
-  const preview = shallowRef<{
-    trigger: HTMLElement;
-    controller: AbortController;
     result: OrderPreviewResponse | null;
+    pending: boolean;
     error: ApiError | null;
   } | null>(null);
 
@@ -90,20 +99,7 @@ export function useOrderReview(
     active.controller.abort();
     if (restoreFocus) {
       void nextTick(() => {
-        if (!preview.value && review.value && active.trigger.isConnected) active.trigger.focus();
-      });
-    }
-  }
-
-  function closeReview(restoreFocus = false) {
-    const active = review.value;
-    if (!active) return;
-    closePreview();
-    review.value = null;
-    active.controller.abort();
-    if (restoreFocus) {
-      void nextTick(() => {
-        if (review.value) return;
+        if (preview.value) return;
         if (active.trigger.isConnected && eligible.value.some((leg) => leg.leg_id === active.legId))
           active.trigger.focus();
         else
@@ -115,121 +111,98 @@ export function useOrderReview(
     }
   }
 
-  function invalidateReview() {
-    if (!review.value) return;
-    const focus = document.activeElement;
-    closeReview(
-      Boolean(preview.value?.result) ||
-        focus === review.value.trigger ||
-        Boolean(document.getElementById(reviewId)?.contains(focus)),
-    );
+  function invalidatePreview() {
+    const active = preview.value;
+    if (active) closePreview(Boolean(active.result) || document.activeElement === active.trigger);
   }
 
   watch(
     [() => run.value.run_id, () => run.value.basket_revision, () => run.value.proposed_trade_date],
-    invalidateReview,
+    invalidatePreview,
     { flush: 'sync' },
   );
   watch(
     () =>
       eligible.value.some(
-        (leg) => leg.leg_id === review.value?.legId && ticketTerms(leg) === review.value.terms,
+        (leg) => leg.leg_id === preview.value?.legId && ticketTerms(leg) === preview.value.terms,
       ),
     (stillEligible) => {
-      if (!stillEligible) invalidateReview();
+      if (!stillEligible) invalidatePreview();
     },
     { flush: 'sync' },
   );
-  onScopeDispose(() => closeReview());
+  onScopeDispose(() => closePreview());
 
-  async function toggleReview(leg: RecommendationLegResponse, trigger: HTMLElement) {
-    if (review.value?.legId === leg.leg_id) {
-      closeReview(true);
-      return;
-    }
-    if (!eligible.value.includes(leg)) return;
-    closeReview();
-    const controller = new AbortController();
-    const { run_id, basket_revision, proposed_trade_date } = run.value;
-    const request = {
-      legId: leg.leg_id,
-      terms: ticketTerms(leg),
-      trigger,
-      controller,
-      result: null,
-      error: null,
-    };
-    review.value = request;
-    void nextTick(() => {
-      if (!controller.signal.aborted) document.getElementById(`${reviewId}-title`)?.focus();
-    });
-    try {
-      const result = await api.reviewOrder(
-        leg.leg_id,
-        { run_id, basket_revision },
-        controller.signal,
-      );
-      if (controller.signal.aborted) return;
-      if (
-        result?.run_id !== run_id ||
-        result.basket_revision !== basket_revision ||
-        result.leg_id !== leg.leg_id ||
-        result.ticker !== leg.ticker ||
-        result.side !== leg.side ||
-        result.proposed_trade_date !== proposed_trade_date ||
-        (result.quote_as_of !== null &&
-          formatEasternInstant(result.quote_as_of) === 'Unavailable') ||
-        (result.quote_status !== null && typeof result.quote_status !== 'string') ||
-        compareReportedUsd(result.shares, leg.shares) !== 0 ||
-        compareReportedUsd(result.estimated_unit_price_usd, leg.estimated_unit_price_usd) !== 0 ||
-        compareReportedUsd(result.estimated_notional_usd, leg.estimated_notional_usd) !== 0 ||
-        !sameOrderLots(selectedLots(leg), result.lots) ||
-        (result.side === 'BUY'
-          ? result.estimated_gain_usd !== null
-          : compareReportedUsd(
-              result.estimated_gain_usd,
-              sumExactUsd([leg.net_st_realized_usd, leg.net_lt_realized_usd]) ?? undefined,
-            ) !== 0)
-      ) {
-        throw new ApiError(
-          'order_review_mismatch',
-          'The review did not match the frozen order. No order was sent.',
-        );
+  const submissions = reactive(
+    new Map<
+      string,
+      {
+        state: 'sending' | 'unknown' | 'received';
+        text: string;
+        notices: string[];
+        notice?: string | undefined;
       }
-      review.value = { ...request, result };
-    } catch (error) {
-      if (!controller.signal.aborted) {
-        review.value = {
-          ...request,
-          error:
-            error instanceof ApiError
-              ? error
-              : new ApiError('order_review_failed', 'Could not read the local order review.'),
-        };
-      }
-    }
+    >(),
+  );
+  function joinNotices(notices: readonly string[], checkNotice?: string): string | undefined {
+    const parts = [...(checkNotice ? [checkNotice] : []), ...notices].filter(Boolean);
+    return parts.length ? parts.join(' ') : undefined;
   }
-
-  const submissions = reactive(new Map<string, string>());
-  const unresolved = reactive(new Set<string>());
+  const placementErrors = reactive(new Map<string, ApiError>());
+  const checking = shallowRef<string | null>(null);
   const statusError = shallowRef(false);
-  async function restoreSubmissions() {
+  async function restoreSubmissions(checkedIds?: Set<string>) {
     try {
       const rows = await api.getOrderSubmissions();
+      const seen = new Set<string>();
       for (const row of rows) {
         const key = JSON.stringify([row.run_id, row.basket_revision, row.leg_id]);
-        if (submissions.has(key)) continue;
-        if (!row.broker_order_id) unresolved.add(key);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const previous = submissions.get(key);
+        if (previous && (!checkedIds || previous.state === 'sending')) continue;
         const receipt = row.broker_order_id ? ` · Order ${row.broker_order_id}` : '';
-        submissions.set(key, `${row.status}${receipt}. Check status in Debug Tools.`);
+        const filled = row.filled != null ? ` · ${row.filled} of ${row.shares} filled` : '';
+        const asOf = row.observed_at
+          ? ` · As of ${formatEasternInstant(row.observed_at, 'second')}`
+          : '';
+        const missing = checkedIds && row.broker_order_id && !checkedIds.has(row.broker_order_id);
+        const notices = row.notices ?? [];
+        const checkNotice = missing
+          ? 'Not in the latest check. Last known status shown; verify at E*TRADE.'
+          : undefined;
+        submissions.set(key, {
+          state: row.broker_order_id ? 'received' : 'unknown',
+          text: row.status + receipt + filled + asOf,
+          notices,
+          notice: joinNotices(notices, checkNotice),
+        });
       }
       statusError.value = false;
-    } catch {
+    } catch (error) {
       statusError.value = true;
+      if (checkedIds) throw error;
+    }
+  }
+  async function checkStatus(legId: string) {
+    const current = submission(legId);
+    if (checking.value || !current || current.state === 'sending') return;
+    const key = ticketKey(legId);
+    checking.value = key;
+    try {
+      const listing = await api.checkOrders();
+      await restoreSubmissions(new Set(listing.orders.map((order) => order.order_id)));
+    } catch {
+      current.notice = joinNotices(
+        current.notices,
+        'Status check failed. Last known status shown; check E*TRADE.',
+      );
+    } finally {
+      checking.value = null;
     }
   }
   function isUnresolved(legId: string) {
-    return unresolved.has(ticketKey(legId));
+    return submission(legId)?.state === 'unknown';
   }
   function ticketKey(legId: string) {
     return JSON.stringify([run.value.run_id, run.value.basket_revision, legId]);
@@ -239,9 +212,13 @@ export function useOrderReview(
   }
 
   async function placeOrder() {
-    const result = preview.value?.result;
+    const ticket = preview.value;
+    const result = ticket?.result;
     if (
       !result?.approval_token ||
+      !ticket ||
+      ticket.pending ||
+      ticket.error ||
       !result.expires_at ||
       !(Date.parse(result.expires_at) > Date.now()) ||
       result.blockers.length ||
@@ -250,15 +227,13 @@ export function useOrderReview(
     )
       return;
     const legId = result.review.leg_id;
-    const ticket = review.value;
     const key = ticketKey(legId);
     const requestId = crypto.randomUUID();
-    submissions.set(key, 'Submitting…');
+    submissions.set(key, { state: 'sending', text: 'Submitting…', notices: [] });
     closePreview();
     void nextTick(() => document.getElementById(`${reviewId}-status-${legId}`)?.focus());
-    // Closing the review must never abort or repeat a submission.
-    const unknown =
-      'May have been placed. Do not resubmit. Check status in Debug Tools and at E*TRADE.';
+    // Leaving the row must never abort or repeat a submission.
+    const unknown = 'May have been placed. Do not resubmit. Check status here and at E*TRADE.';
     try {
       const receipt = await api.submitOrder(legId, {
         approval_token: result.approval_token,
@@ -267,10 +242,13 @@ export function useOrderReview(
       });
       const id = receipt?.broker_order_id;
       if (typeof id === 'string' && /^[1-9][0-9]*$/.test(id)) {
-        submissions.set(key, `Submitted · pending · Order ${id}. Check status in Debug Tools.`);
+        submissions.set(key, {
+          state: 'received',
+          text: `Submitted · pending · Order ${id}. Fill not confirmed.`,
+          notices: [],
+        });
       } else {
-        unresolved.add(key);
-        submissions.set(key, unknown);
+        submissions.set(key, { state: 'unknown', text: unknown, notices: [] });
       }
     } catch (error) {
       if (
@@ -292,93 +270,70 @@ export function useOrderReview(
         ].includes(error.code)
       ) {
         submissions.delete(key);
-        if (ticket && review.value === ticket) {
-          review.value = { ...ticket, result: null, error };
-          void nextTick(() => document.getElementById(`${reviewId}-title`)?.focus());
-        }
+        placementErrors.set(key, error);
+        void nextTick(() => {
+          if (preview.value) return;
+          const button = document.getElementById(`${reviewId}-preview-${legId}`);
+          if (eligible.value.some((leg) => leg.leg_id === legId)) {
+            if (typeof button?.focus === 'function') button.focus();
+            else if (ticket.trigger.isConnected) ticket.trigger.focus();
+          } else {
+            (
+              document.getElementById('order-ticker-search') ??
+              document.getElementById('orders-title')
+            )?.focus();
+          }
+        });
       } else {
-        unresolved.add(key);
-        submissions.set(key, unknown);
+        submissions.set(key, { state: 'unknown', text: unknown, notices: [] });
       }
     }
   }
-  async function requestPreview(trigger: HTMLElement) {
-    const ticket = review.value;
-    if (!ticket?.result || submission(ticket.legId) || (preview.value && !preview.value.error))
-      return;
-    closePreview();
-    const controller = new AbortController();
-    const request = { trigger, controller, result: null, error: null };
+  async function requestPreview(leg: RecommendationLegResponse, trigger?: HTMLElement) {
+    if (!eligible.value.includes(leg) || submission(leg.leg_id)) return;
+    const active = preview.value;
+    if (trigger) {
+      if (active?.legId === leg.leg_id && !active.error) return;
+      closePreview();
+    } else if (!active?.result || active.pending || active.legId !== leg.leg_id) return;
+    placementErrors.delete(ticketKey(leg.leg_id));
+    const request = {
+      legId: leg.leg_id,
+      terms: ticketTerms(leg),
+      trigger: trigger ?? active!.trigger,
+      controller: new AbortController(),
+      pending: true,
+      result: trigger ? null : active!.result,
+      error: null,
+    };
     preview.value = request;
-    const { run_id, basket_revision } = ticket.result;
+    const { signal } = request.controller;
+    const { run_id, basket_revision } = run.value;
     try {
-      const result = await api.previewOrder(
-        ticket.legId,
-        { run_id, basket_revision },
-        controller.signal,
-      );
-      if (controller.signal.aborted) return;
-      const lots = result?.broker?.echoed_lots;
-      if (
-        !result ||
-        !matchesReview(ticket.result, result.review) ||
-        result.broker?.market_session !== 'REGULAR' ||
-        [
-          result.broker.messages,
-          result.broker.disclosures,
-          result.broker.blockers,
-          result.blockers,
-        ].some(
-          (items) => !Array.isArray(items) || items.some((item) => typeof item !== 'string'),
-        ) ||
-        (lots !== null &&
-          (!Array.isArray(lots) ||
-            lots.some(
-              (lot) =>
-                typeof lot?.lot_id !== 'string' || (compareReportedUsd(lot.shares, '0') ?? -1) <= 0,
-            ))) ||
-        formatEasternInstant(result.observed_at) === 'Unavailable'
-      ) {
+      const result = await api.previewOrder(leg.leg_id, { run_id, basket_revision }, signal);
+      if (signal.aborted) return;
+      if (!matchesOrder(leg, run.value, result)) {
         throw new ApiError(
           'order_preview_mismatch',
-          'The broker preview could not be matched to this order. No order was sent.',
+          'The preview could not be matched to this saved order. No order was sent.',
         );
       }
-      preview.value = { ...request, result };
+      preview.value = { ...request, pending: false, result };
     } catch (error) {
-      if (!controller.signal.aborted) {
-        const failure =
-          error instanceof ApiError
-            ? error
-            : new ApiError('order_preview_failed', 'Could not preview this order with E*TRADE.');
-        if (
-          failure.status === 401 ||
-          [
-            'etrade_read_auth_error',
-            'etrade_preview_session',
-            'order_session_changed',
-            'order_changed',
-          ].includes(failure.code)
-        ) {
-          closePreview();
-          review.value = { ...ticket, result: null, error: failure };
-          if (document.activeElement === trigger) {
-            void nextTick(() => {
-              if (!ticket.controller.signal.aborted)
-                document.getElementById(`${reviewId}-title`)?.focus();
-            });
-          }
-        } else {
-          preview.value = { ...request, error: failure };
-        }
+      if (!signal.aborted) {
+        preview.value = {
+          ...request,
+          pending: false,
+          error:
+            error instanceof ApiError
+              ? error
+              : new ApiError('order_preview_failed', 'Could not preview this order with E*TRADE.'),
+        };
       }
     }
   }
 
   return {
-    review,
-    closeReview,
-    toggleReview,
     preview,
     closePreview,
     requestPreview,
@@ -387,5 +342,9 @@ export function useOrderReview(
     restoreSubmissions,
     statusError,
     isUnresolved,
+    checkStatus,
+    checking,
+    ticketKey,
+    placementErrors,
   };
 }

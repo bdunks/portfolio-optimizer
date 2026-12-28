@@ -249,7 +249,7 @@ it('keeps approximate basis and optional reminders available on a frozen transit
   expect(html).not.toContain('role="checkbox"');
   expect(html).toContain('Saved plan · frozen inputs');
   expect(html).toContain('Adjust plan');
-  expect(html).toContain('$11.00 · Approximate');
+  expect(html).toContain('$11.00 per share · Approximate');
   expect(html).not.toContain('11.000000000000000001');
   expect(html.match(/ · Approximate/g)).toHaveLength(2);
   expect(html).toContain('broker total cost is authoritative');
@@ -400,7 +400,6 @@ it('withholds plan metrics and trade review when saved basket links cannot be ve
   expect(html).toContain('Unverified plan');
   expect(html).not.toContain('Est. net gain / loss');
   expect(html).not.toContain('Proposed orders');
-  expect(html).not.toMatch(/<button\b[^>]*>\s*Export\s*</);
   expect(html).not.toContain('Review budget impact');
 });
 

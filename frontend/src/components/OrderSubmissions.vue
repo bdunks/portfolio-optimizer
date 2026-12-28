@@ -12,9 +12,8 @@
       </Button>
     </div>
     <p class="m-0 text-muted-foreground">
-      Local records and last known evidence, separate from Activity filters and deletion. New
-      submissions are disabled. If a restored backup may omit recent orders, verify at E*TRADE
-      before relying on this list.
+      Local records and last known evidence, separate from Activity filters and deletion. If a
+      restored backup may omit recent orders, verify at E*TRADE before relying on this list.
     </p>
     <ApiActionError
       :error="store.submissionsError"

@@ -90,7 +90,6 @@ def test_order_recovery_after_lost_receipt_never_matches_by_terms(
     assert not {"account_key", "session_id", "client_order_id", "request_id"} & unknown.keys()
     _check(client, transport, _page(ticket, "OPEN", "0"))
     assert client.get(f"{ORDERS}/submissions").json() == [unknown]
-    assert client.post(f"{ORDERS}/any/submit").status_code == 503
 
 
 def test_order_status_keeps_partial_through_gaps_cancel_and_conflicting_evidence(

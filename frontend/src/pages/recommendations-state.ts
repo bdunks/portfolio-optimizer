@@ -267,6 +267,43 @@ export function canonicalLegs(run: OptimizerRecommendationsResponse): Recommenda
   return [...unique.values()].sort((left, right) => left.sequence - right.sequence);
 }
 
+export type OrderSort = 'plan' | 'ticker' | 'amount' | 'gain' | 'lots';
+
+export function proposedOrderRows(
+  selectedLegs: readonly RecommendationLegResponse[],
+  groups: readonly RecommendationGroupResponse[],
+  sortBy: OrderSort,
+  descending: boolean,
+) {
+  const ranks = new Map(groups.map((group) => [group.group_id, group.rank]));
+  const rows = selectedLegs.map((leg) => ({
+    leg,
+    priorities: leg.group_ids.map((id) => ranks.get(id)).filter((rank) => rank !== undefined),
+    lots: leg.side === 'SELL' ? leg.selected_lots.filter((lot) => lot.selected) : [],
+    gainLoss:
+      leg.side === 'SELL' ? sumExactUsd([leg.net_st_realized_usd, leg.net_lt_realized_usd]) : null,
+  }));
+  if (sortBy === 'plan') return rows;
+
+  // Sort only the display rows. Ties retain the plan's funding sequence.
+  const direction = descending ? -1 : 1;
+  const value = (row: (typeof rows)[number]) => {
+    if (sortBy === 'ticker') return row.leg.ticker;
+    return sortBy === 'gain' ? row.gainLoss : row.leg.estimated_notional_usd;
+  };
+  return rows.sort((a, b) => {
+    if (a.leg.side !== b.leg.side) return a.leg.side === 'SELL' ? -1 : 1;
+    if (sortBy === 'lots') return direction * (a.lots.length - b.lots.length);
+    const left = value(a);
+    const right = value(b);
+    if (left == null || right == null) return Number(left == null) - Number(right == null);
+    return (
+      direction *
+      (sortBy === 'ticker' ? left.localeCompare(right) : (compareReportedUsd(left, right) ?? 0))
+    );
+  });
+}
+
 export function isOpeningCashFundedBuy(
   run: OptimizerRecommendationsResponse,
   leg: RecommendationLegResponse,

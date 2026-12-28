@@ -465,11 +465,6 @@ def test_retirement_upgrade_preserves_financial_state_and_phase_c_review(tmp_pat
                     "us_sleeve_whole_portfolio_pct"
                 ]
             }
-            exported = client.get(f"{endpoint}/export", params={"basket_revision": 3})
-            assert exported.status_code == 200, exported.text
-            assert exported.json()["run"] == body
-            stale = client.get(f"{endpoint}/export", params={"basket_revision": 2})
-            assert stale.status_code == 409
     finally:
         engine.dispose()
 
@@ -522,12 +517,10 @@ def test_transition_upgrade_preserves_mode_bearing_basket_without_backfilling(
             assert connection.scalar(text("SELECT cash_usd FROM account")) == "42.125"
         with TestClient(create_app(AppOverrides(database_url=url))) as client:
             assert client.get("/api/v1/transition").json()["status"] == "not_started"
-            result = client.get("/api/v1/optimizer/runs/d2-saved/export?basket_revision=1")
+            result = client.get("/api/v1/optimizer/runs/d2-saved/recommendations?basket_revision=1")
             assert result.status_code == 200, result.text
-            assert result.json()["metadata"]["input_fingerprint"] == fingerprint
-            assert (
-                result.json()["metadata"]["frozen_display_context"]["transition_revision"] is None
-            )
+            assert result.json()["input_fingerprint"] == fingerprint
+            assert result.json()["frozen_display_context"]["transition_revision"] is None
     finally:
         engine.dispose()
 

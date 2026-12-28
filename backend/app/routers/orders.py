@@ -16,12 +16,10 @@ from app.schemas import (
     OrderPreviewResponse,
     OrderReceipt,
     OrderReviewInput,
-    OrderReviewResponse,
     OrderSubmission,
     PositionCheckResponse,
 )
 from app.services.errors import AppError
-from app.services.optimizer_service import read_order_ticket
 from app.services.order_preview import request_preview
 from app.services.order_recovery import list_submissions, observe_orders
 from app.services.order_submission import place_approved
@@ -132,14 +130,6 @@ def check_position(ticker: str, runtime: AppRuntime = runtime_dependency) -> Pos
     if not isinstance(runtime.broker, EtradeReadAdapter):
         raise AppError("broker_unavailable", "Position checks require E*TRADE.", status_code=503)
     return runtime.broker.check_position(ticker.strip().upper())
-
-
-@router.post("/api/v1/orders/{leg_id}/review", responses=API_ERROR_RESPONSES)
-def review_order(
-    leg_id: str, payload: OrderReviewInput, session: Session = session_dependency
-) -> OrderReviewResponse:
-    with session.begin():
-        return read_order_ticket(session, leg_id, payload)
 
 
 @router.post("/api/v1/orders/{leg_id}/preview", responses=API_ERROR_RESPONSES)

@@ -130,32 +130,6 @@ describe('typed local API transport', () => {
     });
   });
 
-  it('returns typed exports as blobs with safe filenames', async () => {
-    const fetcher = vi.fn<typeof fetch>((_input, init) => {
-      if (init?.method !== 'GET') return Promise.reject(new Error('unexpected method'));
-      return Promise.resolve(
-        new Response('run_id,record_type\nrun_1,metadata\n', {
-          status: 200,
-          headers: {
-            'Content-Type': 'text/csv; charset=utf-8',
-            'Content-Disposition': 'attachment; filename="../../unsafe.csv"',
-          },
-        }),
-      );
-    });
-    const client = createApiClient(fetcher);
-
-    const exported = await client.exportRun('run/1', 2, 'csv');
-
-    expect(fetcher.mock.calls[0]?.[0]).toBe(
-      '/api/v1/optimizer/runs/run%2F1/export?format=csv&basket_revision=2',
-    );
-    expect(exported.filename).toBe('optimizer-run-run_1.csv');
-    expect(exported.contentType).toContain('text/csv');
-    expect(await exported.blob.text()).toContain('run_id,record_type');
-    expect(exported.json).toBeUndefined();
-  });
-
   it('does not convert API failures into empty data', async () => {
     const client = createApiClient(
       vi.fn<typeof fetch>(() => Promise.resolve(jsonResponse({ message: 'bad response' }, 503))),

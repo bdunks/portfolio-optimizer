@@ -2076,140 +2076,6 @@
         "title": "OptimizerActiveOperationResponse",
         "type": "object"
       },
-      "OptimizerExportJSONResponse": {
-        "additionalProperties": false,
-        "properties": {
-          "metadata": {
-            "$ref": "#/components/schemas/OptimizerExportMetadataResponse"
-          },
-          "run": {
-            "$ref": "#/components/schemas/OptimizerRecommendationsResponse"
-          }
-        },
-        "required": [
-          "metadata",
-          "run"
-        ],
-        "title": "OptimizerExportJSONResponse",
-        "type": "object"
-      },
-      "OptimizerExportMetadataResponse": {
-        "additionalProperties": false,
-        "properties": {
-          "actionable": {
-            "const": false,
-            "title": "Actionable",
-            "type": "boolean"
-          },
-          "as_of": {
-            "format": "date-time",
-            "title": "As Of",
-            "type": "string"
-          },
-          "basket_revision": {
-            "title": "Basket Revision",
-            "type": "integer"
-          },
-          "frozen_display_context": {
-            "$ref": "#/components/schemas/FrozenRunDisplayContextResponse"
-          },
-          "input_fingerprint": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Input Fingerprint"
-          },
-          "mode": {
-            "anyOf": [
-              {
-                "enum": [
-                  "orders_20",
-                  "full_portfolio"
-                ],
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Mode"
-          },
-          "optimizer_metrics": {
-            "additionalProperties": {
-              "$ref": "#/components/schemas/JSONValue"
-            },
-            "title": "Optimizer Metrics",
-            "type": "object"
-          },
-          "policy_revision_id": {
-            "title": "Policy Revision Id",
-            "type": "string"
-          },
-          "proposed_trade_date": {
-            "anyOf": [
-              {
-                "format": "date",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Proposed Trade Date"
-          },
-          "run_id": {
-            "title": "Run Id",
-            "type": "string"
-          },
-          "solver_version": {
-            "title": "Solver Version",
-            "type": "string"
-          },
-          "source_checksum": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Source Checksum"
-          },
-          "source_generation": {
-            "title": "Source Generation",
-            "type": "integer"
-          },
-          "warnings": {
-            "items": {
-              "type": "string"
-            },
-            "title": "Warnings",
-            "type": "array"
-          }
-        },
-        "required": [
-          "run_id",
-          "basket_revision",
-          "policy_revision_id",
-          "source_generation",
-          "as_of",
-          "proposed_trade_date",
-          "solver_version",
-          "actionable",
-          "input_fingerprint",
-          "source_checksum",
-          "warnings",
-          "frozen_display_context"
-        ],
-        "title": "OptimizerExportMetadataResponse",
-        "type": "object"
-      },
       "OptimizerOperationResponse": {
         "additionalProperties": false,
         "properties": {
@@ -3424,6 +3290,45 @@
         "title": "OrderTransaction",
         "type": "object"
       },
+      "PlanLotResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "acquired_date": {
+            "format": "date",
+            "title": "Acquired Date",
+            "type": "string"
+          },
+          "available_shares": {
+            "title": "Available Shares",
+            "type": "string"
+          },
+          "broker_lot_id": {
+            "title": "Broker Lot Id",
+            "type": "string"
+          },
+          "cost_per_share_usd": {
+            "title": "Cost Per Share Usd",
+            "type": "string"
+          },
+          "st_lt": {
+            "enum": [
+              "ST",
+              "LT"
+            ],
+            "title": "St Lt",
+            "type": "string"
+          }
+        },
+        "required": [
+          "broker_lot_id",
+          "acquired_date",
+          "available_shares",
+          "cost_per_share_usd",
+          "st_lt"
+        ],
+        "title": "PlanLotResponse",
+        "type": "object"
+      },
       "PolicyDocument": {
         "additionalProperties": false,
         "properties": {
@@ -4426,6 +4331,13 @@
           "net_st_realized_usd": {
             "title": "Net St Realized Usd",
             "type": "string"
+          },
+          "plan_lots": {
+            "items": {
+              "$ref": "#/components/schemas/PlanLotResponse"
+            },
+            "title": "Plan Lots",
+            "type": "array"
           },
           "selected": {
             "title": "Selected",
@@ -7359,131 +7271,6 @@
         "summary": "Create Optimizer Run"
       }
     },
-    "/api/v1/optimizer/runs/{run_id}/export": {
-      "get": {
-        "operationId": "export_optimizer_run_api_v1_optimizer_runs__run_id__export_get",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "run_id",
-            "required": true,
-            "schema": {
-              "title": "Run Id",
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
-            "name": "basket_revision",
-            "required": true,
-            "schema": {
-              "minimum": 0,
-              "title": "Basket Revision",
-              "type": "integer"
-            }
-          },
-          {
-            "in": "query",
-            "name": "format",
-            "required": false,
-            "schema": {
-              "default": "json",
-              "pattern": "^(json|csv)$",
-              "title": "Format",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/OptimizerExportJSONResponse"
-                }
-              },
-              "text/csv": {
-                "schema": {
-                  "type": "string"
-                }
-              }
-            },
-            "description": "JSON document or CSV download; selected by the format query parameter"
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            },
-            "description": "Consistent API error envelope"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            },
-            "description": "Consistent API error envelope"
-          },
-          "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            },
-            "description": "Consistent API error envelope"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            },
-            "description": "Consistent API error envelope"
-          },
-          "500": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            },
-            "description": "Consistent API error envelope"
-          },
-          "502": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            },
-            "description": "Consistent API error envelope"
-          },
-          "503": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            },
-            "description": "Consistent API error envelope"
-          }
-        },
-        "summary": "Export Optimizer Run"
-      }
-    },
     "/api/v1/optimizer/runs/{run_id}/recommendations": {
       "get": {
         "operationId": "optimizer_run_recommendations_api_v1_optimizer_runs__run_id__recommendations_get",
@@ -8293,115 +8080,6 @@
           }
         },
         "summary": "Preview Order"
-      }
-    },
-    "/api/v1/orders/{leg_id}/review": {
-      "post": {
-        "operationId": "review_order_api_v1_orders__leg_id__review_post",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "leg_id",
-            "required": true,
-            "schema": {
-              "title": "Leg Id",
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/OrderReviewInput"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/OrderReviewResponse"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            },
-            "description": "Consistent API error envelope"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            },
-            "description": "Consistent API error envelope"
-          },
-          "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            },
-            "description": "Consistent API error envelope"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            },
-            "description": "Consistent API error envelope"
-          },
-          "500": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            },
-            "description": "Consistent API error envelope"
-          },
-          "502": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            },
-            "description": "Consistent API error envelope"
-          },
-          "503": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            },
-            "description": "Consistent API error envelope"
-          }
-        },
-        "summary": "Review Order"
       }
     },
     "/api/v1/orders/{leg_id}/submit": {

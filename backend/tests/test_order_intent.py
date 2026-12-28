@@ -213,7 +213,7 @@ def test_submission_claim_precedes_single_attempt_and_replay(ticket: Ticket, los
             client_order_id=ticket.client_id,
             approved_binding=ticket.binding,
             account=account,
-            authorized_session=lambda: "login",
+            session_id="login",
             post=post,
         )
         assert receipt == (None if lost else "12345")

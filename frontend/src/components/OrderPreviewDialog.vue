@@ -14,9 +14,7 @@
         <DialogDescription
           >Managed E*TRADE account · {{ review.shares }} shares.
           {{
-            preview.approval_token
-              ? 'Place sends this order to E*TRADE.'
-              : 'No order was sent. Placement is disabled.'
+            preview.approval_token ? 'Place sends this order to E*TRADE.' : 'No order was sent.'
           }}</DialogDescription
         >
       </DialogHeader>

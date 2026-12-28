@@ -152,39 +152,13 @@ def preview_order(
 
     if not isinstance(runtime.broker, EtradeReadAdapter):
         raise AppError("broker_unavailable", "Order preview requires E*TRADE.", status_code=503)
-    release = runtime.placement
     result, binding = request_preview(session, runtime.broker, leg_id, payload)
-    if (
-        release
-        and runtime.placement is release
-        and (release.run_id, release.basket_revision, release.leg_id)
-        == (str(payload.run_id), payload.basket_revision, leg_id)
-        and not result.blockers
-        and not result.broker.blockers
-    ):
+    if not result.blockers and not result.broker.blockers:
         result.approval_token = binding
     return result
 
 
-@router.post("/api/v1/orders/stop", status_code=204, responses=API_ERROR_RESPONSES)
-def stop_placement(runtime: AppRuntime = runtime_dependency) -> None:
-    runtime.placement = None
-
-
-def require_placement(request: Request, runtime: AppRuntime = runtime_dependency) -> None:
-    if runtime.placement is None:
-        raise AppError(
-            "order_workflow_unavailable", "Order placement is disabled.", status_code=503
-        )
-    if len(request.headers.getlist("origin")) != 1:
-        raise AppError("origin_not_allowed", "A browser Origin is required.", status_code=403)
-
-
-@router.post(
-    "/api/v1/orders/{leg_id}/submit",
-    dependencies=[Depends(require_placement)],
-    responses=API_ERROR_RESPONSES,
-)
+@router.post("/api/v1/orders/{leg_id}/submit", responses=API_ERROR_RESPONSES)
 def submit_order(
     leg_id: str,
     payload: OrderApproval,

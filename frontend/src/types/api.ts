@@ -1528,21 +1528,6 @@ export interface ApiOperations {
       "503": ErrorEnvelope;
     };
   };
-  "POST /api/v1/orders/stop": {
-    path: Record<never, never>;
-    query: Record<never, never>;
-    request: never;
-    responses: {
-      "204": void;
-      "403": ErrorEnvelope;
-      "404": ErrorEnvelope;
-      "409": ErrorEnvelope;
-      "422": ErrorEnvelope;
-      "500": ErrorEnvelope;
-      "502": ErrorEnvelope;
-      "503": ErrorEnvelope;
-    };
-  };
   "POST /api/v1/orders/{leg_id}/submit": {
     path: {
   "leg_id": string;

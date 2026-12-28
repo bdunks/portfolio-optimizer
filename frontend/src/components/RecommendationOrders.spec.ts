@@ -312,7 +312,6 @@ it.each([
   'order_preview_expired',
   'run_not_found',
   'stale_optimizer_basket',
-  'order_workflow_unavailable',
   'order_already_submitted',
 ] as const)('keeps the correct ticket state for %s', async (outcome) => {
   const example = fixture();
@@ -331,12 +330,7 @@ it.each([
           : Response.json(
               { code: outcome, message: 'Review again.', details: {}, correlation_id: 'offline' },
               {
-                status:
-                  outcome === 'order_workflow_unavailable'
-                    ? 503
-                    : outcome === 'run_not_found'
-                      ? 404
-                      : 409,
+                status: outcome === 'run_not_found' ? 404 : 409,
               },
             ),
       ),

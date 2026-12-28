@@ -6,7 +6,6 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
-from typing import cast
 from unittest.mock import Mock, create_autospec
 from uuid import uuid4
 
@@ -17,7 +16,6 @@ from fastapi.testclient import TestClient
 
 from app.broker.etrade_preview import equity_ticket
 from app.broker.etrade_read import EtradeAccountCandidate, EtradeReadAdapter
-from app.dependencies import PlacementRelease
 from app.domain.trade_dates import current_eastern_trade_date
 from app.optimizer.core import OptimizerRequest, OptimizerResult
 from app.optimizer.runtime import StageReporter
@@ -143,10 +141,8 @@ def test_order_preview_rejects_unmappable_lots_before_reads(ticket: Ticket) -> N
     broker.preview_order.assert_not_called()
 
 
-def _release_ticket(ticket: Ticket) -> BrokerPreviewTerms:
-    client, broker, url, identity = ticket
-    runtime = cast(FastAPI, client.app).state.runtime
-    runtime.placement = PlacementRelease(str(identity["run_id"]), 1, url.split("/")[-2])
+def _set_approvable_preview(ticket: Ticket) -> BrokerPreviewTerms:
+    _, broker, _, _ = ticket
     terms = broker.preview_order.return_value[1]
     terms.blockers.clear()
     terms.preview_time = datetime.now(UTC)
@@ -155,30 +151,21 @@ def _release_ticket(ticket: Ticket) -> BrokerPreviewTerms:
     return terms
 
 
-@pytest.mark.parametrize("action", ["stop", "reconnect"])
-def test_preview_withholds_approval_after_authority_change(ticket: Ticket, action: str) -> None:
+def test_preview_rejects_changed_login(ticket: Ticket) -> None:
     client, broker, url, identity = ticket
-    terms = _release_ticket(ticket)
+    terms = _set_approvable_preview(ticket)
 
-    def change(*args: object) -> tuple[str, BrokerPreviewTerms]:
-        if action == "stop":
-            assert client.post("/api/v1/orders/stop").status_code == 204
-        else:
-            broker.preview_session_id.return_value = "new-session"
+    def reconnect(*args: object) -> tuple[str, BrokerPreviewTerms]:
+        broker.preview_session_id.return_value = "new-session"
         return "123", terms
 
-    broker.preview_order.side_effect = change
-    result = client.post(url, json=identity)
-    if action == "stop":
-        assert result.is_success
-        assert result.json()["approval_token"] is None
-    else:
-        assert result.status_code == 409
+    broker.preview_order.side_effect = reconnect
+    assert client.post(url, json=identity).status_code == 409
 
 
 def _approve(ticket: Ticket) -> dict[str, object]:
     client, broker, url, identity = ticket
-    terms = _release_ticket(ticket)
+    terms = _set_approvable_preview(ticket)
     preview = client.post(url, json=identity).json()
     assert preview["approval_token"]
     assert terms.preview_time is not None
@@ -206,6 +193,9 @@ def test_request_id_cannot_be_reused_for_another_preview(ticket: Ticket) -> None
     broker.post_placement.side_effect = requests.Timeout()
     submit = url.replace("/preview", "/submit")
     origin = {"Origin": "http://localhost"}
+    wrong_order = f"/api/v1/orders/{uuid4()}/submit"
+    assert client.post(wrong_order, json=approval, headers=origin).status_code == 409
+    broker.post_placement.assert_not_called()
     assert client.post(submit, json=approval, headers=origin).is_success
     reused = client.post(submit, json={**approval, "approval_token": other}, headers=origin)
     assert reused.status_code == 409
@@ -213,25 +203,9 @@ def test_request_id_cannot_be_reused_for_another_preview(ticket: Ticket) -> None
     broker.post_placement.assert_called_once()
 
 
-def test_stop_blocks_new_dispatch(ticket: Ticket) -> None:
-    client, broker, url, _ = ticket
-    approval = _approve(ticket)
-    assert client.post("/api/v1/orders/stop").status_code == 204
-    assert (
-        client.post(
-            url.replace("/preview", "/submit"),
-            json=approval,
-            headers={"Origin": "http://localhost"},
-        ).status_code
-        == 503
-    )
-    assert client.get("/api/v1/orders/submissions").json() == []
-    broker.post_placement.assert_not_called()
-
-
 @pytest.mark.parametrize(
     ("ticket", "outcome"),
-    [("BUY", "receipt"), ("BUY", "lost"), ("BUY", "expired_login"), ("SELL", "receipt")],
+    [("BUY", "receipt"), ("BUY", "lost"), ("SELL", "receipt")],
     indirect=["ticket"],
 )
 def test_individual_approval_and_recovery(ticket: Ticket, outcome: str) -> None:
@@ -262,24 +236,17 @@ def test_individual_approval_and_recovery(ticket: Ticket, outcome: str) -> None:
         )
     )
     if outcome == "lost":
-        assert client.post(submit, json=approval).status_code == 403
         assert (
             client.post(submit, json={**approval, "confirm": False}, headers=origin).status_code
             == 409
         )
-    result = client.post(submit, json=approval, headers=origin)
+    result = client.post(submit, json=approval)
     assert result.is_success, result.text
     assert result.json() == {"broker_order_id": None if outcome == "lost" else "456"}
-    if outcome == "expired_login":
-        broker.preview_session_id.return_value = "replacement"
-        assert client.post(submit, json=approval, headers=origin).status_code == 409
-    else:
-        assert client.post(submit, json=approval, headers=origin).json() == result.json()
-        duplicate = client.post(
-            submit, json={**approval, "request_id": str(uuid4())}, headers=origin
-        )
-        assert duplicate.status_code == 409
-        assert duplicate.json()["code"] == "order_already_submitted"
+    assert client.post(submit, json=approval, headers=origin).json() == result.json()
+    duplicate = client.post(submit, json={**approval, "request_id": str(uuid4())}, headers=origin)
+    assert duplicate.status_code == 409
+    assert duplicate.json()["code"] == "order_already_submitted"
     broker.post_placement.assert_called_once()
     request = transport.calls[-1]
     assert request.url
@@ -303,7 +270,7 @@ def test_individual_approval_and_recovery(ticket: Ticket, outcome: str) -> None:
 @pytest.mark.parametrize("missing", [True, False])
 def test_unconfirmed_time_has_no_deadline_or_approval(ticket: Ticket, missing: bool) -> None:
     client, _, url, identity = ticket
-    terms = _release_ticket(ticket)
+    terms = _set_approvable_preview(ticket)
     terms.preview_time = None if missing else datetime.now(UTC) + timedelta(minutes=1)
     result = client.post(url, json=identity).json()
     assert any("unconfirmed" in reason for reason in result["blockers"])

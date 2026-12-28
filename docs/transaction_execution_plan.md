@@ -4,7 +4,7 @@
 
 **Delivery: Backlog `m-026`.** See [functional §§4–7](01_functional_specification.md), [technical §§4–11](02_technical_specification.md), `d-0004`, `d-0115` and `d-0116`.
 
-The owner authorizes human-operated targeted reads and individual previews for this milestone when implemented and permitted by E*TRADE. **Placement is in scope but not released.** Obtain separate explicit owner release on `t-0314` after verifying actual previews and safeguards, before enabling live submission. No agent or automated test may operate the live account. The owner must also explicitly approve each individual order.
+The owner confirmed account permissions and current E*TRADE terms and authorized manual Place Order across the application (`t-0314`). The owner chooses each order, requests its fresh matching preview and approves it separately. No agent or automated test may operate the live account.
 
 ## Where execution fits
 
@@ -42,7 +42,7 @@ The owner authorizes human-operated targeted reads and individual previews for t
 
 **Keep decisions separate.** Adjust plan changes a proposal. Start trade checklist provides local reminders. Review budget impact counts a frozen estimate only for external-only plans. Once a plan is traded in-app, replace that action with a breakdown of confirmed fills, reserved exposure and remaining provisional headroom. An order never checks a reminder, rewrites the frozen report or starts a solve. Planning actions never authorize submission.
 
-**Match the interface to the released capability.** Start with read-only order lookup in Debug Tools. During a preview-only release, label the ticket **Preview only** and end at **Back to order**; never show a placement action. Only in an authorized placement release replace blanket “no submission” copy with **Planning never sends orders. Each order requires your approval.** After disconnect, preserve receipts and make clear which statuses are last known.
+**Explain what sends an order.** Planning never sends orders. Only a fresh matching broker preview without blockers offers a Place action, and each order still needs individual approval. After disconnect, preserve receipts and make clear which statuses are last known.
 
 **Presentation and access.** Follow the [report layout](design/README.md): shared aligned headings on wide screens; wrap controls and move evidence below the subject at 680–1,023 px; below 680 px use labeled rows, identity and value first, with no page pan at 320 px. Use tabular money, full copyable lot IDs, dated ET observations, neutral BUY/SELL labels and named warnings. One filled action per task. Focus the dialog heading or safe return, contain focus, restore it on exit and announce status changes without stealing focus. Verify keyboard use, long IDs, light/dark themes, zoom and recovery after navigation.
 
@@ -78,7 +78,7 @@ The owner can verify individual previews online after hours. Only **after separa
 - **Consecutive orders.** Retain unresolved lot instructions and estimates for accounting. Do not present them as verified cash or fills. Keep local duplicate and counted-estimate exclusions. The owner decides whether to proceed with another order.
 - **One dispatch.** Atomically check the affirmative request, reviewed fingerprint, unique request ID, currentness and reservations; consume approval and persist dispatch intent before sending. Use a short SQLite transaction; perform broker HTTP outside it. Only the winning request may send. Return saved status for an identical replay, reject conflicting reuse and never inherit GET retries for placement. This protects local admission, not exactly-once delivery at E*TRADE.
 - **Recovery.** A timeout, lost response, malformed acknowledgement or crash after claiming dispatch means **possibly placed — check E*TRADE, do not resubmit**. Retain reservations until authoritative resolution. No matching by symbol/time alone. Preserve partial fills through cancellation, deduplicate late observations and release only verified unused commitments. Activity reset must not erase execution evidence or reservations (`d-0063`). Reconcile missing activity after restoring a backup.
-- **Release control.** Keep preview and placement independently disabled outside the authorized scope. Test stopping new submissions without losing status or recovery access. Disabling the app cannot cancel orders already sent. Keep credentials backend-only, loopback binding and existing Host/Origin safeguards (`d-0101`).
+- **Manual control.** If submission is uncertain, stop initiating orders and reconcile directly with E*TRADE without retrying. Closing the app does not cancel an order already sent. Keep credentials backend-only, loopback binding and existing Host/Origin safeguards (`d-0101`).
 
 ## Budget reconciliation on transaction refresh
 

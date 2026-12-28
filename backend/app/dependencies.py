@@ -44,15 +44,6 @@ class AppOverrides:
     phase_c_prepare: PreparationWorker | None = None
 
 
-@dataclass(frozen=True)
-class PlacementRelease:
-    """Server-only scope; never restored from a database, environment or browser."""
-
-    run_id: str
-    basket_revision: int
-    leg_id: str
-
-
 @dataclass
 class AppRuntime:
     engine: Engine
@@ -66,7 +57,6 @@ class AppRuntime:
     publication_hook: Callable[[], None] | None
     optimizer_operations: OptimizerOperations
     sync_operations: SyncOperations
-    placement: PlacementRelease | None = None
 
 
 def get_runtime(request: Request) -> AppRuntime:

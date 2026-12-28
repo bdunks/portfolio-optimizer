@@ -275,22 +275,21 @@ export function useOrderReview(
     } catch (error) {
       if (
         error instanceof ApiError &&
-        ((error.code === 'order_workflow_unavailable' && error.status === 503) ||
-          ([401, 403, 404, 409, 422].includes(error.status ?? 0) &&
-            [
-              'order_recheck_failed',
-              'order_preview_expired',
-              'run_not_found',
-              'stale_optimizer_basket',
-              'stale_optimizer_input',
-              'stale_run_source',
-              'etrade_preview_session',
-              'etrade_auth_expired',
-              'etrade_auth_required',
-              'origin_not_allowed',
-              'order_not_authorized',
-              'order_not_found',
-            ].includes(error.code)))
+        [401, 403, 404, 409, 422].includes(error.status ?? 0) &&
+        [
+          'order_recheck_failed',
+          'order_preview_expired',
+          'run_not_found',
+          'stale_optimizer_basket',
+          'stale_optimizer_input',
+          'stale_run_source',
+          'etrade_preview_session',
+          'etrade_auth_expired',
+          'etrade_auth_required',
+          'origin_not_allowed',
+          'order_not_authorized',
+          'order_not_found',
+        ].includes(error.code)
       ) {
         submissions.delete(key);
         if (ticket && review.value === ticket) {

@@ -28,42 +28,13 @@
         </div>
       </dl>
       <p class="m-0 text-sm text-muted-foreground">
-        The last trade is not an execution price. The opening price may differ.
+        Market prices can change. Check current funds, holdings, open orders and tax or wash-sale
+        effects yourself. The app does not recheck them.
         <template v-if="review.side === 'SELL'">
           Negative order estimates indicate a credit, not a loss.
         </template>
       </p>
       <slot />
-      <details class="text-sm">
-        <summary class="cursor-pointer font-medium">Preflight observations</summary>
-        <dl class="mt-2 grid gap-2 tabular-nums sm:grid-cols-2">
-          <div v-for="[label, value] in observations" :key="label">
-            <dt class="text-xs text-muted-foreground">{{ label }}</dt>
-            <dd class="m-0">{{ value }}</dd>
-          </div>
-        </dl>
-        <p v-if="review.side === 'BUY'" class="mt-2 mb-0">
-          Holds may already affect either balance. They are not deducted again. Unsettled cash is
-          not funding.
-        </p>
-      </details>
-      <p v-if="quoteChanged" class="m-0 text-sm">
-        The reported last trade differs from the frozen plan price of
-        {{ formatUsdDetail(review.estimated_unit_price_usd) }} per share. The plan and order
-        instructions are unchanged.
-      </p>
-      <p
-        v-if="
-          executionDate !== 'Date unconfirmed' &&
-          broker.execution_date !== review.proposed_trade_date
-        "
-        class="m-0 text-sm"
-      >
-        The broker’s date differs from the proposed date ({{
-          formatCalendarDate(review.proposed_trade_date)
-        }}). Planned gains, holding periods and wash conditions are not confirmed for the broker’s
-        date.
-      </p>
 
       <section v-if="review.side === 'SELL'" class="text-sm">
         <h3 class="m-0 font-semibold">Specific-lot allocation</h3>
@@ -88,14 +59,6 @@
         </div>
       </section>
 
-      <Alert v-if="preview.warnings?.length" variant="warning">
-        <AlertTitle>Review before placing</AlertTitle>
-        <AlertDescription>
-          <ul class="m-0 list-disc ps-5">
-            <li v-for="warning in preview.warnings" :key="warning">{{ warning }}</li>
-          </ul>
-        </AlertDescription>
-      </Alert>
       <Alert v-if="preview.blockers.length || broker.blockers.length" variant="destructive">
         <AlertTitle>Placement blockers</AlertTitle>
         <AlertDescription>
@@ -170,7 +133,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
-import { compareReportedUsd } from '@/pages/recommendations-state';
 import type { OrderPreviewResponse } from '@/types/api';
 import { formatCalendarDate, formatEasternInstant } from '@/utils/date-display';
 import { formatUsdDetail } from '@/utils/display-values';
@@ -192,50 +154,19 @@ const executionDate = computed(() => {
   const date = formatCalendarDate(broker.value.execution_date);
   return date === 'Unavailable' ? 'Date unconfirmed' : date;
 });
-const quoteChanged = computed(() => {
-  const comparison = compareReportedUsd(
-    props.preview.last_trade_usd,
-    review.value.estimated_unit_price_usd,
-  );
-  return comparison !== null && comparison !== 0;
-});
-const observations = computed(() => {
-  const p = props.preview;
-  return [
-    ['Orders checked', formatEasternInstant(p.orders_observed_at ?? null, 'second')],
-    ['Quote received', formatEasternInstant(p.quote_observed_at ?? null, 'second')],
-    ...(review.value.side === 'SELL'
-      ? [['Lots checked', formatEasternInstant(p.lots_observed_at ?? null, 'second')]]
-      : [
-          ['Balances received', formatEasternInstant(p.balance_observed_at ?? null, 'second')],
-          ['Broker balance time', formatEasternInstant(p.balance_as_of ?? null, 'second')],
-          ['Cash for open orders', formatUsdDetail(p.open_order_cash_usd ?? null)],
-          ['Withheld purchase power', formatUsdDetail(p.withheld_purchase_power_usd ?? null)],
-          ['Unsettled cash', formatUsdDetail(p.unsettled_cash_usd ?? null)],
-          ['Cash call', formatUsdDetail(p.cash_call_usd ?? null)],
-        ]),
-  ];
-});
 const facts = computed(() => [
   ['Order type', 'Market'],
   ['Session', 'Regular session'],
   ['Unfilled portion expires', 'At session close (DAY)'],
   ['Broker execution date', executionDate.value],
-  [
-    'Last trade / quote status',
-    `${formatUsdDetail(props.preview.last_trade_usd)} · ${props.preview.quote_status ?? 'Not provided'}`,
-  ],
-  ['Quote time', formatEasternInstant(props.preview.quote_as_of, 'second')],
+  ['Plan date', formatCalendarDate(review.value.proposed_trade_date)],
   ['Estimated order value', formatUsdDetail(broker.value.estimated_order_value_usd)],
   ['Estimated commission', formatUsdDetail(broker.value.estimated_commission_usd)],
   ['Estimated fees', formatUsdDetail(broker.value.estimated_fees_usd)],
   ['Estimated total', formatUsdDetail(broker.value.estimated_total_usd ?? null)],
   ...(review.value.side === 'SELL'
     ? [['Planned gain / loss', formatUsdDetail(review.value.estimated_gain_usd, undefined, true)]]
-    : [
-        ['Observed investable cash', formatUsdDetail(props.preview.investable_cash_usd)],
-        ['Observed settled buying power', formatUsdDetail(props.preview.settled_buying_power_usd)],
-      ]),
+    : []),
   ['Preview received', formatEasternInstant(props.preview.observed_at, 'second')],
   ['Broker preview time', formatEasternInstant(broker.value.preview_time, 'second')],
   ['Local preview deadline', formatEasternInstant(props.preview.expires_at, 'second')],

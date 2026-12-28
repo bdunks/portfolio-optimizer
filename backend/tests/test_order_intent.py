@@ -4,7 +4,6 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from fractions import Fraction
 from pathlib import Path
 from threading import Barrier
 from unittest.mock import Mock
@@ -39,7 +38,6 @@ from app.schemas import (
 from app.services.errors import AppError
 from app.services.order_intent import (
     Claim,
-    Exposure,
     begin_preview,
     claim_dispatch,
     finish_preview,
@@ -68,12 +66,6 @@ class Ticket:
     binding: str
 
     def claim(self, request_id: UUID, login: str = "login") -> Claim:
-        def revalidate(_session: Session, preview: OrderPreviewResponse) -> Exposure:
-            assert preview == self.result
-            if preview.review.side == "SELL":
-                # Caller underestimates: admission must still reserve every planned gain lot.
-                return Exposure(None, Fraction(), Fraction())
-            return Exposure(DEBIT, Fraction(0), Fraction(0))
 
         return claim_dispatch(
             self.sessions,
@@ -82,8 +74,6 @@ class Ticket:
             account_key=self.account,
             session_id=login,
             approved_binding=self.binding,
-            margin=timedelta(seconds=1),
-            revalidate=revalidate,
         )
 
     def preview(self) -> Ticket:
@@ -179,11 +169,6 @@ def ticket(
                 ),
                 observed_at=now,
                 expires_at=now + timedelta(minutes=3),
-                quote_as_of=now,
-                quote_status="REALTIME",
-                last_trade_usd="100",
-                investable_cash_usd=review.cash_usd,
-                settled_buying_power_usd=review.settled_buying_power_usd,
                 blockers=[],
             )
             yield Ticket(client, sessions, account, result, confirmation, "", "").preview()
@@ -229,18 +214,10 @@ def test_submission_claim_precedes_single_attempt_and_replay(ticket: Ticket, los
             approved_binding=ticket.binding,
             account=account,
             authorized_session=lambda: "login",
-            revalidate=lambda _session, _result: Exposure(DEBIT, Fraction(), Fraction()),
             post=post,
         )
         assert receipt == (None if lost else "12345")
     post.assert_called_once()
-
-
-def test_order_claim_rejects_a_debit_above_the_reviewed_net(ticket: Ticket) -> None:
-    broker = ticket.result.broker.model_copy(update={"estimated_net_usd": "987"})
-    lower = replace(ticket, result=ticket.result.model_copy(update={"broker": broker})).preview()
-    with pytest.raises(AppError, match="order evidence"):
-        lower.claim(uuid4())
 
 
 def test_order_preview_is_bound_once_but_does_not_reserve(ticket: Ticket) -> None:
@@ -345,7 +322,7 @@ def test_order_receipt_and_repeated_fill_observations_keep_lot_and_budget_holds(
         assert intent.buy_debit_usd is None
         assert intent.positive_st_hold_usd == "0"
         assert intent.positive_lt_hold_usd == "5/6"
-        assert (intent.gross_gain_hold_usd, intent.tax_hold_usd) == ("5/6", "1/4")
+        assert intent.gross_gain_hold_usd == "5/6"
         assert {lot.lot_id: lot.shares for lot in session.scalars(select(OrderTicketLot))} == {
             "gain-lt": Decimal(10),
             "loss-st": Decimal(1),

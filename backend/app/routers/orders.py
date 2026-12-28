@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from functools import partial
 from typing import Literal
 
 from fastapi import APIRouter, Depends, Query, Request
@@ -25,7 +24,7 @@ from app.services.errors import AppError
 from app.services.optimizer_service import read_order_ticket
 from app.services.order_preview import request_preview
 from app.services.order_recovery import list_submissions, observe_orders
-from app.services.order_submission import check_approval, place_approved
+from app.services.order_submission import place_approved
 
 router = APIRouter()
 debug_router = APIRouter(include_in_schema=False)
@@ -154,14 +153,17 @@ def preview_order(
     if not isinstance(runtime.broker, EtradeReadAdapter):
         raise AppError("broker_unavailable", "Order preview requires E*TRADE.", status_code=503)
     release = runtime.placement
-    check = None
-    if release and (release.run_id, release.basket_revision, release.leg_id) == (
-        str(payload.run_id),
-        payload.basket_revision,
-        leg_id,
+    result, binding = request_preview(session, runtime.broker, leg_id, payload)
+    if (
+        release
+        and runtime.placement is release
+        and (release.run_id, release.basket_revision, release.leg_id)
+        == (str(payload.run_id), payload.basket_revision, leg_id)
+        and not result.blockers
+        and not result.broker.blockers
     ):
-        check = partial(check_approval, runtime, release)
-    return request_preview(session, runtime.broker, leg_id, payload, approval_check=check)
+        result.approval_token = binding
+    return result
 
 
 @router.post("/api/v1/orders/stop", status_code=204, responses=API_ERROR_RESPONSES)

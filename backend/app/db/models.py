@@ -671,7 +671,7 @@ class OrderTicket(Base):
     estimated_unit_price_usd: Mapped[Decimal] = mapped_column(DecimalText(), nullable=False)
     estimated_notional_usd: Mapped[Decimal] = mapped_column(DecimalText(), nullable=False)
     estimated_gain_usd: Mapped[Decimal | None] = mapped_column(DecimalText())
-    quote_as_of: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
+    quote_as_of: Mapped[datetime | None] = mapped_column(UTCDateTime())
     quote_status: Mapped[str | None] = mapped_column(Text)
     proposed_trade_date: Mapped[date] = mapped_column(Date, nullable=False)
     cash_usd: Mapped[Decimal] = mapped_column(DecimalText(), nullable=False)

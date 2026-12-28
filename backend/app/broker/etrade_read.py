@@ -803,12 +803,15 @@ class EtradeReadAdapter:
     def preview_session_id(self) -> str:
         return self._oauth.preview_session_id()
 
+    _preview_account: tuple[str, EtradeAccountCandidate] | None = None
+
     def placement_account(self, login: str) -> EtradeAccountCandidate:
-        account = self._order_account()
-        self._pace_request()
-        if self.preview_session_id() != login:
+        # Reuse the account verified by Preview Order, never refresh or renew at Place.
+        cached = self._preview_account
+        if cached is None or cached[0] != login or login != self.preview_session_id():
             _fail("etrade_preview_session", "E*TRADE session changed. Review again.", 409)
-        return account
+        self._pace_request()
+        return cached[1]
 
     def post_placement(
         self,
@@ -880,6 +883,7 @@ class EtradeReadAdapter:
             )
         result = verify_preview(response, review, client_order_id, account_key, account.account_id)
         self._oauth.record_activity(expected_session_id=login)
+        self._preview_account = (login, account)
         return result
 
     def check_orders(self) -> OrderCheckResponse:

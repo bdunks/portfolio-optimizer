@@ -185,10 +185,7 @@ export function useOrderReview(
         compareReportedUsd(result.estimated_notional_usd, leg.estimated_notional_usd) !== 0 ||
         !sameOrderLots(selectedLots(leg), result.lots) ||
         (result.side === 'BUY'
-          ? result.estimated_gain_usd !== null ||
-            (compareReportedUsd(result.cash_usd, result.estimated_notional_usd) ?? -1) < 0 ||
-            (compareReportedUsd(result.settled_buying_power_usd, result.estimated_notional_usd) ??
-              -1) < 0
+          ? result.estimated_gain_usd !== null
           : compareReportedUsd(
               result.estimated_gain_usd,
               sumExactUsd([leg.net_st_realized_usd, leg.net_lt_realized_usd]) ?? undefined,
@@ -283,11 +280,8 @@ export function useOrderReview(
             [
               'order_recheck_failed',
               'order_preview_expired',
-              'order_lots_changed',
-              'insufficient_order_funding',
-              'order_conflict',
-              'order_quote_mismatch',
-              'order_ineligible',
+              'run_not_found',
+              'stale_optimizer_basket',
               'stale_optimizer_input',
               'stale_run_source',
               'etrade_preview_session',
@@ -296,7 +290,6 @@ export function useOrderReview(
               'origin_not_allowed',
               'order_not_authorized',
               'order_not_found',
-              'unsupported_order',
             ].includes(error.code)))
       ) {
         submissions.delete(key);

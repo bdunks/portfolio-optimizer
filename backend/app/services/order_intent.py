@@ -1,7 +1,7 @@
 """Local order evidence and commitments. No broker I/O."""
 
 import json
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -22,8 +22,10 @@ from app.db.models import (
     OrderPreview,
     OrderTicket,
     OrderTicketLot,
+    RecommendationSelectedLot,
 )
-from app.domain.trade_dates import current_eastern_trade_date
+from app.domain.financial_inputs import lot_realized_pl_fraction
+from app.domain.portfolio_accounting import planning_mark_fraction_from_inputs
 from app.schemas import (
     BrokerOrder,
     ObservedFill,
@@ -33,8 +35,7 @@ from app.schemas import (
     OrderReviewResponse,
 )
 from app.services.errors import AppError
-from app.services.optimizer_service import check_independent_order, resolve_order
-from app.services.order_commitments import Exposure, check_commitments
+from app.services.optimizer_service import resolve_order
 
 
 def _conflict() -> AppError:
@@ -205,8 +206,6 @@ def claim_dispatch(
     account_key: str,
     session_id: str,
     approved_binding: str,
-    margin: timedelta,
-    revalidate: Callable[[Session, OrderPreviewResponse], Exposure],
 ) -> Claim:
     """Claim once under the write lock. Revalidate with previously fetched evidence only."""
     with factory.begin() as session:
@@ -245,9 +244,8 @@ def claim_dispatch(
         )
         broker = result.broker
         if (
-            proposal.review.proposed_trade_date != current_eastern_trade_date()
-            or proposal.transition_id != ticket.transition_id
-            or proposal.inputs.transition_revision != ticket.transition_revision
+            proposal.transition_id != ticket.transition_id
+            or proposal.transition_revision != ticket.transition_revision
             or _binding(ticket, preview.preview_id, result) != approved_binding
             or result.blockers
             or broker.blockers
@@ -255,63 +253,56 @@ def claim_dispatch(
             or preview.expires_at is None
         ):
             raise _conflict()
-        exposure = revalidate(session, result.model_copy(deep=True))
-        exposure = exposure.floored_by(proposal.exposure)
-        commitments = check_commitments(session, proposal.review, exposure)
-        # The local deadline already includes the transport margin. Never subtract it twice.
-        send_before = min(preview.expires_at, broker.preview_time + timedelta(minutes=3) - margin)
+        send_before = min(preview.expires_at, broker.preview_time + timedelta(minutes=3))
         now = datetime.now(UTC)
-        if margin <= timedelta(0) or not broker.preview_time <= preview.observed_at <= now:
+        if not broker.preview_time <= preview.observed_at <= now:
             raise _conflict()
         if now >= send_before:
             raise AppError(
                 "order_preview_expired", "Preview expired. Review again.", status_code=409
             )
-        debit = exposure.buy_debit_usd
+
+        # Retain frozen bookkeeping for reconciliation, never test it against today's limits.
+        positive = {"ST": Fraction(), "LT": Fraction()}
+        debit = None
         if ticket.side == "BUY":
-            if (
-                debit is None
-                or not debit.is_finite()
-                or debit <= 0
-                or (
-                    broker.estimated_net_usd is not None
-                    and Fraction(debit) != abs(Fraction(broker.estimated_net_usd))
-                )
-                or Fraction(debit)
-                < max(
-                    abs(Fraction(broker.estimated_total_usd or "0")),
-                    abs(Fraction(broker.estimated_order_value_usd or "0"))
-                    + Fraction(broker.estimated_commission_usd or "0")
-                    + Fraction(broker.estimated_fees_usd or "0"),
-                )
-                or result.investable_cash_usd is None
-                or result.settled_buying_power_usd is None
-                or debit
-                > min(Decimal(result.investable_cash_usd), Decimal(result.settled_buying_power_usd))
-            ):
-                raise _conflict()
-        elif debit is not None or (
-            broker.echoed_lots is not None
-            and sorted((lot.lot_id, Decimal(lot.shares)) for lot in broker.echoed_lots)
-            != sorted((lot.lot_id, Decimal(lot.shares)) for lot in proposal.review.lots)
-        ):
-            raise _conflict()
+            debit = Decimal(
+                broker.estimated_net_usd
+                or broker.estimated_total_usd
+                or broker.estimated_order_value_usd
+                or result.review.estimated_notional_usd
+            ).copy_abs()
         else:
-            evaluation, _ = check_independent_order(proposal.inputs, proposal.leg)
-            effects = {row.broker_lot_id: row for row in evaluation.lot_effects}
+            mark = (
+                planning_mark_fraction_from_inputs(proposal.inputs, ticket.ticker)
+                if proposal.inputs.uses_etrade_planning_marks
+                else None
+            )
+            price = mark if mark is not None else Fraction(ticket.estimated_unit_price_usd)
+            frozen = {lot.broker_lot_id: lot for lot in proposal.inputs.lots}
+            selected = {
+                lot.broker_lot_id: lot
+                for lot in session.scalars(
+                    select(RecommendationSelectedLot).where(
+                        RecommendationSelectedLot.leg_id == ticket.leg_id,
+                        RecommendationSelectedLot.selected.is_(True),
+                    )
+                )
+            }
             for lot in session.scalars(
                 select(OrderTicketLot).where(OrderTicketLot.client_order_id == client_order_id)
             ):
-                effect = effects.pop(lot.lot_id, None)
-                if (
-                    effect is None
-                    or effect.shares_sold != lot.shares
-                    or effect.realized_pl_exact_usd is None
-                ):
+                row = selected.pop(lot.lot_id, None)
+                if row is None or row.shares != lot.shares or lot.lot_id not in frozen:
                     raise _conflict()
-                lot.planned_term = effect.term
-                lot.planned_positive_usd = str(max(Fraction(), effect.realized_pl_exact_usd))
-            if effects:
+                gain = max(
+                    Fraction(),
+                    lot_realized_pl_fraction(frozen[lot.lot_id], lot.shares, price),
+                )
+                lot.planned_term = row.st_lt_term
+                lot.planned_positive_usd = str(gain)
+                positive[row.st_lt_term] += gain
+            if selected:
                 raise _conflict()
         session.add(
             OrderIntent(
@@ -319,10 +310,11 @@ def claim_dispatch(
                 request_id=str(request_id),
                 claimed_at=now,
                 buy_debit_usd=debit,
-                gross_gain_hold_usd=str(exposure.gross_gain_usd),
-                positive_st_hold_usd=str(exposure.positive_st_usd),
-                positive_lt_hold_usd=str(exposure.positive_lt_usd),
-                tax_hold_usd=str(commitments.marginal_tax),
+                gross_gain_hold_usd=str(positive["ST"] + positive["LT"]),
+                positive_st_hold_usd=str(positive["ST"]),
+                positive_lt_hold_usd=str(positive["LT"]),
+                # No separate tax hold is assessed at dispatch (d-0124).
+                tax_hold_usd="0",
             )
         )
         return Claim(True, None, result.review, preview.preview_id, send_before)

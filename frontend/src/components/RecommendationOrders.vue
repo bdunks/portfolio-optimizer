@@ -361,7 +361,7 @@
                 <p v-if="!review.error" role="status" class="m-0 text-sm text-muted-foreground">
                   {{
                     review.result
-                      ? 'Frozen order details. Current inputs are checked only when you request a preview.'
+                      ? 'Saved order details. You are responsible for checking current financial eligibility.'
                       : 'Loading local order review…'
                   }}
                 </p>
@@ -422,7 +422,7 @@
                   </div>
                   <div role="status" class="text-sm text-muted-foreground">
                     <template v-if="preview && !preview.result && !preview.error"
-                      >Checking and previewing this order with E*TRADE…</template
+                      >Requesting an E*TRADE preview…</template
                     >
                   </div>
                   <ApiActionError
@@ -478,10 +478,8 @@ import {
   approximateBasisLotIds,
   approximateBasisNote,
   canonicalLegs,
-  compareReportedUsd,
   formatWashHistoryInterval,
   formatWashHistoryMissingIntervals,
-  isOpeningCashFundedBuy,
   reportedText,
   washHistoryEvidence,
 } from '@/pages/recommendations-state';
@@ -550,17 +548,7 @@ const reviewableOrders = computed(() =>
   props.run.status === 'complete' &&
   props.run.constraints_satisfied === true
     ? visibleOrders.value
-        .filter(
-          ({ leg, lots }) =>
-            leg.ticker &&
-            (leg.side === 'SELL'
-              ? lots.length > 0
-              : isOpeningCashFundedBuy(props.run, leg, selectedLegs.value) &&
-                Array.isArray(leg.details?.depends_on_leg_ids) &&
-                leg.details.depends_on_leg_ids.length === 0 &&
-                (compareReportedUsd(props.run.cash_before_usd, leg.estimated_notional_usd) ?? -1) >=
-                  0),
-        )
+        .filter(({ leg, lots }) => leg.ticker && (leg.side === 'BUY' || lots.length > 0))
         .map(({ leg }) => leg)
     : [],
 );
@@ -611,7 +599,6 @@ const reviewFacts = computed(() => {
     ['Fees', 'Unknown'],
     ...(result.side === 'BUY'
       ? [
-          ['Funding source', 'Opening settled cash; no sale proceeds needed'],
           ['Opening investable cash', formatUsdDetail(result.cash_usd)],
           ['Opening settled buying power', formatUsdDetail(result.settled_buying_power_usd)],
         ]

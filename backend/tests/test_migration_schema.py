@@ -637,6 +637,57 @@ def test_existing_sync_operations_default_to_all(tmp_path: Path) -> None:
         engine.dispose()
 
 
+def test_order_ticket_upgrade_preserves_existing_lots_without_requiring_quotes(
+    tmp_path: Path,
+) -> None:
+    engine = create_database_engine(f"sqlite:///{tmp_path / 'ticket-quote.sqlite3'}")
+    try:
+        _upgrade_schema(engine, "0016_sync_scope")
+        with Session(engine) as session, session.begin():
+            session.add(
+                Account(
+                    broker_account_id_key="synthetic",
+                    display_name="Test",
+                    cash_usd=Decimal(0),
+                    settled_buying_power_usd=Decimal(0),
+                    as_of=datetime.now(UTC),
+                )
+            )
+            session.flush()
+            session.execute(
+                text("""
+                INSERT INTO order_ticket (
+                    client_order_id, account_key, transition_id, transition_revision, run_id,
+                    basket_revision, leg_id, session_id, side, ticker, shares, estimated_unit_price_usd,
+                    estimated_notional_usd, quote_as_of, proposed_trade_date, cash_usd,
+                    settled_buying_power_usd, review_digest
+                ) VALUES ('client', 'synthetic', 'transition', 1, 'run', 1, 'leg', 'login', 'SELL',
+                    'AAA', '1', '10', '10', '2026-01-01 12:00:00', '2026-01-01', '0', '0', 'digest')
+            """)
+            )
+            session.add(OrderTicketLot(client_order_id="client", lot_id="101", shares=Decimal(1)))
+        upgrade_database(engine)
+        with engine.connect() as connection:
+            assert (
+                connection.scalar(
+                    text("""
+                SELECT quote_as_of FROM order_ticket JOIN order_ticket_lot USING(client_order_id)
+                WHERE lot_id = '101'
+            """)
+                )
+                == "2026-01-01 12:00:00"
+            )
+            assert (
+                connection.scalar(
+                    text("""SELECT "notnull" FROM pragma_table_info('order_ticket')
+                WHERE name = 'quote_as_of'""")
+                )
+                == 0
+            )
+    finally:
+        engine.dispose()
+
+
 def test_fresh_migration_schema_matches_current_sqlalchemy_metadata(tmp_path: Path) -> None:
     migrated = create_database_engine(f"sqlite:///{tmp_path / 'fresh.sqlite3'}")
     reference = create_database_engine("sqlite:///:memory:")
@@ -652,11 +703,16 @@ def test_fresh_migration_schema_matches_current_sqlalchemy_metadata(tmp_path: Pa
         for table in ("sync_state", "current_quote", "policy", "sync_operation"):
             key = ("table", table)
             assert migrated_schema.pop(key).split() == reference_schema.pop(key).split()
+        # SQLite quotes the table name when Alembic renames a rebuilt table.
+        key = ("table", "order_ticket")
+        migrated_schema[key] = migrated_schema[key].replace(
+            'CREATE TABLE "order_ticket"', "CREATE TABLE order_ticket"
+        )
         assert migrated_schema == reference_schema
         with migrated.connect() as connection:
             assert (
                 connection.scalar(text("SELECT version_num FROM alembic_version"))
-                == "0016_sync_scope"
+                == "0017_optional_ticket_quote"
             )
             lot_columns = {
                 str(row[1])
@@ -1125,7 +1181,7 @@ def test_alembic_cli_uses_private_protected_engine_and_environment_url(tmp_path:
             assert connection.scalar(text("PRAGMA busy_timeout")) == 5000
             assert (
                 connection.scalar(text("SELECT version_num FROM alembic_version"))
-                == "0016_sync_scope"
+                == "0017_optional_ticket_quote"
             )
     finally:
         engine.dispose()

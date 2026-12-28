@@ -2922,30 +2922,6 @@
             ],
             "title": "Approval Token"
           },
-          "balance_as_of": {
-            "anyOf": [
-              {
-                "format": "date-time",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Balance As Of"
-          },
-          "balance_observed_at": {
-            "anyOf": [
-              {
-                "format": "date-time",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Balance Observed At"
-          },
           "blockers": {
             "items": {
               "type": "string"
@@ -2955,17 +2931,6 @@
           },
           "broker": {
             "$ref": "#/components/schemas/BrokerPreviewTerms"
-          },
-          "cash_call_usd": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Cash Call Usd"
           },
           "expires_at": {
             "anyOf": [
@@ -2979,145 +2944,13 @@
             ],
             "title": "Expires At"
           },
-          "investable_cash_usd": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Investable Cash Usd"
-          },
-          "last_trade_usd": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Last Trade Usd"
-          },
-          "lots_observed_at": {
-            "anyOf": [
-              {
-                "format": "date-time",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Lots Observed At"
-          },
           "observed_at": {
             "format": "date-time",
             "title": "Observed At",
             "type": "string"
           },
-          "open_order_cash_usd": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Open Order Cash Usd"
-          },
-          "orders_observed_at": {
-            "anyOf": [
-              {
-                "format": "date-time",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Orders Observed At"
-          },
-          "quote_as_of": {
-            "anyOf": [
-              {
-                "format": "date-time",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Quote As Of"
-          },
-          "quote_observed_at": {
-            "anyOf": [
-              {
-                "format": "date-time",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Quote Observed At"
-          },
-          "quote_status": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Quote Status"
-          },
           "review": {
             "$ref": "#/components/schemas/OrderReviewResponse"
-          },
-          "settled_buying_power_usd": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Settled Buying Power Usd"
-          },
-          "unsettled_cash_usd": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Unsettled Cash Usd"
-          },
-          "warnings": {
-            "items": {
-              "type": "string"
-            },
-            "title": "Warnings",
-            "type": "array"
-          },
-          "withheld_purchase_power_usd": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Withheld Purchase Power Usd"
           }
         },
         "required": [
@@ -3125,11 +2958,6 @@
           "broker",
           "observed_at",
           "expires_at",
-          "quote_as_of",
-          "quote_status",
-          "last_trade_usd",
-          "investable_cash_usd",
-          "settled_buying_power_usd",
           "blockers"
         ],
         "title": "OrderPreviewResponse",

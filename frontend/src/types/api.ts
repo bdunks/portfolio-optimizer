@@ -433,22 +433,7 @@ export type OrderPreviewResponse = {
   "broker": BrokerPreviewTerms;
   "observed_at": string;
   "expires_at": string | null;
-  "orders_observed_at"?: string | null;
-  "lots_observed_at"?: string | null;
-  "quote_observed_at"?: string | null;
-  "balance_as_of"?: string | null;
-  "balance_observed_at"?: string | null;
-  "open_order_cash_usd"?: string | null;
-  "withheld_purchase_power_usd"?: string | null;
-  "unsettled_cash_usd"?: string | null;
-  "cash_call_usd"?: string | null;
-  "quote_as_of": string | null;
-  "quote_status": string | null;
-  "last_trade_usd": string | null;
-  "investable_cash_usd": string | null;
-  "settled_buying_power_usd": string | null;
   "blockers": Array<string>;
-  "warnings"?: Array<string>;
 };
 
 export type OrderReceipt = {

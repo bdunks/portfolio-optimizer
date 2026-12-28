@@ -1390,8 +1390,6 @@ def test_order_review_resolves_a_frozen_buy_even_after_a_new_run(
     [
         ("unsealed", "stale_run_source"),
         ("counted", "stale_optimizer_input"),
-        ("policy", "stale_optimizer_input"),
-        ("prices", "stale_optimizer_input"),
     ],
 )
 def test_frozen_ticket_review_does_not_bypass_preview_checks(
@@ -1412,17 +1410,6 @@ def test_frozen_ticket_review_does_not_bypass_preview_checks(
         run = _fresh(client, trade_date=today).json()
         (buy,) = run["consolidated_legs"]
         identity = {"run_id": run["run_id"], "basket_revision": run["basket_revision"]}
-        if case == "prices":
-            changed = quote("AAA", timestamp=int(clock.timestamp()), last=Decimal("200.00"))
-            app.state.runtime.broker, _, _ = adapter(
-                [response(quote_response(changed))],
-                session_factory=app.state.runtime.session_factory,
-            )
-            assert client.post("/api/v1/portfolio/refresh-prices").is_success
-        if case == "policy":
-            policy = client.get("/api/v1/policy").json()["policy"]
-            policy["settings"].update(gain_budget_usd="0")
-            assert client.put("/api/v1/policy", json=policy).is_success
         if case == "counted":
             assert opened is not None
             counted = client.post(
@@ -1450,7 +1437,7 @@ def test_frozen_ticket_review_does_not_bypass_preview_checks(
     app.state.runtime.engine.dispose()
 
 
-def test_order_review_resolves_exact_sale_but_rejects_sale_dependent_buy(
+def test_order_review_resolves_exact_sale_and_sale_dependent_buy(
     app_factory: AppFactory, tmp_path: Path
 ) -> None:
     today = current_eastern_trade_date()
@@ -1471,8 +1458,8 @@ def test_order_review_resolves_exact_sale_but_rejects_sale_dependent_buy(
             "loss-st": 1,
         }
         result = client.post(f"/api/v1/orders/{buy['leg_id']}/review", json=identity)
-        assert result.status_code == 409, result.text
-        assert result.json()["code"] == "unsupported_order"
+        assert result.is_success, result.text
+        assert result.json()["leg_id"] == buy["leg_id"]
     app.state.runtime.engine.dispose()
 
 
@@ -1620,7 +1607,8 @@ def test_saved_plan_adjustment_publishes_a_separate_cash_only_basket(
         app_factory,
         tmp_path,
         "saved-adjustment.sqlite3",
-        snapshot_at=datetime.combine(today, NOW.timetz()),
+        # Keep the simulated sync at the start of the Eastern day, not ahead of its completion.
+        snapshot_at=datetime.combine(today, NOW.timetz().replace(hour=5)),
     )
     with client:
         activate_test_policy(client, replacement_ticker="ITOT", allocation_targets=("100", "0"))

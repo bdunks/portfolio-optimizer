@@ -2,8 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Generator
 from dataclasses import dataclass
-from datetime import date, datetime
-from decimal import Decimal
+from datetime import datetime
 from typing import cast
 
 import httpx
@@ -52,11 +51,6 @@ class PlacementRelease:
     run_id: str
     basket_revision: int
     leg_id: str
-    # Independently verified broker bounds, not inferred from preview totals or a calendar.
-    quote_status: str
-    quote_not_before: datetime
-    latest_execution: date | None = None
-    omitted_charges_usd: Decimal | None = None
 
 
 @dataclass

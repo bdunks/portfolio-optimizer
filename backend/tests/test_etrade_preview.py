@@ -338,9 +338,11 @@ def test_preview_login_survives_renewal_not_reconnect_or_disconnect() -> None:
     preview_id, _ = reader.preview_order(BUY, CLIENT, "bound", login)
     assert preview_id == "234"
     assert reader.preview_session_id() == login
+    assert reader.placement_account(login).account_id_key == "bound"
     oauth.start()
     oauth.verify("123456")
     assert reader.preview_session_id() != login
+    raise_code(lambda: reader.placement_account(login), "etrade_preview_session")
     raise_code(lambda: reader.preview_order(BUY, CLIENT, "bound", login), "etrade_preview_session")
     oauth.close()
     raise_code(reader.preview_session_id, "etrade_auth_required")

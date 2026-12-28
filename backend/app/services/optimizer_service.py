@@ -27,6 +27,7 @@ from app.db.models import (
     Account,
     ActivityEvent,
     CurrentPosition,
+    ManagedTransition,
     OptimizerOperation,
     OptimizerRun,
     Policy,
@@ -100,7 +101,6 @@ from app.services.managed_transition import (
     only_verified_sale_advances,
 )
 from app.services.optimizer_review import allocation_review, exact_notional, validate_review
-from app.services.order_commitments import Commitments, Exposure, check_commitments
 from app.services.policy import validate_saved_policy
 from app.services.portfolio_presentation import present_portfolio_evaluation
 from app.services.sync import get_lot_cache_status
@@ -2177,11 +2177,10 @@ def seal_frozen_basket(
     }
 
 
-def read_frozen_basket(
-    session: Session, run: OptimizerRun, account: Account
-) -> tuple[FinancialInputs, tuple[ConsolidatedLeg, ...], CandidateValidation]:
-    """Read the latest confirmed publication without requiring current planning inputs."""
-    inputs = _financial_inputs_for_saved_run(run)
+def _sealed_publication(
+    session: Session, run: OptimizerRun, account: Account, inputs: FinancialInputs
+) -> tuple[_PublishedBasket, dict[str, Any], dict[str, Any]]:
+    """Verify saved instructions without rerunning financial validation."""
     if (
         inputs.account.local_account_id != account.id
         or inputs.account.account_key_fingerprint
@@ -2224,6 +2223,16 @@ def read_frozen_basket(
     if digest != _basket_proof_digest(run, publication, basket, evidence, operation_details):
         raise _saved_input_error()
 
+    return basket, evidence, operation_details
+
+
+def read_frozen_basket(
+    session: Session, run: OptimizerRun, account: Account
+) -> tuple[FinancialInputs, tuple[ConsolidatedLeg, ...], CandidateValidation]:
+    """Read the latest confirmed publication without requiring current planning inputs."""
+    inputs = _financial_inputs_for_saved_run(run)
+    basket, evidence, operation_details = _sealed_publication(session, run, account, inputs)
+    metrics = run.metrics
     rows = basket.legs
     if not rows or len(rows) != metrics.get("orders_count"):
         raise _saved_input_error()
@@ -2379,37 +2388,12 @@ def _review_portfolio_effects(raw: object) -> object:
     }
 
 
-def _inputs_before_verified_sales(
-    session: Session, frozen: FinancialInputs, current: FinancialInputs
-) -> FinancialInputs | None:
-    before, after = frozen.transition_budget, current.transition_budget
-    if (
-        before is None
-        or after is None
-        or before.transition_id != after.transition_id
-        or frozen.transition_revision is None
-        or current.transition_revision is None
-        or not only_verified_sale_advances(
-            session, before.transition_id, frozen.transition_revision, current.transition_revision
-        )
-    ):
-        return None
-    # Only counted amounts and revision can evolve. Both source checksums are derived.
-    return replace(
-        current,
-        transition_revision=frozen.transition_revision,
-        transition_budget=replace(after, counted=before.counted),
-        source_checksum=frozen.source_checksum,
-    )
-
-
 def _current_preparation(
-    session: Session, run: OptimizerRun, frozen_inputs: FinancialInputs, *, for_order: bool = False
+    session: Session, run: OptimizerRun, frozen_inputs: FinancialInputs
 ) -> PreparedOptimizerRun:
-    if not for_order:
-        assert_transition_current(
-            session, frozen_inputs.transition_revision, frozen_inputs.proposed_trade_date
-        )
+    assert_transition_current(
+        session, frozen_inputs.transition_revision, frozen_inputs.proposed_trade_date
+    )
     current_account = session.get(Account, 1)
     if current_account is not None and current_account.source.upper() == "ETRADE":
         sync_state = session.get(SyncState, 1)
@@ -2444,20 +2428,9 @@ def _current_preparation(
             ) from error
         raise
     if not _run_inputs_match(run, prepared):
-        before_sales = (
-            _inputs_before_verified_sales(session, frozen_inputs, prepared.inputs)
-            if for_order
-            else None
-        )
-        if before_sales == frozen_inputs:
-            return prepared
         raise AppError(
             "stale_optimizer_input",
-            "The managed transition has changed since this plan was saved, such as by counting an estimate"
-            if for_order
-            and before_sales is None
-            and prepared.inputs.transition_revision != frozen_inputs.transition_revision
-            else "The saved optimizer run no longer matches current account, quote, wash history or policy inputs",
+            "The saved optimizer run no longer matches current account, quote, wash history or policy inputs",
             status_code=409,
             details={"basket_unchanged": True},
         )
@@ -2468,50 +2441,43 @@ def _current_preparation(
 class OrderProposal:
     account_key: str
     transition_id: str
-    inputs: FinancialInputs
-    leg: ConsolidatedLeg
+    transition_revision: int
     review: OrderReviewResponse
-    commitments: Commitments
-    exposure: Exposure
-    wash_history_gap: WashHistoryReview | None
+    inputs: FinancialInputs
 
 
-def check_independent_order(
-    inputs: FinancialInputs, leg: ConsolidatedLeg
-) -> tuple[PortfolioEvaluation, WashHistoryReview | None]:
-    # Drift and paired reinvestment apply to the sealed basket; never borrow another leg's losses.
-    standalone = validate_basket(inputs, (leg,))
-    if standalone.evaluation is None or any(
-        not reason.startswith(("sleeve_drift_worsened:", "etf_tlh_replacement_missing:"))
-        for reason in standalone.reasons
+def resolve_order(session: Session, leg_id: str, payload: OrderReviewInput) -> OrderProposal:
+    """Bind the frozen instruction to its account and exclude counted estimates."""
+    run = get_run(session, str(payload.run_id), expected_revision=payload.basket_revision)
+    inputs = _financial_inputs_for_saved_run(run)
+    account = session.get(Account, 1)
+    if account is None or account.source != "ETRADE":
+        raise _saved_input_error()
+    _sealed_publication(session, run, account, inputs)
+    budget = inputs.transition_budget
+    transition = session.get(ManagedTransition, 1)
+    if (
+        budget is None
+        or inputs.transition_revision is None
+        or transition is None
+        or transition.status != "active"
+        or transition.transition_id != budget.transition_id
+        or (
+            inputs.transition_revision != transition.revision
+            and not only_verified_sale_advances(
+                session, budget.transition_id, inputs.transition_revision, transition.revision
+            )
+        )
     ):
         raise AppError(
-            "order_ineligible",
-            "This order does not independently meet the plan's tax, wash or policy limits",
+            "stale_optimizer_input",
+            "The transition changed or the estimate was counted.",
             status_code=409,
         )
-    assessments = (*standalone.wash_assessments, *standalone.buy_wash_assessments)
-    return standalone.evaluation, next(
-        (row.history_review for row in assessments if row.history_review is not None), None
+    review = _ticket(session, leg_id, payload, inputs)
+    return OrderProposal(
+        account.broker_account_id_key, budget.transition_id, transition.revision, review, inputs
     )
-
-
-def check_order_plan(
-    session: Session, run_id: str, revision: int
-) -> tuple[Account, FinancialInputs, tuple[ConsolidatedLeg, ...], str]:
-    """Validate persisted plan authority without a solve, broker call or preview."""
-    run = get_run(session, run_id, expected_revision=revision)
-    account = session.get(Account, 1)
-    if account is None or account.source != "ETRADE" or not account.broker_account_id_key.strip():
-        raise AppError(
-            "account_unavailable", "A synced E*TRADE account is required", status_code=409
-        )
-    inputs, legs, _ = read_frozen_basket(session, run, account)
-    inputs = _current_preparation(session, run, inputs, for_order=True).inputs
-    budget = inputs.transition_budget
-    if budget is None or budget.tax_year != inputs.proposed_trade_date.year:
-        raise _saved_input_error()
-    return account, inputs, legs, budget.transition_id
 
 
 def read_order_ticket(
@@ -2529,6 +2495,13 @@ def read_order_ticket(
         )
     if run.status != "COMPLETE" or run.metrics.get("constraints_satisfied") is not True:
         raise _saved_input_error()
+    return _ticket(session, leg_id, payload, inputs)
+
+
+def _ticket(
+    session: Session, leg_id: str, payload: OrderReviewInput, inputs: FinancialInputs
+) -> OrderReviewResponse:
+    run_id = str(payload.run_id)
     row = session.scalar(
         select(RecommendationLeg)
         .join(RecommendationGroup, RecommendationGroup.id == RecommendationLeg.group_id)
@@ -2574,24 +2547,6 @@ def read_order_ticket(
         row.shares
     )
     opening = inputs.account
-    if side == "BUY":
-        dependencies = details.get("depends_on_leg_ids")
-        if not isinstance(dependencies, list) or not all(
-            isinstance(value, str) for value in dependencies
-        ):
-            raise _saved_input_error()
-        if dependencies:
-            raise AppError(
-                "unsupported_order", "This BUY depends on sales in the plan", status_code=409
-            )
-        if cost <= 0 or cost > min(
-            Fraction(opening.cash_usd), Fraction(opening.settled_buying_power_usd)
-        ):
-            raise AppError(
-                "insufficient_order_funding",
-                "This BUY exceeds opening investable or settled cash",
-                status_code=409,
-            )
     if (
         side == "SELL"
         and (
@@ -2622,77 +2577,6 @@ def read_order_ticket(
         proposed_trade_date=inputs.proposed_trade_date,
         cash_usd=str(opening.cash_usd),
         settled_buying_power_usd=str(opening.settled_buying_power_usd),
-    )
-
-
-def resolve_order(session: Session, leg_id: str, payload: OrderReviewInput) -> OrderProposal:
-    """Inspect a sealed proposal against local inputs, not executable broker terms."""
-    run_id = str(payload.run_id)
-    account, inputs, legs, transition_id = check_order_plan(
-        session, run_id, payload.basket_revision
-    )
-    leg = next((row for row in legs if row.leg_id == leg_id), None)
-    if leg is None:
-        raise AppError("order_not_found", "Order not found in this plan", status_code=404)
-    if leg.depends_on_leg_ids:
-        raise AppError(
-            "unsupported_order",
-            "Waiting for settled cash from the plan's sale dependencies",
-            status_code=409,
-        )
-    quote = inputs.quote_for(leg.ticker)
-    if not inputs.uses_etrade_market_quotes or quote is None:
-        raise _saved_input_error()
-    cost = exact_notional(inputs, leg)
-    opening = inputs.account
-    evaluation, gap = check_independent_order(inputs, leg)
-    gain = None
-    if leg.side == "SELL":
-        if evaluation.realized_st_exact_usd is None or evaluation.realized_lt_exact_usd is None:
-            raise _saved_input_error()
-        gain = canonical_decimal(
-            exact_sum((evaluation.realized_st_usd, evaluation.realized_lt_usd))
-        )
-    review = OrderReviewResponse(
-        side=leg.side,
-        lots=[
-            OrderLot(lot_id=row.broker_lot_id, shares=str(row.shares)) for row in leg.selected_lots
-        ],
-        estimated_gain_usd=gain,
-        run_id=run_id,
-        basket_revision=payload.basket_revision,
-        leg_id=leg.leg_id,
-        ticker=leg.ticker,
-        shares=str(leg.shares),
-        estimated_unit_price_usd=str(leg.estimated_unit_price_usd),
-        estimated_notional_usd=str(fraction_to_decimal(cost)),
-        quote_as_of=quote.as_of,
-        quote_status=quote.quote_status,
-        proposed_trade_date=inputs.proposed_trade_date,
-        cash_usd=str(opening.cash_usd),
-        settled_buying_power_usd=str(opening.settled_buying_power_usd),
-    )
-    # A loss lot might never fill. Reserve each gain lot independently, in its own term.
-    positive = {"ST": Fraction(), "LT": Fraction()}
-    for effect in evaluation.lot_effects:
-        realized = effect.realized_pl_exact_usd
-        if realized is None:
-            raise _saved_input_error()
-        if realized > 0:
-            positive[effect.term] += realized
-    exposure = Exposure(
-        fraction_to_decimal(cost) if leg.side == "BUY" else None, positive["ST"], positive["LT"]
-    )
-    commitments = check_commitments(session, review, exposure, snapshot_at=opening.as_of)
-    return OrderProposal(
-        account.broker_account_id_key,
-        transition_id,
-        inputs,
-        leg,
-        review,
-        commitments,
-        exposure,
-        gap,
     )
 
 

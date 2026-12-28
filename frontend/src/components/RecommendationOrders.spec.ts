@@ -74,17 +74,12 @@ function fixture(side: 'BUY' | 'SELL' = 'BUY') {
     },
     observed_at: '2026-07-10T22:00:01Z',
     expires_at: '2026-07-10T22:02:50Z',
-    quote_as_of: '2026-07-10T20:00:00Z',
-    quote_status: 'CLOSING',
-    last_trade_usd: '50',
-    investable_cash_usd: '65.00',
-    settled_buying_power_usd: '60.00',
     blockers: [],
   };
   return { run, leg, response, previewResponse };
 }
 
-it('offers review on eligible SELLs and an independent funded BUY without requesting on render', async () => {
+it('offers review regardless of opening funding and dependencies without requesting on render', async () => {
   const { run, leg } = fixture();
   const fetcher = vi.fn();
   vi.stubGlobal('fetch', fetcher);
@@ -101,10 +96,10 @@ it('offers review on eligible SELLs and an independent funded BUY without reques
   expect(buyButton(html)).not.toMatch(/\sdisabled(?:[=>]|\s)/);
   expect(buyButton(await render(false))).toMatch(/\sdisabled(?:[=>]|\s)/);
   run.cash_before_usd = '50.049';
-  expect(buyButton(await render(true))).toMatch(/\sdisabled(?:[=>]|\s)/);
+  expect(buyButton(await render(true))).not.toMatch(/\sdisabled(?:[=>]|\s)/);
   run.cash_before_usd = '65.00';
   leg.dependencies = [run.consolidated_legs[0]!.leg_id];
-  expect(buyButton(await render(true))).toMatch(/\sdisabled(?:[=>]|\s)/);
+  expect(buyButton(await render(true))).not.toMatch(/\sdisabled(?:[=>]|\s)/);
   expect(fetcher).not.toHaveBeenCalled();
 });
 
@@ -312,43 +307,69 @@ it.each(['order_session_changed', 'etrade_preview_session'])(
   },
 );
 
-it.each(['receipt', 'order_preview_expired', 'order_already_submitted'] as const)(
-  'keeps the correct ticket state for %s',
-  async (outcome) => {
-    const example = fixture();
-    const id = example.leg.leg_id;
-    example.previewResponse.approval_token = 'a'.repeat(64);
-    example.previewResponse.expires_at = new Date(Date.now() + 120000).toISOString();
-    vi.stubGlobal(
-      'fetch',
-      vi
-        .fn<typeof fetch>()
-        .mockResolvedValueOnce(Response.json(example.response))
-        .mockResolvedValueOnce(Response.json(example.previewResponse))
-        .mockResolvedValueOnce(
-          outcome === 'receipt'
-            ? Response.json({ broker_order_id: '456' })
-            : Response.json(
-                { code: outcome, message: 'Review again.', details: {}, correlation_id: 'offline' },
-                { status: 409 },
-              ),
-        ),
+it.each([
+  'receipt',
+  'order_preview_expired',
+  'run_not_found',
+  'stale_optimizer_basket',
+  'order_workflow_unavailable',
+  'order_already_submitted',
+] as const)('keeps the correct ticket state for %s', async (outcome) => {
+  const example = fixture();
+  const id = example.leg.leg_id;
+  example.previewResponse.approval_token = 'a'.repeat(64);
+  example.previewResponse.expires_at = new Date(Date.now() + 120000).toISOString();
+  vi.stubGlobal(
+    'fetch',
+    vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json(example.response))
+      .mockResolvedValueOnce(Response.json(example.previewResponse))
+      .mockResolvedValueOnce(
+        outcome === 'receipt'
+          ? Response.json({ broker_order_id: '456' })
+          : Response.json(
+              { code: outcome, message: 'Review again.', details: {}, correlation_id: 'offline' },
+              {
+                status:
+                  outcome === 'order_workflow_unavailable'
+                    ? 503
+                    : outcome === 'run_not_found'
+                      ? 404
+                      : 409,
+              },
+            ),
+      ),
+  );
+  const ui = prepare(example);
+  await ui.open();
+  await ui.request();
+  await ui.placeOrder();
+  if (outcome !== 'receipt' && outcome !== 'order_already_submitted') {
+    expect(ui.review.value?.error?.code).toBe(outcome);
+    expect(ui.submission(id)).toBeUndefined();
+  } else {
+    ui.closeReview();
+    expect(ui.submission(id)).toContain(
+      outcome === 'receipt' ? 'pending · Order 456' : 'Do not resubmit',
     );
-    const ui = prepare(example);
-    await ui.open();
-    await ui.request();
-    await ui.placeOrder();
-    if (outcome === 'order_preview_expired') {
-      expect(ui.review.value?.error?.code).toBe(outcome);
-      expect(ui.submission(id)).toBeUndefined();
-    } else {
-      ui.closeReview();
-      expect(ui.submission(id)).toContain(
-        outcome === 'receipt' ? 'pending · Order 456' : 'Do not resubmit',
-      );
-    }
-  },
-);
+  }
+});
+
+it('reports unavailable submission history until it can be restored', async () => {
+  vi.stubGlobal(
+    'fetch',
+    vi
+      .fn<typeof fetch>()
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce(Response.json([])),
+  );
+  const ui = prepare(fixture());
+  await ui.restoreSubmissions();
+  expect(ui.statusError.value).toBe(true);
+  await ui.restoreSubmissions();
+  expect(ui.statusError.value).toBe(false);
+});
 
 it('restores only matching revision status without a broker request', async () => {
   const example = fixture();
@@ -399,9 +420,8 @@ it('submits only the approved preview once and keeps a lost response visible', a
   });
   expect(ui.submission(example.leg.leg_id)).toContain('May have been placed. Do not resubmit.');
 });
-it('separates warnings from placement blockers on an expired SELL preview without a Place action', async () => {
+it('shows broker warnings and placement blockers on an expired SELL preview without a Place action', async () => {
   const { previewResponse: preview } = fixture('SELL');
-  preview.warnings = ['Recent history is unverified.'];
   preview.broker.blockers = ['7086 · Substitution possible.'];
   preview.broker.disclosures = ['Broker disclosure.'];
   preview.broker.echoed_lots = [{ lot_id: 'SYNTHETIC-OTHER-LOT', shares: preview.review.shares }];
@@ -415,13 +435,12 @@ it('separates warnings from placement blockers on an expired SELL preview withou
     expect(titleId).toBeTruthy();
     expect(html).toContain(`id="${titleId}"`);
     expect(html).toContain('Preview only · SELL QXAA');
-    expect(html).toContain('Lots checked');
+    expect(html).not.toContain('Lots checked');
     expect(html).toContain('Date unconfirmed');
-    expect(html).toContain('Review before placing');
+    expect(html).toContain('The app does not recheck');
     expect(html).toContain('Placement blockers');
     expect(html).toContain('SYNTHETIC-OTHER-LOT');
     expect(html).toContain('Estimated total');
-    expect(html).toContain('Recent history is unverified.');
     expect(html).toContain('7086 · Substitution possible.');
     expect(html).toContain('Broker disclosure.');
     expect(html).toContain('Local preview deadline reached.');

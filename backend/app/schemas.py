@@ -503,22 +503,7 @@ class OrderPreviewResponse(StrictModel):
     broker: BrokerPreviewTerms
     observed_at: datetime
     expires_at: datetime | None
-    orders_observed_at: datetime | None = None
-    lots_observed_at: datetime | None = None
-    quote_observed_at: datetime | None = None
-    balance_as_of: datetime | None = None
-    balance_observed_at: datetime | None = None
-    open_order_cash_usd: str | None = None
-    withheld_purchase_power_usd: str | None = None
-    unsettled_cash_usd: str | None = None
-    cash_call_usd: str | None = None
-    quote_as_of: datetime | None
-    quote_status: str | None
-    last_trade_usd: str | None
-    investable_cash_usd: str | None
-    settled_buying_power_usd: str | None
     blockers: list[str]
-    warnings: list[str] = Field(default_factory=list)
 
 
 class OrderSubmission(StrictModel):

@@ -252,11 +252,6 @@ def ticket(
                 broker=terms,
                 observed_at=now,
                 expires_at=now + timedelta(minutes=3),
-                quote_as_of=now,
-                quote_status="REALTIME",
-                last_trade_usd="10",
-                investable_cash_usd=proposal.review.cash_usd,
-                settled_buying_power_usd=proposal.review.settled_buying_power_usd,
                 blockers=[],
             )
             confirmation = {
@@ -296,8 +291,7 @@ def test_order_review_after_verified_fills_requires_fresh_preview(ticket: Ticket
         current = resolve_order(session, buy, payload)
     assert current.review == before.review
     assert after.provisional is not None
-    assert current.inputs.transition_budget == after.provisional.budget
-    assert current.inputs.transition_revision == after.revision
+    assert current.transition_revision == after.revision
     assert client.get(path).json() == run
     assert start_selection(client, run, []).status_code == 409
     with pytest.raises(AppError):
@@ -330,12 +324,10 @@ def test_order_fill_does_not_mask_other_stale_inputs(
         )
         refresh_prices(ticket.sessions, broker)
     identity = OrderReviewInput(run_id=UUID(review.run_id), basket_revision=review.basket_revision)
-    with ticket.sessions() as session, pytest.raises(AppError) as blocked:
-        resolve_order(session, buy, identity)
-    assert blocked.value.code == "stale_optimizer_input"
-    message = blocked.value.message
     if change == "new_quote":
-        assert "quote" in message
-        assert "managed transition has changed" not in message
+        with ticket.sessions() as session:
+            assert resolve_order(session, buy, identity).review.leg_id == buy
     else:
-        assert "managed transition has changed" in message
+        with ticket.sessions() as session, pytest.raises(AppError) as blocked:
+            resolve_order(session, buy, identity)
+        assert blocked.value.code == "stale_optimizer_input"

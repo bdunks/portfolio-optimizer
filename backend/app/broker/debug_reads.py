@@ -1,4 +1,4 @@
-"""Temporary m-026 diagnostics for broker reads and individual previews."""
+"""Temporary m-026 diagnostics for broker reads, order previews and placement attempts."""
 
 import json
 import os
@@ -21,7 +21,7 @@ from pydantic import BaseModel, Field
 
 _ACCOUNT_PATH = re.compile(r"^/accounts/([^/?]+)/")
 _PRIVATE_TERMS = (
-    r"^clientOrderId$|^previewId$|"
+    r"^clientOrderId$|^previewId$|^accountId(Key)?$|"
     r"oauth|token|secret|password|credential|authorization|cookie|consumer.?key|api.?key|signature|bearer\s|marker=|^marker$"
 )
 _PRIVATE = re.compile(_PRIVATE_TERMS + r"|header", re.IGNORECASE)
@@ -126,7 +126,7 @@ def _entry(
     operation: str,
     path: str,
     result: requests.Response | BaseException,
-    preview_body: bytes | None,
+    request_body: bytes | None,
 ) -> dict[str, Any]:
     hidden: set[str] = set()
 
@@ -141,12 +141,12 @@ def _entry(
         "at": at,
         "operation": operation,
         "request": "GET " + _path(path)
-        if preview_body is None
+        if request_body is None
         else (
             "POST "
             + _path(path)
             + " "
-            + _pretty(json.loads(preview_body, parse_float=Decimal, object_hook=collect_ids))
+            + _pretty(json.loads(request_body, parse_float=Decimal, object_hook=collect_ids))
         ),
         "body": "",
     }
@@ -231,7 +231,7 @@ class Recorder:
         path: str,
         result: requests.Response | BaseException,
         *,
-        preview_body: bytes | None = None,
+        request_body: bytes | None = None,
     ) -> None:
         if ticket is None:
             return
@@ -242,7 +242,7 @@ class Recorder:
             if session is not None:
                 self.pending -= 1
             try:
-                entry = _entry(number or 1, at, operation, path, result, preview_body)
+                entry = _entry(number or 1, at, operation, path, result, request_body)
                 if inspection is not None:
                     entries = inspection[0]
                     entries.append({**entry, "number": len(entries) + 1})
@@ -276,7 +276,7 @@ class Recorder:
     def stop(self, session_id: UUID) -> None:
         with self.lock:
             if not self.active or self.active["id"] != str(session_id) or self.pending:
-                raise HTTPException(409, "Session changed or reads still pending")
+                raise HTTPException(409, "Session changed or requests still pending")
             try:
                 _save(self.directory(session_id) / "stop.json", self.active)
             except OSError:

@@ -2,17 +2,21 @@
 
 import json
 from decimal import Decimal
+from functools import partial
+from pathlib import Path
 from typing import Any
 from unittest.mock import Mock
+from uuid import UUID
 
 import pytest
 import requests
 
-from app.broker.etrade_placement import PendingReceipt, place_once
+from app.broker.debug_reads import Recorder, SessionName
+from app.broker.etrade_placement import BoundPost, PendingReceipt, place_once
 from app.broker.etrade_preview import preview_body
 from app.broker.etrade_read import EtradeAccountCandidate
 from app.schemas import OrderReviewResponse
-from tests.etrade_read_support import response
+from tests.etrade_read_support import adapter, api_calls, response
 from tests.test_etrade_preview import ALLOCATION, BUY, CLIENT, SELL
 
 ACCOUNT = EtradeAccountCandidate("bound", "Synthetic", "CASH", "BROKERAGE", None, "110")
@@ -47,7 +51,55 @@ def acknowledgement(review: OrderReviewResponse) -> dict[str, Any]:
     }
 
 
-def send(post: Mock, review: OrderReviewResponse = BUY) -> PendingReceipt | None:
+@pytest.mark.parametrize(
+    ("result", "outcome", "body"),
+    [
+        (
+            response(
+                {"PlaceOrderResponse": {"accountId": "110", "OrderIds": [{"orderId": 12345}]}}
+            ),
+            "HTTP 200",
+            '"orderId": 12345',
+        ),
+        (
+            response(
+                status=400, content_type="application/xml", raw_body="<Error>Missing shares</Error>"
+            ),
+            "HTTP 400",
+            "<Error>Missing shares</Error>",
+        ),
+        (requests.Timeout("private-error"), "Timed out", ""),
+    ],
+)
+def test_record_unverified_placement(
+    tmp_path: Path, result: requests.Response | Exception, outcome: str, body: str
+) -> None:
+    reader, _, transport, _ = adapter([result])
+    recorder = reader.recorder = Recorder(tmp_path)
+    recorder.start(SessionName(name="placement"))
+    post = partial(reader.post_placement, reader.preview_session_id(), "bound")
+    assert send(post, SELL) is None
+    assert len(api_calls(transport)) == 1
+    sid = UUID(str(recorder.session_id()))
+    recorder.stop(sid)
+    [entry] = recorder.reads(sid)
+    assert entry["operation"] == "place"
+    assert entry["request"].startswith("POST /v1/accounts/[account]/orders/place ")
+    ticket = json.loads(entry["request"].split(" ", 2)[2])["PlaceOrderRequest"]
+    leg = ticket["Order"][0]["Instrument"][0]
+    assert leg["quantity"] == "1.001"
+    assert leg["Lots"]["Lot"][0] == {"id": 9007199254740993, "size": "0.001"}
+    assert entry["outcome"] == outcome
+    if body:
+        assert body in entry["body"]
+    else:
+        assert entry["body"] == ""
+    assert '"accountId": "110"' not in entry["body"]
+    for private in (CLIENT, PREVIEW_ID, "bound", "access-token-test", "private-error"):
+        assert private not in str(entry)
+
+
+def send(post: BoundPost, review: OrderReviewResponse = BUY) -> PendingReceipt | None:
     return place_once(
         post,
         account=ACCOUNT,

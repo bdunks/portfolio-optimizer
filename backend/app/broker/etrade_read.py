@@ -830,13 +830,34 @@ class EtradeReadAdapter:
         ):
             _fail("etrade_placement_path", "Invalid placement request.", 409)
         with self._oauth.auth_for_placement(login) as session:
-            return session.post(
+            return self._post_order(session, "place", path, data, headers, timeout)
+
+    def _post_order(
+        self,
+        session: requests.Session,
+        operation: Literal["preview", "place"],
+        path: str,
+        data: bytes,
+        headers: dict[str, str],
+        timeout: int,
+    ) -> requests.Response:
+        recorder = self.recorder
+        ticket = recorder.begin() if recorder else None
+        try:
+            response = session.post(
                 self._base_url + path,
                 data=data,
                 headers=headers,
                 timeout=timeout,
                 allow_redirects=False,
             )
+        except BaseException as exc:
+            if recorder:
+                recorder.finish(ticket, operation, path, exc, request_body=data)
+            raise
+        if recorder:
+            recorder.finish(ticket, operation, path, response, request_body=data)
+        return response
 
     def preview_order(
         self, review: OrderReviewResponse, client_order_id: str, account_key: str, login: str
@@ -853,28 +874,21 @@ class EtradeReadAdapter:
         with self._oauth.auth_for_read(expected_session_id=login) as session:
             if login != self.preview_session_id():
                 _fail("etrade_preview_session", "E*TRADE session changed. Review again.", 409)
-            recorder = self.recorder
-            ticket = recorder.begin() if recorder else None
             try:
-                response = session.post(
-                    self._base_url + path,
-                    data=body,
+                response = self._post_order(
+                    session,
+                    "preview",
+                    path,
+                    body,
                     headers={"Accept": "application/json", "Content-Type": "application/json"},
                     timeout=10,
-                    allow_redirects=False,
                 )
-            except BaseException as exc:
-                if recorder:
-                    recorder.finish(ticket, "preview", path, exc, preview_body=body)
-                if isinstance(exc, requests.RequestException):
-                    raise AppError(
-                        "etrade_preview_transport",
-                        "E*TRADE preview failed. Review again.",
-                        status_code=502,
-                    ) from None
-                raise
-            if recorder:
-                recorder.finish(ticket, "preview", path, response, preview_body=body)
+            except requests.RequestException:
+                raise AppError(
+                    "etrade_preview_transport",
+                    "E*TRADE preview failed. Review again.",
+                    status_code=502,
+                ) from None
         if login != self.preview_session_id():
             _fail("etrade_preview_session", "E*TRADE session changed. Review again.", 409)
         if response.status_code != 200:

@@ -72,10 +72,10 @@ async function stop() {
       class="my-2 border-l-2 border-warning pl-3 text-warning"
       role="alert"
     >
-      Recording incomplete. A read could not be saved in full. Check local storage.
+      Recording incomplete. An exchange could not be saved in full. Check local storage.
     </p>
     <p v-if="stopError" role="alert">
-      Could not confirm stop. Wait for pending reads and retry, or check saved sessions.
+      Could not confirm stop. Wait for pending requests and retry, or check saved sessions.
     </p>
   </div>
 </template>

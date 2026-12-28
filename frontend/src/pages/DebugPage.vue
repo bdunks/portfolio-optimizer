@@ -92,7 +92,7 @@ watch(
     <h1 class="border-b pb-4 text-xl font-semibold md:text-2xl">Debug Tools</h1>
     <DebugRecording class="px-0" />
     <p v-if="active" class="mt-4">
-      E*TRADE reads and individual previews from all tabs are being saved locally.
+      Saving E*TRADE reads, previews and order placement attempts from all tabs on this device.
     </p>
     <template v-else>
       <p class="mt-4"><strong>Not recording</strong> · Inspect requests without saving them</p>
@@ -103,8 +103,9 @@ watch(
         <Button :disabled="busy" type="submit">{{ busy ? 'Starting…' : 'Start recording' }}</Button>
       </form>
       <p class="mt-1 text-[13px] text-muted-foreground">
-        Recordings can contain private account data and stay on this device until you remove them.
-        Keep identifiers out of the session name.
+        Recordings include reads, previews and order placement attempts from all tabs. They can
+        contain private account data and stay on this device until you remove them. Keep identifiers
+        out of the session name.
       </p>
     </template>
     <p v-if="error" role="alert" class="mt-4 text-destructive">{{ error }}</p>
@@ -176,7 +177,9 @@ watch(
       <BrokerReadList v-else :reads="orders.inspection" />
     </section>
     <h2 class="my-4 mt-6 text-lg font-semibold">Saved sessions · {{ sessions.length }}</h2>
-    <p v-if="!sessions.length && !error">Stop a recording to review its reads here.</p>
+    <p v-if="!sessions.length && !error">
+      Stop a recording to review its requests and responses here.
+    </p>
     <div
       v-for="session in sessions"
       :key="session.id"
@@ -197,7 +200,7 @@ watch(
       >
     </div>
     <section v-if="selected" id="reads" class="mt-6 scroll-mt-24" tabindex="-1">
-      <h2 class="text-lg font-semibold">{{ selected.name }} · Saved reads</h2>
+      <h2 class="text-lg font-semibold">{{ selected.name }} · Saved exchanges</h2>
       <p class="mb-3 text-muted-foreground">
         Offline review · {{ formatEasternInstant(selected.at) }}
       </p>
@@ -212,7 +215,7 @@ watch(
             : 'Some data could not be saved or recovered.'
         }}
       </p>
-      <p v-if="!reads.length">No saved reads in this session.</p>
+      <p v-if="!reads.length">No saved exchanges in this session.</p>
       <BrokerReadList :reads="reads" />
     </section>
   </section>

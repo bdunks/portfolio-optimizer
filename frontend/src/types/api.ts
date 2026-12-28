@@ -410,6 +410,12 @@ export type OrderActivityResponse = {
   "cumulative_shares": string | null;
 };
 
+export type OrderApproval = {
+  "approval_token": string;
+  "request_id": string;
+  "confirm": boolean;
+};
+
 export type OrderCheckResponse = {
   "observed_at": string;
   "orders": Array<BrokerOrder>;
@@ -422,6 +428,7 @@ export type OrderLot = {
 };
 
 export type OrderPreviewResponse = {
+  "approval_token"?: string | null;
   "review": OrderReviewResponse;
   "broker": BrokerPreviewTerms;
   "observed_at": string;
@@ -442,6 +449,10 @@ export type OrderPreviewResponse = {
   "settled_buying_power_usd": string | null;
   "blockers": Array<string>;
   "warnings"?: Array<string>;
+};
+
+export type OrderReceipt = {
+  "broker_order_id": string | null;
 };
 
 export type OrderReviewInput = {
@@ -1524,20 +1535,36 @@ export interface ApiOperations {
       "503": ErrorEnvelope;
     };
   };
-  "POST /api/v1/orders/{leg_id}/submit": {
-    path: {
-  "leg_id": string;
-};
+  "POST /api/v1/orders/stop": {
+    path: Record<never, never>;
     query: Record<never, never>;
     request: never;
     responses: {
-      "503": ErrorEnvelope;
+      "204": void;
       "403": ErrorEnvelope;
       "404": ErrorEnvelope;
       "409": ErrorEnvelope;
       "422": ErrorEnvelope;
       "500": ErrorEnvelope;
       "502": ErrorEnvelope;
+      "503": ErrorEnvelope;
+    };
+  };
+  "POST /api/v1/orders/{leg_id}/submit": {
+    path: {
+  "leg_id": string;
+};
+    query: Record<never, never>;
+    request: OrderApproval;
+    responses: {
+      "200": OrderReceipt;
+      "403": ErrorEnvelope;
+      "404": ErrorEnvelope;
+      "409": ErrorEnvelope;
+      "422": ErrorEnvelope;
+      "500": ErrorEnvelope;
+      "502": ErrorEnvelope;
+      "503": ErrorEnvelope;
     };
   };
 }

@@ -177,6 +177,15 @@ class EtradeOAuthService:
             self._active_access(self._now())
             return self._session_id
 
+    def auth_for_placement(self, login: str) -> OAuth1Session:
+        """Sign a single attempt without renewal or replay."""
+        with self._lock:
+            now = self._now()
+            access = self._active_access(now, login)
+            if now - access.last_activity_at >= RENEW_AFTER_IDLE:
+                raise self._auth_expired_error()
+            return self._auth(token=access.token, token_secret=access.secret)
+
     def auth_for_read(self, *, expected_session_id: str | None = None) -> OAuth1Session:
         """Return an OAuth signer for a broker read or explicit preview."""
         with self._lock:

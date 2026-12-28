@@ -1,4 +1,4 @@
-"""Local evidence and commitments. No placement caller or broker I/O."""
+"""Local order evidence and commitments. No broker I/O."""
 
 import json
 from collections.abc import Callable, Sequence
@@ -49,7 +49,7 @@ def _digest(*facts: object) -> str:
     return sha256(json.dumps(facts, sort_keys=True).encode()).hexdigest()
 
 
-def _check_account(session: Session, account_key: str) -> None:
+def check_order_account(session: Session, account_key: str) -> None:
     account = session.get(Account, 1)
     if (
         not account_key.strip()
@@ -97,7 +97,7 @@ def begin_preview(
     session_id: str,
 ) -> str:
     """Persist the unique client ID and exact proposal before the caller commits and previews."""
-    _check_account(session, account_key)
+    check_order_account(session, account_key)
     transition = session.get(ManagedTransition, 1)
     if (
         transition is None
@@ -156,7 +156,7 @@ def _binding(ticket: OrderTicket, preview_id: str, result: OrderPreviewResponse)
 
 def finish_preview(
     session: Session, client_order_id: str, preview_id: str, result: OrderPreviewResponse
-) -> None:
+) -> str:
     """Insert once, including blocked previews. Neither preview step reserves anything."""
     ticket = session.get(OrderTicket, client_order_id)
     if (
@@ -171,6 +171,7 @@ def finish_preview(
     ):
         raise _conflict()
     _check_available(session, result.review)
+    binding = _binding(ticket, preview_id, result)
     session.add(
         OrderPreview(
             client_order_id=client_order_id,
@@ -180,10 +181,11 @@ def finish_preview(
             evidence=result.model_dump(
                 mode="json", exclude={"review", "observed_at", "expires_at"}
             ),
-            binding=_binding(ticket, preview_id, result),
+            binding=binding,
         )
     )
     session.flush()
+    return binding
 
 
 @dataclass(frozen=True)
@@ -206,15 +208,10 @@ def claim_dispatch(
     margin: timedelta,
     revalidate: Callable[[Session, OrderPreviewResponse], Exposure],
 ) -> Claim:
-    """Offline admission primitive only; no released submit path.
-
-    A future guarded caller must authenticate the affirmative action, supply its original
-    server-side binding, and obtain fresh broker evidence BEFORE calling. Revalidation
-    must check that evidence against all current commitments locally or raise. No HTTP.
-    """
+    """Claim once under the write lock. Revalidate with previously fetched evidence only."""
     with factory.begin() as session:
         session.connection(execution_options={"sqlite_begin_mode": "IMMEDIATE"})
-        _check_account(session, account_key)
+        check_order_account(session, account_key)
         ticket = session.get(OrderTicket, client_order_id)
         preview = session.get(OrderPreview, client_order_id)
         if (
@@ -261,30 +258,31 @@ def claim_dispatch(
         exposure = revalidate(session, result.model_copy(deep=True))
         exposure = exposure.floored_by(proposal.exposure)
         commitments = check_commitments(session, proposal.review, exposure)
-        send_before = min(preview.expires_at, broker.preview_time + timedelta(minutes=3)) - margin
+        # The local deadline already includes the transport margin. Never subtract it twice.
+        send_before = min(preview.expires_at, broker.preview_time + timedelta(minutes=3) - margin)
         now = datetime.now(UTC)
-        if (
-            margin <= timedelta(0)
-            or not broker.preview_time <= preview.observed_at <= now
-            or now >= send_before
-        ):
+        if margin <= timedelta(0) or not broker.preview_time <= preview.observed_at <= now:
             raise _conflict()
+        if now >= send_before:
+            raise AppError(
+                "order_preview_expired", "Preview expired. Review again.", status_code=409
+            )
         debit = exposure.buy_debit_usd
         if ticket.side == "BUY":
             if (
                 debit is None
                 or not debit.is_finite()
                 or debit <= 0
-                or broker.estimated_net_usd is None
-                or broker.estimated_order_value_usd is None
-                or broker.estimated_commission_usd is None
-                or broker.estimated_fees_usd is None
-                or Fraction(debit) != abs(Fraction(broker.estimated_net_usd))
+                or (
+                    broker.estimated_net_usd is not None
+                    and Fraction(debit) != abs(Fraction(broker.estimated_net_usd))
+                )
                 or Fraction(debit)
-                < (
-                    abs(Fraction(broker.estimated_order_value_usd))
-                    + Fraction(broker.estimated_commission_usd)
-                    + Fraction(broker.estimated_fees_usd)
+                < max(
+                    abs(Fraction(broker.estimated_total_usd or "0")),
+                    abs(Fraction(broker.estimated_order_value_usd or "0"))
+                    + Fraction(broker.estimated_commission_usd or "0")
+                    + Fraction(broker.estimated_fees_usd or "0"),
                 )
                 or result.investable_cash_usd is None
                 or result.settled_buying_power_usd is None
@@ -292,7 +290,11 @@ def claim_dispatch(
                 > min(Decimal(result.investable_cash_usd), Decimal(result.settled_buying_power_usd))
             ):
                 raise _conflict()
-        elif debit is not None or broker.echoed_lots != proposal.review.lots:
+        elif debit is not None or (
+            broker.echoed_lots is not None
+            and sorted((lot.lot_id, Decimal(lot.shares)) for lot in broker.echoed_lots)
+            != sorted((lot.lot_id, Decimal(lot.shares)) for lot in proposal.review.lots)
+        ):
             raise _conflict()
         else:
             evaluation, _ = check_independent_order(proposal.inputs, proposal.leg)
@@ -334,7 +336,7 @@ def record_receipt(
     received_at: datetime,
 ) -> None:
     """Attach an independently verified receipt in a caller-owned IMMEDIATE transaction."""
-    _check_account(session, account_key)
+    check_order_account(session, account_key)
     intent = session.get(OrderIntent, client_order_id)
     if intent is None or not broker_order_id.strip():
         raise _conflict()
@@ -366,7 +368,7 @@ def record_observation(
     activity: OrderActivityResponse | None = None,
 ) -> None:
     """Append verified order-linked observations; never infer attribution or release holds."""
-    _check_account(session, account_key)
+    check_order_account(session, account_key)
     client_id = session.scalar(
         select(OrderIntent.client_order_id).where(OrderIntent.broker_order_id == order.order_id)
     )

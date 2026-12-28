@@ -1,17 +1,23 @@
 """Offline order decisions using the normal published plan and a mocked adapter boundary."""
 
+import json
 from collections.abc import Iterator
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
+from typing import cast
 from unittest.mock import Mock, create_autospec
+from uuid import uuid4
 
 import pytest
+import requests
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from app.broker.etrade_read import EtradeReadAdapter
+from app.broker.etrade_preview import equity_ticket
+from app.broker.etrade_read import EtradeAccountCandidate, EtradeReadAdapter
+from app.dependencies import PlacementRelease
 from app.domain.trade_dates import current_eastern_trade_date
 from app.optimizer.core import OptimizerRequest, OptimizerResult
 from app.optimizer.runtime import StageReporter
@@ -27,6 +33,7 @@ from app.schemas import (
     OrderReviewResponse,
     PositionCheckResponse,
 )
+from tests.etrade_read_support import adapter, response
 from tests.etrade_snapshot_support import lot
 from tests.policy_fixture import activate_test_policy
 from tests.published_plan_support import PlanTemplates
@@ -59,7 +66,7 @@ def ticket(
 ) -> Iterator[Ticket]:
     day = current_eastern_trade_date()
     scenario = getattr(request, "param", "BUY")
-    sell = scenario == "SELL"
+    sell = scenario in {"SELL", "SELL_TODAY", "SELL_GAIN"}
     clock = (
         datetime(day.year, 1, 1, 5, tzinfo=UTC)
         if scenario != "BUY"
@@ -85,7 +92,10 @@ def ticket(
                         total_cost=Decimal(cost),
                         acquired_ms=int((clock - timedelta(days=age)).timestamp()) * 1000,
                     )
-                    for name, cost, age in (("101", 1202, 540), ("102", 1210, 180))
+                    for name, cost, age in (
+                        ("101", 1202, 540),
+                        ("102", 1202 if scenario == "SELL_GAIN" else 1210, 180),
+                    )
                 ),
             )
             activate_test_policy(client, candidate_ticker="ITOT", replacement_ticker="VTI")
@@ -100,7 +110,7 @@ def ticket(
         return app, client
 
     path = tmp_path / "preview.sqlite3"
-    trade_date = clock.date() if sell else day
+    trade_date = clock.date() if scenario == "SELL" else day
     if scenario == "GAP":
         trade_date = clock.date() + timedelta(days=1)
     run = plan_templates.copy_to(
@@ -177,6 +187,184 @@ def test_order_preview_rejects_unmappable_lots_before_reads(ticket: Ticket) -> N
     broker.check_funding.assert_not_called()
     broker.check_position.assert_not_called()
     broker.preview_order.assert_not_called()
+
+
+def _release_ticket(ticket: Ticket, outcome: str) -> BrokerPreviewTerms:
+    client, broker, url, identity = ticket
+    runtime = cast(FastAPI, client.app).state.runtime
+    latest = current_eastern_trade_date()
+    if outcome == "new_gap":
+        # The synthetic sale snapshot covers January 1 only.
+        latest = max(latest, latest.replace(month=1, day=2))
+    runtime.placement = PlacementRelease(
+        str(identity["run_id"]),
+        1,
+        url.split("/")[-2],
+        quote_status="REALTIME",
+        quote_not_before=datetime.now(UTC),
+        latest_execution=None if outcome == "unknown_window" else latest,
+        omitted_charges_usd=None if outcome == "missing_fees" else Decimal("0.01"),
+    )
+    terms = broker.preview_order.return_value[1]
+    terms.blockers.clear()
+    terms.preview_time = datetime.now(UTC)
+    terms.estimated_order_value_usd = "987"
+    terms.estimated_fees_usd = None
+    terms.estimated_commission_usd = "0"
+    broker.preview_order.return_value = ("123", terms)
+    funding = broker.check_funding.return_value
+    funding.last_trade_usd = "100.25" if outcome == "new_gap" else "100"
+    funding.quote_as_of = datetime.now(UTC)
+    funding.quote_status = "CLOSING" if outcome == "stale_quote" else "REALTIME"
+    return terms
+
+
+@pytest.mark.parametrize(
+    ("ticket", "outcome"),
+    [
+        ("BUY", "missing_fees"),
+        ("BUY", "stale_quote"),
+        ("SELL_TODAY", "unknown_window"),
+        ("SELL_TODAY", "late_date"),
+        ("BUY", "stop_during_preview"),
+    ],
+    indirect=["ticket"],
+)
+def test_preview_withholds_unusable_approval(ticket: Ticket, outcome: str) -> None:
+    client, broker, url, identity = ticket
+    terms = _release_ticket(ticket, outcome)
+    if outcome == "late_date":
+        terms.execution_date = current_eastern_trade_date() + timedelta(days=1)
+    if outcome == "stop_during_preview":
+
+        def stop(*args: object) -> tuple[str, BrokerPreviewTerms]:
+            assert client.post("/api/v1/orders/stop").status_code == 204
+            return "123", terms
+
+        broker.preview_order.side_effect = stop
+    preview = client.post(url, json=identity).json()
+    assert preview["approval_token"] is None
+    assert preview["blockers"]
+
+
+def _approve(ticket: Ticket, outcome: str) -> dict[str, object]:
+    client, broker, url, identity = ticket
+    terms = _release_ticket(ticket, outcome)
+    preview = client.post(url, json=identity).json()
+    assert preview["approval_token"]
+    assert terms.preview_time is not None
+    assert datetime.fromisoformat(preview["expires_at"]) == terms.preview_time + timedelta(
+        seconds=155
+    )
+    if outcome == "new_gap":
+        assert not preview["warnings"]
+    account = broker.preview_order.call_args.args[2]
+    broker.placement_account.return_value = EtradeAccountCandidate(
+        account, "Synthetic", "CASH", "BROKERAGE", None, "110"
+    )
+    return {
+        "approval_token": preview["approval_token"],
+        "confirm": True,
+        "request_id": str(uuid4()),
+    }
+
+
+@pytest.mark.parametrize(
+    ("ticket", "outcome"),
+    [
+        ("BUY", "stopped"),
+        ("BUY", "shortfall"),
+        ("BUY", "regressed_quote"),
+        ("SELL_TODAY", "gain_overrun"),
+        ("SELL_GAIN", "new_gap"),
+    ],
+    indirect=["ticket"],
+)
+def test_final_preflight_refuses_changed_evidence(ticket: Ticket, outcome: str) -> None:
+    client, broker, url, _ = ticket
+    approval = _approve(ticket, outcome)
+    submit = url.replace("/preview", "/submit")
+    origin = {"Origin": "http://localhost"}
+    funding = broker.check_funding.return_value
+    if outcome == "stopped":
+        assert client.post("/api/v1/orders/stop", headers=origin).status_code == 204
+    if outcome == "shortfall":
+        funding.settled_buying_power_usd = "987"
+    if outcome == "new_gap":
+        funding.last_trade_usd = "99"
+    if outcome == "gain_overrun":
+        funding.last_trade_usd = "1000000"
+    if outcome == "regressed_quote":
+        funding.quote_as_of -= timedelta(days=1)
+    result = client.post(submit, json=approval, headers=origin)
+    if outcome == "new_gap":
+        assert "wash history" in result.json()["message"]
+    assert result.status_code == (503 if outcome == "stopped" else 409)
+    assert client.get("/api/v1/orders/submissions").json() == []
+    broker.post_placement.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("ticket", "outcome"),
+    [("BUY", "receipt"), ("BUY", "lost"), ("BUY", "expired_login"), ("SELL_TODAY", "receipt")],
+    indirect=["ticket"],
+)
+def test_individual_approval_and_recovery(ticket: Ticket, outcome: str) -> None:
+    client, broker, url, _ = ticket
+    reader, _, transport, _ = adapter([])
+    broker.preview_session_id.return_value = reader.preview_session_id()
+    broker.post_placement.side_effect = reader.post_placement
+    approval = _approve(ticket, outcome)
+    submit = url.replace("/preview", "/submit")
+    origin = {"Origin": "http://localhost"}
+    review, client_id, account, _ = broker.preview_order.call_args.args
+    order = json.loads(json.dumps(equity_ticket(review, client_id)["Order"]))
+    if review.side == "SELL":
+        leg = order[0]["Instrument"][0]
+        leg["lots"] = {"lot": leg.pop("Lots")["Lot"]}
+    transport.responses.append(
+        requests.Timeout()
+        if outcome == "lost"
+        else response(
+            {
+                "PlaceOrderResponse": {
+                    "Order": order,
+                    "orderType": "EQ",
+                    "accountId": "110",
+                    "OrderIds": [{"orderId": 456}],
+                }
+            }
+        )
+    )
+    if outcome == "lost":
+        assert client.post(submit, json=approval).status_code == 403
+        assert (
+            client.post(submit, json={**approval, "confirm": False}, headers=origin).status_code
+            == 409
+        )
+    result = client.post(submit, json=approval, headers=origin)
+    assert result.is_success, result.text
+    assert result.json() == {"broker_order_id": None if outcome == "lost" else "456"}
+    if outcome == "expired_login":
+        broker.preview_session_id.return_value = "replacement"
+        assert client.post(submit, json=approval, headers=origin).status_code == 409
+    else:
+        assert client.post(submit, json=approval, headers=origin).json() == result.json()
+    broker.post_placement.assert_called_once()
+    request = transport.calls[-1]
+    assert request.url
+    assert request.url.endswith(f"/accounts/{account}/orders/place")
+    assert request.method == "POST"
+    assert "Authorization" in request.headers
+    assert isinstance(request.body, bytes)
+    body = json.loads(request.body)["PlaceOrderRequest"]
+    assert body["clientOrderId"] == client_id
+    assert body["PreviewIds"] == [{"previewId": 123}]
+    assert broker.check_funding.call_count == 2
+    (saved,) = client.get("/api/v1/orders/submissions").json()
+    assert saved["status"] == (
+        "May have been placed. Do not resubmit." if outcome == "lost" else "Submitted · pending"
+    )
 
 
 @pytest.mark.parametrize("shortfall", ["fees", "total"])

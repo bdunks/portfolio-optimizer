@@ -1,4 +1,4 @@
-import { nextTick, onScopeDispose, shallowRef, watch, type Ref } from 'vue';
+import { nextTick, onScopeDispose, reactive, shallowRef, watch, type Ref } from 'vue';
 import { compareReportedUsd } from '@/pages/recommendations-state';
 import { api, ApiError } from '@/services/api';
 import type {
@@ -213,9 +213,107 @@ export function useOrderReview(
     }
   }
 
+  const submissions = reactive(new Map<string, string>());
+  const unresolved = reactive(new Set<string>());
+  const statusError = shallowRef(false);
+  async function restoreSubmissions() {
+    try {
+      const rows = await api.getOrderSubmissions();
+      for (const row of rows) {
+        const key = JSON.stringify([row.run_id, row.basket_revision, row.leg_id]);
+        if (submissions.has(key)) continue;
+        if (!row.broker_order_id) unresolved.add(key);
+        const receipt = row.broker_order_id ? ` · Order ${row.broker_order_id}` : '';
+        submissions.set(key, `${row.status}${receipt}. Check status in Debug Tools.`);
+      }
+      statusError.value = false;
+    } catch {
+      statusError.value = true;
+    }
+  }
+  function isUnresolved(legId: string) {
+    return unresolved.has(ticketKey(legId));
+  }
+  function ticketKey(legId: string) {
+    return JSON.stringify([run.value.run_id, run.value.basket_revision, legId]);
+  }
+  function submission(legId: string) {
+    return submissions.get(ticketKey(legId));
+  }
+
+  async function placeOrder() {
+    const result = preview.value?.result;
+    if (
+      !result?.approval_token ||
+      !result.expires_at ||
+      !(Date.parse(result.expires_at) > Date.now()) ||
+      result.blockers.length ||
+      result.broker.blockers.length ||
+      submission(result.review.leg_id)
+    )
+      return;
+    const legId = result.review.leg_id;
+    const ticket = review.value;
+    const key = ticketKey(legId);
+    const requestId = crypto.randomUUID();
+    submissions.set(key, 'Submitting…');
+    closePreview();
+    void nextTick(() => document.getElementById(`${reviewId}-status-${legId}`)?.focus());
+    // Closing the review must never abort or repeat a submission.
+    const unknown =
+      'May have been placed. Do not resubmit. Check status in Debug Tools and at E*TRADE.';
+    try {
+      const receipt = await api.submitOrder(legId, {
+        approval_token: result.approval_token,
+        request_id: requestId,
+        confirm: true,
+      });
+      const id = receipt?.broker_order_id;
+      if (typeof id === 'string' && /^[1-9][0-9]*$/.test(id)) {
+        submissions.set(key, `Submitted · pending · Order ${id}. Check status in Debug Tools.`);
+      } else {
+        unresolved.add(key);
+        submissions.set(key, unknown);
+      }
+    } catch (error) {
+      if (
+        error instanceof ApiError &&
+        ((error.code === 'order_workflow_unavailable' && error.status === 503) ||
+          ([401, 403, 404, 409, 422].includes(error.status ?? 0) &&
+            [
+              'order_recheck_failed',
+              'order_preview_expired',
+              'order_lots_changed',
+              'insufficient_order_funding',
+              'order_conflict',
+              'order_quote_mismatch',
+              'order_ineligible',
+              'stale_optimizer_input',
+              'stale_run_source',
+              'etrade_preview_session',
+              'etrade_auth_expired',
+              'etrade_auth_required',
+              'origin_not_allowed',
+              'order_not_authorized',
+              'order_not_found',
+              'unsupported_order',
+            ].includes(error.code)))
+      ) {
+        submissions.delete(key);
+        if (ticket && review.value === ticket) {
+          review.value = { ...ticket, result: null, error };
+          void nextTick(() => document.getElementById(`${reviewId}-title`)?.focus());
+        }
+      } else {
+        unresolved.add(key);
+        submissions.set(key, unknown);
+      }
+    }
+  }
   async function requestPreview(trigger: HTMLElement) {
     const ticket = review.value;
-    if (!ticket?.result || (preview.value && !preview.value.error)) return;
+    if (!ticket?.result || submission(ticket.legId) || (preview.value && !preview.value.error))
+      return;
     closePreview();
     const controller = new AbortController();
     const request = { trigger, controller, result: null, error: null };
@@ -285,5 +383,17 @@ export function useOrderReview(
     }
   }
 
-  return { review, closeReview, toggleReview, preview, closePreview, requestPreview };
+  return {
+    review,
+    closeReview,
+    toggleReview,
+    preview,
+    closePreview,
+    requestPreview,
+    placeOrder,
+    submission,
+    restoreSubmissions,
+    statusError,
+    isUnresolved,
+  };
 }

@@ -8,11 +8,16 @@
     >
       <DialogHeader>
         <DialogTitle tabindex="-1"
-          >Preview only · {{ review.side }} {{ review.ticker }}</DialogTitle
+          >{{ preview.approval_token ? 'Review order' : 'Preview only' }} · {{ review.side }}
+          {{ review.ticker }}</DialogTitle
         >
         <DialogDescription
-          >Managed E*TRADE account · {{ review.shares }} shares. No order was sent. Placement is
-          disabled.</DialogDescription
+          >Managed E*TRADE account · {{ review.shares }} shares.
+          {{
+            preview.approval_token
+              ? 'Place sends this order to E*TRADE.'
+              : 'No order was sent. Placement is disabled.'
+          }}</DialogDescription
         >
       </DialogHeader>
 
@@ -135,6 +140,18 @@
         <DialogClose as-child>
           <Button type="button" variant="outline">Back to order</Button>
         </DialogClose>
+        <Button
+          v-if="
+            preview.approval_token &&
+            remainingSeconds &&
+            remainingSeconds > 0 &&
+            !preview.blockers.length &&
+            !broker.blockers.length
+          "
+          type="button"
+          @click="emit('place')"
+          >Place {{ review.side }} {{ review.shares }} {{ review.ticker }}</Button
+        >
       </DialogFooter>
     </DialogContent>
   </Dialog>
@@ -159,7 +176,7 @@ import { formatCalendarDate, formatEasternInstant } from '@/utils/date-display';
 import { formatUsdDetail } from '@/utils/display-values';
 
 const props = defineProps<{ preview: OrderPreviewResponse }>();
-const emit = defineEmits<{ dismiss: [] }>();
+const emit = defineEmits<{ dismiss: []; place: [] }>();
 const review = computed(() => props.preview.review);
 const broker = computed(() => props.preview.broker);
 function focusHeading(event: Event) {

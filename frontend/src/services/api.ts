@@ -505,6 +505,14 @@ export function createApiClient(fetchOverride?: typeof fetch) {
       signal,
     });
   }
+  function submitOrder(legId: string, body: ApiRequest<'POST /api/v1/orders/{leg_id}/submit'>) {
+    return jsonRequest({
+      operation: 'POST /api/v1/orders/{leg_id}/submit',
+      path: `/api/v1/orders/${encodeURIComponent(legId)}/submit`,
+      method: 'POST',
+      body,
+    });
+  }
   function previewOrder(
     legId: string,
     body: ApiRequest<'POST /api/v1/orders/{leg_id}/preview'>,
@@ -573,6 +581,7 @@ export function createApiClient(fetchOverride?: typeof fetch) {
     getWashSales,
     reviewOrder,
     previewOrder,
+    submitOrder,
     getOrderSubmissions,
     getActivity,
     deleteActivity,

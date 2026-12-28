@@ -135,7 +135,7 @@ def test_openapi_has_named_phase_one_success_and_error_models() -> None:
     assert _schema_ref(_response_schema(preview["200"])).endswith("/OrderPreviewResponse")
     disabled = specification["paths"]["/api/v1/orders/{leg_id}/submit"]["post"]["responses"]
     assert "503" in disabled
-    assert "200" not in disabled
+    assert _schema_ref(_response_schema(disabled["200"])).endswith("/OrderReceipt")
     disabled_schema = _response_schema(disabled["503"])
     assert _schema_ref(disabled_schema).endswith("/ErrorEnvelope")
     exact_decimal = schemas["PolicySettingsInput"]["properties"]["target_retained_net_loss_usd"]

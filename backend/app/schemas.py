@@ -12,6 +12,7 @@ from pydantic import (
     ConfigDict,
     Field,
     PrivateAttr,
+    StrictBool,
     StrictInt,
     field_validator,
 )
@@ -486,7 +487,18 @@ class BrokerPreviewTerms(StrictModel):
     blockers: list[str]
 
 
+class OrderApproval(StrictModel):
+    approval_token: str = Field(pattern=r"^[0-9a-f]{64}$")
+    request_id: UUID
+    confirm: StrictBool
+
+
+class OrderReceipt(StrictModel):
+    broker_order_id: str | None
+
+
 class OrderPreviewResponse(StrictModel):
+    approval_token: str | None = None
     review: OrderReviewResponse
     broker: BrokerPreviewTerms
     observed_at: datetime

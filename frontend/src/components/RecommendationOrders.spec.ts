@@ -125,7 +125,7 @@ function prepare({ run, leg }: ReturnType<typeof fixture>) {
   vi.stubGlobal('document', {
     activeElement: title,
     getElementById: (id: string) => {
-      if (id === 'test-ticket-title') return title;
+      if (id === 'test-ticket-title' || id.startsWith('test-ticket-status-')) return title;
       if (id === 'order-ticker-search') return search;
       return { contains: () => true };
     },
@@ -312,6 +312,93 @@ it.each(['order_session_changed', 'etrade_preview_session'])(
   },
 );
 
+it.each(['receipt', 'order_preview_expired', 'order_already_submitted'] as const)(
+  'keeps the correct ticket state for %s',
+  async (outcome) => {
+    const example = fixture();
+    const id = example.leg.leg_id;
+    example.previewResponse.approval_token = 'a'.repeat(64);
+    example.previewResponse.expires_at = new Date(Date.now() + 120000).toISOString();
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn<typeof fetch>()
+        .mockResolvedValueOnce(Response.json(example.response))
+        .mockResolvedValueOnce(Response.json(example.previewResponse))
+        .mockResolvedValueOnce(
+          outcome === 'receipt'
+            ? Response.json({ broker_order_id: '456' })
+            : Response.json(
+                { code: outcome, message: 'Review again.', details: {}, correlation_id: 'offline' },
+                { status: 409 },
+              ),
+        ),
+    );
+    const ui = prepare(example);
+    await ui.open();
+    await ui.request();
+    await ui.placeOrder();
+    if (outcome === 'order_preview_expired') {
+      expect(ui.review.value?.error?.code).toBe(outcome);
+      expect(ui.submission(id)).toBeUndefined();
+    } else {
+      ui.closeReview();
+      expect(ui.submission(id)).toContain(
+        outcome === 'receipt' ? 'pending · Order 456' : 'Do not resubmit',
+      );
+    }
+  },
+);
+
+it('restores only matching revision status without a broker request', async () => {
+  const example = fixture();
+  const saved = {
+    ...example.response,
+    broker_order_id: null,
+    status: 'May have been placed. Do not resubmit.',
+  };
+  const fetcher = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json([saved]));
+  vi.stubGlobal('fetch', fetcher);
+  const ui = prepare(example);
+  await ui.restoreSubmissions();
+  expect(ui.isUnresolved(saved.leg_id)).toBe(true);
+  expect(ui.submission(saved.leg_id)).toContain('Do not resubmit');
+  ui.current.value = { ...example.run, basket_revision: saved.basket_revision + 1 };
+  expect(ui.submission(saved.leg_id)).toBeUndefined();
+  expect(fetcher).toHaveBeenCalledWith(
+    '/api/v1/orders/submissions',
+    expect.objectContaining({ method: 'GET' }),
+  );
+});
+it('submits only the approved preview once and keeps a lost response visible', async () => {
+  const example = fixture();
+  example.previewResponse.approval_token = 'a'.repeat(64);
+  example.previewResponse.expires_at = new Date(Date.now() + 120000).toISOString();
+  const fetcher = vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json(example.response))
+    .mockResolvedValueOnce(Response.json(example.previewResponse))
+    .mockRejectedValueOnce(new TypeError('connection lost'));
+  vi.stubGlobal('fetch', fetcher);
+  const ui = prepare(example);
+  await ui.open();
+  await ui.request();
+  const html = await renderToString(
+    createSSRApp(OrderPreviewDialog, { preview: example.previewResponse }),
+  );
+  expect(html).toContain(`Place BUY 1.001 ${example.leg.ticker}`);
+  await Promise.all([ui.placeOrder(), ui.placeOrder()]);
+  await ui.request();
+  expect(fetcher).toHaveBeenCalledTimes(3);
+  const [url, init] = fetcher.mock.calls[2]!;
+  expect(url).toBe(`/api/v1/orders/${example.leg.leg_id}/submit`);
+  expect(JSON.parse(init!.body as string)).toEqual({
+    approval_token: example.previewResponse.approval_token,
+    confirm: true,
+    request_id: expect.any(String),
+  });
+  expect(ui.submission(example.leg.leg_id)).toContain('May have been placed. Do not resubmit.');
+});
 it('separates warnings from placement blockers on an expired SELL preview without a Place action', async () => {
   const { previewResponse: preview } = fixture('SELL');
   preview.warnings = ['Recent history is unverified.'];

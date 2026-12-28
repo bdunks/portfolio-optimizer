@@ -90,6 +90,16 @@
           >
         </p>
       </div>
+      <p v-if="statusError" role="alert">
+        Saved order status unavailable. Check Debug Tools before proceeding.
+      </p>
+      <div v-if="unresolvedTickers.length" role="alert" class="my-2 text-sm">
+        {{ unresolvedTickers.join(', ') }}: May have been placed. Do not resubmit. Check Debug Tools
+        and E*TRADE.
+        <Button v-if="query.trim()" type="button" variant="outline" size="sm" @click="query = ''"
+          >Show affected orders</Button
+        >
+      </div>
       <div v-if="visibleOrders.length" class="order-report">
         <div
           class="order-head order-grid border-b border-border bg-card text-xs font-medium text-muted-foreground"
@@ -318,6 +328,15 @@
                   :class="{ 'rotate-180': review?.legId === leg.leg_id }"
                 />
               </Button>
+              <p
+                v-if="submission(leg.leg_id)"
+                :id="`${reviewId}-status-${leg.leg_id}`"
+                role="status"
+                tabindex="-1"
+                class="m-0 text-sm font-medium"
+              >
+                {{ submission(leg.leg_id) }}
+              </p>
               <section
                 v-if="review?.legId === leg.leg_id"
                 :id="reviewId"
@@ -333,7 +352,12 @@
                     >Close</Button
                   >
                 </div>
-                <p class="m-0 text-sm">Preview only · Placement is disabled.</p>
+                <p
+                  v-if="!preview?.result?.approval_token && !submission(leg.leg_id)"
+                  class="m-0 text-sm"
+                >
+                  Reviewing or previewing never sends an order.
+                </p>
                 <p v-if="!review.error" role="status" class="m-0 text-sm text-muted-foreground">
                   {{
                     review.result
@@ -405,7 +429,7 @@
                     :error="preview?.error ?? null"
                     title="Broker preview unavailable"
                   />
-                  <div>
+                  <div v-if="!submission(leg.leg_id)">
                     <Button
                       type="button"
                       aria-haspopup="dialog"
@@ -419,6 +443,7 @@
                     v-if="preview?.result"
                     :preview="preview.result"
                     @dismiss="closePreview(true)"
+                    @place="placeOrder"
                   >
                     <SaleWashNotices
                       v-if="leg.side === 'SELL'"
@@ -439,7 +464,7 @@
 
 <script setup lang="ts">
 import { ChevronDown, Search } from '@lucide/vue';
-import { computed, ref, toRef, useId, watch } from 'vue';
+import { computed, onMounted, ref, toRef, useId, watch } from 'vue';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
@@ -539,12 +564,32 @@ const reviewableOrders = computed(() =>
         .map(({ leg }) => leg)
     : [],
 );
-const { review, closeReview, toggleReview, preview, closePreview, requestPreview } = useOrderReview(
+const {
+  review,
+  closeReview,
+  toggleReview,
+  preview,
+  closePreview,
+  requestPreview,
+  placeOrder,
+  submission,
+  restoreSubmissions,
+  statusError,
+  isUnresolved,
+} = useOrderReview(
   toRef(() => props.run),
   reviewableOrders,
   reviewId,
 );
 
+onMounted(() => {
+  watch([() => props.run.run_id, () => props.run.basket_revision], restoreSubmissions, {
+    immediate: true,
+  });
+});
+const unresolvedTickers = computed(() =>
+  orders.value.filter(({ leg }) => isUnresolved(leg.leg_id)).map(({ leg }) => leg.ticker),
+);
 const reviewFacts = computed(() => {
   const result = review.value?.result;
   if (!result) return [];

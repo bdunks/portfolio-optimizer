@@ -245,7 +245,7 @@ class _PositionNotFound(AppError):
 
 
 class EtradeReadAdapter:
-    """E*TRADE reads and explicit individual previews, never order placement."""
+    """Account-bound reads, previews and separately gated placement transport."""
 
     mode = "etrade"
     recorder: Recorder | None = None
@@ -802,6 +802,38 @@ class EtradeReadAdapter:
 
     def preview_session_id(self) -> str:
         return self._oauth.preview_session_id()
+
+    def placement_account(self, login: str) -> EtradeAccountCandidate:
+        account = self._order_account()
+        self._pace_request()
+        if self.preview_session_id() != login:
+            _fail("etrade_preview_session", "E*TRADE session changed. Review again.", 409)
+        return account
+
+    def post_placement(
+        self,
+        login: str,
+        account_key: str,
+        path: str,
+        *,
+        data: bytes,
+        headers: dict[str, str],
+        timeout: int,
+        allow_redirects: bool,
+    ) -> requests.Response:
+        if (
+            allow_redirects
+            or path != f"/accounts/{_validate_account_key(account_key)}/orders/place"
+        ):
+            _fail("etrade_placement_path", "Invalid placement request.", 409)
+        with self._oauth.auth_for_placement(login) as session:
+            return session.post(
+                self._base_url + path,
+                data=data,
+                headers=headers,
+                timeout=timeout,
+                allow_redirects=False,
+            )
 
     def preview_order(
         self, review: OrderReviewResponse, client_order_id: str, account_key: str, login: str

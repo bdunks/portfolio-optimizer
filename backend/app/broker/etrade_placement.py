@@ -1,5 +1,6 @@
-"""Unwired Place Order contract. No broker host, transport implementation or release switch."""
+"""Single-attempt Place Order contract for a committed dispatch."""
 
+import logging
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Protocol
@@ -56,6 +57,8 @@ def place_once(
     None or any failure after claim means possibly placed. Keep all reservations;
     never retry. A verified acknowledgement is pending, not execution evidence.
     """
+    response: requests.Response | None = None
+    reason = "ticket or transport"
     try:
         if (
             not account.is_brokerage
@@ -74,12 +77,15 @@ def place_once(
             allow_redirects=False,
         )
         received_at = datetime.now(UTC)
+        reason = "HTTP status"
         if response.status_code != 200:
-            return None
+            raise ValueError
+        reason = "receipt identity or terms"
         result, _, leg = matching_order(response, "PlaceOrderResponse", review, account.account_id)
         order_id = _id(_one(result["OrderIds"])["orderId"])
         if "PreviewIds" in result and _id(_one(result["PreviewIds"])["previewId"]) != preview_id:
-            return None
+            raise ValueError
+        reason = "broker notices or lot allocation"
         blockers: list[str] = []
         messages, disclosures = _notices(
             result,
@@ -95,7 +101,7 @@ def place_once(
         )
         lots = _allocation(leg, review, blockers)
         if blockers or (review.side == "SELL" and lots is None):
-            return None
+            raise ValueError
         return PendingReceipt(order_id, received_at, tuple(messages), tuple(disclosures))
     except (
         requests.RequestException,
@@ -105,5 +111,14 @@ def place_once(
         KeyError,
         ArithmeticError,
         RecursionError,
-    ):
+    ) as exc:
+        # Local evidence only. Never log request headers or promote unverified IDs to receipts.
+        logging.getLogger(__name__).error(
+            "Possibly placed: client %s, %s (%s), HTTP %s, unverified response %r. Do not resubmit.",
+            client_order_id,
+            reason,
+            type(exc).__name__,
+            response.status_code if response is not None else None,
+            response.content if response is not None else None,
+        )
         return None

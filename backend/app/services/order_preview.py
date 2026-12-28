@@ -1,5 +1,6 @@
 """One explicit broker preview; never place, reserve, retry or publish portfolio data."""
 
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -29,7 +30,7 @@ from app.services.order_intent import begin_preview, finish_preview
 _WINDOW = timedelta(minutes=3) - timedelta(seconds=15)
 
 
-def _warn_gap(gap: WashHistoryReview | None, warnings: list[str]) -> None:
+def warn_gap(gap: WashHistoryReview | None, warnings: list[str]) -> None:
     if gap:
         for start, end in gap.missing_intervals:
             warnings.append(f"Check missing wash history from {start} through {end}.")
@@ -192,11 +193,37 @@ def _check_terms(
     except AppError as exc:
         blockers.append(exc.message)
     else:
-        _warn_gap(gap, warnings)
+        warn_gap(gap, warnings)
+
+
+def check_resources(
+    proposal: OrderProposal,
+    broker: EtradeReadAdapter,
+    check_login: Callable[[], object],
+    blockers: list[str],
+    warnings: list[str],
+) -> tuple[FundingCheckResponse, datetime | None, Fraction]:
+    warn_gap(proposal.wash_history_gap, warnings)
+    funding = broker.check_funding(proposal.leg.ticker)
+    lots_observed_at = None
+    check_login()
+    available = _check_funding(proposal, funding, blockers, warnings)
+    if proposal.leg.side == "SELL":
+        position = broker.check_position(proposal.leg.ticker)
+        lots_observed_at = position.lots_observed_at
+        check_login()
+        _check_orders(proposal, position.open_orders, blockers, warnings)
+        _check_lots(proposal, position)
+    return funding, lots_observed_at, available
 
 
 def request_preview(
-    session: Session, broker: EtradeReadAdapter, leg_id: str, payload: OrderReviewInput
+    session: Session,
+    broker: EtradeReadAdapter,
+    leg_id: str,
+    payload: OrderReviewInput,
+    *,
+    approval_check: Callable[[OrderProposal, OrderPreviewResponse, Fraction], None] | None = None,
 ) -> OrderPreviewResponse:
     with session.begin():
         proposal = resolve_order(session, leg_id, payload)
@@ -218,17 +245,9 @@ def request_preview(
         check_login()
 
     warnings: list[str] = []
-    _warn_gap(proposal.wash_history_gap, warnings)
-    funding = broker.check_funding(proposal.leg.ticker)
-    lots_observed_at = None
-    check_login()
-    available = _check_funding(proposal, funding, blockers, warnings)
-    if proposal.leg.side == "SELL":
-        position = broker.check_position(proposal.leg.ticker)
-        lots_observed_at = position.lots_observed_at
-        check_login()
-        _check_orders(proposal, position.open_orders, blockers, warnings)
-        _check_lots(proposal, position)
+    funding, lots_observed_at, available = check_resources(
+        proposal, broker, check_login, blockers, warnings
+    )
     with session.begin():
         revalidate()
         client_id = begin_preview(
@@ -280,5 +299,14 @@ def request_preview(
             blockers=list(dict.fromkeys(blockers)),
             warnings=list(dict.fromkeys(warnings)),
         )
-        finish_preview(session, client_id, preview_id, result)
+        if approval_check and not result.blockers and not terms.blockers and terms.preview_time:
+            # Publish the actual dispatch cutoff to the dialog, including the send margin.
+            result.expires_at = deadline - timedelta(seconds=10)
+            try:
+                approval_check(proposal, result, available)
+            except AppError as exc:
+                result.blockers.append(exc.message)
+        binding = finish_preview(session, client_id, preview_id, result)
+        if approval_check and not result.blockers and not terms.blockers and terms.preview_time:
+            result.approval_token = binding
     return result

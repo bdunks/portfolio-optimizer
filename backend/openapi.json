@@ -2832,6 +2832,32 @@
         "title": "OrderActivityResponse",
         "type": "object"
       },
+      "OrderApproval": {
+        "additionalProperties": false,
+        "properties": {
+          "approval_token": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Approval Token",
+            "type": "string"
+          },
+          "confirm": {
+            "title": "Confirm",
+            "type": "boolean"
+          },
+          "request_id": {
+            "format": "uuid",
+            "title": "Request Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "approval_token",
+          "request_id",
+          "confirm"
+        ],
+        "title": "OrderApproval",
+        "type": "object"
+      },
       "OrderCheckResponse": {
         "additionalProperties": false,
         "properties": {
@@ -2885,6 +2911,17 @@
       "OrderPreviewResponse": {
         "additionalProperties": false,
         "properties": {
+          "approval_token": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Approval Token"
+          },
           "balance_as_of": {
             "anyOf": [
               {
@@ -3096,6 +3133,27 @@
           "blockers"
         ],
         "title": "OrderPreviewResponse",
+        "type": "object"
+      },
+      "OrderReceipt": {
+        "additionalProperties": false,
+        "properties": {
+          "broker_order_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Broker Order Id"
+          }
+        },
+        "required": [
+          "broker_order_id"
+        ],
+        "title": "OrderReceipt",
         "type": "object"
       },
       "OrderReviewInput": {
@@ -8169,6 +8227,87 @@
         "summary": "Check Position"
       }
     },
+    "/api/v1/orders/stop": {
+      "post": {
+        "operationId": "stop_placement_api_v1_orders_stop_post",
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Consistent API error envelope"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Consistent API error envelope"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Consistent API error envelope"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Consistent API error envelope"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Consistent API error envelope"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Consistent API error envelope"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Consistent API error envelope"
+          }
+        },
+        "summary": "Stop Placement"
+      }
+    },
     "/api/v1/orders/submissions": {
       "get": {
         "operationId": "submissions_api_v1_orders_submissions_get",
@@ -8481,7 +8620,7 @@
     },
     "/api/v1/orders/{leg_id}/submit": {
       "post": {
-        "operationId": "disabled_order_submit_api_v1_orders__leg_id__submit_post",
+        "operationId": "submit_order_api_v1_orders__leg_id__submit_post",
         "parameters": [
           {
             "in": "path",
@@ -8493,7 +8632,27 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OrderApproval"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrderReceipt"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
           "403": {
             "content": {
               "application/json": {
@@ -8565,7 +8724,7 @@
             "description": "Consistent API error envelope"
           }
         },
-        "summary": "Disabled Order Submit"
+        "summary": "Submit Order"
       }
     },
     "/api/v1/policy": {

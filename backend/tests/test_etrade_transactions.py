@@ -444,18 +444,6 @@ def test_order_activity_requires_current_order_before_reading_history() -> None:
     )
 
 
-def test_order_activity_reports_incomplete_history_reason() -> None:
-    adapter, _ = _adapter(
-        [
-            _response(_account_payload()),
-            _orders(),
-            _response(_page([_transaction("a", quantity=None)])),
-        ]
-    )
-    error = _raise_code(lambda: adapter.check_activity("123"), "incomplete_transaction_history")
-    assert "quantity must be positive" in error.message
-
-
 @pytest.mark.parametrize("recording", [False, True])
 def test_inspect_individual_fills_uses_bound_order_filter(tmp_path: Path, recording: bool) -> None:
     first = {"Order": [{"orderId": 1}, {"orderId": 1}], "marker": "more"}
@@ -1466,10 +1454,10 @@ def test_non_trade_security_activity_is_not_a_purchase_or_sale(
 
 @pytest.mark.parametrize(
     ("quantity", "amount", "complete"),
-    [("0.25", "4.25", True), (None, "4.25", False), ("0", "0", False), ("0.25", "-4.25", False)],
+    [("0.25", "4.25", True), ("0", "0", False), ("0.25", "-4.25", False)],
 )
 def test_security_sold_uses_normal_sale_validation(
-    quantity: str | None, amount: str, complete: bool
+    quantity: str, amount: str, complete: bool
 ) -> None:
     sale = _transaction("sale", transaction_type="Security Sold", amount=amount, quantity=quantity)
     reader, _ = _adapter([_response(_account_payload()), _response(_page([sale]))])

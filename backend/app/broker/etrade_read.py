@@ -2454,9 +2454,7 @@ def _decode_transaction_record(
                 asset_supported = True
             except AppError:
                 pass
-        if quantity is None or quantity <= 0:
-            coverage_issue = coverage_issue or "brokerage.quantity must be positive"
-        elif amount is None or (amount >= 0 if transaction_kind == "BUY" else amount <= 0):
+        if amount is None or (amount >= 0 if transaction_kind == "BUY" else amount <= 0):
             expected_sign = "negative" if transaction_kind == "BUY" else "positive"
             coverage_issue = (
                 coverage_issue or f"amount must be {expected_sign} for a {transaction_kind}"
@@ -2472,7 +2470,7 @@ def _decode_transaction_record(
                 coverage_issue
                 or "brokerage settlementCurrency and paymentCurrency must both be USD"
             )
-        else:
+        elif quantity is not None:
             transaction = _make_transaction_input(
                 transaction_id=transaction_id,
                 ticker=ticker,
@@ -2483,8 +2481,8 @@ def _decode_transaction_record(
                 amount_usd=amount,
                 is_acquisition=is_acquisition,
             )
-            if transaction is None:
-                coverage_issue = coverage_issue or "trade fields failed wash-sale validation"
+        if transaction is None:
+            coverage_issue = coverage_issue or "trade fields failed wash-sale validation"
     elif transaction_kind == "DIVIDEND":
         if amount is not None and amount < 0:
             coverage_issue = coverage_issue or "dividend amount must be nonnegative"

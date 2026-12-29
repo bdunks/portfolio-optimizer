@@ -5,7 +5,7 @@
       <Button
         size="sm"
         variant="outline"
-        :disabled="store.loadingSubmissions || store.deletingReservation"
+        :disabled="store.loadingSubmissions || store.deletingReservation || store.linkingReceipt"
         @click="store.loadSubmissions()"
       >
         Refresh submissions
@@ -25,6 +25,14 @@
       title="Reservation deletion not confirmed"
       recovery="Check the refreshed list and verify the attempt at E*TRADE."
     />
+    <ApiActionError
+      :error="store.linkError"
+      title="Receipt link not confirmed"
+      recovery="Verify the original placement receipt and check status again."
+    />
+    <p v-if="store.linkingReceipt" role="status">
+      Checking the broker order and linking the receipt…
+    </p>
     <p v-if="store.deletingReservation" role="status">Deleting local reservation…</p>
     <p v-if="store.loadingSubmissions" role="status" class="m-0 text-muted-foreground">
       Reading local submission records…
@@ -34,9 +42,9 @@
     </p>
     <template v-if="ordered.length">
       <p class="m-0 text-muted-foreground">
-        Use Check status to read E*TRADE orders. An order missing from a check is not cancelled. For
-        linked transactions, open the matching broker order below and check recent activity. To
-        cancel an order, use E*TRADE and then check its status here.
+        Check status reads orders and individual fills for fully executed app sales. It updates the
+        active transition budget, not saved YTD or settlement. A missing order is not cancelled. To
+        cancel, use E*TRADE. Transaction checks below are optional.
       </p>
       <ol class="m-0 grid list-none divide-y border-y p-0">
         <li
@@ -56,8 +64,8 @@
             No verified broker order ID. Inspect E*TRADE before taking any further action; a similar
             order is not proof of a match.
             <span v-if="!order.can_delete_reservation">
-              To review deletion eligibility, refresh submissions after placement finishes and the
-              three-minute preview expires.
+              Refresh after submission finishes and the three-minute preview expires to review
+              recovery options.
             </span>
           </p>
           <dl class="m-0 grid gap-x-4 gap-y-1 tabular-nums sm:grid-cols-2">
@@ -118,6 +126,51 @@
           <ul v-if="order.notices.length" class="m-0 list-disc ps-5">
             <li v-for="(notice, noticeIndex) in order.notices" :key="noticeIndex">{{ notice }}</li>
           </ul>
+          <template v-if="order.can_delete_reservation">
+            <p class="m-0">
+              If placed, use Check status above to find the original receipt. Never delete a placed
+              order.
+            </p>
+            <AlertDialog v-for="candidate in receiptCandidates(order)" :key="candidate.id">
+              <AlertDialogTrigger as-child>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  class="justify-self-start"
+                  :disabled="store.busy || store.loadingSubmissions || !!store.submissionsError"
+                >
+                  Link receipt · Order {{ candidate.id }}
+                </Button>
+              </AlertDialogTrigger>
+              <AlertDialogContent>
+                <AlertDialogTitle class="text-lg font-semibold"
+                  >Link E*TRADE order {{ candidate.id }}?</AlertDialogTitle
+                >
+                <AlertDialogDescription>
+                  {{ order.side }} {{ order.ticker }} · {{ order.shares }} shares · Attempt
+                  {{ formatEasternInstant(order.claimed_at, 'second') }}. Confirm the order ID and
+                  placement time {{ formatEasternInstant(candidate.placedAt, 'second') }} ({{
+                    Date.parse(candidate.placedAt)
+                  }}
+                  ms) against the original placement receipt. This permanently links the local
+                  attempt after rechecking E*TRADE. It does not submit an order. Use Check status
+                  again to reconcile fills.
+                </AlertDialogDescription>
+                <div class="flex flex-wrap justify-end gap-2">
+                  <AlertDialogCancel as-child
+                    ><Button variant="outline">Cancel</Button></AlertDialogCancel
+                  >
+                  <AlertDialogAction as-child>
+                    <Button
+                      :disabled="store.busy || store.loadingSubmissions || !!store.submissionsError"
+                      @click="store.linkReceipt(order, candidate.id, candidate.placedAt)"
+                      >Verified receipt — link</Button
+                    >
+                  </AlertDialogAction>
+                </div>
+              </AlertDialogContent>
+            </AlertDialog>
+          </template>
           <AlertDialog v-if="order.can_delete_reservation">
             <AlertDialogTrigger as-child>
               <Button
@@ -174,9 +227,33 @@ import ApiActionError from '@/components/ApiActionError.vue';
 import { Button } from '@/components/ui/button';
 import { useOrderInspection } from '@/stores/order-inspection';
 import { formatEasternInstant } from '@/utils/date-display';
+import type { OrderSubmission } from '@/types/api';
 import { transitionUsd } from '@/utils/transition-display';
 
 const store = useOrderInspection();
+function receiptCandidates(attempt: OrderSubmission) {
+  if (store.error) return [];
+  const claimed = Date.parse(attempt.claimed_at);
+  return (store.latest?.orders ?? []).flatMap((order) => {
+    const detail = order.details[0];
+    const leg = detail?.legs[0];
+    if (
+      order.order_type !== 'EQ' ||
+      order.details.length !== 1 ||
+      !detail?.placed_at ||
+      detail.legs.length !== 1 ||
+      leg?.security_type !== 'EQ' ||
+      leg.action !== attempt.side ||
+      leg.symbol !== attempt.ticker ||
+      leg.ordered !== attempt.shares ||
+      Date.parse(detail.placed_at) < claimed ||
+      Date.parse(detail.placed_at) > claimed + 180000 ||
+      store.submissions?.some((row) => row.broker_order_id === order.order_id)
+    )
+      return [];
+    return [{ id: order.order_id, placedAt: detail.placed_at }];
+  });
+}
 const ordered = computed(() =>
   (store.submissions ?? []).toSorted(
     (left, right) => Number(left.broker_order_id !== null) - Number(right.broker_order_id !== null),

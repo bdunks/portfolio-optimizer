@@ -658,9 +658,57 @@ def test_order_ticket_upgrade_preserves_existing_lots_without_requiring_quotes(
                     'AAA', '1', '10', '10', '2026-01-01 12:00:00', '2026-01-01', '0', '0', 'digest')
             """)
             )
-            session.add(OrderTicketLot(client_order_id="client", lot_id="101", shares=Decimal(1)))
+            session.execute(
+                text(
+                    "INSERT INTO order_ticket_lot (client_order_id, lot_id, shares) VALUES ('client', '101', '1')"
+                )
+            )
+            bundle = {
+                "transition_budget": {"transition_id": "transition"},
+                "lots": [
+                    {
+                        "ticker": "AAA",
+                        "broker_lot_id": "101",
+                        "shares": "3",
+                        "broker_total_cost_usd": "10",
+                        "acquired_date": "2024-02-01",
+                    }
+                ],
+            }
+            fingerprint = _fingerprint_bundle(bundle)
+            session.add(
+                OptimizerRun(
+                    id="run",
+                    policy_revision_id="policy",
+                    source_generation=1,
+                    as_of=datetime.now(UTC),
+                    status="COMPLETE",
+                    metrics={"basket_revision": 1},
+                    input_fingerprint=fingerprint,
+                    frozen_input_bundle={**bundle, "input_fingerprint": fingerprint},
+                )
+            )
+            session.execute(
+                text(
+                    """INSERT INTO order_preview (client_order_id, preview_id, observed_at, evidence, binding) VALUES ('client','123','2026-01-01 12:00:00','{}','binding')"""
+                )
+            )
+            session.add(
+                OrderIntent(
+                    client_order_id="client",
+                    request_id="req",
+                    claimed_at=datetime.now(UTC),
+                    gross_gain_hold_usd="0",
+                    positive_st_hold_usd="0",
+                    positive_lt_hold_usd="0",
+                    tax_hold_usd="0",
+                )
+            )
         upgrade_database(engine)
         with engine.connect() as connection:
+            assert connection.execute(
+                text("SELECT acquired_date, adjusted_basis_usd FROM order_ticket_lot")
+            ).one() == ("2024-02-01", "10/3")
             assert (
                 connection.scalar(
                     text("""
@@ -693,7 +741,13 @@ def test_fresh_migration_schema_matches_current_sqlalchemy_metadata(tmp_path: Pa
         migrated_schema.pop(("table", "current_tax_lot"))
         reference_schema.pop(("table", "current_tax_lot"))
         # SQLite appends nullable columns with different whitespace in sqlite_master.
-        for table in ("sync_state", "current_quote", "policy", "sync_operation"):
+        for table in (
+            "sync_state",
+            "current_quote",
+            "policy",
+            "sync_operation",
+            "order_ticket_lot",
+        ):
             key = ("table", table)
             assert migrated_schema.pop(key).split() == reference_schema.pop(key).split()
         # SQLite quotes the table name when Alembic renames a rebuilt table.
@@ -705,7 +759,7 @@ def test_fresh_migration_schema_matches_current_sqlalchemy_metadata(tmp_path: Pa
         with migrated.connect() as connection:
             assert (
                 connection.scalar(text("SELECT version_num FROM alembic_version"))
-                == "0017_optional_ticket_quote"
+                == "0018_ticket_lot_basis"
             )
             lot_columns = {
                 str(row[1])
@@ -1174,7 +1228,7 @@ def test_alembic_cli_uses_private_protected_engine_and_environment_url(tmp_path:
             assert connection.scalar(text("PRAGMA busy_timeout")) == 5000
             assert (
                 connection.scalar(text("SELECT version_num FROM alembic_version"))
-                == "0017_optional_ticket_quote"
+                == "0018_ticket_lot_basis"
             )
     finally:
         engine.dispose()

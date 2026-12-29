@@ -2,6 +2,7 @@ import { defineStore } from 'pinia';
 import { computed, ref, shallowRef, shallowReactive, watch } from 'vue';
 import { debugOrders, type BrokerRead } from '@/services/debug-reads';
 import { api, ApiError } from '@/services/api';
+import { useWorkspaceStore } from '@/stores/workspace-store';
 import type {
   BrokerOrder,
   FundingCheckResponse,
@@ -65,12 +66,41 @@ export const useOrderInspection = defineStore('order-inspection', () => {
       if (read === submissionRead) loadingSubmissions.value = false;
     }
   }
+  const linkingReceipt = ref(false);
+  const linkError = shallowRef<ApiError | null>(null);
+
+  async function linkReceipt(order: OrderSubmission, brokerId: string, placedAt: string) {
+    if (!order.can_delete_reservation || busy.value || loadingSubmissions.value) return;
+    linkingReceipt.value = true;
+    linkError.value = null;
+    deletionError.value = null;
+    try {
+      await api.linkOrderReceipt({
+        run_id: order.run_id,
+        basket_revision: order.basket_revision,
+        leg_id: order.leg_id,
+        claimed_at: order.claimed_at,
+        broker_order_id: brokerId,
+        placed_at: placedAt,
+        confirmed_placement: true,
+      });
+    } catch (cause) {
+      linkError.value =
+        cause instanceof ApiError
+          ? cause
+          : new ApiError('order_link_failed', 'Could not confirm the receipt link.');
+    } finally {
+      await loadSubmissions();
+      linkingReceipt.value = false;
+    }
+  }
   const deletingReservation = ref(false);
   const deletionError = shallowRef<ApiError | null>(null);
 
   async function deleteReservation(order: OrderSubmission) {
     if (!order.can_delete_reservation || busy.value || loadingSubmissions.value) return;
     deletingReservation.value = true;
+    linkError.value = null;
     deletionError.value = null;
     try {
       await api.deleteOrderReservation({
@@ -100,6 +130,7 @@ export const useOrderInspection = defineStore('order-inspection', () => {
     try {
       const result = await debugOrders.checkOrders(startInspection());
       recordOrders(result);
+      if (result.budget_changed) await useWorkspaceStore().loadTransition();
     } catch (cause) {
       error.value =
         cause instanceof ApiError
@@ -167,6 +198,7 @@ export const useOrderInspection = defineStore('order-inspection', () => {
   const probe = ref<string | null>(null);
   const busy = computed(
     () =>
+      linkingReceipt.value ||
       deletingReservation.value ||
       pending.value ||
       inspecting.value ||
@@ -236,6 +268,9 @@ export const useOrderInspection = defineStore('order-inspection', () => {
     submissionsError,
     loadingSubmissions,
     loadSubmissions,
+    linkingReceipt,
+    linkError,
+    linkReceipt,
     deletingReservation,
     deletionError,
     deleteReservation,

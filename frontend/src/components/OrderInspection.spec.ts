@@ -398,6 +398,81 @@ it('only checks on request and keeps dated evidence after failed or empty checks
   expect(missing).not.toContain('Check connection');
 });
 
+it('offers a matching receipt only after an order check and links the exact confirmed attempt', async () => {
+  const pinia = createPinia();
+  const store = useOrderInspection(pinia);
+  const identity = {
+    run_id: 'plan',
+    basket_revision: 2,
+    leg_id: 'leg',
+    claimed_at: '2026-01-02T12:00:00.123456Z',
+  };
+  const attempt: OrderSubmission = {
+    ...identity,
+    ticker: 'AAA',
+    side: 'SELL',
+    shares: '2',
+    broker_order_id: null,
+    receipt_at: null,
+    observed_at: null,
+    filled: null,
+    status: 'Unverified',
+    notices: [],
+    can_delete_reservation: true,
+  };
+  const placed = '2026-01-02T12:00:00.540Z';
+  const link = vi.spyOn(api, 'linkOrderReceipt').mockResolvedValue();
+  vi.mocked(api.getOrderSubmissions)
+    .mockResolvedValueOnce([attempt])
+    .mockResolvedValueOnce([{ ...attempt, broker_order_id: '123', can_delete_reservation: false }]);
+  const render = () => renderToString(createSSRApp(OrderInspection).use(pinia));
+  try {
+    await store.loadSubmissions();
+    expect(await render()).not.toContain('Link receipt');
+    store.latest = {
+      observed_at: placed,
+      messages: [],
+      orders: ['AAA', 'BBB'].map((symbol, index) => ({
+        order_id: String(123 + index),
+        order_type: 'EQ',
+        messages: [],
+        details: [
+          {
+            placed_at: placed,
+            status: 'EXECUTED',
+            messages: [],
+            legs: [
+              {
+                symbol,
+                security_type: 'EQ',
+                action: 'SELL',
+                ordered: '2',
+                filled: '2',
+                average_price: '5',
+                progress: 'Filled',
+              },
+            ],
+          },
+        ],
+      })),
+    };
+    const html = await render();
+    expect(html).toContain('Link receipt · Order 123');
+    expect(html).not.toContain('Link receipt · Order 124');
+    expect(link).not.toHaveBeenCalled();
+    await store.linkReceipt(attempt, '123', placed);
+    expect(link).toHaveBeenCalledExactlyOnceWith({
+      ...identity,
+      broker_order_id: '123',
+      placed_at: placed,
+      confirmed_placement: true,
+    });
+    expect(await render()).not.toContain('Delete reservation');
+  } finally {
+    link.mockRestore();
+  }
+});
+
 it('offers deletion only for an eligible attempt and refreshes the local list after confirmation', async () => {
   const pinia = createPinia();
   const store = useOrderInspection(pinia);

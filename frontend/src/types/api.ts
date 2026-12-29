@@ -397,6 +397,7 @@ export type OrderCheckResponse = {
   "observed_at": string;
   "orders": Array<BrokerOrder>;
   "messages": Array<string>;
+  "budget_changed"?: boolean;
 };
 
 export type OrderLot = {
@@ -415,6 +416,16 @@ export type OrderPreviewResponse = {
 
 export type OrderReceipt = {
   "broker_order_id": string | null;
+};
+
+export type OrderReceiptLink = {
+  "run_id": string;
+  "basket_revision": number;
+  "leg_id": string;
+  "claimed_at": string;
+  "broker_order_id": string;
+  "placed_at": string;
+  "confirmed_placement": boolean;
 };
 
 export type OrderReservationDeletion = {
@@ -1407,6 +1418,21 @@ export interface ApiOperations {
     path: Record<never, never>;
     query: Record<never, never>;
     request: OrderReservationDeletion;
+    responses: {
+      "204": void;
+      "403": ErrorEnvelope;
+      "404": ErrorEnvelope;
+      "409": ErrorEnvelope;
+      "422": ErrorEnvelope;
+      "500": ErrorEnvelope;
+      "502": ErrorEnvelope;
+      "503": ErrorEnvelope;
+    };
+  };
+  "POST /api/v1/orders/link-receipt": {
+    path: Record<never, never>;
+    query: Record<never, never>;
+    request: OrderReceiptLink;
     responses: {
       "204": void;
       "403": ErrorEnvelope;

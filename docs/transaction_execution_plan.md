@@ -81,13 +81,11 @@ The owner can verify individual previews online after hours. Only **after separa
 - **Owner-verified non-placement (`d-0127`).** Only after independently confirming the order was never placed, use Debug Tools → App order submissions → Delete reservation. Follow functional §5. Do not delete a reservation for an accepted, cancelled or unresolved broker order.
 - **Manual control.** If submission is uncertain, stop initiating orders and reconcile directly with E*TRADE without retrying. Closing the app does not cancel an order already sent. Keep credentials backend-only, loopback binding and existing Host/Origin safeguards (`d-0101`).
 
-## Budget reconciliation on transaction refresh
+## Budget reconciliation on Check status
 
 Under `d-0115`, use one accounting path per plan revision. External-only revisions keep explicit whole-estimate confirmation (`d-0100`). A counted revision is read-only for execution. Prevent a competing estimate confirmation once submission is claimed. An uncertain placement stays reserved, not counted as a fill.
 
-For a plan traded in-app during an active transition, **replace whole-plan counting** with verified SELL fills on the next user-directed transaction-history refresh, targeted or full. Link the account, originating transition, order and exact broker fill evidence. Count each attributable executed portion once; exclude unfilled, skipped and cancelled remainders. No matching by symbol, timing or position changes. Outside trades still affect cash, lots and wash checks, not automatic budget charges.
-
-Recompute provisional gross positive per-lot gains, signed short/long results and cumulative modeled tax using actual prices, fees, attributed lots and exact adjusted basis. Include other counted revisions once. Keep opening facts, frozen plans and saved YTD intact. Apply confirmed corrections without double-counting. Show any overrun for owner review. When attribution, basis or fees are uncertain, hold the affected headroom, credit no speculative loss and allow unrelated safe orders. A refresh neither places orders nor automatically starts a solve.
+For a plan traded in-app during an active transition, **Check status** matches the receipt and completed ordinary order, then pages `INDIVIDUAL_FILLS` for all eligible sales in one pass (`d-0129`). A complete order’s net gain is the sum of individual orderValue less frozen selected basis. Neither the ordinary nor EXECUTED-filter value is execution cash. Model per-lot proceeds at the order’s average net per share for positive gains and signed ST/LT. Do not subtract fees twice. Apply corrections by replacing the complete contribution. Preserve other revisions, opening facts and saved YTD. No partial credit or cancellation release. Recheck missing evidence; do not infer a reversal.
 
 ## Delivery checks
 
@@ -171,9 +169,9 @@ The server verifies the frozen instruction and managed account, saves the client
 
 The server binds one run, revision and leg to a login and exact preview. Only the committed winner can sign one Place Order POST. A matching receipt with notice 1026 or 1027 is pending, not a fill or lot confirmation (`d-0128`). The owner verified requested lots online despite absent lot details in the responses. Check the actual allocation again after execution.
 
-A committed attempt without a matching receipt is uncertain. Debug Tools reads stored attempts even when disconnected; manual broker checks can add observations for an exact receipt ID. Repeated observations do not accumulate fills or release holds. Neither a restored backup nor a missing order proves no order was sent. See [stop and reconcile](../backend/README.md#debug-tools). No live transaction feed has yet established authoritative app-fill attribution, correction identity, all-in fees or settlement.
+An attempt without a matching receipt is uncertain. In Debug Tools the owner can confirm the original placement ID and time and recheck the bound order before linking (`d-0130`). Neither a restored backup nor a missing order proves non-placement. See [stop and reconcile](../backend/README.md#debug-tools).
 
-App order submissions show verified sale contributions separately from broker-reported fills and the estimated gain still on hold. Without authoritative SELL allocation, basis, fees and correction evidence, neither a transaction refresh nor a full sync posts a verified sale to the budget. This does not affect review, preview or placement eligibility.
+App order submissions distinguish cumulative fills from counted sales and remaining estimated gain holds. Check status reconciles completed sales as above; neither transaction diagnostics nor full sync posts gains or establishes settlement. This does not affect review, preview or placement eligibility.
 
 ### Specific-lot risk
 

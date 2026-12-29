@@ -692,6 +692,8 @@ class OrderTicketLot(Base):
     # Set only at claim. Keep the original exposure unchanged through fill corrections.
     planned_term: Mapped[str | None] = mapped_column(String(2))
     planned_positive_usd: Mapped[str | None] = mapped_column(Text)
+    acquired_date: Mapped[date | None] = mapped_column(Date)
+    adjusted_basis_usd: Mapped[str | None] = mapped_column(Text)
 
 
 class OrderPreview(Base):

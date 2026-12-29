@@ -1,6 +1,8 @@
 import { nextTick, onScopeDispose, reactive, shallowRef, watch, type Ref } from 'vue';
 import { compareReportedUsd } from '@/pages/recommendations-state';
 import { api, ApiError } from '@/services/api';
+import { useWorkspaceStore } from '@/stores/workspace-store';
+import { transitionUsd } from '@/utils/transition-display';
 import type {
   OptimizerRecommendationsResponse,
   OrderLot,
@@ -171,9 +173,14 @@ export function useOrderReview(
         const checkNotice = missing
           ? 'Not in the latest check. Last known status shown; verify at E*TRADE.'
           : undefined;
+        const sale = row.sale_accounting;
+        const counted =
+          sale && sale.accounted_shares !== '0'
+            ? ` · Net gain/loss ${transitionUsd(sale.verified_net_gain_usd)} · Gross gain ${transitionUsd(sale.verified_gross_gain_usd)}`
+            : '';
         submissions.set(key, {
           state: row.broker_order_id ? 'received' : 'unknown',
-          text: row.status + receipt + filled + asOf,
+          text: row.status + receipt + filled + counted + asOf,
           notices,
           notice: joinNotices(notices, checkNotice),
         });
@@ -191,6 +198,7 @@ export function useOrderReview(
     checking.value = key;
     try {
       const listing = await api.checkOrders();
+      if (listing.budget_changed) await useWorkspaceStore().loadTransition();
       await restoreSubmissions(new Set(listing.orders.map((order) => order.order_id)));
     } catch {
       current.notice = joinNotices(

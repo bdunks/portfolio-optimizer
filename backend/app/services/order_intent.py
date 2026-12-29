@@ -24,7 +24,7 @@ from app.db.models import (
     OrderTicketLot,
     RecommendationSelectedLot,
 )
-from app.domain.financial_inputs import lot_realized_pl_fraction
+from app.domain.financial_inputs import lot_basis_per_share_fraction
 from app.domain.portfolio_accounting import planning_mark_fraction_from_inputs
 from app.schemas import (
     BrokerOrder,
@@ -279,7 +279,11 @@ def claim_dispatch(
                 else None
             )
             price = mark if mark is not None else Fraction(ticket.estimated_unit_price_usd)
-            frozen = {lot.broker_lot_id: lot for lot in proposal.inputs.lots}
+            frozen = {
+                lot.broker_lot_id: lot
+                for lot in proposal.inputs.lots
+                if lot.ticker == ticket.ticker
+            }
             selected = {
                 lot.broker_lot_id: lot
                 for lot in session.scalars(
@@ -293,12 +297,18 @@ def claim_dispatch(
                 select(OrderTicketLot).where(OrderTicketLot.client_order_id == client_order_id)
             ):
                 row = selected.pop(lot.lot_id, None)
-                if row is None or row.shares != lot.shares or lot.lot_id not in frozen:
+                source = frozen.get(lot.lot_id)
+                if (
+                    row is None
+                    or row.shares != lot.shares
+                    or source is None
+                    or lot.shares > source.shares
+                ):
                     raise _conflict()
-                gain = max(
-                    Fraction(),
-                    lot_realized_pl_fraction(frozen[lot.lot_id], lot.shares, price),
-                )
+                basis = lot_basis_per_share_fraction(source) * Fraction(lot.shares)
+                lot.acquired_date = source.acquired_date
+                lot.adjusted_basis_usd = str(basis)
+                gain = max(Fraction(), price * Fraction(lot.shares) - basis)
                 lot.planned_term = row.st_lt_term
                 lot.planned_positive_usd = str(gain)
                 positive[row.st_lt_term] += gain
@@ -358,6 +368,7 @@ def record_observation(
     fills: Sequence[ObservedFill] = (),
     fills_observed_at: datetime | None = None,
     activity: OrderActivityResponse | None = None,
+    sale_check: dict[str, object] | None = None,
 ) -> None:
     """Append verified order-linked observations; never infer attribution or release holds."""
     check_order_account(session, account_key)
@@ -367,6 +378,8 @@ def record_observation(
     if client_id is None or (fills and fills_observed_at is None):
         raise _conflict()
     details = [detail.model_dump(mode="json") for detail in order.details]
+    if sale_check is not None:
+        details[0]["sale_check"] = sale_check
     if activity is not None:
         if activity.order_id != order.order_id or len(details) != 1:
             raise _conflict()

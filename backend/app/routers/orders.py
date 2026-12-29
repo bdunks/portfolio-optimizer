@@ -15,6 +15,7 @@ from app.schemas import (
     OrderCheckResponse,
     OrderPreviewResponse,
     OrderReceipt,
+    OrderReceiptLink,
     OrderReservationDeletion,
     OrderReviewInput,
     OrderSubmission,
@@ -22,7 +23,13 @@ from app.schemas import (
 )
 from app.services.errors import AppError
 from app.services.order_preview import request_preview
-from app.services.order_recovery import delete_reservation, list_submissions, observe_orders
+from app.services.order_recovery import (
+    delete_reservation,
+    link_receipt,
+    list_submissions,
+    observe_orders,
+    sale_targets,
+)
 from app.services.order_submission import place_approved
 
 router = APIRouter()
@@ -59,7 +66,7 @@ def inspect_order(
             match action:
                 case "orders":
                     with runtime.session_factory() as session:
-                        result = check_orders(runtime, session)
+                        result = check_orders(request, runtime, session)
                 case "position":
                     result = check_position(value, runtime)
                 case "funding":
@@ -114,15 +121,54 @@ def delete_order_reservation(
     return Response(status_code=204)
 
 
+@router.post(
+    "/api/v1/orders/link-receipt",
+    status_code=204,
+    response_class=Response,
+    responses=API_ERROR_RESPONSES,
+)
+def link_order_receipt(
+    payload: OrderReceiptLink, runtime: AppRuntime = runtime_dependency
+) -> Response:
+    if not payload.confirmed_placement or runtime.active_placements:
+        raise AppError(
+            "order_link_conflict",
+            "Wait for placement and confirm the original receipt.",
+            status_code=409,
+        )
+    if not isinstance(runtime.broker, EtradeReadAdapter):
+        raise AppError("broker_unavailable", "Order checks require E*TRADE.", status_code=503)
+    account_key, listing, _ = runtime.broker.check_sales(set())
+    with runtime.session_factory.begin() as session:
+        session.connection(execution_options={"sqlite_begin_mode": "IMMEDIATE"})
+        if runtime.active_placements:
+            raise AppError(
+                "order_placement_pending", "Wait for submission to finish.", status_code=409
+            )
+        link_receipt(session, payload, account_key, listing)
+    return Response(status_code=204)
+
+
 @router.post("/api/v1/orders/check", responses=API_ERROR_RESPONSES)
 def check_orders(
-    runtime: AppRuntime = runtime_dependency, session: Session = session_dependency
+    request: Request,
+    runtime: AppRuntime = runtime_dependency,
+    session: Session = session_dependency,
 ) -> OrderCheckResponse:
     if not isinstance(runtime.broker, EtradeReadAdapter):
         raise AppError("broker_unavailable", "Order checks require E*TRADE.", status_code=503)
-    listing = runtime.broker.check_orders()
     with session.begin():
-        observe_orders(session, listing)
+        revision, sale_ids = sale_targets(session)
+    account_key, listing, fills = runtime.broker.check_sales(sale_ids)
+    with session.begin():
+        observe_orders(
+            session,
+            listing,
+            fills=fills,
+            expected_revision=revision,
+            account_key=account_key,
+            correlation_id=request.state.correlation_id,
+        )
     return listing
 
 

@@ -456,6 +456,14 @@ export function createApiClient(fetchOverride?: typeof fetch) {
       signal,
     });
   }
+  function linkOrderReceipt(body: ApiRequest<'POST /api/v1/orders/link-receipt'>) {
+    return emptyRequest({
+      operation: 'POST /api/v1/orders/link-receipt',
+      path: '/api/v1/orders/link-receipt',
+      method: 'POST',
+      body,
+    });
+  }
   function deleteOrderReservation(body: ApiRequest<'POST /api/v1/orders/delete-reservation'>) {
     return emptyRequest({
       operation: 'POST /api/v1/orders/delete-reservation',
@@ -520,6 +528,7 @@ export function createApiClient(fetchOverride?: typeof fetch) {
     previewOrder,
     submitOrder,
     getOrderSubmissions,
+    linkOrderReceipt,
     deleteOrderReservation,
     getActivity,
     deleteActivity,

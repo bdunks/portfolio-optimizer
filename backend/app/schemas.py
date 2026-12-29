@@ -513,9 +513,18 @@ class OrderSaleAccounting(StrictModel):
     outstanding_gain_hold_usd: str
 
 
-class OrderReservationDeletion(OrderReviewInput):
+class OrderAttempt(OrderReviewInput):
     leg_id: str = Field(min_length=1, max_length=128)
     claimed_at: AwareDatetime
+
+
+class OrderReceiptLink(OrderAttempt):
+    broker_order_id: str = Field(pattern=r"^[1-9][0-9]{0,18}$")
+    placed_at: AwareDatetime
+    confirmed_placement: StrictBool
+
+
+class OrderReservationDeletion(OrderAttempt):
     confirmed_not_placed: StrictBool
 
 
@@ -541,6 +550,7 @@ class OrderCheckResponse(StrictModel):
     observed_at: datetime
     orders: list[BrokerOrder]
     messages: list[str]
+    budget_changed: bool = False
 
 
 class FundingCheckResponse(StrictModel):

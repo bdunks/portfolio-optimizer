@@ -903,6 +903,29 @@ class EtradeReadAdapter:
     def check_orders(self) -> OrderCheckResponse:
         return self._list_orders(self._order_account())
 
+    def check_sales(
+        self, sale_ids: set[str]
+    ) -> tuple[str, OrderCheckResponse, OrderCheckResponse | None]:
+        account = self._order_account()
+        listing = self._list_orders(account)
+        executed = {
+            order.order_id
+            for order in listing.orders
+            if order.order_id in sale_ids
+            and order.order_type == "EQ"
+            and len(order.details) == 1
+            and order.details[0].status == "EXECUTED"
+            and len(order.details[0].legs) == 1
+            and order.details[0].legs[0].progress == "Filled"
+            and order.details[0].legs[0].action == "SELL"
+        }
+        fills = (
+            self._list_orders(account, status="INDIVIDUAL_FILLS", fills_for=executed)
+            if executed
+            else None
+        )
+        return account.account_id_key, listing, fills
+
     def check_funding(self, ticker: str) -> FundingCheckResponse:
         ticker = ticker.strip()
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]{0,31}", ticker):
@@ -1148,7 +1171,7 @@ class EtradeReadAdapter:
             for row in comparisons
             if row.comparison == "verified" and row.shares
         ]
-        fill_listing = self._list_orders(account, status="INDIVIDUAL_FILLS", fills_for=order_id)
+        fill_listing = self._list_orders(account, status="INDIVIDUAL_FILLS", fills_for={order_id})
         notices.extend(fill_listing.messages)
         fills: list[ObservedFill] = []
         conflict = bool(leg and leg.progress.startswith("Conflicting"))
@@ -1347,7 +1370,7 @@ class EtradeReadAdapter:
         ticker: str | None = None,
         *,
         status: Literal["EXECUTED", "INDIVIDUAL_FILLS"] | None = None,
-        fills_for: str | None = None,
+        fills_for: set[str] | None = None,
     ) -> OrderCheckResponse:
         path = f"/accounts/{account.account_id_key}/orders"
         params = {"count": "100"}
@@ -1375,7 +1398,7 @@ class EtradeReadAdapter:
                 if status is not None:
                     if (
                         fills_for is not None
-                        and _identifier(row.get("orderId"), "order ID", maximum=19) == fills_for
+                        and _identifier(row.get("orderId"), "order ID", maximum=19) in fills_for
                     ):
                         fills.append(_decode_order(row, account, per_fill=True))
                         continue
@@ -2120,10 +2143,11 @@ def _decode_order(
     details: list[BrokerOrderDetail] = []
     for detail in _as_rows(row.get("OrderDetail"), "order details"):
         status = _optional_text(detail.get("status"), "order status") or "UNKNOWN"
-        legs = [
-            _order_leg(item, status, per_fill=per_fill)
-            for item in _as_rows(detail.get("Instrument"), "instruments")
-        ]
+        instruments = _as_rows(detail.get("Instrument"), "instruments")
+        legs = [_order_leg(item, status, per_fill=per_fill) for item in instruments]
+        if any(item.get("lots") or item.get("Lots") for item in instruments):
+            # Never silently override explicit lot information with our modeled allocation.
+            messages.append("Broker reported lot information. Verify allocation at E*TRADE.")
         if not legs:
             _fail("etrade_orders_incomplete", "E*TRADE returned no order instruments.")
         details.append(

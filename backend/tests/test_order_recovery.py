@@ -1,6 +1,7 @@
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from fractions import Fraction
 from pathlib import Path
 from unittest.mock import patch
 from uuid import uuid4
@@ -22,7 +23,7 @@ from tests.etrade_snapshot_support import (
     response,
     transaction,
 )
-from tests.published_plan_support import backup_database
+from tests.published_plan_support import TRANSITION, backup_database
 from tests.test_order_intent import Ticket
 from tests.test_order_intent import ticket as ticket  # noqa: PLC0414 - shared pytest fixture
 from tests.test_support import AppFactory
@@ -53,7 +54,7 @@ def restored(
 
 
 def _page(
-    ticket: Ticket, status: str, filled: str | None, *, symbol: str | None = None
+    ticket: Ticket, status: str, filled: str | None, *, symbol: str | None = None, **fields: object
 ) -> dict[str, object]:
     review = ticket.result.review
     leg = {
@@ -65,7 +66,7 @@ def _page(
     return {
         "orderId": 123,
         "orderType": "EQ",
-        "OrderDetail": [{"status": status, "Instrument": [leg]}],
+        "OrderDetail": [{"status": status, "Instrument": [leg], **fields}],
     }
 
 
@@ -75,6 +76,133 @@ def _check(client: TestClient, transport: StubTransport, *orders: dict[str, obje
     )
     result = client.post(f"{ORDERS}/check")
     assert result.is_success, result.text
+
+
+@pytest.mark.parametrize("ticket", ["SELL"], indirect=True)
+@pytest.mark.parametrize("restored", ["unknown"], indirect=True)
+def test_owner_links_only_the_confirmed_original_receipt(
+    restored: tuple[TestClient, StubTransport], ticket: Ticket
+) -> None:
+    client, transport = restored
+    (attempt,) = client.get(f"{ORDERS}/submissions").json()
+    placed = int(datetime.now(UTC).timestamp() * 1000)
+    payload = {key: attempt[key] for key in ("run_id", "basket_revision", "leg_id", "claimed_at")}
+    payload.update(
+        broker_order_id="123",
+        confirmed_placement=True,
+        placed_at=datetime.fromtimestamp(placed / 1000, UTC).isoformat(),
+    )
+    url = f"{ORDERS}/link-receipt"
+    assert client.post(url, json={**payload, "confirmed_placement": False}).status_code == 409
+    with patch("app.services.order_recovery.datetime") as clock:
+        clock.now.return_value = datetime.now(UTC) + timedelta(minutes=5)
+        for instant, symbol, expected in [
+            (placed + 1, None, 409),
+            (placed, "OTHER", 409),
+            (placed, None, 204),
+            (placed, None, 409),
+        ]:
+            order = _page(ticket, "OPEN", "0", placedTime=instant, symbol=symbol)
+            transport.responses.extend(
+                [response(accounts(account())), response({"OrdersResponse": {"Order": [order]}})]
+            )
+            assert client.post(url, json=payload).status_code == expected
+    (linked,) = client.get(f"{ORDERS}/submissions").json()
+    assert linked["broker_order_id"] == "123"
+    assert not linked["can_delete_reservation"]
+    assert linked["status"] == "Open"
+    assert linked["sale_accounting"] == attempt["sale_accounting"]
+
+
+def _check_sale(
+    client: TestClient, transport: StubTransport, ticket: Ticket, *fragments: dict[str, object]
+) -> bool:
+    order = _page(
+        ticket,
+        "EXECUTED",
+        "11",
+        executedTime=int(datetime.now(UTC).timestamp() * 1000),
+        orderValue="9999",
+    )
+    transport.responses.extend(
+        [
+            response(accounts(account())),
+            response({"OrdersResponse": {"Order": [order]}}),
+            response({"OrdersResponse": {"Order": list(fragments)}}),
+        ]
+    )
+    result = client.post(f"{ORDERS}/check")
+    assert result.is_success, result.text
+    assert "status=INDIVIDUAL_FILLS" in str(transport.calls[-1].url)
+    assert not any("transactions" in str(call.url) for call in transport.calls)
+    return bool(result.json()["budget_changed"])
+
+
+@pytest.mark.parametrize("ticket", ["SELL"], indirect=True)
+def test_check_status_counts_complete_net_sale_once_and_replaces_corrections(
+    restored: tuple[TestClient, StubTransport], ticket: Ticket
+) -> None:
+    client, transport = restored
+    assert client.delete("/api/v1/activity").status_code == 204
+    instant = int(datetime.now(UTC).timestamp() * 1000)
+    whole = _page(ticket, "EXECUTED", "10.5", executedTime=instant, orderValue="1055")
+    part = _page(ticket, "EXECUTED", "0.5", executedTime=instant, orderValue="50.50")
+    assert _check_sale(client, transport, ticket, whole, part)
+    assert not _check_sale(client, transport, ticket, part, whole)
+    (row,) = client.get(f"{ORDERS}/submissions").json()
+    # Average net 100.50; the selected shares cost 3005/3 and 605/6.
+    assert row["sale_accounting"] == {
+        "accounted_shares": "11",
+        "verified_gross_gain_usd": "3.333333333333",
+        "verified_net_gain_usd": "3",
+        "outstanding_gain_hold_usd": "0",
+    }
+    budget = client.get(TRANSITION).json()
+    assert budget["revision"] == 2
+    counted = budget["provisional"]["budget"]["counted"]
+    assert counted["gross_gain_usd"] == "10/3"
+    # The second January fixture lot can cross its anniversary before execution.
+    assert Fraction(counted["realized_st_usd"]) + Fraction(counted["realized_lt_usd"]) == 3
+    assert not _check_sale(client, transport, ticket, whole)
+    assert client.get(TRANSITION).json() == budget
+    corrected = _page(ticket, "EXECUTED", "0.5", executedTime=instant, orderValue="51.50")
+    assert _check_sale(client, transport, ticket, whole, corrected)
+    (row,) = client.get(f"{ORDERS}/submissions").json()
+    assert row["sale_accounting"]["verified_net_gain_usd"] == "4"
+    assert client.get(TRANSITION).json()["revision"] == 3
+
+
+@pytest.mark.parametrize("ticket", ["SELL"], indirect=True)
+def test_incomplete_or_conflicting_sell_evidence_keeps_the_gain_hold(
+    restored: tuple[TestClient, StubTransport], ticket: Ticket
+) -> None:
+    client, transport = restored
+    _check(client, transport, _page(ticket, "OPEN", "1"))
+    instant = int(datetime.now(UTC).timestamp() * 1000)
+    wrong = _page(ticket, "EXECUTED", "11", symbol="OTHER", executedTime=instant, orderValue="100")
+    missing = _page(ticket, "EXECUTED", "11", executedTime=instant)
+    valid = _page(ticket, "EXECUTED", "11", executedTime=instant, orderValue="100")
+    for rows in [(wrong,), (missing,), (valid, valid)]:
+        assert not _check_sale(client, transport, ticket, *rows)
+
+    (row,) = client.get(f"{ORDERS}/submissions").json()
+    assert row["sale_accounting"]["outstanding_gain_hold_usd"] == "0.833333333333"
+    assert row["sale_accounting"]["accounted_shares"] == "0"
+    assert client.get(TRANSITION).json()["revision"] == 1
+
+
+@pytest.mark.parametrize("ticket", ["SELL"], indirect=True)
+def test_later_execution_cannot_override_a_conflicting_terminal_status(
+    restored: tuple[TestClient, StubTransport], ticket: Ticket
+) -> None:
+    client, transport = restored
+    _check(client, transport, _page(ticket, "CANCELLED", "0"))
+    instant = int(datetime.now(UTC).timestamp() * 1000)
+    fill = _page(ticket, "EXECUTED", "11", executedTime=instant, orderValue="100")
+    assert not _check_sale(client, transport, ticket, fill)
+    (row,) = client.get(f"{ORDERS}/submissions").json()
+    assert row["status"] == "Cancelled"
+    assert row["sale_accounting"]["accounted_shares"] == "0"
 
 
 @pytest.mark.parametrize("ticket", ["SELL"], indirect=True)

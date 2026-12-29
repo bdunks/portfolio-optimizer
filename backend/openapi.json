@@ -2712,6 +2712,11 @@
       "OrderCheckResponse": {
         "additionalProperties": false,
         "properties": {
+          "budget_changed": {
+            "default": false,
+            "title": "Budget Changed",
+            "type": "boolean"
+          },
           "messages": {
             "items": {
               "type": "string"
@@ -2833,6 +2838,58 @@
           "broker_order_id"
         ],
         "title": "OrderReceipt",
+        "type": "object"
+      },
+      "OrderReceiptLink": {
+        "additionalProperties": false,
+        "properties": {
+          "basket_revision": {
+            "maximum": 9.223372036854776e+18,
+            "minimum": 1.0,
+            "title": "Basket Revision",
+            "type": "integer"
+          },
+          "broker_order_id": {
+            "pattern": "^[1-9][0-9]{0,18}$",
+            "title": "Broker Order Id",
+            "type": "string"
+          },
+          "claimed_at": {
+            "format": "date-time",
+            "title": "Claimed At",
+            "type": "string"
+          },
+          "confirmed_placement": {
+            "title": "Confirmed Placement",
+            "type": "boolean"
+          },
+          "leg_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Leg Id",
+            "type": "string"
+          },
+          "placed_at": {
+            "format": "date-time",
+            "title": "Placed At",
+            "type": "string"
+          },
+          "run_id": {
+            "format": "uuid",
+            "title": "Run Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "run_id",
+          "basket_revision",
+          "leg_id",
+          "claimed_at",
+          "broker_order_id",
+          "placed_at",
+          "confirmed_placement"
+        ],
+        "title": "OrderReceiptLink",
         "type": "object"
       },
       "OrderReservationDeletion": {
@@ -8000,6 +8057,97 @@
           }
         },
         "summary": "Delete Order Reservation"
+      }
+    },
+    "/api/v1/orders/link-receipt": {
+      "post": {
+        "operationId": "link_order_receipt_api_v1_orders_link_receipt_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OrderReceiptLink"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Consistent API error envelope"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Consistent API error envelope"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Consistent API error envelope"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Consistent API error envelope"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Consistent API error envelope"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Consistent API error envelope"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Consistent API error envelope"
+          }
+        },
+        "summary": "Link Order Receipt"
       }
     },
     "/api/v1/orders/submissions": {

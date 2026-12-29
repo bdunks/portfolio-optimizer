@@ -1,9 +1,4 @@
-"""Exact replacement accounting for verified app sales. No broker or API caller.
-
-An upstream reconciler must independently establish the complete current execution
-set, including corrections, actual attribution, tax basis and all fees. List Orders,
-transaction links and changes to the portfolio alone cannot supply this input.
-"""
+"""Exact replacement accounting for verified app sales, including net-of-fee proceeds."""
 
 from dataclasses import dataclass
 from datetime import date
@@ -129,69 +124,82 @@ def replace_verified_sale(
     """
     with factory.begin() as session:
         session.connection(execution_options={"sqlite_begin_mode": "IMMEDIATE"})
-        row = session.get(ManagedTransition, 1)
-        match = session.execute(
-            select(OrderTicket, OrderIntent.claimed_at)
-            .join(OrderIntent, OrderTicket.client_order_id == OrderIntent.client_order_id)
-            .join(Account, OrderTicket.account_key == Account.broker_account_id_key)
-            .where(
-                Account.source == "ETRADE",
-                OrderTicket.account_key == sale.account_key,
-                OrderTicket.transition_id == sale.transition_id,
-                OrderTicket.ticker == sale.ticker,
-                OrderTicket.side == "SELL",
-                OrderIntent.broker_order_id == sale.broker_order_id,
-                OrderIntent.receipt_at.is_not(None),
-            )
-        ).one_or_none()
-        if (
-            row is None
-            or row.status != "active"
-            or row.transition_id != sale.transition_id
-            or match is None
-        ):
-            raise _invalid()
-        ticket, claimed_at = match
-        _validate(session, ticket, sale, row.tax_year, current_eastern_trade_date(claimed_at))
-        key = OrderLotContribution.client_order_id == ticket.client_order_id
-        previous = tuple(
-            VerifiedLotSale(
-                lot_id=lot.lot_id,
-                shares=lot.shares,
-                trade_date=lot.trade_date,
-                holding_start=lot.holding_start,
-                gross_proceeds_usd=Fraction(lot.gross_proceeds_usd),
-                adjusted_basis_usd=Fraction(lot.adjusted_basis_usd),
-                fees_usd=Fraction(lot.fees_usd),
-            )
-            for lot in session.scalars(select(OrderLotContribution).where(key))
+        return apply_verified_sale(
+            session, sale, expected_revision=expected_revision, correlation_id=correlation_id
         )
-        if set(previous) == set(sale.lots):
-            return read_transition(session)
-        assert_transition_current(session, expected_revision, sale.lots[0].trade_date)
-        # Subtract only this order, preserving other orders and counted external plans.
-        counted = transition_budget(row).counted
-        old, new = _totals(previous), _totals(sale.lots)
-        if counted.gross_gain_usd < old.gross_gain_usd:
-            raise _invalid()
-        combined = ProvisionalTotals(
-            gross_gain_usd=counted.gross_gain_usd - old.gross_gain_usd + new.gross_gain_usd,
-            realized_st_usd=counted.realized_st_usd - old.realized_st_usd + new.realized_st_usd,
-            realized_lt_usd=counted.realized_lt_usd - old.realized_lt_usd + new.realized_lt_usd,
+
+
+def apply_verified_sale(
+    session: Session,
+    sale: VerifiedOrderSale,
+    *,
+    expected_revision: int,
+    correlation_id: str,
+) -> ManagedTransitionResponse:
+    """Replace one contribution inside the caller's IMMEDIATE transaction."""
+    row = session.get(ManagedTransition, 1)
+    match = session.execute(
+        select(OrderTicket, OrderIntent.claimed_at)
+        .join(OrderIntent, OrderTicket.client_order_id == OrderIntent.client_order_id)
+        .join(Account, OrderTicket.account_key == Account.broker_account_id_key)
+        .where(
+            Account.source == "ETRADE",
+            OrderTicket.account_key == sale.account_key,
+            OrderTicket.transition_id == sale.transition_id,
+            OrderTicket.ticker == sale.ticker,
+            OrderTicket.side == "SELL",
+            OrderIntent.broker_order_id == sale.broker_order_id,
+            OrderIntent.receipt_at.is_not(None),
         )
-        session.execute(delete(OrderLotContribution).where(key))
-        session.add_all(
-            OrderLotContribution(
-                client_order_id=ticket.client_order_id,
-                lot_id=lot.lot_id,
-                shares=lot.shares,
-                trade_date=lot.trade_date,
-                holding_start=lot.holding_start,
-                gross_proceeds_usd=str(lot.gross_proceeds_usd),
-                adjusted_basis_usd=str(lot.adjusted_basis_usd),
-                fees_usd=str(lot.fees_usd),
-            )
-            for lot in sale.lots
+    ).one_or_none()
+    if (
+        row is None
+        or row.status != "active"
+        or row.transition_id != sale.transition_id
+        or match is None
+    ):
+        raise _invalid()
+    ticket, claimed_at = match
+    _validate(session, ticket, sale, row.tax_year, current_eastern_trade_date(claimed_at))
+    key = OrderLotContribution.client_order_id == ticket.client_order_id
+    previous = tuple(
+        VerifiedLotSale(
+            lot_id=lot.lot_id,
+            shares=lot.shares,
+            trade_date=lot.trade_date,
+            holding_start=lot.holding_start,
+            gross_proceeds_usd=Fraction(lot.gross_proceeds_usd),
+            adjusted_basis_usd=Fraction(lot.adjusted_basis_usd),
+            fees_usd=Fraction(lot.fees_usd),
         )
-        record_transition_advance(session, row, combined, correlation_id, source="verified_sale")
+        for lot in session.scalars(select(OrderLotContribution).where(key))
+    )
+    if set(previous) == set(sale.lots):
         return read_transition(session)
+    assert_transition_current(session, expected_revision, sale.lots[0].trade_date)
+    # Subtract only this order, preserving other orders and counted external plans.
+    counted = transition_budget(row).counted
+    old, new = _totals(previous), _totals(sale.lots)
+    if counted.gross_gain_usd < old.gross_gain_usd:
+        raise _invalid()
+    combined = ProvisionalTotals(
+        gross_gain_usd=counted.gross_gain_usd - old.gross_gain_usd + new.gross_gain_usd,
+        realized_st_usd=counted.realized_st_usd - old.realized_st_usd + new.realized_st_usd,
+        realized_lt_usd=counted.realized_lt_usd - old.realized_lt_usd + new.realized_lt_usd,
+    )
+    session.execute(delete(OrderLotContribution).where(key))
+    session.add_all(
+        OrderLotContribution(
+            client_order_id=ticket.client_order_id,
+            lot_id=lot.lot_id,
+            shares=lot.shares,
+            trade_date=lot.trade_date,
+            holding_start=lot.holding_start,
+            gross_proceeds_usd=str(lot.gross_proceeds_usd),
+            adjusted_basis_usd=str(lot.adjusted_basis_usd),
+            fees_usd=str(lot.fees_usd),
+        )
+        for lot in sale.lots
+    )
+    record_transition_advance(session, row, combined, correlation_id, source="verified_sale")
+    return read_transition(session)

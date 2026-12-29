@@ -67,7 +67,6 @@ function fixture(side: 'BUY' | 'SELL' = 'BUY') {
       estimated_fees_usd: '0.01',
       estimated_total_usd: '50.06',
       estimated_net_usd: null,
-      echoed_lots: null,
       messages: ['Next-session review'],
       disclosures: [],
       blockers: [],
@@ -397,7 +396,7 @@ it('shows all frozen lots in website order, separate proceeds, and routine detai
   expect(html).toContain('03/12/2026');
   expect(html).toContain('48.125000');
   expect(html.indexOf('48.125000')).toBeLessThan(html.indexOf('50.123456'));
-  expect(html).toContain('E*TRADE did not return lot details');
+  expect(html).toContain('Verify final lot assignment at E*TRADE after the fill');
   expect(html).toMatch(/Est\. proceeds<\/dt><dd[^>]*>\$50\.06/);
   expect(html).toContain('Plan gain / loss');
   expect(html.indexOf('Broker requires attention.')).toBeLessThan(html.indexOf('<details'));

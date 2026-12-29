@@ -456,6 +456,14 @@ export function createApiClient(fetchOverride?: typeof fetch) {
       signal,
     });
   }
+  function deleteOrderReservation(body: ApiRequest<'POST /api/v1/orders/delete-reservation'>) {
+    return emptyRequest({
+      operation: 'POST /api/v1/orders/delete-reservation',
+      path: '/api/v1/orders/delete-reservation',
+      method: 'POST',
+      body,
+    });
+  }
   function getOrderSubmissions() {
     return jsonRequest({
       operation: 'GET /api/v1/orders/submissions',
@@ -512,6 +520,7 @@ export function createApiClient(fetchOverride?: typeof fetch) {
     previewOrder,
     submitOrder,
     getOrderSubmissions,
+    deleteOrderReservation,
     getActivity,
     deleteActivity,
   };

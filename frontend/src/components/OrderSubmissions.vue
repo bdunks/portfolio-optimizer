@@ -5,7 +5,7 @@
       <Button
         size="sm"
         variant="outline"
-        :disabled="store.loadingSubmissions"
+        :disabled="store.loadingSubmissions || store.deletingReservation"
         @click="store.loadSubmissions()"
       >
         Refresh submissions
@@ -20,6 +20,12 @@
       title="Local submission records could not be refreshed"
       recovery="Use Refresh submissions to retry the local read. Any previously loaded records are kept below."
     />
+    <ApiActionError
+      :error="store.deletionError"
+      title="Reservation deletion not confirmed"
+      recovery="Check the refreshed list and verify the attempt at E*TRADE."
+    />
+    <p v-if="store.deletingReservation" role="status">Deleting local reservation…</p>
     <p v-if="store.loadingSubmissions" role="status" class="m-0 text-muted-foreground">
       Reading local submission records…
     </p>
@@ -33,7 +39,13 @@
         cancel an order, use E*TRADE and then check its status here.
       </p>
       <ol class="m-0 grid list-none divide-y border-y p-0">
-        <li v-for="(order, index) in ordered" :key="index" class="grid gap-1 py-2">
+        <li
+          v-for="order in ordered"
+          :key="
+            JSON.stringify([order.run_id, order.basket_revision, order.leg_id, order.claimed_at])
+          "
+          class="grid gap-1 py-2"
+        >
           <h4 class="m-0 font-semibold tabular-nums">
             {{ order.side }} {{ order.ticker }} · {{ order.shares }} shares
           </h4>
@@ -43,6 +55,10 @@
           <p v-if="order.broker_order_id === null" class="m-0">
             No verified broker order ID. Inspect E*TRADE before taking any further action; a similar
             order is not proof of a match.
+            <span v-if="!order.can_delete_reservation">
+              To review deletion eligibility, refresh submissions after placement finishes and the
+              three-minute preview expires.
+            </span>
           </p>
           <dl class="m-0 grid gap-x-4 gap-y-1 tabular-nums sm:grid-cols-2">
             <div>
@@ -102,6 +118,41 @@
           <ul v-if="order.notices.length" class="m-0 list-disc ps-5">
             <li v-for="(notice, noticeIndex) in order.notices" :key="noticeIndex">{{ notice }}</li>
           </ul>
+          <AlertDialog v-if="order.can_delete_reservation">
+            <AlertDialogTrigger as-child>
+              <Button
+                variant="outline"
+                size="sm"
+                class="justify-self-start"
+                :disabled="store.busy || store.loadingSubmissions || !!store.submissionsError"
+                >Delete reservation</Button
+              >
+            </AlertDialogTrigger>
+            <AlertDialogContent>
+              <AlertDialogTitle class="text-lg font-semibold">
+                Delete the {{ order.side }} {{ order.ticker }} reservation?
+              </AlertDialogTitle>
+              <AlertDialogDescription>
+                {{ order.shares }} shares · {{ formatEasternInstant(order.claimed_at, 'second') }}.
+                Confirm only if you verified at E*TRADE that this order was never placed. A missing
+                receipt is not proof. This permanently removes the local submission and releases its
+                holds. It does not cancel an order at E*TRADE.
+              </AlertDialogDescription>
+              <div class="flex flex-wrap justify-end gap-2">
+                <AlertDialogCancel as-child>
+                  <Button variant="outline">Keep reservation</Button>
+                </AlertDialogCancel>
+                <AlertDialogAction as-child>
+                  <Button
+                    variant="destructive"
+                    :disabled="store.busy || store.loadingSubmissions || !!store.submissionsError"
+                    @click="store.deleteReservation(order)"
+                    >Verified not placed — delete</Button
+                  >
+                </AlertDialogAction>
+              </div>
+            </AlertDialogContent>
+          </AlertDialog>
         </li>
       </ol>
     </template>
@@ -110,6 +161,15 @@
 
 <script setup lang="ts">
 import { computed } from 'vue';
+import { AlertDialogAction } from 'reka-ui';
+import {
+  AlertDialog,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogTitle,
+  AlertDialogTrigger,
+} from '@/components/ui/alert-dialog';
 import ApiActionError from '@/components/ApiActionError.vue';
 import { Button } from '@/components/ui/button';
 import { useOrderInspection } from '@/stores/order-inspection';

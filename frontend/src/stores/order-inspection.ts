@@ -65,6 +65,35 @@ export const useOrderInspection = defineStore('order-inspection', () => {
       if (read === submissionRead) loadingSubmissions.value = false;
     }
   }
+  const deletingReservation = ref(false);
+  const deletionError = shallowRef<ApiError | null>(null);
+
+  async function deleteReservation(order: OrderSubmission) {
+    if (!order.can_delete_reservation || busy.value || loadingSubmissions.value) return;
+    deletingReservation.value = true;
+    deletionError.value = null;
+    try {
+      await api.deleteOrderReservation({
+        run_id: order.run_id,
+        basket_revision: order.basket_revision,
+        leg_id: order.leg_id,
+        claimed_at: order.claimed_at,
+        confirmed_not_placed: true,
+      });
+      submissions.value = submissions.value?.filter((row) => row !== order) ?? null;
+    } catch (cause) {
+      deletionError.value =
+        cause instanceof ApiError
+          ? cause
+          : new ApiError(
+              'order_deletion_failed',
+              'Could not confirm deletion. Refresh submissions.',
+            );
+    } finally {
+      await loadSubmissions();
+      deletingReservation.value = false;
+    }
+  }
   async function check() {
     if (busy.value) return;
     pending.value = true;
@@ -138,18 +167,19 @@ export const useOrderInspection = defineStore('order-inspection', () => {
   const probe = ref<string | null>(null);
   const busy = computed(
     () =>
+      deletingReservation.value ||
       pending.value ||
       inspecting.value ||
       checkingFunding.value ||
       !!checkingActivity.value ||
       !!probe.value,
   );
-  async function inspectProbe(transactionId?: string) {
+  async function inspectProbe(action: 'compare' | 'fills' | 'transaction', transactionId?: string) {
     if (busy.value) return;
-    probe.value = transactionId ? `transaction:${transactionId}` : 'fills';
+    probe.value = transactionId ? `transaction:${transactionId}` : action;
     const show = startInspection();
     try {
-      probeResult.value = await debugOrders.probe(show, transactionId);
+      probeResult.value = await debugOrders.probe(show, action, transactionId);
     } catch (cause) {
       probeResult.value = cause instanceof ApiError ? cause.message : 'The E*TRADE probe failed.';
     } finally {
@@ -206,6 +236,9 @@ export const useOrderInspection = defineStore('order-inspection', () => {
     submissionsError,
     loadingSubmissions,
     loadSubmissions,
+    deletingReservation,
+    deletionError,
+    deleteReservation,
     pending,
     error,
     latest,

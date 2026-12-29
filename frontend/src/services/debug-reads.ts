@@ -70,8 +70,11 @@ export const debugOrders = {
     inspect<FundingCheckResponse>('funding', showReads, ticker),
   checkOrderActivity: (orderId: string, showReads: ShowReads) =>
     inspect<OrderActivityResponse>('activity', showReads, orderId),
-  probe: (showReads: ShowReads, transactionId?: string) =>
-    inspect<string>(transactionId ? 'transaction' : 'fills', showReads, transactionId),
+  probe: (
+    showReads: ShowReads,
+    action: 'compare' | 'fills' | 'transaction',
+    transactionId?: string,
+  ) => inspect<string>(action, showReads, transactionId),
 };
 
 export async function refreshRecorder() {

@@ -388,20 +388,6 @@
             "title": "Disclosures",
             "type": "array"
           },
-          "echoed_lots": {
-            "anyOf": [
-              {
-                "items": {
-                  "$ref": "#/components/schemas/OrderLot"
-                },
-                "type": "array"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Echoed Lots"
-          },
           "estimated_commission_usd": {
             "anyOf": [
               {
@@ -502,7 +488,6 @@
           "estimated_commission_usd",
           "estimated_fees_usd",
           "estimated_net_usd",
-          "echoed_lots",
           "messages",
           "disclosures",
           "blockers"
@@ -2850,6 +2835,46 @@
         "title": "OrderReceipt",
         "type": "object"
       },
+      "OrderReservationDeletion": {
+        "additionalProperties": false,
+        "properties": {
+          "basket_revision": {
+            "maximum": 9.223372036854776e+18,
+            "minimum": 1.0,
+            "title": "Basket Revision",
+            "type": "integer"
+          },
+          "claimed_at": {
+            "format": "date-time",
+            "title": "Claimed At",
+            "type": "string"
+          },
+          "confirmed_not_placed": {
+            "title": "Confirmed Not Placed",
+            "type": "boolean"
+          },
+          "leg_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Leg Id",
+            "type": "string"
+          },
+          "run_id": {
+            "format": "uuid",
+            "title": "Run Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "run_id",
+          "basket_revision",
+          "leg_id",
+          "claimed_at",
+          "confirmed_not_placed"
+        ],
+        "title": "OrderReservationDeletion",
+        "type": "object"
+      },
       "OrderReviewInput": {
         "additionalProperties": false,
         "properties": {
@@ -3032,6 +3057,11 @@
               }
             ],
             "title": "Broker Order Id"
+          },
+          "can_delete_reservation": {
+            "default": false,
+            "title": "Can Delete Reservation",
+            "type": "boolean"
           },
           "claimed_at": {
             "format": "date-time",
@@ -7879,6 +7909,97 @@
           }
         },
         "summary": "Check Position"
+      }
+    },
+    "/api/v1/orders/delete-reservation": {
+      "post": {
+        "operationId": "delete_order_reservation_api_v1_orders_delete_reservation_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OrderReservationDeletion"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Consistent API error envelope"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Consistent API error envelope"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Consistent API error envelope"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Consistent API error envelope"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Consistent API error envelope"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Consistent API error envelope"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Consistent API error envelope"
+          }
+        },
+        "summary": "Delete Order Reservation"
       }
     },
     "/api/v1/orders/submissions": {

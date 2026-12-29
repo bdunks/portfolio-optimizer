@@ -1,7 +1,8 @@
 from collections.abc import Iterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
+from unittest.mock import patch
 from uuid import uuid4
 
 import pytest
@@ -74,6 +75,45 @@ def _check(client: TestClient, transport: StubTransport, *orders: dict[str, obje
     )
     result = client.post(f"{ORDERS}/check")
     assert result.is_success, result.text
+
+
+@pytest.mark.parametrize("ticket", ["SELL"], indirect=True)
+def test_owner_deletes_only_the_confirmed_unplaced_attempt(ticket: Ticket) -> None:
+    assert ticket.claim(uuid4()).won
+    client = ticket.client
+    url = f"{ORDERS}/delete-reservation"
+    (attempt,) = client.get(f"{ORDERS}/submissions").json()
+    assert not attempt["can_delete_reservation"]
+    request = {key: attempt[key] for key in ("run_id", "basket_revision", "leg_id", "claimed_at")}
+    request["confirmed_not_placed"] = True
+    assert client.post(url, json=request).status_code == 409
+
+    with patch("app.services.order_recovery.datetime") as clock:
+        clock.now.return_value = datetime.now(UTC) + timedelta(minutes=5)
+        (expired,) = client.get(f"{ORDERS}/submissions").json()
+        assert expired["can_delete_reservation"]
+        assert client.post(url, json={**request, "confirmed_not_placed": False}).status_code == 409
+        assert client.post(url, json=request).status_code == 204
+        assert client.get(f"{ORDERS}/submissions").json() == []
+        # A stale tab must not remove a later attempt for the same plan, leg and lots.
+        assert ticket.preview().claim(uuid4()).won
+        assert client.post(url, json=request).status_code == 409
+
+
+def test_receipted_reservation_cannot_be_deleted(
+    restored: tuple[TestClient, StubTransport],
+) -> None:
+    client, transport = restored
+    before = len(transport.calls)
+    with patch("app.services.order_recovery.datetime") as clock:
+        clock.now.return_value = datetime.now(UTC) + timedelta(minutes=5)
+        (row,) = client.get(f"{ORDERS}/submissions").json()
+        assert not row["can_delete_reservation"]
+        request = {key: row[key] for key in ("run_id", "basket_revision", "leg_id", "claimed_at")}
+        request["confirmed_not_placed"] = True
+        assert client.post(f"{ORDERS}/delete-reservation", json=request).status_code == 409
+        assert client.get(f"{ORDERS}/submissions").json() == [row]
+    assert len(transport.calls) == before
 
 
 @pytest.mark.parametrize("restored", ["unknown"], indirect=True)

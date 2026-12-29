@@ -7,6 +7,7 @@ from typing import Annotated, Literal
 from uuid import UUID
 
 from pydantic import (
+    AwareDatetime,
     BaseModel,
     BeforeValidator,
     ConfigDict,
@@ -481,7 +482,6 @@ class BrokerPreviewTerms(StrictModel):
     estimated_fees_usd: str | None
     estimated_total_usd: str | None = None
     estimated_net_usd: str | None
-    echoed_lots: list[OrderLot] | None
     messages: list[str]
     disclosures: list[str]
     blockers: list[str]
@@ -513,6 +513,12 @@ class OrderSaleAccounting(StrictModel):
     outstanding_gain_hold_usd: str
 
 
+class OrderReservationDeletion(OrderReviewInput):
+    leg_id: str = Field(min_length=1, max_length=128)
+    claimed_at: AwareDatetime
+    confirmed_not_placed: StrictBool
+
+
 class OrderSubmission(StrictModel):
     run_id: str
     basket_revision: int
@@ -528,6 +534,7 @@ class OrderSubmission(StrictModel):
     observed_at: datetime | None
     notices: list[str]
     sale_accounting: OrderSaleAccounting | None = None
+    can_delete_reservation: bool = False
 
 
 class OrderCheckResponse(StrictModel):

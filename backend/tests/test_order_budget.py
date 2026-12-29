@@ -273,7 +273,6 @@ def ticket(
                 estimated_net_usd=str(DEBIT),
                 estimated_fees_usd="0.0100000000000000000001",
                 estimated_commission_usd="0",
-                echoed_lots=proposal.review.lots,
                 messages=[],
                 disclosures=[],
                 blockers=[],
@@ -307,9 +306,8 @@ def test_order_review_after_verified_fills_requires_fresh_preview(ticket: Ticket
     payload = OrderReviewInput(run_id=UUID(run_id), basket_revision=run["basket_revision"])
     with ticket.sessions() as session:
         before = resolve_order(session, buy, payload)
-    terms = ticket.result.broker.model_copy(update={"echoed_lots": None})
     old = replace(
-        ticket, result=ticket.result.model_copy(update={"review": before.review, "broker": terms})
+        ticket, result=ticket.result.model_copy(update={"review": before.review})
     ).preview()
     sale = _record_sale(ticket)
     replace_verified_sale(ticket.sessions, sale, expected_revision=1, correlation_id="fill")

@@ -163,7 +163,6 @@ def ticket(
                     estimated_commission_usd="0",
                     estimated_fees_usd="0.0100000000000000000001",
                     estimated_net_usd=str(DEBIT),
-                    echoed_lots=review.lots or None,
                     messages=["opening risk"],
                     disclosures=[],
                     blockers=[],

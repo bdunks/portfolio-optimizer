@@ -159,7 +159,6 @@ def test_preview_sell_order_value_uses_credit_sign_without_top_level_total() -> 
 def test_preview_sends_string_lot_sizes_and_blocks_fallback(code: int) -> None:
     data = preview("SELL")
     leg = data["Order"][0]["Instrument"][0]
-    leg["lots"] = {"lot": ALLOCATION}
     leg["messages"] = {"Message": [{"type": "INFO", "code": code, "description": "Review"}]}
     reader, _, transport, _ = adapter(
         [response(ACCOUNTS), response({"PreviewOrderResponse": data})], configured="bound"
@@ -171,7 +170,6 @@ def test_preview_sends_string_lot_sizes_and_blocks_fallback(code: int) -> None:
     assert ticket["Order"][0]["Instrument"][0]["Lots"] == {
         "Lot": [{"id": 9007199254740993, "size": "0.001"}, {"id": 2, "size": "1"}]
     }
-    assert terms.echoed_lots == LOTS
     assert terms.estimated_total_usd == "-50"
     assert any(str(code) in blocker for blocker in terms.blockers)
 
@@ -184,7 +182,6 @@ def test_preview_blocks_conflicting_allocations(rows: list[dict[str, object]]) -
         [response(ACCOUNTS), response({"PreviewOrderResponse": data})], configured="bound"
     )
     _, terms = reader.preview_order(SELL, CLIENT, "bound", reader.preview_session_id())
-    assert terms.echoed_lots != LOTS
     assert any("differ" in b for b in terms.blockers)
 
 

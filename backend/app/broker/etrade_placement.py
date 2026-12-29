@@ -8,7 +8,7 @@ from typing import Protocol
 import requests
 
 from app.broker.etrade_preview import (
-    _allocation,
+    _check_reported_lots,
     _id,
     _notices,
     _one,
@@ -99,8 +99,8 @@ def place_once(
             blockers,
             receipt=True,
         )
-        lots = _allocation(leg, review, blockers)
-        if blockers or (review.side == "SELL" and lots is None):
+        _check_reported_lots(leg, review, blockers)
+        if blockers:
             raise ValueError
         return PendingReceipt(order_id, received_at, tuple(messages), tuple(disclosures))
     except (

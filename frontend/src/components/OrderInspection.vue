@@ -7,7 +7,7 @@
       <div>
         <h2 id="broker-orders" class="font-semibold">E*TRADE orders</h2>
         <p class="text-muted-foreground">
-          Read only · Checking orders does not refresh your portfolio.
+          Checking orders does not refresh your portfolio. Deleting a reservation is local only.
         </p>
       </div>
       <Button
@@ -83,7 +83,7 @@
         :disabled="store.busy"
         @click="store.checkActivity(order.order_id)"
       >
-        {{ store.checkingActivity === order.order_id ? 'Checking…' : 'Check recent activity' }}
+        {{ store.checkingActivity === order.order_id ? 'Checking…' : 'Check transactions & fills' }}
       </Button>
       <ApiActionError v-if="activityError" :error="activityError" title="Activity check failed" />
       <div v-if="activity" class="mt-2 grid gap-1 tabular-nums">

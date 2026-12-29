@@ -30,8 +30,6 @@ def acknowledgement(review: OrderReviewResponse) -> dict[str, Any]:
         "quantityType": "QUANTITY",
         "quantity": Decimal("1.001"),
     }
-    if review.side == "SELL":
-        leg["lots"] = {"lot": ALLOCATION}
     return {
         "accountId": "110",
         "orderType": "EQ",
@@ -177,7 +175,6 @@ def test_lost_acknowledgement_stays_uncertain_without_retry(
         ("order", {"marketSession": "EXTENDED"}),
         ("order", {"status": "REJECTED"}),
         ("leg", {"quantity": 1}),
-        ("leg", {"lots": None}),
         ("leg", {"lots": {"lot": ALLOCATION[:1]}}),
         ("leg", {"Error": {"code": 1028}}),
     ],

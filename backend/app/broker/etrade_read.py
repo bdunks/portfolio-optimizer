@@ -1148,7 +1148,7 @@ class EtradeReadAdapter:
             for row in comparisons
             if row.comparison == "verified" and row.shares
         ]
-        fill_listing = self._list_orders(account, individual_fills=True, fills_for=order_id)
+        fill_listing = self._list_orders(account, status="INDIVIDUAL_FILLS", fills_for=order_id)
         notices.extend(fill_listing.messages)
         fills: list[ObservedFill] = []
         conflict = bool(leg and leg.progress.startswith("Conflicting"))
@@ -1313,9 +1313,15 @@ class EtradeReadAdapter:
             conflicting_fields=conflicts,
         )
 
+    def compare_order_filters(self) -> str:
+        account = self._order_account()
+        self._list_orders(account, status="EXECUTED")
+        self._list_orders(account, status="INDIVIDUAL_FILLS")
+        return "Both filters checked. Compare order IDs, filled quantities and order values below."
+
     def inspect_order_probe(self, transaction_id: str | None) -> str:
         if transaction_id is None:
-            self._list_orders(self._order_account(), individual_fills=True)
+            self._list_orders(self._order_account(), status="INDIVIDUAL_FILLS")
             return "Individual fills request finished. This does not verify fills."
         recorder = self.recorder
         path = None
@@ -1329,7 +1335,7 @@ class EtradeReadAdapter:
         if not path:
             _fail(
                 "detail_unavailable",
-                "Use Check recent activity first. A valid transaction detail link is required.",
+                "Use Check transactions & fills first. A valid transaction detail link is required.",
                 409,
             )
         self._get_json("transaction-detail", path)
@@ -1340,13 +1346,13 @@ class EtradeReadAdapter:
         account: EtradeAccountCandidate,
         ticker: str | None = None,
         *,
-        individual_fills: bool = False,
+        status: Literal["EXECUTED", "INDIVIDUAL_FILLS"] | None = None,
         fills_for: str | None = None,
     ) -> OrderCheckResponse:
         path = f"/accounts/{account.account_id_key}/orders"
         params = {"count": "100"}
-        if individual_fills:
-            params["status"] = "INDIVIDUAL_FILLS"
+        if status is not None:
+            params["status"] = status
         if ticker:
             params["symbol"] = ticker
         markers: set[str] = set()
@@ -1366,14 +1372,14 @@ class EtradeReadAdapter:
             if len(rows) > 100 or (not rows and (markers or marker or page.get("next"))):
                 _fail("etrade_orders_page", "E*TRADE returned an inconsistent order page.")
             for row in rows:
-                if individual_fills:
+                if status is not None:
                     if (
                         fills_for is not None
                         and _identifier(row.get("orderId"), "order ID", maximum=19) == fills_for
                     ):
                         fills.append(_decode_order(row, account, per_fill=True))
                         continue
-                    # Fill rows may repeat an order. Record them without interpreting them as orders.
+                    # The probes compare raw rows. Neither filter is assumed to group by order ID.
                     _check_account(row, account, orders=True)
                     if row.get("OrderDetail") is None:
                         continue
@@ -1413,7 +1419,7 @@ class EtradeReadAdapter:
             _fail("etrade_orders_limit", "E*TRADE order pagination exceeded the page limit.")
         return OrderCheckResponse(
             observed_at=self._now(),
-            orders=fills if individual_fills else [o for o in orders.values() if o.details],
+            orders=fills if status is not None else [o for o in orders.values() if o.details],
             messages=messages,
         )
 

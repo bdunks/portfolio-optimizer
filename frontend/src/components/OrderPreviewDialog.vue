@@ -92,12 +92,8 @@
       <OrderLotTable v-if="sell" :leg="leg">
         <template #context>
           <p class="m-0 text-xs text-muted-foreground">
-            Requested lots from the saved plan.
-            {{
-              broker.echoed_lots?.length
-                ? 'Final lot assignment is not verified.'
-                : 'E*TRADE did not return lot details in this preview.'
-            }}
+            Requested lots from the saved plan. Verify final lot assignment at E*TRADE after the
+            fill.
           </p>
         </template>
       </OrderLotTable>

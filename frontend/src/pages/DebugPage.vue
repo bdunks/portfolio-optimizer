@@ -113,52 +113,58 @@ watch(
     <section aria-labelledby="broker-probes" class="mt-4 grid gap-2 rounded-md border p-3">
       <h2 id="broker-probes" class="font-semibold">Broker probes</h2>
       <p class="text-muted-foreground">
-        Inspect the broker exchanges without verifying fills or changing account state.
+        Compare EXECUTED and INDIVIDUAL_FILLS for the same account. No transaction history,
+        transaction details or changes to local orders.
       </p>
       <div class="flex flex-wrap items-center gap-2">
         <Button
           type="button"
           size="sm"
+          :disabled="orders.busy"
+          @click="orders.inspectProbe('compare')"
+        >
+          {{ orders.probe === 'compare' ? 'Comparing…' : 'Compare executed orders & fills' }}
+        </Button>
+        <Button
+          type="button"
+          size="sm"
           variant="outline"
           :disabled="orders.busy"
-          @click="orders.inspectProbe()"
+          @click="orders.inspectProbe('fills')"
         >
           {{ orders.probe === 'fills' ? 'Checking…' : 'Individual fills' }}
         </Button>
-        <span class="text-muted-foreground">Account-wide order filter</span>
       </div>
-      <h3 class="mt-2 font-medium">Transaction details</h3>
-      <p class="text-muted-foreground">
-        Open an order above and choose <strong>Check recent activity</strong> to list transactions
-        you can inspect here.
-      </p>
-      <ul v-if="transactions.length" class="grid gap-2">
-        <li
-          v-for="row in transactions"
-          :key="row.transaction_id"
-          class="flex flex-wrap items-center gap-2"
-        >
-          <span
-            >Transaction {{ row.transaction_id }} · {{ row.ticker ?? 'Unknown ticker' }} ·
-            {{ row.trade_date }}</span
-          >
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            :aria-label="`Transaction details for ${row.transaction_id}`"
-            :disabled="orders.busy"
-            @click="orders.inspectProbe(row.transaction_id)"
-          >
-            {{
-              orders.probe === `transaction:${row.transaction_id}`
-                ? 'Checking…'
-                : 'Transaction details'
-            }}
-          </Button>
-        </li>
-      </ul>
       <p v-if="orders.probeResult" role="status">{{ orders.probeResult }}</p>
+      <details v-if="transactions.length">
+        <summary class="cursor-pointer font-medium">Transaction details (optional)</summary>
+        <ul class="grid gap-2">
+          <li
+            v-for="row in transactions"
+            :key="row.transaction_id"
+            class="flex flex-wrap items-center gap-2"
+          >
+            <span
+              >Transaction {{ row.transaction_id }} · {{ row.ticker ?? 'Unknown ticker' }} ·
+              {{ row.trade_date }}</span
+            >
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              :aria-label="`Transaction details for ${row.transaction_id}`"
+              :disabled="orders.busy"
+              @click="orders.inspectProbe('transaction', row.transaction_id)"
+            >
+              {{
+                orders.probe === `transaction:${row.transaction_id}`
+                  ? 'Checking…'
+                  : 'Transaction details'
+              }}
+            </Button>
+          </li>
+        </ul>
+      </details>
     </section>
     <section
       v-if="orders.inspection"

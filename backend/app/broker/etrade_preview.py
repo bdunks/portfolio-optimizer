@@ -11,7 +11,7 @@ import requests
 
 from app.db.models import canonical_decimal
 from app.domain.decimal_math import exact_sum
-from app.schemas import BrokerPreviewTerms, OrderLot, OrderReviewResponse, parse_exact_decimal
+from app.schemas import BrokerPreviewTerms, OrderReviewResponse, parse_exact_decimal
 from app.services.errors import AppError
 
 _TERMS = {"priceType": "MARKET", "marketSession": "REGULAR", "orderTerm": "GOOD_FOR_DAY"}
@@ -127,28 +127,21 @@ def _total(value: object, side: str) -> str | None:
     return canonical_decimal(amount)
 
 
-def _allocation(
+def _check_reported_lots(
     leg: dict[str, Any], review: OrderReviewResponse, blockers: list[str]
-) -> list[OrderLot] | None:
-    if review.side == "BUY":
-        if leg.get("lots") is not None:
-            raise ValueError
-        return None
+) -> None:
     if leg.get("lots") is None:
-        return None
+        return
+    if review.side == "BUY":
+        raise ValueError
     rows = leg["lots"]["lot"]
     if not isinstance(rows, list):
         raise TypeError
-    echoed = [
-        OrderLot(lot_id=_id(row["id"]), shares=canonical_decimal(_shares(row["size"])))
-        for row in rows
-    ]
-    actual = {lot.lot_id: Decimal(lot.shares) for lot in echoed}
+    actual = {_id(row["id"]): _shares(row["size"]) for row in rows}
     if len(actual) != len(rows) or actual != {
         lot.lot_id: Decimal(lot.shares) for lot in review.lots
     }:
         blockers.append("Broker lot IDs or quantities differ from the requested allocation.")
-    return echoed
 
 
 def _preview_time(value: object) -> datetime | None:
@@ -228,8 +221,8 @@ def _notices(
                 ):
                     blockers.append(f"Broker message {code}: shares or lot selection are at risk.")
                 elif receipt:
-                    # Only the documented creation notice is understood at placement.
-                    if code != "1026" or kind == "INFO_HOLD":
+                    # Creation and next-session review both acknowledge submission, not a fill.
+                    if code not in {"1026", "1027"} or kind == "INFO_HOLD":
                         raise ValueError
                 elif kind != "INFO":
                     blockers.append(f"Broker message {code} requires review.")
@@ -325,7 +318,7 @@ def verify_preview(
         fees = _estimate(order, leg, "estimatedFees")
         if value in {"0", "-0"}:
             raise ValueError
-        lots = _allocation(leg, review, blockers)
+        _check_reported_lots(leg, review, blockers)
         return preview_id, BrokerPreviewTerms(
             preview_time=preview_time,
             market_session="REGULAR",
@@ -335,7 +328,6 @@ def verify_preview(
             estimated_fees_usd=fees,
             estimated_total_usd=total,
             estimated_net_usd=None,
-            echoed_lots=lots,
             messages=messages,
             disclosures=disclosures,
             blockers=blockers,

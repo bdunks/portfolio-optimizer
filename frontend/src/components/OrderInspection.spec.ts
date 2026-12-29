@@ -143,13 +143,14 @@ it('shows the response type and displays broker markup as literal text', async (
   const read = {
     number: 1,
     at: '2026-01-02T12:00:00Z',
-    operation: 'preview',
-    request: 'POST /orders/preview',
+    operation: 'orders',
+    request: 'GET /v1/accounts/[account]/orders?count=100&status=EXECUTED',
     outcome: 'HTTP 400',
     content_type: 'text/html',
     body: '<b>Bad request</b>',
   };
   const html = await renderToString(createSSRApp(BrokerReadList, { reads: [read] }));
+  expect(html).toContain('orders · EXECUTED');
   expect(html).toContain('text/html');
   expect(html).toContain('&lt;b&gt;Bad request&lt;/b&gt;');
   expect(html).not.toContain(read.body);
@@ -174,7 +175,11 @@ it('inspects one probe at a time without a recording, and clears temporary reads
   vi.stubGlobal('fetch', request);
   try {
     expect(request).not.toHaveBeenCalled();
-    await Promise.all([store.inspectProbe('101'), store.inspectProbe(), store.check()]);
+    await Promise.all([
+      store.inspectProbe('transaction', '101'),
+      store.inspectProbe('fills'),
+      store.check(),
+    ]);
     expect(request).toHaveBeenCalledExactlyOnceWith(
       '/api/v1/debug/inspect/transaction?value=101',
       expect.objectContaining({ method: 'POST', cache: 'no-store' }),
@@ -183,7 +188,11 @@ it('inspects one probe at a time without a recording, and clears temporary reads
     expect(store.inspection).toEqual(reads);
     store.clearInspection();
     expect(store.inspection).toBeNull();
-    await store.inspectProbe();
+    await store.inspectProbe('compare');
+    expect(request).toHaveBeenLastCalledWith(
+      '/api/v1/debug/inspect/compare',
+      expect.objectContaining({ method: 'POST' }),
+    );
     expect(store.probeResult).toContain('probe failed');
   } finally {
     vi.unstubAllGlobals();
@@ -291,6 +300,7 @@ it('retains dated comparisons and marks only the failed order stale', async () =
     const beforeCheck = await renderDebug();
     expect(beforeCheck).toContain('App order submissions');
     expect(beforeCheck).toContain('Check lots &amp; open orders');
+    expect(beforeCheck).toContain('Compare executed orders &amp; fills');
     expect(beforeCheck).toMatch(/Individual fills\s*(?:<!--.*?-->)?<\/button>/);
     expect(beforeCheck).not.toContain('Transaction details for a');
 
@@ -386,6 +396,46 @@ it('only checks on request and keeps dated evidence after failed or empty checks
   expect(missing).toContain('No orders returned');
   expect(missing).toContain('Not returned on last check');
   expect(missing).not.toContain('Check connection');
+});
+
+it('offers deletion only for an eligible attempt and refreshes the local list after confirmation', async () => {
+  const pinia = createPinia();
+  const store = useOrderInspection(pinia);
+  const identity = {
+    run_id: 'plan',
+    basket_revision: 1,
+    leg_id: 'sale',
+    claimed_at: '2026-01-02T12:00:00.123456Z',
+  };
+  const attempt: OrderSubmission = {
+    ...identity,
+    ticker: 'AAA',
+    side: 'SELL',
+    shares: '0.125',
+    broker_order_id: null,
+    receipt_at: null,
+    observed_at: null,
+    filled: null,
+    status: 'May have been placed.',
+    notices: [],
+    can_delete_reservation: true,
+  };
+  const other = { ...attempt, leg_id: 'other', ticker: 'BBB', can_delete_reservation: false };
+  vi.mocked(api.getOrderSubmissions)
+    .mockResolvedValueOnce([attempt, other])
+    .mockResolvedValueOnce([other]);
+  const remove = vi.spyOn(api, 'deleteOrderReservation').mockResolvedValue();
+  try {
+    await store.loadSubmissions();
+    const html = await renderToString(createSSRApp(OrderInspection).use(pinia));
+    expect(html.match(/Delete reservation/g)).toHaveLength(1);
+    expect(remove).not.toHaveBeenCalled();
+    await store.deleteReservation(attempt);
+    expect(remove).toHaveBeenCalledExactlyOnceWith({ ...identity, confirmed_not_placed: true });
+    expect(store.submissions).toEqual([other]);
+  } finally {
+    remove.mockRestore();
+  }
 });
 
 it('re-reads durable submission evidence on Check status and keeps its dated partial fill on refresh failure', async () => {

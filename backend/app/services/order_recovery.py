@@ -1,5 +1,6 @@
 """Bound manual observations and local recovery. No broker access or settlement inference."""
 
+from datetime import UTC, datetime
 from decimal import Decimal
 from fractions import Fraction
 from typing import Literal, cast
@@ -13,6 +14,7 @@ from app.db.models import (
     OrderIntent,
     OrderLotContribution,
     OrderObservation,
+    OrderPreview,
     OrderTicket,
     OrderTicketLot,
     canonical_decimal,
@@ -22,9 +24,11 @@ from app.schemas import (
     BrokerOrderDetail,
     OrderActivityResponse,
     OrderCheckResponse,
+    OrderReservationDeletion,
     OrderSaleAccounting,
     OrderSubmission,
 )
+from app.services.errors import AppError
 from app.services.order_intent import record_observation
 
 _TERMINAL = {
@@ -123,10 +127,52 @@ def _sale_accounting(session: Session, intent: OrderIntent) -> OrderSaleAccounti
     )
 
 
-def list_submissions(session: Session) -> list[OrderSubmission]:
+def _deletable_reservations() -> Select[OrderIntent]:
+    return (
+        _submissions()
+        .join(OrderPreview, OrderPreview.client_order_id == OrderIntent.client_order_id)
+        .where(
+            OrderPreview.expires_at <= datetime.now(UTC),
+            OrderIntent.broker_order_id.is_(None),
+            OrderIntent.receipt_at.is_(None),
+            ~select(OrderObservation.id)
+            .where(OrderObservation.client_order_id == OrderIntent.client_order_id)
+            .exists(),
+            ~select(OrderLotContribution.lot_id)
+            .where(OrderLotContribution.client_order_id == OrderIntent.client_order_id)
+            .exists(),
+        )
+        .with_only_columns(OrderIntent)
+    )
+
+
+def delete_reservation(session: Session, request: OrderReservationDeletion) -> None:
+    intent = session.scalars(
+        _deletable_reservations().where(
+            OrderTicket.run_id == str(request.run_id),
+            OrderTicket.basket_revision == request.basket_revision,
+            OrderTicket.leg_id == request.leg_id,
+            OrderIntent.claimed_at == request.claimed_at,
+        )
+    ).one_or_none()
+    if not request.confirmed_not_placed or intent is None:
+        raise AppError(
+            "order_reservation_conflict",
+            "Cannot delete this reservation. Refresh submissions and verify the attempt at E*TRADE.",
+            status_code=409,
+        )
+    session.delete(intent)
+
+
+def list_submissions(session: Session, *, allow_deletion: bool) -> list[OrderSubmission]:
     """Recover without a run, connection or broker read. Never sum across observations."""
     transition = session.get(ManagedTransition, 1)
     results: dict[str, OrderSubmission] = {}
+    deletable = (
+        {intent.client_order_id for intent in session.scalars(_deletable_reservations())}
+        if allow_deletion
+        else set()
+    )
     for ticket, intent in session.execute(_submissions()):
         results[ticket.client_order_id] = OrderSubmission(
             run_id=ticket.run_id,
@@ -136,6 +182,7 @@ def list_submissions(session: Session) -> list[OrderSubmission]:
             ticker=ticket.ticker,
             shares=canonical_decimal(ticket.shares),
             claimed_at=intent.claimed_at,
+            can_delete_reservation=ticket.client_order_id in deletable,
             broker_order_id=intent.broker_order_id,
             receipt_at=intent.receipt_at,
             status="Submitted · pending"

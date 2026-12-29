@@ -3,12 +3,18 @@ import type { BrokerRead } from '@/services/debug-reads';
 import { formatEasternInstant } from '@/utils/date-display';
 
 defineProps<{ reads: BrokerRead[] }>();
+
+function label(read: BrokerRead) {
+  if (read.operation !== 'orders') return read.operation;
+  const filter = new URLSearchParams(read.request.split('?')[1]).get('status');
+  return filter ? `orders · ${filter}` : read.operation;
+}
 </script>
 
 <template>
   <details v-for="read in reads" :key="read.number" class="border-t open:[&>summary]:bg-accent">
     <summary class="cursor-pointer p-3">
-      <strong>#{{ read.number }} · {{ read.operation }}</strong> · {{ read.outcome }} ·
+      <strong>#{{ read.number }} · {{ label(read) }}</strong> · {{ read.outcome }} ·
       {{ formatEasternInstant(read.at) }}
     </summary>
     <code class="my-3 block">{{ read.request }}</code>

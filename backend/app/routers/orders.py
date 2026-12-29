@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, Query, Request, Response
 from sqlalchemy.orm import Session
 
 from app.broker.etrade_read import EtradeReadAdapter
@@ -15,13 +15,14 @@ from app.schemas import (
     OrderCheckResponse,
     OrderPreviewResponse,
     OrderReceipt,
+    OrderReservationDeletion,
     OrderReviewInput,
     OrderSubmission,
     PositionCheckResponse,
 )
 from app.services.errors import AppError
 from app.services.order_preview import request_preview
-from app.services.order_recovery import list_submissions, observe_orders
+from app.services.order_recovery import delete_reservation, list_submissions, observe_orders
 from app.services.order_submission import place_approved
 
 router = APIRouter()
@@ -32,7 +33,7 @@ session_dependency = Depends(get_session)
 
 @debug_router.post("/api/v1/debug/inspect/{action}")
 def inspect_order(
-    action: Literal["orders", "position", "funding", "activity", "fills", "transaction"],
+    action: Literal["orders", "position", "funding", "activity", "compare", "fills", "transaction"],
     request: Request,
     value: str = Query(default="", max_length=128),
     runtime: AppRuntime = runtime_dependency,
@@ -66,6 +67,8 @@ def inspect_order(
                 case "activity":
                     with runtime.session_factory() as session:
                         result = check_activity(value, runtime, session)
+                case "compare":
+                    result = broker.compare_order_filters()
                 case "fills" | "transaction":
                     result = broker.inspect_order_probe(value if action == "transaction" else None)
         except AppError as exc:
@@ -83,9 +86,32 @@ def inspect_order(
 
 
 @router.get("/api/v1/orders/submissions", responses=API_ERROR_RESPONSES)
-def submissions(session: Session = session_dependency) -> list[OrderSubmission]:
+def submissions(
+    session: Session = session_dependency, runtime: AppRuntime = runtime_dependency
+) -> list[OrderSubmission]:
     with session.begin():
-        return list_submissions(session)
+        return list_submissions(session, allow_deletion=not runtime.active_placements)
+
+
+@router.post(
+    "/api/v1/orders/delete-reservation",
+    status_code=204,
+    response_class=Response,
+    responses=API_ERROR_RESPONSES,
+)
+def delete_order_reservation(
+    payload: OrderReservationDeletion, runtime: AppRuntime = runtime_dependency
+) -> Response:
+    with runtime.session_factory.begin() as session:
+        session.connection(execution_options={"sqlite_begin_mode": "IMMEDIATE"})
+        if runtime.active_placements:
+            raise AppError(
+                "order_placement_pending",
+                "Wait for order submission to finish, then refresh submissions.",
+                status_code=409,
+            )
+        delete_reservation(session, payload)
+    return Response(status_code=204)
 
 
 @router.post("/api/v1/orders/check", responses=API_ERROR_RESPONSES)
@@ -154,4 +180,10 @@ def submit_order(
     payload: OrderApproval,
     runtime: AppRuntime = runtime_dependency,
 ) -> OrderReceipt:
-    return OrderReceipt(broker_order_id=place_approved(runtime, leg_id, payload))
+    # A committed intent is visible while the single broker POST can still be in flight.
+    attempt = object()
+    runtime.active_placements.add(attempt)
+    try:
+        return OrderReceipt(broker_order_id=place_approved(runtime, leg_id, payload))
+    finally:
+        runtime.active_placements.remove(attempt)

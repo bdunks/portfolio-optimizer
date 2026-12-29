@@ -6,7 +6,7 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
-from unittest.mock import Mock, create_autospec
+from unittest.mock import Mock, create_autospec, patch
 from uuid import uuid4
 
 import pytest
@@ -122,7 +122,6 @@ def ticket(
                 estimated_commission_usd=None,
                 estimated_fees_usd="0.01",
                 estimated_net_usd=None,
-                echoed_lots=None,
                 messages=["Review this estimate"],
                 disclosures=[],
                 blockers=["Unverified terms"],
@@ -183,6 +182,27 @@ def _approve(ticket: Ticket) -> dict[str, object]:
     }
 
 
+def test_cannot_delete_reservation_during_placement(ticket: Ticket) -> None:
+    client, broker, url, _ = ticket
+    approval = _approve(ticket)
+
+    def delayed_post(*args: object, **kwargs: object) -> None:
+        with patch("app.services.order_recovery.datetime") as clock:
+            clock.now.return_value = datetime.now(UTC) + timedelta(minutes=5)
+            (row,) = client.get("/api/v1/orders/submissions").json()
+            assert not row["can_delete_reservation"]
+            request = {
+                key: row[key] for key in ("run_id", "basket_revision", "leg_id", "claimed_at")
+            }
+            request["confirmed_not_placed"] = True
+            assert client.post("/api/v1/orders/delete-reservation", json=request).status_code == 409
+        raise requests.Timeout
+
+    broker.post_placement.side_effect = delayed_post
+    assert client.post(url.replace("/preview", "/submit"), json=approval).is_success
+    broker.post_placement.assert_called_once()
+
+
 def test_request_id_cannot_be_reused_for_another_preview(ticket: Ticket) -> None:
     client, broker, url, identity = ticket
     approval = _approve(ticket)
@@ -219,8 +239,10 @@ def test_individual_approval_and_recovery(ticket: Ticket, outcome: str) -> None:
     review, client_id, account, _ = broker.preview_order.call_args.args
     order = json.loads(json.dumps(equity_ticket(review, client_id)["Order"]))
     if review.side == "SELL":
-        leg = order[0]["Instrument"][0]
-        leg["lots"] = {"lot": leg.pop("Lots")["Lot"]}
+        del order[0]["Instrument"][0]["Lots"]
+        order[0]["messages"] = {
+            "Message": [{"type": "WARNING", "code": 1027, "description": "Queued for review"}]
+        }
     transport.responses.append(
         requests.Timeout()
         if outcome == "lost"

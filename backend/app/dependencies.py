@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Generator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import cast
 
@@ -57,6 +57,7 @@ class AppRuntime:
     publication_hook: Callable[[], None] | None
     optimizer_operations: OptimizerOperations
     sync_operations: SyncOperations
+    active_placements: set[object] = field(default_factory=set)
 
 
 def get_runtime(request: Request) -> AppRuntime:

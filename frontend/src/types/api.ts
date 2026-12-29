@@ -74,7 +74,6 @@ export type BrokerPreviewTerms = {
   "estimated_fees_usd": string | null;
   "estimated_total_usd"?: string | null;
   "estimated_net_usd": string | null;
-  "echoed_lots": Array<OrderLot> | null;
   "messages": Array<string>;
   "disclosures": Array<string>;
   "blockers": Array<string>;
@@ -418,6 +417,14 @@ export type OrderReceipt = {
   "broker_order_id": string | null;
 };
 
+export type OrderReservationDeletion = {
+  "run_id": string;
+  "basket_revision": number;
+  "leg_id": string;
+  "claimed_at": string;
+  "confirmed_not_placed": boolean;
+};
+
 export type OrderReviewInput = {
   "run_id": string;
   "basket_revision": number;
@@ -463,6 +470,7 @@ export type OrderSubmission = {
   "observed_at": string | null;
   "notices": Array<string>;
   "sale_accounting"?: OrderSaleAccounting | null;
+  "can_delete_reservation"?: boolean;
 };
 
 export type OrderTransaction = {
@@ -1386,6 +1394,21 @@ export interface ApiOperations {
     request: never;
     responses: {
       "200": Array<OrderSubmission>;
+      "403": ErrorEnvelope;
+      "404": ErrorEnvelope;
+      "409": ErrorEnvelope;
+      "422": ErrorEnvelope;
+      "500": ErrorEnvelope;
+      "502": ErrorEnvelope;
+      "503": ErrorEnvelope;
+    };
+  };
+  "POST /api/v1/orders/delete-reservation": {
+    path: Record<never, never>;
+    query: Record<never, never>;
+    request: OrderReservationDeletion;
+    responses: {
+      "204": void;
       "403": ErrorEnvelope;
       "404": ErrorEnvelope;
       "409": ErrorEnvelope;

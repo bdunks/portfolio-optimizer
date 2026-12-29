@@ -444,6 +444,42 @@ def test_order_activity_requires_current_order_before_reading_history() -> None:
     )
 
 
+def test_compare_order_filters_keeps_split_rows_without_reading_transactions(
+    tmp_path: Path,
+) -> None:
+    def row(quantity: str) -> dict[str, object]:
+        return {
+            "orderId": 123,
+            "OrderDetail": [{"status": "EXECUTED", "Instrument": [{"filledQuantity": quantity}]}],
+        }
+
+    adapter, transport = _adapter(
+        [
+            _response(_account_payload()),
+            _response({"OrdersResponse": {"Order": [row("1.125")]}}),
+            _response({"OrdersResponse": {"Order": [row("1"), row("0.125")]}}),
+        ]
+    )
+    adapter.recorder = Recorder(tmp_path / "reads")
+    app = FastAPI()
+    app.include_router(debug_router)
+    app.state.runtime = SimpleNamespace(broker=adapter)
+    reply = TestClient(app).post("/api/v1/debug/inspect/compare")
+    reply.raise_for_status()
+    payload = reply.json()
+    assert "error" not in payload
+    calls = _api_calls(transport)
+    assert len(calls) == 3
+    assert [urlsplit(call.url or "").query for call in calls[1:]] == [
+        "count=100&status=EXECUTED",
+        "count=100&status=INDIVIDUAL_FILLS",
+    ]
+    account, executed, fills = payload["reads"]
+    assert account["operation"] == "accounts"
+    assert json.loads(executed["body"])["OrdersResponse"]["Order"] == [row("1.125")]
+    assert json.loads(fills["body"])["OrdersResponse"]["Order"] == [row("1"), row("0.125")]
+
+
 @pytest.mark.parametrize("recording", [False, True])
 def test_inspect_individual_fills_uses_bound_order_filter(tmp_path: Path, recording: bool) -> None:
     first = {"Order": [{"orderId": 1}, {"orderId": 1}], "marker": "more"}

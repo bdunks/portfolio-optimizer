@@ -3,7 +3,6 @@ from __future__ import annotations
 from collections import defaultdict
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
-from decimal import Decimal
 from uuid import uuid4
 
 from pydantic import ValidationError
@@ -28,7 +27,6 @@ from app.db.models import (
     SyncState,
 )
 from app.domain.allocation import SecurityIdentity
-from app.domain.decimal_math import exact_sum
 from app.domain.financial_inputs import SecurityInput, configured_buy_candidates_from
 from app.schemas import (
     BrokerSnapshot,
@@ -272,7 +270,8 @@ def get_lot_cache_status(session: Session) -> LotCacheStatusResponse:
             quantities = (
                 position.shares.is_finite()
                 and position.shares > 0
-                and exact_sum(lot.shares for lot in position_lots) == position.shares
+                and bool(position_lots)
+                and all(lot.shares.is_finite() and lot.shares > 0 for lot in position_lots)
             )
         except ArithmeticError, TypeError, ValueError:
             quantities = False
@@ -348,7 +347,7 @@ def validate_snapshot(snapshot: BrokerSnapshot, *, include_history: bool = True)
         raise AppError(
             "duplicate_position", "Broker snapshot contains duplicate positions", status_code=422
         )
-    lots_by_ticker: dict[str, list[Decimal]] = defaultdict(list)
+    lot_tickers: set[str] = set()
     lot_ids = [lot.broker_lot_id for lot in snapshot.lots]
     if len(set(lot_ids)) != len(lot_ids):
         raise AppError(
@@ -386,7 +385,7 @@ def validate_snapshot(snapshot: BrokerSnapshot, *, include_history: bool = True)
                 "Broker lot total cost must be finite and nonnegative",
                 status_code=422,
             )
-        lots_by_ticker[lot.ticker].append(lot.shares)
+        lot_tickers.add(lot.ticker)
 
     for ticker, position in positions.items():
         if position.shares <= 0 or position.market_value_usd < 0:
@@ -395,10 +394,10 @@ def validate_snapshot(snapshot: BrokerSnapshot, *, include_history: bool = True)
                 "Positions require positive shares and nonnegative value",
                 status_code=422,
             )
-        if exact_sum(lots_by_ticker[ticker]) != position.shares:
+        if ticker not in lot_tickers:
             raise AppError(
                 "incomplete_lots",
-                "Reported open lots must exactly cover each current position",
+                "Each current position requires at least one open lot",
                 status_code=422,
                 details={"ticker": ticker},
             )

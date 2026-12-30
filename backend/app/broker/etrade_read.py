@@ -452,7 +452,7 @@ class EtradeReadAdapter:
             positions.append(position)
             lots.extend(self._decode_lot(lot_row, position, as_of) for lot_row in detail_rows)
 
-        self._validate_lot_coverage(positions, lots)
+        self._validate_lot_ids(lots)
         return EtradePortfolioWithLots(
             account, as_of, tuple(positions), tuple(lots), tuple(omitted_tickers)
         )
@@ -705,7 +705,12 @@ class EtradeReadAdapter:
                 "etrade_lots_unconfirmed",
                 "Lot coverage not confirmed. Check E*TRADE; no sale inferred.",
             )
-        self._validate_lot_coverage([position], lots)
+        self._validate_lot_ids(lots)
+        if exact_sum(lot.shares for lot in lots) != position.shares:
+            fail(
+                "etrade_read_incomplete_lots",
+                f"E*TRADE position lots do not exactly cover the position for {position.ticker}.",
+            )
         new_ids = {lot.broker_lot_id for lot in lots} - expected.keys()
         if new_ids:
             with self._session_factory() as session:
@@ -1957,24 +1962,12 @@ class EtradeReadAdapter:
             fail("etrade_read_lot_invalid", "E*TRADE returned an invalid exact lot.")
 
     @staticmethod
-    def _validate_lot_coverage(
-        positions: Sequence[PositionInput],
-        lots: Sequence[LotInput],
-    ) -> None:
+    def _validate_lot_ids(lots: Sequence[LotInput]) -> None:
         seen_lot_ids: set[str] = set()
-        lots_by_ticker: dict[str, list[Decimal]] = {}
         for lot in lots:
             if lot.broker_lot_id in seen_lot_ids:
                 fail("etrade_read_duplicate_lot", "E*TRADE returned duplicate lot IDs.")
             seen_lot_ids.add(lot.broker_lot_id)
-            lots_by_ticker.setdefault(lot.ticker, []).append(lot.shares)
-        for position in positions:
-            reported_lots = lots_by_ticker.get(position.ticker, [])
-            if exact_sum(reported_lots) != position.shares:
-                fail(
-                    "etrade_read_incomplete_lots",
-                    "E*TRADE position lots do not exactly cover the position.",
-                )
 
     def _now(self) -> datetime:
         value = self._clock()

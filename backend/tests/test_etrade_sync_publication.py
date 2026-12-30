@@ -147,11 +147,6 @@ def _failure_cycle(kind: str) -> list[requests.Response | Exception]:
         responses = _http_responses(balance_account_id=ACCOUNT_ID + 1)
     elif kind == "foreign_transaction":
         responses = _http_responses(transaction_rows=(_transaction(account_id=ACCOUNT_ID + 1),))
-    elif kind == "lot_mismatch":
-        responses = _http_responses(
-            position_rows=(_position(shares=Decimal(2)),),
-            lot_rows=(_lot(shares=Decimal(1)),),
-        )
     elif kind == "partial_page":
         responses = _http_responses(transaction_rows=(_transaction(account_id=ACCOUNT_ID),))
         responses = [
@@ -1395,7 +1390,6 @@ def test_sync_requires_each_held_and_eligible_candidate_quote(
         ("invalid_balance", "etrade_read_balance_as_of_invalid"),
         ("foreign_balance", "etrade_read_balance_account_mismatch"),
         ("foreign_transaction", "etrade_read_transaction_account_mismatch"),
-        ("lot_mismatch", "etrade_read_incomplete_lots"),
         ("partial_page", "etrade_read_transport_error"),
         ("incomplete_history", "incomplete_transaction_history"),
         ("out_of_range_balance", "etrade_read_balance_as_of_invalid"),

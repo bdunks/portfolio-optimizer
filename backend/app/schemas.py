@@ -753,6 +753,7 @@ class PortfolioReadyResponse(StrictModel):
     prices_updated_at: datetime | None = None
     unrefreshed_tickers: list[str] = Field(default_factory=list)
     unpriced_tickers: list[str] = Field(default_factory=list)
+    unpriced_candidates: list[str] = Field(default_factory=list)
     position_count: int
     positions: list[PositionResponse]
     unassigned_tickers: list[str]

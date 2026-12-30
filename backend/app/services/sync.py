@@ -58,7 +58,7 @@ def _eligible_etrade_candidates(session: Session, policy: Policy) -> set[str]:
 
 
 def _fetch_etrade_quotes(
-    broker: EtradeReadAdapter, symbols: set[str], *, allow_partial: bool = False
+    broker: EtradeReadAdapter, symbols: set[str], *, required: set[str]
 ) -> tuple[list[SnapshotQuoteInput], list[str]]:
     tickers = sorted(symbols)
     if not tickers:
@@ -93,7 +93,7 @@ def _fetch_etrade_quotes(
         or len(accepted_records) != len(accepted_tickers)
         or not (accepted_tickers | failed) <= requested
         or bool(accepted_tickers & failed)
-        or (affected and not allow_partial)
+        or not required <= accepted_tickers
     ):
         raise AppError(
             "etrade_sync_quote_unavailable",
@@ -192,7 +192,7 @@ def refresh_prices(
             )
         }
 
-    quotes, unrefreshed = _fetch_etrade_quotes(broker, set(holdings), allow_partial=True)
+    quotes, unrefreshed = _fetch_etrade_quotes(broker, set(holdings), required=set())
     with factory.begin() as session:
         session.connection(execution_options={"sqlite_begin_mode": "IMMEDIATE"})
         _assert_pricing_base(session, base)
@@ -528,7 +528,7 @@ def _record_failure(
                 details={
                     "scope": scope,
                     "code": code,
-                    "message": summary[:300],
+                    "message": summary[:500],
                     "attempt_started_at": started_at.isoformat(),
                     "status_ignored": status_ignored,
                 },
@@ -794,6 +794,7 @@ def sync_portfolio(
         )
 
     omitted_tickers: tuple[str, ...] = ()
+    unpriced_candidates: list[str] = []
     try:
         if scope != "all" and not isinstance(broker, EtradeReadAdapter):
             raise AppError("broker_unavailable", "Scoped sync requires E*TRADE", status_code=503)
@@ -819,7 +820,9 @@ def sync_portfolio(
                     candidates = _eligible_etrade_candidates(session, policy) if policy else set()
                 held = {position.ticker for position in snapshot.positions}
                 report("Reading quotes")
-                quotes, _ = _fetch_etrade_quotes(broker, held | candidates)
+                quotes, unpriced_candidates = _fetch_etrade_quotes(
+                    broker, held | candidates, required=held
+                )
                 snapshot = snapshot.model_copy(
                     update={
                         "quotes": quotes,
@@ -942,6 +945,11 @@ def sync_portfolio(
                         "source": account.source,
                         "coverage": coverage,
                         **counts,
+                        **(
+                            {"unpriced_candidates": unpriced_candidates}
+                            if unpriced_candidates
+                            else {}
+                        ),
                     },
                 )
             )

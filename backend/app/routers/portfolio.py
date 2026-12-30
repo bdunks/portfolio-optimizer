@@ -11,7 +11,12 @@ from app.broker.etrade_read import EtradeReadAdapter
 from app.db.models import Account, Policy, SyncState
 from app.dependencies import AppRuntime, get_runtime, get_session
 from app.domain.decimal_math import exact_difference
-from app.domain.portfolio_accounting import evaluate_portfolio, position_market_value
+from app.domain.financial_inputs import configured_buy_candidates
+from app.domain.portfolio_accounting import (
+    evaluate_portfolio,
+    planning_mark_fraction_from_inputs,
+    position_market_value,
+)
 from app.domain.trade_dates import resolve_proposed_trade_date
 from app.routers.responses import API_ERROR_RESPONSES
 from app.schemas import (
@@ -183,6 +188,14 @@ def portfolio(
         ),
         "portfolio_total_usd": str(portfolio_total) if portfolio_total is not None else None,
         "unpriced_tickers": sorted(unpriced),
+        "unpriced_candidates": sorted(
+            candidate.ticker
+            for candidate in configured_buy_candidates(inputs)
+            if inputs.position_for(candidate.ticker) is None
+            and planning_mark_fraction_from_inputs(inputs, candidate.ticker) is None
+        )
+        if inputs.uses_etrade_market_quotes
+        else [],
         "prices_updated_at": state.prices_updated_at if state else None,
         "unrefreshed_tickers": list(state.unrefreshed_tickers) if state else [],
         "position_count": len(positions),

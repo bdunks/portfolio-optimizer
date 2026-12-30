@@ -609,6 +609,7 @@ export type PortfolioReadyResponse = {
   "prices_updated_at"?: string | null;
   "unrefreshed_tickers"?: Array<string>;
   "unpriced_tickers"?: Array<string>;
+  "unpriced_candidates"?: Array<string>;
   "position_count": number;
   "positions": Array<PositionResponse>;
   "unassigned_tickers": Array<string>;

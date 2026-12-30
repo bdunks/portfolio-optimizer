@@ -662,10 +662,8 @@ def test_duplicate_foreign_malformed_and_batch_cap_responses_fail_closed() -> No
     malformed_reader, _, _ = _adapter(
         [_response(_quote_payload({"Product": {"symbol": "AAA"}, "Fundamental": {}}))]
     )
-    _raise_code(
-        lambda: malformed_reader.get_quotes([_position("AAA")], []),
-        "etrade_read_quote_price_missing",
-    )
+    coverage = malformed_reader.get_quotes([_position("AAA")], [])
+    assert coverage.unusable_symbols == ("AAA",)
 
     bad_price_reader, _, _ = _adapter(
         [

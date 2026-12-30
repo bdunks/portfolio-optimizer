@@ -560,6 +560,17 @@ it.each([
   expect(html).not.toContain('within its policy range');
 });
 
+it('shows transaction details from the last failed sync and unavailable buy prices', async () => {
+  const portfolio = holdingsReport();
+  portfolio.sync.last_error_code = 'incomplete_transaction_history';
+  portfolio.sync.last_error_summary =
+    "Unsupported transaction 'Assignment' on 2026-11-10, AAA, quantity 3";
+  portfolio.unpriced_candidates = ['ITOT'];
+  const html = await renderOverview();
+  expect(html).toContain('2026-11-10, AAA, quantity 3');
+  expect(html).toContain('Missing BUY prices: ITOT');
+});
+
 it('distinguishes verified input conflicts from a newer transient sync failure', async () => {
   const portfolio = holdingsReport();
   portfolio.sync.last_error_code = 'etrade_sync_policy_changed';

@@ -448,7 +448,7 @@ class EtradeReadAdapter:
                 omitted_tickers.append(position.ticker)
                 continue
 
-            detail_rows = self._position_lot_rows(detail_payload)
+            detail_rows = self._position_lot_rows(detail_payload, position)
             if not detail_rows:
                 logger.warning(
                     "Omitting E*TRADE holding ticker=%s because E*TRADE returned no tax lots (missing or empty detail)",
@@ -773,15 +773,10 @@ class EtradeReadAdapter:
         if payload is None:
             return []
         root = as_mapping(payload, "position lots")
-        rows = self._position_lot_rows(root) or []
+        rows = self._position_lot_rows(root, position) or []
         wrapper = _optional_mapping(root.get("PositionLotsResponse"))
         for row in (root, wrapper, *rows):
             check_account(row, account)
-            if (
-                "positionId" in row
-                and identifier(row["positionId"], "position ID", maximum=19) != position_id
-            ):
-                fail("etrade_position_mismatch", "E*TRADE returned a different position.")
             for product in (
                 row,
                 _optional_mapping(row.get("Product")),
@@ -1585,9 +1580,7 @@ class EtradeReadAdapter:
         if "Fundamental" not in row:
             fail("etrade_read_quotes_malformed", "E*TRADE quote prices are missing.")
         fields = as_mapping(row["Fundamental"], "quote prices")
-        if "lastTrade" not in fields:
-            fail("etrade_read_quote_price_missing", "E*TRADE quote last trade is missing.")
-        raw_last = fields["lastTrade"]
+        raw_last = fields.get("lastTrade")
         last = None if raw_last is None else decimal_value(raw_last, "quote last trade")
         status_source = row.get("quoteStatus")
         timestamp_source = row.get("dateTimeUTC")
@@ -1881,49 +1874,47 @@ class EtradeReadAdapter:
         markers = _page_markers(wrapper, page_number)
         return rows, markers
 
-    def _position_lot_rows(self, payload: object | None) -> list[dict[str, object]] | None:
+    def _position_lot_rows(
+        self, payload: object | None, position: PositionInput
+    ) -> list[dict[str, object]] | None:
         if payload is None:
             return None
         root = as_mapping(payload, "position lots response")
         wrapper = root.get("PositionLotsResponse")
-        if wrapper is None:
-            if "data" in root:
-                fail(
-                    "etrade_read_response_malformed", "E*TRADE position-lot response is malformed."
-                )
-            return None
-        response = as_mapping(wrapper, "position lots response")
+        if wrapper is None and "data" in root:
+            fail("etrade_read_response_malformed", "E*TRADE position-lot response is malformed.")
+        response = as_mapping(wrapper, "position lots response") if wrapper is not None else {}
         lot_value = response.get("PositionLot")
-        if lot_value is None:
-            if response.get("positionLot") is not None:
-                fail("etrade_read_lots_missing", "E*TRADE position-lot response is incomplete.")
-            return None
-        if lot_value == []:
-            return []
-        return as_rows(lot_value, "position lot")
+        if lot_value is None and response.get("positionLot") is not None:
+            fail("etrade_read_lots_missing", "E*TRADE position-lot response is incomplete.")
+        rows = [] if lot_value is None or lot_value == [] else as_rows(lot_value, "position lot")
+        for row in (root, response, *rows):
+            if (
+                "positionId" in row
+                and identifier(row["positionId"], "position ID", maximum=19)
+                != position.broker_position_id
+            ):
+                fail(
+                    "etrade_position_mismatch",
+                    f"E*TRADE returned lots for a different position than {position.ticker}.",
+                )
+        return rows
 
     def _decode_position(self, row: Mapping[str, object], as_of: datetime) -> PositionInput:
         position_id = identifier(row.get("positionId"), "position ID", maximum=19)
         if _POSITION_ID.fullmatch(position_id) is None:
             fail("etrade_read_position_id_invalid", "E*TRADE returned an invalid position ID.")
-        product_values = [row[key] for key in ("Product", "product") if key in row]
-        if len(product_values) > 1 and any(
-            value != product_values[0] for value in product_values[1:]
-        ):
-            fail("etrade_read_field_conflict", "E*TRADE product fields conflict.")
-        product = _optional_mapping(product_values[0] if product_values else None)
-        symbol_values = [
-            value for value in (row.get("symbol"), product.get("symbol")) if value is not None
-        ]
-        if not symbol_values or any(value != symbol_values[0] for value in symbol_values[1:]):
-            fail("etrade_read_field_conflict", "E*TRADE position symbols are missing or conflict.")
-        if not isinstance(symbol_values[0], str) or not symbol_values[0].strip():
+        products = (_optional_mapping(row.get("Product")), _optional_mapping(row.get("product")))
+        sources = (row, *products)
+        ticker = _position_field(sources, "symbol")
+        if not isinstance(ticker, str):
             fail("etrade_read_field_missing", "E*TRADE position symbol is missing or invalid.")
-        ticker = symbol_values[0].strip().upper()
-        asset_type = _position_asset_type(product)
-        cusip = _first_optional_text(row, product, ("cusip",), "CUSIP")
-        isin = _first_optional_text(row, product, ("isin",), "ISIN")
-        product_id = _encode_product_id(_product_id(product))
+        asset_type = _position_asset_type(
+            {key: _position_field(products, key) for key in ("securityType", "securitySubType")}
+        )
+        cusip = optional_text(_position_field(sources, "cusip"), "CUSIP")
+        isin = optional_text(_position_field(sources, "isin"), "ISIN")
+        product_id = _encode_product_id(_product_id(_position_field(products, "productId")))
         try:
             position_input = PositionInput(
                 ticker=ticker,
@@ -2273,11 +2264,21 @@ def _decode_transaction_record(
     elif safe_other_type:
         transaction_kind = "OTHER"
     else:
-        coverage_issue = coverage_issue or (
+        issue = (
             f"unsupported transactionType {transaction_type_source[:80]!r}"
             if isinstance(transaction_type_source, str)
             else "transactionType is missing or not text"
         )
+        context = [f"trade date {trade_date}"]
+        if ticker:
+            context.append(f"ticker {ticker[:32]!r}")
+        if quantity is not None:
+            context.append(f"quantity {quantity}")
+        if amount is not None:
+            context.append(f"amount {amount}")
+        if coverage_issue:
+            context.append(coverage_issue)
+        coverage_issue = f"{issue} ({', '.join(context)})"
         wash_relevant = True
 
     transaction: TransactionInput | None = None
@@ -2393,20 +2394,21 @@ def _optional_mapping(value: object) -> Mapping[str, object]:
     return cast(Mapping[str, object], value)
 
 
-def _first_optional_text(
-    row: Mapping[str, object],
-    secondary: Mapping[str, object],
-    keys: tuple[str, ...],
-    field: str,
-) -> str | None:
-    first_values = [row[key] for key in keys if key in row]
-    second_values = [secondary[key] for key in keys if key in secondary]
-    values = first_values + second_values
-    if not values:
-        return None
-    if any(value != values[0] for value in values[1:]):
-        fail("etrade_read_field_conflict", f"E*TRADE {field} fields conflict.")
-    return optional_text(values[0], field)
+def _position_field(sources: Sequence[Mapping[str, object]], key: str) -> object | None:
+    result = None
+    for source in sources:
+        value = source.get(key)
+        if isinstance(value, str):
+            if not value.strip():
+                continue
+            if key != "productId":
+                value = value.strip().upper()
+        if value is None:
+            continue
+        if result is not None and value != result:
+            fail("etrade_read_field_conflict", f"E*TRADE position {key} fields conflict.")
+        result = value
+    return result
 
 
 def _normalize_symbol(value: object, field: str) -> str:
@@ -2469,13 +2471,10 @@ def _position_asset_type(product: Mapping[str, object]) -> Literal["EQUITY", "ET
         return "UNCLASSIFIED"
 
 
-def _product_id(product: Mapping[str, object]) -> BrokerProductId | None:
-    value = product.get("productId")
+def _product_id(value: object) -> BrokerProductId | None:
     if value is None:
         return None
     if isinstance(value, bool) or not isinstance(value, (str, int, Decimal, dict)):
-        fail("etrade_read_product_id_invalid", "E*TRADE product identity is invalid.")
-    if isinstance(value, str) and not value.strip():
         fail("etrade_read_product_id_invalid", "E*TRADE product identity is invalid.")
     return value
 

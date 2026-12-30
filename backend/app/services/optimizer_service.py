@@ -49,7 +49,6 @@ from app.domain.financial_inputs import (
     FinancialInputs,
     LotInput,
     PolicySettings,
-    configured_buy_candidates,
     financial_inputs_from_provenance,
     lot_basis_ratio,
     lot_basis_ratio_is_approximate,
@@ -127,7 +126,6 @@ def _assert_no_unclassified_current_holding(session: Session) -> None:
 
 def _unpriced_etrade_marks(inputs: FinancialInputs) -> list[str]:
     required = {row.ticker.upper() for row in inputs.positions}
-    required.update(candidate.ticker for candidate in configured_buy_candidates(inputs))
     return sorted(
         ticker
         for ticker in required
@@ -135,13 +133,11 @@ def _unpriced_etrade_marks(inputs: FinancialInputs) -> list[str]:
     )
 
 
-def _etrade_marks_unavailable(inputs: FinancialInputs, tickers: Sequence[str]) -> AppError:
+def _etrade_marks_unavailable(tickers: Sequence[str]) -> AppError:
     affected = sorted(set(tickers))
-    held = {position.ticker for position in inputs.positions}
-    action = "Prices" if set(affected) <= held else "Sync All"
     return AppError(
         "etrade_planning_mark_unavailable",
-        f"E*TRADE planning marks are missing or unusable for {', '.join(affected)}; run {action} before creating recommendations",
+        f"E*TRADE planning marks are missing or unusable for {', '.join(affected)}; run Prices before creating recommendations",
         status_code=422,
         details={"tickers": affected},
     )
@@ -353,7 +349,7 @@ def prepare_optimizer_run(
     if account.source.upper() == "ETRADE":
         unpriced_tickers = _unpriced_etrade_marks(source_inputs)
         if unpriced_tickers:
-            raise _etrade_marks_unavailable(source_inputs, unpriced_tickers)
+            raise _etrade_marks_unavailable(unpriced_tickers)
     _assert_no_unclassified_current_holding(session)
     effective_batch: dict[str, int | str | None] = {
         "mode": mode,

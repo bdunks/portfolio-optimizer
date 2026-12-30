@@ -43,6 +43,12 @@ const syncConflictCode = computed(() => {
   const code = store.actionState.syncPortfolio.error?.code ?? store.portfolio?.sync.last_error_code;
   return isPortfolioInputConflict(code) ? code : null;
 });
+const historyError = computed(() => {
+  const error = store.actionState.syncPortfolio.error;
+  const sync = store.portfolio?.sync;
+  if ((error?.code ?? sync?.last_error_code) !== 'incomplete_transaction_history') return null;
+  return error?.message ?? sync?.last_error_summary;
+});
 const omissions = computed(() => portfolio.value?.sync.omitted_tickers ?? []);
 const unpriced = computed(() => portfolio.value?.unpriced_tickers ?? []);
 const unrefreshed = computed(() => portfolio.value?.unrefreshed_tickers ?? []);
@@ -102,6 +108,11 @@ const incomplete = computed(
       <template v-else-if="store.actionState.syncPortfolio.error?.code === 'sync_interrupted'">
         <strong>Portfolio sync was interrupted.</strong> It was not restarted. Check the E*TRADE
         connection before retrying the sync.
+      </template>
+      <template v-else-if="historyError">
+        <strong>Transaction sync failed.</strong> {{ historyError }} Check the transaction in
+        E*TRADE. See <RouterLink to="/activity" class="inline-action">Activity</RouterLink> for
+        details.
       </template>
       <template v-else-if="syncConflictCode">
         <strong>{{
@@ -212,6 +223,12 @@ const incomplete = computed(
       >
       Choose Prices from the sync menu to value
       {{ unpriced.length === 1 ? 'this holding' : 'these holdings' }}. New plans need usable prices.
+    </AlertDescription>
+  </Alert>
+  <Alert v-if="portfolio?.unpriced_candidates?.length" class="notice caution" role="status">
+    <AlertDescription>
+      <strong>Missing BUY prices: {{ portfolio.unpriced_candidates.join(', ') }}.</strong>
+      New plans can run but cannot buy these funds. Choose Sync All to retry.
     </AlertDescription>
   </Alert>
   <Alert v-if="assignment?.unsupported.length || assignment?.unassigned.length" class="notice bad">

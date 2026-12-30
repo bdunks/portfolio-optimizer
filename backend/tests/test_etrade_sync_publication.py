@@ -1363,13 +1363,8 @@ def test_late_sync_failure_does_not_replace_newer_failure_status(
         engine.dispose()
 
 
-@pytest.mark.parametrize("missing", ["AAA", "VTI"])
-def test_sync_requires_each_held_and_eligible_candidate_quote(
-    app_factory: AppFactory, tmp_path: Path, missing: str
-) -> None:
-    partial = _response(
-        _quote_response(_quote("VTI" if missing == "AAA" else "AAA", timestamp=_epoch_seconds(NOW)))
-    )
+def test_sync_requires_each_held_quote(app_factory: AppFactory, tmp_path: Path) -> None:
+    partial = _response(_quote_response(_quote("VTI", timestamp=_epoch_seconds(NOW))))
     app, engine, _, transport, _ = _publication_app(
         app_factory, tmp_path, _successful_cycle(quote_failure=partial)
     )
@@ -1377,7 +1372,7 @@ def test_sync_requires_each_held_and_eligible_candidate_quote(
         with TestClient(app, base_url="http://localhost:8000") as client:
             activate_test_policy(client)
             synced = sync_result(client, failed=True)
-            assert synced["details"]["tickers"] == [missing]
+            assert synced["details"]["tickers"] == ["AAA"]
             assert client.get("/api/v1/portfolio").json()["status"] == "not_synced"
             assert urlsplit(transport.calls[-1].url or "").path == "/v1/market/quote/AAA,VTI"
     finally:
@@ -1432,7 +1427,8 @@ def test_failed_composed_publication_retains_all_prior_financial_rows(
             if kind == "incomplete_history":
                 assert failed["message"] == (
                     "E*TRADE transaction 'transaction-1': unsupported transactionType "
-                    "'Option Assignment'; current state was not changed"
+                    "'Option Assignment' (trade date 2026-11-10, ticker 'AAA', quantity 1, "
+                    "amount -10.25); current state was not changed"
                 )
             assert _financial_signature(factory) == before
             portfolio = client.get("/api/v1/portfolio").json()
@@ -1449,6 +1445,9 @@ def test_failed_composed_publication_retains_all_prior_financial_rows(
             failures = client.get("/api/v1/activity?event_type=sync&status=failed").json()
             assert failures["total"] == 1
             assert failures["items"][0]["details"]["code"] == expected_code
+            if kind == "incomplete_history":
+                assert failures["items"][0]["details"]["message"] == failed["message"]
+                assert portfolio["sync"]["last_error_summary"] == failed["message"]
     finally:
         engine.dispose()
 
@@ -2221,8 +2220,9 @@ def test_late_price_refresh_cannot_overwrite_newer_portfolio_or_prices(
         engine.dispose()
 
 
-def test_newly_configured_candidate_requires_another_sync(
-    app_factory: AppFactory, tmp_path: Path
+@pytest.mark.parametrize("configure_before_sync", [True, False])
+def test_unpriced_candidate_does_not_block_sync_or_planning(
+    app_factory: AppFactory, tmp_path: Path, configure_before_sync: bool
 ) -> None:
     position = _position()
     position["marketValue"] = Decimal(0)
@@ -2234,14 +2234,16 @@ def test_newly_configured_candidate_requires_another_sync(
     )
     try:
         with TestClient(app, base_url="http://localhost:8000") as client:
+            if configure_before_sync:
+                activate_test_policy(client, candidate_ticker="ITOT")
             sync_result(client)
-            activate_test_policy(client, candidate_ticker="ITOT")
-            created = start_fresh(client, HISTORY_END)
-            blocked = terminal_operation(client, created)
-            assert blocked["status"] == "failed"
-            assert blocked["reason"] == "etrade_planning_mark_unavailable"
-            assert blocked["details"]["tickers"] == ["ITOT"]
-            assert "Sync All" in blocked["message"]
-            assert urlsplit(transport.calls[-1].url or "").path == "/v1/market/quote/AAA"
+            if not configure_before_sync:
+                activate_test_policy(client, candidate_ticker="ITOT")
+            portfolio = client.get("/api/v1/portfolio").json()
+            assert portfolio["unpriced_candidates"] == ["ITOT"]
+            planned = terminal_operation(client, start_fresh(client, HISTORY_END))
+            assert planned["status"] == "completed", planned
+            expected = "AAA,ITOT" if configure_before_sync else "AAA"
+            assert urlsplit(transport.calls[-1].url or "").path == f"/v1/market/quote/{expected}"
     finally:
         engine.dispose()

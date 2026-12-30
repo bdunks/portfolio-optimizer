@@ -540,6 +540,41 @@ def test_missing_total_cost_fails_closed_and_absent_detail_is_omitted(
     assert "ticker=AAA" in caplog.text
 
 
+def test_position_aliases_ignore_unused_metadata_and_preserve_populated_identifiers() -> None:
+    position = _position("AAA", "101", Decimal(1), product_id=" ")
+    position.update(
+        symbol=" aaa ",
+        cusip=None,
+        product={"symbol": "AAA", "unused": True, "isin": " us1234567890 "},
+    )
+    reader, _, _, _ = _adapter(
+        [
+            _response(_accounts(_account("one"))),
+            _response(_portfolio(position)),
+            _response(_detail(_lot("lot-1", Decimal(1), total_cost=Decimal(5)))),
+        ]
+    )
+    (holding,) = reader.fetch_portfolio_with_lots().positions
+    assert holding.ticker == "AAA"
+    assert holding.cusip == "123456789"
+    assert holding.isin == "US1234567890"
+    assert holding.broker_product_id is None
+
+
+def test_sync_rejects_lots_for_another_position() -> None:
+    position = _position("AAA", "101", Decimal(1))
+    lot = _lot("lot-1", Decimal(1), total_cost=Decimal(5))
+    lot["positionId"] = 102
+    reader, _, _, _ = _adapter(
+        [
+            _response(_accounts(_account("one"))),
+            _response(_portfolio(position)),
+            _response(_detail(lot)),
+        ]
+    )
+    _raise_code(lambda: reader.fetch_portfolio_with_lots(), "etrade_position_mismatch")
+
+
 def test_duplicate_lot_and_position_ids_are_rejected() -> None:
     position = _position("AAA", "101", Decimal(2), inline_lots=[])
     duplicate_lots = _detail(

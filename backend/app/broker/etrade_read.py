@@ -85,9 +85,17 @@ _PAGE_SIZE = 200
 _MAX_PAGES = 100
 _TRANSACTION_PAGE_SIZE = 50
 _ACTIVITY_DETAIL_LIMIT = 5
-_MAX_QUOTE_SYMBOLS_PER_REQUEST = 25
+_MAX_QUOTE_SYMBOLS_PER_REQUEST = 50
 _MAX_QUOTE_BATCHES = 100
-_MIN_REQUEST_INTERVAL_SECONDS = 0.75
+# Minimum seconds from each previous request kind to the next kind (outer key).
+# All other GETs belong to Accounts, including balance and transaction pages.
+_REQUEST_GAPS = {
+    "accounts": {"accounts": 0.125, "position-lots": 0.125},
+    "position-lots": {"accounts": 0.125, "position-lots": 0.200},
+    "quotes": {"quotes": 0.100},
+    "orders": {"orders": 0.250, "order-post": 0.750},
+    "order-post": {"orders": 0.750, "order-post": 0.750},
+}
 _MAX_TRANSIENT_RETRIES = 2
 _RETRY_BACKOFF_SECONDS: tuple[float, ...] = (1.0, 2.0)
 _RETRYABLE_HTTP_STATUSES = frozenset({429, 502, 503, 504})
@@ -270,7 +278,7 @@ class EtradeReadAdapter:
         self._clock = clock or (lambda: datetime.now(UTC))
         self._monotonic_clock = monotonic_clock or time.monotonic
         self._sleep = sleep or time.sleep
-        self._last_request_start: float | None = None
+        self._last_start: dict[str, float] = {}
         self._pacing_lock = threading.Lock()
         if (history_start_date is None) != (history_end_date is None):
             raise ValueError("transaction history requires both explicit dates")
@@ -810,7 +818,7 @@ class EtradeReadAdapter:
         cached = self._preview_account
         if cached is None or cached[0] != login or login != self.preview_session_id():
             fail("etrade_preview_session", "E*TRADE session changed. Review again.", 409)
-        self._pace_request()
+        self._pace_request("order-post")
         return cached[1]
 
     def post_placement(
@@ -870,7 +878,7 @@ class EtradeReadAdapter:
             fail("etrade_preview_account", "Cannot verify the managed preview account.", 409)
         path = f"/accounts/{account.account_id_key}/orders/preview.json"
         # Preview is a single explicit POST, never part of the GET retry loop.
-        self._pace_request()
+        self._pace_request("order-post")
         with self._oauth.auth_for_read(expected_session_id=login) as session:
             if login != self.preview_session_id():
                 fail("etrade_preview_session", "E*TRADE session changed. Review again.", 409)
@@ -1654,11 +1662,10 @@ class EtradeReadAdapter:
         total_attempts = _MAX_TRANSIENT_RETRIES + 1
         response: requests.Response | None = None
         for attempt in range(total_attempts):
-            self._pace_request()
+            self._pace_request(operation)
             session = self._oauth.auth_for_read()
-            request_started: float | None = None
+            request_started = self._monotonic_clock()
             try:
-                request_started = self._monotonic_clock()
                 recorder = self.recorder
                 ticket = recorder.begin() if recorder else None
                 try:
@@ -1675,11 +1682,7 @@ class EtradeReadAdapter:
                 if recorder:
                     recorder.finish(ticket, operation, path, response)
             except requests.RequestException as exc:
-                elapsed_seconds = (
-                    self._monotonic_clock() - request_started
-                    if request_started is not None
-                    else 0.0
-                )
+                elapsed_seconds = self._monotonic_clock() - request_started
                 retryable = isinstance(exc, (requests.Timeout, requests.ConnectionError))
                 if retryable and attempt < _MAX_TRANSIENT_RETRIES:
                     backoff = _RETRY_BACKOFF_SECONDS[attempt]
@@ -1711,7 +1714,7 @@ class EtradeReadAdapter:
             finally:
                 session.close()
 
-            logger.info(
+            logger.debug(
                 "E*TRADE upstream: GET %s -> HTTP %d%s",
                 url,
                 response.status_code,
@@ -1789,16 +1792,24 @@ class EtradeReadAdapter:
         self._oauth.record_activity()
         return payload
 
-    def _pace_request(self) -> None:
-        with self._pacing_lock:
-            if self._last_request_start is not None:
-                while True:
-                    elapsed = self._monotonic_clock() - self._last_request_start
-                    remaining = _MIN_REQUEST_INTERVAL_SECONDS - elapsed
-                    if remaining <= 0:
-                        break
-                    self._sleep(remaining)
-            self._last_request_start = self._monotonic_clock()
+    def _pace_request(self, operation: str) -> None:
+        kind = operation if operation in _REQUEST_GAPS else "accounts"
+        while True:
+            with self._pacing_lock:
+                now = self._monotonic_clock()
+                deadline = max(
+                    (
+                        self._last_start[previous] + gap
+                        for previous, gap in _REQUEST_GAPS[kind].items()
+                        if previous in self._last_start
+                    ),
+                    default=now,
+                )
+                if now >= deadline:
+                    self._last_start[kind] = now
+                    return
+            # Another module can proceed while this caller waits.
+            self._sleep(deadline - now)
 
     @staticmethod
     def _balance_path(account_key: str) -> str:
@@ -1808,7 +1819,13 @@ class EtradeReadAdapter:
     @staticmethod
     def _quotes_path(symbols: Sequence[str]) -> str:
         encoded_symbols = ",".join(quote(symbol, safe="") for symbol in symbols)
-        query = urlencode((("detailFlag", "FUNDAMENTAL"),))
+        query = urlencode(
+            {
+                "detailFlag": "FUNDAMENTAL",
+                "skipMiniOptionsCheck": "true",
+                "overrideSymbolCount": "true",
+            }
+        )
         return f"/market/quote/{encoded_symbols}?{query}"
 
     def _transactions_path(

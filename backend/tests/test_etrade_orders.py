@@ -45,6 +45,7 @@ def test_check_orders_pages_only_on_bound_path_and_preserves_evidence() -> None:
         configured="bound",
     )
     result = reader.check_orders()
+    assert [t for _, t in transport.api_request_starts] == pytest.approx([0, 0, 0.25])
     assert result.observed_at == clock.now
     assert [row.order_id for row in result.orders] == ["1", "2"]
     detail = result.orders[0].details[0]

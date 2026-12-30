@@ -276,7 +276,7 @@ class EtradeOAuthService:
                 status_code=502,
                 details={"operation": operation, "upstream_status": response.status_code},
             )
-        logger.info("E*TRADE OAuth %s request completed (HTTP 200)", operation)
+        logger.debug("E*TRADE OAuth %s request completed (HTTP 200)", operation)
         return response
 
     def _auth(

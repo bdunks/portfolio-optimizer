@@ -77,6 +77,8 @@ def _path(path: str) -> str:
                 "instType",
                 "realTimeNAV",
                 "detailFlag",
+                "skipMiniOptionsCheck",
+                "overrideSymbolCount",
                 "status",
                 "storeId",
                 "marker",

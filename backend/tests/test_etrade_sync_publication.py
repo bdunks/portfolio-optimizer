@@ -887,7 +887,7 @@ def test_order_funding_checks_all_orders_and_only_ticket_quote_without_publishin
         calls = transport.calls[start:]
         assert len(calls) == 4
         assert all(call.method == "GET" for call in calls)
-        assert (calls[-1].url or "").endswith("/market/quote/BBB?detailFlag=FUNDAMENTAL")
+        assert (calls[-1].url or "").split("?")[0].endswith("/market/quote/BBB")
 
 
 def test_order_activity_widens_to_published_history_without_changing_snapshot(

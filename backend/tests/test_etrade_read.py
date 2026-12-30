@@ -3,7 +3,6 @@ from __future__ import annotations
 import logging
 from datetime import UTC, datetime
 from decimal import Decimal
-from itertools import pairwise
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -696,7 +695,7 @@ def test_undocumented_position_lot_casing_aliases_fail_closed(
     _raise_code(lambda: reader.fetch_portfolio_with_lots(), expected_code)
 
 
-def test_request_pacing_spans_all_operations_and_repeated_refreshes_with_request_duration() -> None:
+def test_account_pacing_includes_request_duration_across_pages_and_refreshes() -> None:
     pacing = FakePacingClock()
     first_page = _portfolio(
         [_position("AAA", "101", Decimal(1), inline_lots=[_lot("ignored-inline", Decimal(1))])],
@@ -726,9 +725,25 @@ def test_request_pacing_spans_all_operations_and_repeated_refreshes_with_request
     assert [lot.broker_lot_id for lot in first_result.lots] == ["lot-a", "lot-b"]
     assert [lot.broker_lot_id for lot in second_result.lots] == ["lot-c"]
     request_starts = [started_at for _, started_at in transport.api_request_starts]
-    assert request_starts == pytest.approx([0.0, 0.75, 1.5, 2.4, 3.15, 3.9, 4.65, 5.4])
-    assert all(later - earlier >= 0.75 for earlier, later in pairwise(request_starts))
-    assert pacing.sleeps == pytest.approx([0.65, 0.75, 0.5, 0.75, 0.75, 0.75])
+    assert request_starts == pytest.approx([0.0, 0.125, 0.25, 1.15, 1.4, 1.525, 1.65, 1.775])
+
+
+def test_consecutive_lot_reads_have_a_longer_interval_than_account_pages() -> None:
+    reader, _, transport, _ = _adapter(
+        [
+            _response(_accounts(_account("one"))),
+            _response(
+                _portfolio(
+                    [_position("AAA", "101", Decimal(1)), _position("BBB", "102", Decimal(1))]
+                )
+            ),
+            _response(_detail(_lot("lot-a", Decimal(1)))),
+            _response(_detail(_lot("lot-b", Decimal(1)))),
+        ],
+        pacing_clock=FakePacingClock(),
+    )
+    reader.fetch_portfolio_with_lots()
+    assert [t for _, t in transport.api_request_starts] == pytest.approx([0, 0.125, 0.25, 0.45])
 
 
 def test_transient_html_404_and_read_timeout_recover_with_bounded_backoff() -> None:

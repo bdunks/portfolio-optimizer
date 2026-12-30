@@ -203,11 +203,7 @@
                   <template #context>
                     <p class="m-0 flex items-center gap-1.5 text-xs text-muted-foreground">
                       <Info aria-hidden="true" class="size-3.5 shrink-0" />
-                      From the saved plan.<template
-                        v-if="reviewableOrders.includes(leg) && !submission(leg.leg_id)"
-                      >
-                        Preview to request these lots from E*TRADE.</template
-                      >
+                      From the saved plan.
                     </p>
                   </template>
                   <template #reminder="{ lot }">
@@ -314,7 +310,7 @@
               </Button>
             </div>
             <p v-if="leg.side === 'SELL'" class="m-0 text-xs text-muted-foreground">
-              Requested lots only. Final lot assignment is not verified here.
+              Verify final lot assignment at E*TRADE after the fill.
             </p>
             <p v-if="submission(leg.leg_id)?.notice" role="status" class="m-0 text-xs">
               {{ submission(leg.leg_id)?.notice }}

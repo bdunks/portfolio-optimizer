@@ -368,6 +368,7 @@ it('submits only the approved preview once and keeps a lost response visible', a
     'May have been placed. Do not resubmit.',
   );
 });
+
 it('shows all frozen lots in website order, separate proceeds, and routine details behind folds', async () => {
   const { leg, run, previewResponse: preview } = fixture('SELL');
   const sold = leg.selected_lots[0]!;
@@ -397,7 +398,7 @@ it('shows all frozen lots in website order, separate proceeds, and routine detai
   expect(html).toContain('03/12/2026');
   expect(html).toContain('48.125000');
   expect(html.indexOf('48.125000')).toBeLessThan(html.indexOf('50.123456'));
-  expect(html).toContain('Verify final lot assignment at E*TRADE after the fill');
+  expect(html).toContain(sold.broker_lot_id);
   expect(html).toMatch(/Est\. proceeds<\/dt><dd[^>]*>\$50\.06/);
   expect(html).toContain('Plan gain / loss');
   expect(html.indexOf('Broker requires attention.')).toBeLessThan(html.indexOf('<details'));

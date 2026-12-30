@@ -50,6 +50,11 @@ def _digest(*facts: object) -> str:
     return sha256(json.dumps(facts, sort_keys=True).encode()).hexdigest()
 
 
+def _review_digest(review: OrderReviewResponse) -> str:
+    # The broker instruction is bound to the ticket but excluded from the public response.
+    return _digest(review.model_dump(mode="json"), review.full_position_exit)
+
+
 def check_order_account(session: Session, account_key: str) -> None:
     account = session.get(Account, 1)
     if (
@@ -132,7 +137,7 @@ def begin_preview(
             transition_id=transition_id,
             transition_revision=transition.revision,
             session_id=session_id,
-            review_digest=_digest(review.model_dump(mode="json")),
+            review_digest=_review_digest(review),
             **review.model_dump(exclude={"lots"}),
         )
     )
@@ -158,6 +163,7 @@ def _binding(ticket: OrderTicket, preview_id: str, result: OrderPreviewResponse)
         "MARKET",
         "REGULAR",
         "GOOD_FOR_DAY",
+        result.review.full_position_exit,
         result.model_dump(mode="json"),
     )
 
@@ -170,7 +176,7 @@ def finish_preview(
     if (
         ticket is None
         or not preview_id.strip()
-        or ticket.review_digest != _digest(result.review.model_dump(mode="json"))
+        or ticket.review_digest != _review_digest(result.review)
         or session.get(OrderPreview, client_order_id) is not None
         or session.scalar(
             select(OrderPreview.client_order_id).where(OrderPreview.preview_id == preview_id)

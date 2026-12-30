@@ -25,7 +25,7 @@ The original drawing is historical. Use the one-dialog flow below for current be
 ### One order, one decision
 
 1. **Preview with E*TRADE** explicitly requests one fresh preview directly from the order row. Opening a plan and expanding lots stay local. Show pending or failure at the row. Changing terms, plan revision or session invalidates the preview. Filtering the row away closes the preview, never a submission.
-2. **Compare the order** in one dialog. Show positive proceeds or cost, fees and BUY funding or the requested SELL allocation. Use frozen availability, acquisition date, six-decimal adjusted cost/share, sale quantity, term and planned gain/loss. Show all lots or selected only. Preserve exact IDs, routine messages, disclosures and tax reminders in details. Missing echoes are routine, not broker verification. Keep blockers visible.
+2. **Compare the order** in one dialog. Show positive proceeds or cost, fees and BUY funding or the planned SELL allocation. Use frozen availability, acquisition date, six-decimal adjusted cost/share, sale quantity, term and planned gain/loss. Show all lots or selected only. Preserve exact IDs, routine messages, disclosures and tax reminders in details. Missing echoes are routine, not broker verification. Keep blockers visible.
 3. **Place SELL 12 QXAA** is the one affirmative action in a titled preview dialog. Show the managed account, quantity, price and terms, session, selected lots, saved plan date, reported estimates and fees, planned tax and wash context, broker messages and expiry before the buttons. Keep long analysis on the page. **Back to orders** or Escape dismisses before submission without sending. No preselected approval, extra blanket confirmation or auto-renewal. If the terms differ, expire or cannot be verified, remove Place. On expiry show **Refresh preview** in the same dialog; never renew or submit automatically.
 4. **Return to the same row.** On submission replace Place immediately with a pending state. Show the receipt and last known status inline, with **Check status**. Restore the same list position, filter and row focus. Closing or leaving cannot cancel the request. Never move focus to a new trade or open the next preview automatically.
 5. **Review another row** without a fill or sync prerequisite. Show funding dependencies so the owner can decide when to buy.
@@ -166,13 +166,15 @@ The preview displays the saved proposal, including any sale dependencies. Openin
 
 ### Individual previews and local recovery
 
-The server verifies the frozen instruction and managed account, saves the client ID and requests Preview Order once. Send the exact requested SELL lots without expecting the broker to return them. The server uses verified broker preview time plus three minutes and never extends it. No additional financial reads precede placement. The owner checks current conditions; a reported total does not guarantee fee coverage or a fill price.
+The server verifies the frozen instruction and managed account, saves the client ID and requests Preview Order once. For a full exit (`t-0336`), verify that the exact saved quantity and all selected allocations exhaust the frozen position and each lot. Send the saved quantity without `Lots` in both preview and placement. Keep the allocations locally. Send explicit lots on every other SELL. The broker may omit lot echoes. The server uses verified broker preview time plus three minutes and never extends it. No additional financial reads precede placement. The owner checks current conditions; a reported total does not guarantee fee coverage or a fill price.
 
 The server binds one run, revision and leg to a login and exact preview. Only the committed winner can sign one Place Order POST. A matching receipt with notice 1026 or 1027 is pending, not a fill or lot confirmation (`d-0128`). The owner verified requested lots online despite absent lot details in the responses. Check the actual allocation again after execution.
 
 An attempt without a matching receipt is uncertain. In Debug Tools the owner can confirm the original placement ID and time and recheck the bound order before linking (`d-0130`). Neither a restored backup nor a missing order proves non-placement. See [stop and reconcile](../backend/README.md#debug-tools).
 
 App order submissions distinguish cumulative fills from counted sales and remaining estimated gain holds. Check status reconciles completed sales as above; neither transaction diagnostics nor full sync posts gains or establishes settlement. This does not affect review, preview or placement eligibility.
+
+**Owner verification for full exits.** Check that current holdings and lot balances still match the plan before approval. For an independently intended full exit, compare the saved preview and placement locally for an identical quantity and absent `Lots`. Confirm order status and final lot allocation at E*TRADE. Preview success alone cannot establish whether this addresses sub-share placement failures. Keep partial fills reserved.
 
 ### Specific-lot risk
 

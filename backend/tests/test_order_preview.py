@@ -17,6 +17,7 @@ from fastapi.testclient import TestClient
 from app.broker.etrade_fields import EtradeAccountCandidate
 from app.broker.etrade_order import preview_body
 from app.broker.etrade_read import EtradeReadAdapter
+from app.domain.portfolio_accounting import LotAllocation
 from app.domain.trade_dates import current_eastern_trade_date
 from app.optimizer.core import OptimizerRequest, OptimizerResult
 from app.optimizer.runtime import StageReporter
@@ -41,10 +42,7 @@ type Ticket = tuple[TestClient, Mock, str, dict[str, object]]
 def _preview_basket(request: OptimizerRequest, report: StageReporter) -> OptimizerResult:
     result = _mixed_partial_stock_basket(request, report)
     sell, buy = result.legs
-    allocations = tuple(
-        replace(allocation, broker_lot_id=name)
-        for allocation, name in zip(sell.selected_lots, ("101", "102"), strict=True)
-    )
+    allocations = (LotAllocation("101", Decimal("10.75")), LotAllocation("102", Decimal("0.25")))
     return replace(result, legs=(replace(sell, selected_lots=allocations), buy))
 
 
@@ -57,7 +55,7 @@ def ticket(
 ) -> Iterator[Ticket]:
     day = current_eastern_trade_date()
     scenario = getattr(request, "param", "BUY")
-    sell = scenario == "SELL"
+    sell = scenario in {"SELL", "FULL", "PART", "POSITION_ONLY"}
     clock = (
         datetime(day.year, 1, 1, 5, tzinfo=UTC)
         if scenario != "BUY"
@@ -68,25 +66,31 @@ def ticket(
         if scenario == "UNMAPPABLE":
             app, client, _ = _mixed_estimate_app(app_factory, folder)
         elif sell:
+            holdings = [("101", "10.75", 1078, 540), ("102", "0.25", 26, 180)]
+            if scenario == "SELL":
+                holdings = [("101", "12", 1202, 540), ("102", "12", 1210, 180)]
+            elif scenario == "PART":
+                holdings.append(("103", "1", 100, 450))
+            position_size = sum((Decimal(size) for _, size, _, _ in holdings), Decimal(0))
+            if scenario == "POSITION_ONLY":
+                # The position endpoint can report less precision than remaining lot balances.
+                holdings[1] = ("102", "0.251", 26, 180)
             app, client = _app(
                 app_factory,
                 folder,
                 "sell.sqlite3",
                 holding="AAPL",
-                holding_shares=Decimal(24),
+                holding_shares=position_size,
                 snapshot_at=clock,
                 worker=_preview_basket,
                 lots=tuple(
                     lot(
                         lot_id=name,
-                        shares=Decimal(12),
+                        shares=Decimal(size),
                         total_cost=Decimal(cost),
                         acquired_ms=int((clock - timedelta(days=age)).timestamp()) * 1000,
                     )
-                    for name, cost, age in (
-                        ("101", 1202, 540),
-                        ("102", 1210, 180),
-                    )
+                    for name, size, cost, age in holdings
                 ),
             )
             activate_test_policy(client, candidate_ticker="ITOT", replacement_ticker="VTI")
@@ -101,7 +105,7 @@ def ticket(
         return app, client
 
     path = tmp_path / "preview.sqlite3"
-    trade_date = clock.date() if scenario == "SELL" else day
+    trade_date = clock.date() if sell else day
     run = plan_templates.copy_to(
         path, f"preview-{scenario.lower()}", build, trade_date=trade_date
     ).basket
@@ -290,6 +294,51 @@ def test_individual_approval_and_recovery(ticket: Ticket, outcome: str) -> None:
     assert saved["status"] == (
         "May have been placed. Do not resubmit." if outcome == "lost" else "Submitted · pending"
     )
+
+
+@pytest.mark.parametrize(
+    ("ticket", "full_exit"),
+    [("FULL", True), ("PART", False), ("SELL", False), ("POSITION_ONLY", False)],
+    indirect=["ticket"],
+)
+def test_only_full_exit_omits_lots_on_preview_and_placement(
+    ticket: Ticket, full_exit: bool
+) -> None:
+    client, broker, url, _ = ticket
+    approval = _approve(ticket)
+    review, client_id, _, _ = broker.preview_order.call_args.args
+    assert review.full_position_exit is full_exit
+    assert {lot.lot_id: Decimal(lot.shares) for lot in review.lots} == {
+        "101": Decimal("10.75"),
+        "102": Decimal("0.25"),
+    }
+    preview = json.loads(preview_body(review, client_id), parse_float=Decimal)[
+        "PreviewOrderRequest"
+    ]
+    instrument = preview["Order"][0]["Instrument"][0]
+    assert instrument["quantityType"] == "QUANTITY"
+    assert instrument["quantity"] == "11"
+    if full_exit:
+        assert "Lots" not in instrument
+    else:
+        assert instrument["Lots"]["Lot"] == [
+            {"id": 101, "size": Decimal("10.75")},
+            {"id": 102, "size": Decimal("0.25")},
+        ]
+    broker.post_placement.return_value = response(
+        {
+            "PlaceOrderResponse": {
+                "Order": preview["Order"],
+                "orderType": "EQ",
+                "accountId": "110",
+                "OrderIds": [{"orderId": 456}],
+            }
+        }
+    )
+    result = client.post(url.replace("/preview", "/submit"), json=approval)
+    assert result.json() == {"broker_order_id": "456"}
+    placement = json.loads(broker.post_placement.call_args.kwargs["data"], parse_float=Decimal)
+    assert placement["PlaceOrderRequest"]["Order"] == preview["Order"]
 
 
 @pytest.mark.parametrize("missing", [True, False])

@@ -458,6 +458,7 @@ class OrderLot(StrictModel):
 class OrderReviewResponse(StrictModel):
     side: Literal["BUY", "SELL"]
     lots: list[OrderLot]
+    full_position_exit: bool = Field(exclude=True)
     estimated_gain_usd: str | None
     run_id: str
     basket_revision: int

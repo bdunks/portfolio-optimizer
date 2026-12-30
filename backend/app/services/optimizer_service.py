@@ -2535,10 +2535,18 @@ def _ticket(
         )
     ) or (side == "BUY" and lots):
         raise _saved_input_error()
+    position = inputs.position_for(ticker) if side == "SELL" else None
+    full_position_exit = (
+        position is not None
+        and row.shares == position.shares
+        and {lot.broker_lot_id: lot.shares for lot in lots}
+        == {lot.broker_lot_id: lot.shares for lot in inputs.lots if lot.ticker == ticker}
+    )
     quote = inputs.quote_for(ticker)
     return OrderReviewResponse(
         side=side,
         lots=[OrderLot(lot_id=lot.broker_lot_id, shares=str(lot.shares)) for lot in lots],
+        full_position_exit=full_position_exit,
         estimated_gain_usd=canonical_decimal(
             exact_sum((row.net_st_realized_usd, row.net_lt_realized_usd))
         )

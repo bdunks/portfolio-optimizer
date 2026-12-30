@@ -103,7 +103,10 @@ def validate_equity_order(review: OrderReviewResponse) -> dict[str, object]:
             lots = {int(_id(lot.lot_id)): _shares(lot.shares) for lot in review.lots}
             if len(lots) != len(review.lots) or exact_sum(lots.values()) != quantity:
                 raise ValueError
-            instrument["Lots"] = {"Lot": [{"id": key, "size": size} for key, size in lots.items()]}
+            if not review.full_position_exit:
+                instrument["Lots"] = {
+                    "Lot": [{"id": key, "size": size} for key, size in lots.items()]
+                }
         elif review.lots:
             raise ValueError
     except ValueError, ArithmeticError:

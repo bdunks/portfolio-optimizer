@@ -34,9 +34,7 @@
         >
         <AlertDescription>
           <div class="flex w-full flex-wrap items-center justify-between gap-2">
-            <span
-              >Refresh the estimate for the same {{ sell ? 'shares and lots' : 'shares' }}.</span
-            >
+            <span>Refresh the estimate for the same order.</span>
             <Button type="button" :disabled="pending" @click="emit('refresh')">
               <RefreshCw
                 aria-hidden="true"
@@ -89,14 +87,7 @@
         </div>
       </dl>
 
-      <OrderLotTable v-if="sell" :leg="leg">
-        <template #context>
-          <p class="m-0 text-xs text-muted-foreground">
-            Requested lots from the saved plan. Verify final lot assignment at E*TRADE after the
-            fill.
-          </p>
-        </template>
-      </OrderLotTable>
+      <OrderLotTable v-if="sell" :leg="leg" />
       <section v-else class="grid gap-2">
         <h3 class="m-0 text-sm font-semibold">Funding at plan</h3>
         <dl class="m-0 grid grid-cols-2 gap-3 text-sm tabular-nums">

@@ -17,6 +17,7 @@ CLIENT = "A1234567890"
 BUY = OrderReviewResponse(
     side="BUY",
     lots=[],
+    full_position_exit=False,
     estimated_gain_usd=None,
     run_id="run",
     basket_revision=1,

@@ -11,7 +11,7 @@ from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from fractions import Fraction
 from itertools import count
-from typing import Literal, NoReturn, cast
+from typing import Literal, cast
 from urllib.parse import parse_qs, parse_qsl, quote, urlencode, urlsplit
 from zoneinfo import ZoneInfo
 
@@ -21,8 +21,23 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.broker.debug_reads import Recorder
+from app.broker.etrade_fields import (
+    EtradeAccountCandidate,
+    as_mapping,
+    as_rows,
+    check_account,
+    decimal_value,
+    fail,
+    identifier,
+    optional_text,
+    reject_json_constant,
+    required_text,
+    validate_account_key,
+)
 from app.broker.etrade_oauth import EtradeOAuthService
-from app.broker.etrade_preview import preview_body, verify_preview
+from app.broker.etrade_order import preview_body, reported_instant, valid_order_id
+from app.broker.etrade_order_history import decode_order_page, order_number
+from app.broker.etrade_preview import verify_preview
 from app.db.models import (
     Account,
     CurrentPosition,
@@ -36,8 +51,6 @@ from app.domain.financial_inputs import QuoteInput
 from app.domain.trade_dates import current_eastern_trade_date
 from app.schemas import (
     BrokerOrder,
-    BrokerOrderDetail,
-    BrokerOrderLeg,
     BrokerPreviewTerms,
     BrokerSnapshot,
     CoverageInput,
@@ -53,7 +66,6 @@ from app.schemas import (
     PositionInput,
     TransactionDetailEvidence,
     TransactionInput,
-    parse_exact_decimal,
 )
 from app.services.errors import AppError
 
@@ -66,7 +78,6 @@ _DATA_BASES: dict[EtradeEnvironment, str] = {
     "sandbox": "https://apisb.etrade.com/v1",
     "production": "https://api.etrade.com/v1",
 }
-_ACCOUNT_KEY = re.compile(r"[A-Za-z0-9_-]{1,128}\Z", re.ASCII)
 _POSITION_ID = re.compile(r"[0-9]{1,19}\Z", re.ASCII)
 _EASTERN = ZoneInfo("America/New_York")
 _UTC_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
@@ -80,22 +91,6 @@ _MIN_REQUEST_INTERVAL_SECONDS = 0.75
 _MAX_TRANSIENT_RETRIES = 2
 _RETRY_BACKOFF_SECONDS: tuple[float, ...] = (1.0, 2.0)
 _RETRYABLE_HTTP_STATUSES = frozenset({429, 502, 503, 504})
-
-
-@dataclass(frozen=True, slots=True)
-class EtradeAccountCandidate:
-    """An account identified from the current read; it is not a durable binding."""
-
-    account_id_key: str
-    display_name: str
-    account_type: str
-    institution_type: str
-    tax_treatment: str | None
-    account_id: str | None = None
-
-    @property
-    def is_brokerage(self) -> bool:
-        return self.institution_type.strip().upper() == "BROKERAGE"
 
 
 @dataclass(frozen=True, slots=True)
@@ -268,7 +263,7 @@ class EtradeReadAdapter:
         self._oauth = oauth
         self._base_url = _DATA_BASES[environment]
         self._configured_account_id_key = (
-            _validate_account_key(configured_account_id_key)
+            validate_account_key(configured_account_id_key)
             if configured_account_id_key is not None
             else None
         )
@@ -310,7 +305,7 @@ class EtradeReadAdapter:
         history = self._fetch_transactions(account, history_start_date, history_end_date)
         for record in history.records:
             if record.coverage_issue is not None:
-                _fail(
+                fail(
                     "incomplete_transaction_history",
                     f"E*TRADE transaction {record.transaction_id!r}: {record.coverage_issue}; "
                     "current state was not changed",
@@ -370,29 +365,29 @@ class EtradeReadAdapter:
         if payload is None:
             return ()
 
-        root = _as_mapping(payload, "accounts response")
+        root = as_mapping(payload, "accounts response")
         response = root.get("AccountListResponse", root)
-        response_mapping = _as_mapping(response, "accounts response")
+        response_mapping = as_mapping(response, "accounts response")
         accounts_container = response_mapping.get("Accounts")
-        accounts_mapping = _as_mapping(accounts_container, "accounts")
+        accounts_mapping = as_mapping(accounts_container, "accounts")
         if "Account" not in accounts_mapping:
-            _fail("etrade_read_accounts_malformed", "E*TRADE account list is incomplete.")
-        rows = _as_rows(accounts_mapping["Account"], "account")
+            fail("etrade_read_accounts_malformed", "E*TRADE account list is incomplete.")
+        rows = as_rows(accounts_mapping["Account"], "account")
 
         parsed: list[EtradeAccountCandidate] = []
         seen_keys: set[str] = set()
         for row in rows:
-            account_key = _validate_account_key(row.get("accountIdKey"))
+            account_key = validate_account_key(row.get("accountIdKey"))
             if account_key in seen_keys:
-                _fail("etrade_read_duplicate_account", "E*TRADE returned duplicate account IDs.")
+                fail("etrade_read_duplicate_account", "E*TRADE returned duplicate account IDs.")
             seen_keys.add(account_key)
             nickname = row.get("accountName")
             display_name = nickname.strip() if isinstance(nickname, str) else ""
-            account_type = _required_text(row, "accountType")
-            institution_type = _required_text(row, "institutionType")
-            tax_treatment = _optional_text(row.get("taxTreatment"), "account tax treatment")
+            account_type = required_text(row, "accountType")
+            institution_type = required_text(row, "institutionType")
+            tax_treatment = optional_text(row.get("taxTreatment"), "account tax treatment")
             account_id = (
-                _identifier(row["accountId"], "user account ID", maximum=128)
+                identifier(row["accountId"], "user account ID", maximum=128)
                 if row.get("accountId") is not None
                 else None
             )
@@ -472,7 +467,7 @@ class EtradeReadAdapter:
 
         for _ in range(_MAX_PAGES):
             if current_page in visited_pages:
-                _fail(
+                fail(
                     "etrade_read_pagination_repeated",
                     "E*TRADE portfolio pagination repeated a page.",
                 )
@@ -484,28 +479,28 @@ class EtradeReadAdapter:
             if page_data is None:
                 if current_page == 1:
                     return
-                _fail(
+                fail(
                     "etrade_read_portfolio_incomplete",
                     "E*TRADE portfolio pagination ended unexpectedly.",
                 )
 
             page_rows, markers = self._portfolio_page(page_data, account, current_page)
             for row in page_rows:
-                _check_account(row, account)
+                check_account(row, account)
                 position = self._decode_position(row, as_of)
                 position_id = position.broker_position_id
                 if position_id is None:
-                    _fail(
+                    fail(
                         "etrade_read_position_id_invalid",
                         "E*TRADE returned an invalid position ID.",
                     )
                 if position_id in seen_position_ids:
-                    _fail(
+                    fail(
                         "etrade_read_duplicate_position", "E*TRADE returned duplicate position IDs."
                     )
                 seen_position_ids.add(position_id)
                 if position.ticker in seen_tickers:
-                    _fail(
+                    fail(
                         "etrade_read_duplicate_position",
                         "E*TRADE returned duplicate security positions.",
                     )
@@ -516,13 +511,13 @@ class EtradeReadAdapter:
             if next_page is None:
                 break
             if next_page != current_page + 1:
-                _fail(
+                fail(
                     "etrade_read_pagination_invalid",
                     "E*TRADE portfolio pagination is inconsistent.",
                 )
             current_page = next_page
         else:
-            _fail("etrade_read_page_limit", "E*TRADE portfolio exceeded the page limit.")
+            fail("etrade_read_page_limit", "E*TRADE portfolio exceeded the page limit.")
 
     def fetch_transactions(
         self,
@@ -533,7 +528,7 @@ class EtradeReadAdapter:
     ) -> EtradeTransactionHistory:
         """Read complete bounded transaction history for the resolved brokerage account."""
         if type(start_date) is not date or type(end_date) is not date or start_date > end_date:
-            _fail(
+            fail(
                 "etrade_read_transactions_query_invalid",
                 "E*TRADE transaction history requires a valid bounded date interval.",
             )
@@ -545,12 +540,12 @@ class EtradeReadAdapter:
     ) -> EtradeTransactionHistory:
         """Read complete bounded transaction history for the one resolved account."""
         if type(start_date) is not date or type(end_date) is not date or start_date > end_date:
-            _fail(
+            fail(
                 "etrade_read_transactions_query_invalid",
                 "E*TRADE transaction history requires a valid bounded date interval.",
             )
         if account.account_id is None:
-            _fail(
+            fail(
                 "etrade_read_transaction_account_identity_missing",
                 "E*TRADE account identity is unavailable for transaction validation.",
             )
@@ -563,7 +558,7 @@ class EtradeReadAdapter:
                 self._transactions_path(account.account_id_key, start_date, marker),
             )
             if payload is None:
-                _fail(
+                fail(
                     "etrade_read_transactions_incomplete",
                     f"E*TRADE returned HTTP 204 instead of transaction page {page_number}.",
                 )
@@ -572,7 +567,7 @@ class EtradeReadAdapter:
                 page.transaction_count != len(page.rows)
                 or page.transaction_count > _TRANSACTION_PAGE_SIZE
             ):
-                _fail(
+                fail(
                     "etrade_read_transactions_count_mismatch",
                     f"E*TRADE transaction page {page_number} has inconsistent counts: "
                     f"transactionCount={page.transaction_count}, rows={len(page.rows)}, "
@@ -591,7 +586,7 @@ class EtradeReadAdapter:
             )
             if next_marker is not None:
                 if next_marker in seen_markers:
-                    _fail(
+                    fail(
                         "etrade_read_transactions_pagination_repeated",
                         f"E*TRADE transaction page {page_number} repeated a continuation marker.",
                     )
@@ -600,7 +595,7 @@ class EtradeReadAdapter:
                 continue
 
             if page.more_transactions is True or page.transaction_count >= _TRANSACTION_PAGE_SIZE:
-                _fail(
+                fail(
                     "etrade_read_transactions_incomplete",
                     f"E*TRADE transaction page {page_number} has no usable continuation: "
                     f"transactionCount={page.transaction_count}, requested limit={_TRANSACTION_PAGE_SIZE}, "
@@ -635,11 +630,11 @@ class EtradeReadAdapter:
 
     def check_position(self, ticker: str) -> PositionCheckResponse:
         if self._session_factory is None:
-            _fail("etrade_account_unbound", "Sync All first.", 409)
+            fail("etrade_account_unbound", "Sync All first.", 409)
         with self._session_factory() as session:
             account_row = session.get(Account, 1)
             if not account_row or not account_row.broker_account_id_key:
-                _fail("etrade_account_unbound", "Sync All first.", 409)
+                fail("etrade_account_unbound", "Sync All first.", 409)
             bound = account_row.broker_account_id_key
             held = session.execute(
                 select(CurrentPosition, Security)
@@ -647,7 +642,7 @@ class EtradeReadAdapter:
                 .where(CurrentPosition.account_id == 1, Security.ticker == ticker)
             ).one_or_none()
             if not held or held[1].asset_type not in {"EQUITY", "ETF"}:
-                _fail("etrade_position_unknown", "Enter a synced stock or ETF ticker.", 409)
+                fail("etrade_position_unknown", "Enter a synced stock or ETF ticker.", 409)
             current, security = held
             security_id = current.security_id
             position = PositionInput(
@@ -686,7 +681,7 @@ class EtradeReadAdapter:
                 p for p in self._position_summaries(account, self._now()) if p.ticker == ticker
             ]
             if len(matches) != 1:
-                _fail(
+                fail(
                     "etrade_position_missing",
                     "Position not confirmed. Check E*TRADE; no sale inferred.",
                 )
@@ -696,7 +691,7 @@ class EtradeReadAdapter:
                 or (position.cusip and summary.cusip and position.cusip != summary.cusip)
                 or (position.isin and summary.isin and position.isin != summary.isin)
             ):
-                _fail(
+                fail(
                     "etrade_security_mismatch",
                     "E*TRADE security does not match the synced holding.",
                 )
@@ -706,7 +701,7 @@ class EtradeReadAdapter:
                 raise missing
             position = summary
         if not lots:
-            _fail(
+            fail(
                 "etrade_lots_unconfirmed",
                 "Lot coverage not confirmed. Check E*TRADE; no sale inferred.",
             )
@@ -724,12 +719,12 @@ class EtradeReadAdapter:
                     .limit(1)
                 )
             if conflict is not None:
-                _fail("etrade_lot_mismatch", "A lot belongs to another synced security.")
+                fail("etrade_lot_mismatch", "A lot belongs to another synced security.")
         if any(
             lot.broker_lot_id in expected and expected[lot.broker_lot_id] != lot.acquired_date
             for lot in lots
         ):
-            _fail(
+            fail(
                 "etrade_lot_mismatch",
                 "Lot identities do not match the synced holding. Verify at E*TRADE.",
             )
@@ -764,16 +759,16 @@ class EtradeReadAdapter:
         )
         if payload is None:
             return []
-        root = _as_mapping(payload, "position lots")
+        root = as_mapping(payload, "position lots")
         rows = self._position_lot_rows(root) or []
         wrapper = _optional_mapping(root.get("PositionLotsResponse"))
         for row in (root, wrapper, *rows):
-            _check_account(row, account)
+            check_account(row, account)
             if (
                 "positionId" in row
-                and _identifier(row["positionId"], "position ID", maximum=19) != position_id
+                and identifier(row["positionId"], "position ID", maximum=19) != position_id
             ):
-                _fail("etrade_position_mismatch", "E*TRADE returned a different position.")
+                fail("etrade_position_mismatch", "E*TRADE returned a different position.")
             for product in (
                 row,
                 _optional_mapping(row.get("Product")),
@@ -781,23 +776,23 @@ class EtradeReadAdapter:
             ):
                 if (
                     "symbol" in product
-                    and _required_text(product, "symbol").strip().upper() != position.ticker
+                    and required_text(product, "symbol").strip().upper() != position.ticker
                 ) or (
                     "securityType" in product
-                    and _required_text(product, "securityType").strip().upper() != "EQ"
+                    and required_text(product, "securityType").strip().upper() != "EQ"
                 ):
-                    _fail("etrade_security_mismatch", "E*TRADE returned a different security.")
+                    fail("etrade_security_mismatch", "E*TRADE returned a different security.")
         observed = self._now()
         lots = [self._decode_lot(row, position, observed) for row in rows]
         for row, lot in zip(rows, lots, strict=True):
             if isinstance(row["positionLotId"], str) and row["positionLotId"] != lot.broker_lot_id:
-                _fail("etrade_lot_mismatch", "E*TRADE returned an ambiguous lot ID.")
+                fail("etrade_lot_mismatch", "E*TRADE returned an ambiguous lot ID.")
         return lots
 
     def _order_account(self) -> EtradeAccountCandidate:
         bound = self._read_binding() if self._session_factory is not None else None
         if not bound and not self._configured_account_id_key:
-            _fail("etrade_account_unbound", "Sync All to bind the managed account first.", 409)
+            fail("etrade_account_unbound", "Sync All to bind the managed account first.", 409)
         return self._resolve_account(self.list_accounts(), bound)
 
     def preview_session_id(self) -> str:
@@ -809,7 +804,7 @@ class EtradeReadAdapter:
         # Reuse the account verified by Preview Order, never refresh or renew at Place.
         cached = self._preview_account
         if cached is None or cached[0] != login or login != self.preview_session_id():
-            _fail("etrade_preview_session", "E*TRADE session changed. Review again.", 409)
+            fail("etrade_preview_session", "E*TRADE session changed. Review again.", 409)
         self._pace_request()
         return cached[1]
 
@@ -826,9 +821,9 @@ class EtradeReadAdapter:
     ) -> requests.Response:
         if (
             allow_redirects
-            or path != f"/accounts/{_validate_account_key(account_key)}/orders/place"
+            or path != f"/accounts/{validate_account_key(account_key)}/orders/place.json"
         ):
-            _fail("etrade_placement_path", "Invalid placement request.", 409)
+            fail("etrade_placement_path", "Invalid placement request.", 409)
         with self._oauth.auth_for_placement(login) as session:
             return self._post_order(session, "place", path, data, headers, timeout)
 
@@ -863,17 +858,17 @@ class EtradeReadAdapter:
         self, review: OrderReviewResponse, client_order_id: str, account_key: str, login: str
     ) -> tuple[str, BrokerPreviewTerms]:
         if login != self.preview_session_id():
-            _fail("etrade_preview_session", "E*TRADE session changed. Review again.", 409)
+            fail("etrade_preview_session", "E*TRADE session changed. Review again.", 409)
         body = preview_body(review, client_order_id)
         account = self._order_account()
         if account.account_id_key != account_key or not account.account_id:
-            _fail("etrade_preview_account", "Cannot verify the managed preview account.", 409)
+            fail("etrade_preview_account", "Cannot verify the managed preview account.", 409)
         path = f"/accounts/{account.account_id_key}/orders/preview.json"
         # Preview is a single explicit POST, never part of the GET retry loop.
         self._pace_request()
         with self._oauth.auth_for_read(expected_session_id=login) as session:
             if login != self.preview_session_id():
-                _fail("etrade_preview_session", "E*TRADE session changed. Review again.", 409)
+                fail("etrade_preview_session", "E*TRADE session changed. Review again.", 409)
             try:
                 response = self._post_order(
                     session,
@@ -890,11 +885,7 @@ class EtradeReadAdapter:
                     status_code=502,
                 ) from None
         if login != self.preview_session_id():
-            _fail("etrade_preview_session", "E*TRADE session changed. Review again.", 409)
-        if response.status_code != 200:
-            _fail(
-                "etrade_preview_http", f"E*TRADE preview failed (HTTP {response.status_code}).", 502
-            )
+            fail("etrade_preview_session", "E*TRADE session changed. Review again.", 409)
         result = verify_preview(response, review, client_order_id, account_key, account.account_id)
         self._oauth.record_activity(expected_session_id=login)
         self._preview_account = (login, account)
@@ -929,28 +920,28 @@ class EtradeReadAdapter:
     def check_funding(self, ticker: str) -> FundingCheckResponse:
         ticker = ticker.strip()
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]{0,31}", ticker):
-            _fail("etrade_funding_ticker_invalid", "Enter one stock or ETF ticker.", 422)
+            fail("etrade_funding_ticker_invalid", "Enter one stock or ETF ticker.", 422)
         ticker = ticker.upper()
         account = self._order_account()
         listing = self._list_orders(account)
         balance = self._fetch_balances(account)
-        computed = _as_mapping(balance.source_fields["Computed"], "computed balance")
+        computed = as_mapping(balance.source_fields["Computed"], "computed balance")
         cash = balance.source_fields.get("Cash")
         calls = computed.get("OpenCalls")
         open_order_cash = _funding_amount(
-            _as_mapping(cash, "cash balance") if cash is not None else {}, "fundsForOpenOrdersCash"
+            as_mapping(cash, "cash balance") if cash is not None else {}, "fundsForOpenOrdersCash"
         )
         withheld_purchase = _funding_amount(computed, "fundsWithheldFromPurchasePower")
         withheld_withdrawal = _funding_amount(computed, "fundsWithheldFromWithdrawal")
         unsettled_cash = _funding_amount(computed, "unSettledCashForInvestment")
         cash_call = _funding_amount(
-            _as_mapping(calls, "open calls") if calls is not None else {}, "cashCall"
+            as_mapping(calls, "open calls") if calls is not None else {}, "cashCall"
         )
         quotes = self.get_quotes((), (ticker,))
         quote = quotes.records[0] if quotes.records else None
         status = quote.quote_status_source if quote else None
         if status is not None and not isinstance(status, str):
-            _fail("etrade_read_quotes_malformed", "E*TRADE quote status is invalid.")
+            fail("etrade_read_quotes_malformed", "E*TRADE quote status is invalid.")
         return FundingCheckResponse(
             ticker=ticker,
             listing=listing,
@@ -973,13 +964,13 @@ class EtradeReadAdapter:
         )
 
     def check_activity(self, order_id: str) -> OrderActivityResponse:
-        if not _valid_order_id(order_id):
-            _fail("invalid_order_id", "Select a valid E*TRADE order ID.")
+        if not valid_order_id(order_id):
+            fail("invalid_order_id", "Select a valid E*TRADE order ID.")
         account = self._order_account()
         listing = self._list_orders(account)
         selected = next((o for o in listing.orders if o.order_id == order_id), None)
         if selected is None:
-            _fail("order_not_returned", "Order not returned. Execution remains unverified.", 409)
+            fail("order_not_returned", "Order not returned. Execution remains unverified.", 409)
         end = current_eastern_trade_date(listing.observed_at)
         start = end
         if self._session_factory is not None:
@@ -991,7 +982,7 @@ class EtradeReadAdapter:
                         try:
                             start = min(start, date.fromisoformat(last))
                         except ValueError:
-                            _fail(
+                            fail(
                                 "invalid_history_date",
                                 "Cannot verify the last sync date. Check E*TRADE.",
                             )
@@ -1048,19 +1039,19 @@ class EtradeReadAdapter:
         for record in sorted(
             history.records,
             key=lambda r: (
-                _order_number(r.order_no_source) not in numbers | {order_id},
+                order_number(r.order_no_source) not in numbers | {order_id},
                 abs((r.trade_date - reference_date).days),
             ),
         ):
             if record.trade_date < start:
                 continue
             if record.coverage_issue:
-                _fail(
+                fail(
                     "incomplete_transaction_history",
                     f"Transaction evidence is incomplete: {record.coverage_issue}. Check E*TRADE.",
                 )
             trade = record.transaction
-            number = _order_number(record.order_no_source)
+            number = order_number(record.order_no_source)
             is_trade = (
                 trade is not None
                 and trade.transaction_kind in {"BUY", "SELL"}
@@ -1085,8 +1076,8 @@ class EtradeReadAdapter:
             if isinstance(brokerage, dict):
                 price = _optional_transaction_decimal(brokerage.get("price"), "price")
                 fee = _optional_transaction_decimal(brokerage.get("fee"), "fee")
-            post = _reported_instant(record.post_date_source)
-            settlement = _reported_instant(record.settlement_date_source)
+            post = reported_instant(record.post_date_source)
+            settlement = reported_instant(record.settlement_date_source)
             # Instrument agreement narrows reads only. Identity must come from broker keys.
             path = self._activity_detail_path(account, record)
             detail_key = (account.account_id_key, record.transaction_id)
@@ -1261,30 +1252,30 @@ class EtradeReadAdapter:
         payload = self._get_json("transaction-detail", path)
         if payload is None:
             return None
-        root = _as_mapping(payload, "transaction detail")
-        row = _as_mapping(root.get("TransactionDetailsResponse"), "transaction detail")
-        _check_account(root, account, orders=True)
-        _check_account(row, account, orders=True)
+        root = as_mapping(payload, "transaction detail")
+        row = as_mapping(root.get("TransactionDetailsResponse"), "transaction detail")
+        check_account(root, account, orders=True)
+        check_account(row, account, orders=True)
         if (
-            _identifier(row.get("accountId"), "transaction account ID", maximum=128)
+            identifier(row.get("accountId"), "transaction account ID", maximum=128)
             != record.account_id
-            or _identifier(row.get("transactionId"), "transaction ID", maximum=128) != tid
+            or identifier(row.get("transactionId"), "transaction ID", maximum=128) != tid
         ):
-            _fail("transaction_detail_mismatch", "E*TRADE returned a different transaction.")
+            fail("transaction_detail_mismatch", "E*TRADE returned a different transaction.")
         trade = record.transaction
         assert trade is not None
         conflicts: list[str] = []
         broker = (
-            _as_mapping(row["Brokerage"], "transaction brokerage")
+            as_mapping(row["Brokerage"], "transaction brokerage")
             if row.get("Brokerage") is not None
             else {}
         )
         product = (
-            _as_mapping(broker["Product"], "transaction product")
+            as_mapping(broker["Product"], "transaction product")
             if broker.get("Product") is not None
             else {}
         )
-        _check_account(broker, account, orders=True)
+        check_account(broker, account, orders=True)
         if (
             product.get("symbol") is not None
             and str(product["symbol"]).strip().upper() != trade.ticker
@@ -1312,7 +1303,7 @@ class EtradeReadAdapter:
             and _optional_transaction_decimal(row["amount"], "amount") != trade.amount_usd
         ):
             conflicts.append("cash amount")
-        source = _as_mapping(record.source_fields["brokerage"], "transaction brokerage")
+        source = as_mapping(record.source_fields["brokerage"], "transaction brokerage")
         for field in ("price", "fee"):
             if broker.get(field) is None:
                 continue
@@ -1331,7 +1322,7 @@ class EtradeReadAdapter:
             conflicts.append("quantity")
         return TransactionDetailEvidence(
             observed_at=self._now(),
-            order_no=_order_number(broker.get("orderNo")),
+            order_no=order_number(broker.get("orderNo")),
             shares=canonical_decimal(quantity) if quantity is not None else None,
             conflicting_fields=conflicts,
         )
@@ -1356,7 +1347,7 @@ class EtradeReadAdapter:
                 with recorder.lock:
                     path = recorder.details.get((account.account_id_key, transaction_id))
         if not path:
-            _fail(
+            fail(
                 "detail_unavailable",
                 "Use Check transactions & fills first. A valid transaction detail link is required.",
                 409,
@@ -1386,60 +1377,32 @@ class EtradeReadAdapter:
             payload = self._get_json("orders", f"{path}?{urlencode(params)}")
             if payload is None and not markers:
                 break
-            root = _as_mapping(payload, "orders")
-            page = _as_mapping(root.get("OrdersResponse"), "orders response")
-            messages.extend(_order_messages(root, account))
-            messages.extend(_order_messages(page, account))
-            rows = _as_rows(page.get("Order"), "orders")
-            marker = page.get("marker")
-            if len(rows) > 100 or (not rows and (markers or marker or page.get("next"))):
-                _fail("etrade_orders_page", "E*TRADE returned an inconsistent order page.")
-            for row in rows:
-                if status is not None:
-                    if (
-                        fills_for is not None
-                        and _identifier(row.get("orderId"), "order ID", maximum=19) in fills_for
-                    ):
-                        fills.append(_decode_order(row, account, per_fill=True))
-                        continue
-                    # The probes compare raw rows. Neither filter is assumed to group by order ID.
-                    _check_account(row, account, orders=True)
-                    if row.get("OrderDetail") is None:
-                        continue
-                    for detail in _as_rows(row["OrderDetail"], "order details"):
-                        _check_account(detail, account, orders=True)
-                    continue
-                order = _decode_order(row, account)
-                if order.order_id in orders:
-                    _fail("etrade_orders_duplicate", "E*TRADE repeated an order. Check again.")
-                if ticker:
-                    for detail in order.details:
-                        detail.legs = [
-                            leg
-                            for leg in detail.legs
-                            if leg.symbol.strip().upper() == ticker
-                            and leg.security_type.strip().upper() == "EQ"
-                        ]
-                    order.details = [
-                        detail
-                        for detail in order.details
-                        if detail.legs
-                        and detail.status not in {"CANCELLED", "EXECUTED", "EXPIRED", "REJECTED"}
-                    ]
-                orders[order.order_id] = order
-            if marker is None and not page.get("next"):
+            page = decode_order_page(
+                payload,
+                account,
+                continuation=bool(markers),
+                ticker=ticker,
+                filtered=status is not None,
+                fills_for=fills_for,
+            )
+            messages.extend(page.messages)
+            if status is not None:
+                fills.extend(page.orders)
+            else:
+                for order in page.orders:
+                    if order.order_id in orders:
+                        fail("etrade_orders_duplicate", "E*TRADE repeated an order. Check again.")
+                    orders[order.order_id] = order
+            marker = page.marker
+            if marker is None:
                 break
-            if (
-                not isinstance(marker, str)
-                or not re.fullmatch(r"[!-~]{1,512}", marker)
-                or marker in markers
-            ):
-                _fail("etrade_orders_marker", "E*TRADE order pagination is incomplete.")
+            if marker in markers:
+                fail("etrade_orders_marker", "E*TRADE order pagination is incomplete.")
             # Never follow next or details URLs; only reuse the opaque marker.
             markers.add(marker)
             params["marker"] = marker
         else:
-            _fail("etrade_orders_limit", "E*TRADE order pagination exceeded the page limit.")
+            fail("etrade_orders_limit", "E*TRADE order pagination exceeded the page limit.")
         return OrderCheckResponse(
             observed_at=self._now(),
             orders=fills if status is not None else [o for o in orders.values() if o.details],
@@ -1456,30 +1419,30 @@ class EtradeReadAdapter:
     def _fetch_balances(self, account: EtradeAccountCandidate) -> EtradeBalanceResult:
         """Read balances for an account already resolved by the caller."""
         if account.account_id is None:
-            _fail(
+            fail(
                 "etrade_read_balance_account_identity_missing",
                 "E*TRADE account identity is unavailable for balance validation.",
             )
 
         payload = self._get_json("balances", self._balance_path(account.account_id_key))
         if payload is None:
-            _fail("etrade_read_balances_missing", "E*TRADE returned no balance response.")
-        root = _as_mapping(payload, "balance response")
+            fail("etrade_read_balances_missing", "E*TRADE returned no balance response.")
+        root = as_mapping(payload, "balance response")
         if "BalanceResponse" not in root:
-            _fail("etrade_read_balances_malformed", "E*TRADE balance response is malformed.")
-        response = _as_mapping(root["BalanceResponse"], "balance response")
+            fail("etrade_read_balances_malformed", "E*TRADE balance response is malformed.")
+        response = as_mapping(root["BalanceResponse"], "balance response")
         account_id_source = response.get("accountId")
         if account_id_source is None:
-            _fail(
+            fail(
                 "etrade_read_balance_account_identity_missing",
                 "E*TRADE balance account identity is missing.",
             )
-        returned_account_id = _identifier(account_id_source, "balance account ID", maximum=128)
+        returned_account_id = identifier(account_id_source, "balance account ID", maximum=128)
         if returned_account_id != account.account_id or (
             response.get("accountIdKey") is not None
-            and _validate_account_key(response["accountIdKey"]) != account.account_id_key
+            and validate_account_key(response["accountIdKey"]) != account.account_id_key
         ):
-            _fail(
+            fail(
                 "etrade_read_balance_account_mismatch",
                 "E*TRADE returned balances for a different account.",
             )
@@ -1489,19 +1452,21 @@ class EtradeReadAdapter:
         )
         as_of = _balance_as_of_datetime(as_of_source) if as_of_source is not None else received_at
         if "Computed" not in response:
-            _fail("etrade_read_balances_malformed", "E*TRADE computed balance fields are missing.")
-        computed = _as_mapping(response["Computed"], "computed balance")
+            fail("etrade_read_balances_malformed", "E*TRADE computed balance fields are missing.")
+        computed = as_mapping(response["Computed"], "computed balance")
         if (
             "cashAvailableForInvestment" not in computed
             or "settledCashForInvestment" not in computed
         ):
-            _fail(
+            fail(
                 "etrade_read_balance_field_missing", "E*TRADE required balance fields are missing."
             )
-        investable_cash = _decimal(
+        investable_cash = decimal_value(
             computed["cashAvailableForInvestment"], "cash available for investment"
         )
-        settled_cash = _decimal(computed["settledCashForInvestment"], "settled cash for investment")
+        settled_cash = decimal_value(
+            computed["settledCashForInvestment"], "settled cash for investment"
+        )
 
         return EtradeBalanceResult(
             account=account,
@@ -1529,14 +1494,14 @@ class EtradeReadAdapter:
         seen_symbols: set[str] = set()
         for security in held_securities:
             if not isinstance(security, PositionInput):
-                _fail("etrade_read_quote_query_invalid", "Held quote securities are invalid.")
+                fail("etrade_read_quote_query_invalid", "Held quote securities are invalid.")
             symbol = _normalize_symbol(security.ticker, "held security")
             if symbol not in seen_symbols:
                 requested.append(symbol)
                 seen_symbols.add(symbol)
         for security in allowed_securities:
             if not isinstance(security, str):
-                _fail("etrade_read_quote_query_invalid", "Configured quote candidates are invalid.")
+                fail("etrade_read_quote_query_invalid", "Configured quote candidates are invalid.")
             symbol = _normalize_symbol(security, "configured candidate")
             if symbol not in seen_symbols:
                 requested.append(symbol)
@@ -1546,7 +1511,7 @@ class EtradeReadAdapter:
             _MAX_QUOTE_SYMBOLS_PER_REQUEST
         )
         if batch_count > _MAX_QUOTE_BATCHES:
-            _fail(
+            fail(
                 "etrade_read_quote_batch_limit",
                 "E*TRADE quote request exceeded the bounded batch limit.",
             )
@@ -1560,23 +1525,23 @@ class EtradeReadAdapter:
             received_at = self._now()
             if payload is None:
                 continue
-            root = _as_mapping(payload, "quote response")
+            root = as_mapping(payload, "quote response")
             if "QuoteResponse" not in root:
-                _fail("etrade_read_quotes_malformed", "E*TRADE quote response is malformed.")
-            response = _as_mapping(root["QuoteResponse"], "quote response")
+                fail("etrade_read_quotes_malformed", "E*TRADE quote response is malformed.")
+            response = as_mapping(root["QuoteResponse"], "quote response")
             if "QuoteData" not in response:
-                _fail("etrade_read_quotes_malformed", "E*TRADE quote data is missing.")
-            rows = _as_rows(response["QuoteData"], "quote data")
+                fail("etrade_read_quotes_malformed", "E*TRADE quote data is missing.")
+            rows = as_rows(response["QuoteData"], "quote data")
             batch_symbols = set(batch)
             for row in rows:
                 record = self._decode_quote_record(row, received_at)
                 if record.ticker not in batch_symbols:
-                    _fail(
+                    fail(
                         "etrade_read_quote_symbol_foreign",
                         "E*TRADE returned a quote outside the requested batch.",
                     )
                 if record.ticker in records_by_symbol:
-                    _fail(
+                    fail(
                         "etrade_read_duplicate_quote",
                         "E*TRADE returned a duplicate quote symbol.",
                     )
@@ -1601,16 +1566,16 @@ class EtradeReadAdapter:
         self, row: Mapping[str, object], received_at: datetime
     ) -> EtradeQuoteRecord:
         if "Product" not in row:
-            _fail("etrade_read_quotes_malformed", "E*TRADE quote product is missing.")
-        product = _as_mapping(row["Product"], "quote product")
+            fail("etrade_read_quotes_malformed", "E*TRADE quote product is missing.")
+        product = as_mapping(row["Product"], "quote product")
         ticker = _normalize_symbol(product.get("symbol"), "quote symbol")
         if "Fundamental" not in row:
-            _fail("etrade_read_quotes_malformed", "E*TRADE quote prices are missing.")
-        fields = _as_mapping(row["Fundamental"], "quote prices")
+            fail("etrade_read_quotes_malformed", "E*TRADE quote prices are missing.")
+        fields = as_mapping(row["Fundamental"], "quote prices")
         if "lastTrade" not in fields:
-            _fail("etrade_read_quote_price_missing", "E*TRADE quote last trade is missing.")
+            fail("etrade_read_quote_price_missing", "E*TRADE quote last trade is missing.")
         raw_last = fields["lastTrade"]
-        last = None if raw_last is None else _decimal(raw_last, "quote last trade")
+        last = None if raw_last is None else decimal_value(raw_last, "quote last trade")
         status_source = row.get("quoteStatus")
         timestamp_source = row.get("dateTimeUTC")
         as_of = _quote_time(timestamp_source)
@@ -1631,7 +1596,7 @@ class EtradeReadAdapter:
         previously_bound_account_id_key: str | None,
     ) -> EtradeAccountCandidate:
         previous_key = (
-            _validate_account_key(previously_bound_account_id_key)
+            validate_account_key(previously_bound_account_id_key)
             if previously_bound_account_id_key is not None
             else None
         )
@@ -1641,7 +1606,7 @@ class EtradeReadAdapter:
             and previous_key is not None
             and configured_key != previous_key
         ):
-            _fail(
+            fail(
                 "etrade_read_account_binding_mismatch",
                 "Configured and bound E*TRADE accounts differ.",
                 409,
@@ -1652,27 +1617,27 @@ class EtradeReadAdapter:
         if requested_key is not None:
             matches = [account for account in accounts if account.account_id_key == requested_key]
             if len(matches) != 1:
-                _fail(
+                fail(
                     "etrade_read_account_not_found",
                     "The configured E*TRADE brokerage account was not found.",
                     409,
                 )
             account = matches[0]
             if not account.is_brokerage:
-                _fail(
+                fail(
                     "etrade_read_account_not_brokerage",
                     "The configured E*TRADE account is not a brokerage account.",
                     409,
                 )
             return account
         if not eligible:
-            _fail(
+            fail(
                 "etrade_read_no_brokerage_account",
                 "No eligible E*TRADE brokerage account was found.",
                 409,
             )
         if len(eligible) != 1:
-            _fail(
+            fail(
                 "etrade_read_account_ambiguous",
                 "Multiple E*TRADE brokerage accounts require explicit binding.",
                 409,
@@ -1805,17 +1770,17 @@ class EtradeReadAdapter:
             response.headers.get("Content-Type", "").split(";", maxsplit=1)[0].strip().lower()
         )
         if content_type != "application/json" and not content_type.endswith("+json"):
-            _fail("etrade_read_invalid_json", "E*TRADE returned a non-JSON response.", 502)
+            fail("etrade_read_invalid_json", "E*TRADE returned a non-JSON response.", 502)
         try:
             payload: object = json.loads(
                 response.content,
                 parse_float=Decimal,
-                parse_constant=_reject_json_constant,
+                parse_constant=reject_json_constant,
             )
         except UnicodeDecodeError, json.JSONDecodeError, ValueError, TypeError:
-            _fail("etrade_read_invalid_json", "E*TRADE returned malformed JSON.", 502)
+            fail("etrade_read_invalid_json", "E*TRADE returned malformed JSON.", 502)
         if operation == "orders" and payload is None:
-            _fail("etrade_orders_invalid", "E*TRADE returned null instead of an order page.", 502)
+            fail("etrade_orders_invalid", "E*TRADE returned null instead of an order page.", 502)
         self._oauth.record_activity()
         return payload
 
@@ -1866,7 +1831,7 @@ class EtradeReadAdapter:
     @staticmethod
     def _position_detail_path(account_key: str, position_id: str) -> str:
         if _POSITION_ID.fullmatch(position_id) is None:
-            _fail("etrade_read_position_id_invalid", "E*TRADE returned an invalid position ID.")
+            fail("etrade_read_position_id_invalid", "E*TRADE returned an invalid position ID.")
         return f"/accounts/{account_key}/portfolio/{position_id}"
 
     def _portfolio_page(
@@ -1875,63 +1840,63 @@ class EtradeReadAdapter:
         account: EtradeAccountCandidate,
         page_number: int,
     ) -> tuple[list[dict[str, object]], _PageMarkers]:
-        root = _as_mapping(payload, "portfolio response")
-        response = _as_mapping(root.get("PortfolioResponse"), "portfolio response")
+        root = as_mapping(payload, "portfolio response")
+        response = as_mapping(root.get("PortfolioResponse"), "portfolio response")
         account_portfolio = _first_alias(
             response, ("AccountPortfolio", "accountPortfolio"), "account portfolio"
         )
-        wrappers = _as_rows(account_portfolio, "account portfolio")
+        wrappers = as_rows(account_portfolio, "account portfolio")
         if len(wrappers) != 1:
-            _fail(
+            fail(
                 "etrade_read_portfolio_malformed",
                 "E*TRADE returned an ambiguous portfolio wrapper.",
             )
         wrapper = wrappers[0]
         position_value = _first_alias(wrapper, ("Position", "position"), "portfolio positions")
         for container in (root, response, wrapper):
-            _check_account(container, account)
-        rows = _as_rows(position_value, "position")
+            check_account(container, account)
+        rows = as_rows(position_value, "position")
         markers = _page_markers(wrapper, page_number)
         return rows, markers
 
     def _position_lot_rows(self, payload: object | None) -> list[dict[str, object]] | None:
         if payload is None:
             return None
-        root = _as_mapping(payload, "position lots response")
+        root = as_mapping(payload, "position lots response")
         wrapper = root.get("PositionLotsResponse")
         if wrapper is None:
             if "data" in root:
-                _fail(
+                fail(
                     "etrade_read_response_malformed", "E*TRADE position-lot response is malformed."
                 )
             return None
-        response = _as_mapping(wrapper, "position lots response")
+        response = as_mapping(wrapper, "position lots response")
         lot_value = response.get("PositionLot")
         if lot_value is None:
             if response.get("positionLot") is not None:
-                _fail("etrade_read_lots_missing", "E*TRADE position-lot response is incomplete.")
+                fail("etrade_read_lots_missing", "E*TRADE position-lot response is incomplete.")
             return None
         if lot_value == []:
             return []
-        return _as_rows(lot_value, "position lot")
+        return as_rows(lot_value, "position lot")
 
     def _decode_position(self, row: Mapping[str, object], as_of: datetime) -> PositionInput:
-        position_id = _identifier(row.get("positionId"), "position ID", maximum=19)
+        position_id = identifier(row.get("positionId"), "position ID", maximum=19)
         if _POSITION_ID.fullmatch(position_id) is None:
-            _fail("etrade_read_position_id_invalid", "E*TRADE returned an invalid position ID.")
+            fail("etrade_read_position_id_invalid", "E*TRADE returned an invalid position ID.")
         product_values = [row[key] for key in ("Product", "product") if key in row]
         if len(product_values) > 1 and any(
             value != product_values[0] for value in product_values[1:]
         ):
-            _fail("etrade_read_field_conflict", "E*TRADE product fields conflict.")
+            fail("etrade_read_field_conflict", "E*TRADE product fields conflict.")
         product = _optional_mapping(product_values[0] if product_values else None)
         symbol_values = [
             value for value in (row.get("symbol"), product.get("symbol")) if value is not None
         ]
         if not symbol_values or any(value != symbol_values[0] for value in symbol_values[1:]):
-            _fail("etrade_read_field_conflict", "E*TRADE position symbols are missing or conflict.")
+            fail("etrade_read_field_conflict", "E*TRADE position symbols are missing or conflict.")
         if not isinstance(symbol_values[0], str) or not symbol_values[0].strip():
-            _fail("etrade_read_field_missing", "E*TRADE position symbol is missing or invalid.")
+            fail("etrade_read_field_missing", "E*TRADE position symbol is missing or invalid.")
         ticker = symbol_values[0].strip().upper()
         asset_type = _position_asset_type(product)
         cusip = _first_optional_text(row, product, ("cusip",), "CUSIP")
@@ -1941,8 +1906,8 @@ class EtradeReadAdapter:
             position_input = PositionInput(
                 ticker=ticker,
                 asset_type=asset_type,
-                shares=_decimal(row.get("quantity"), "position quantity"),
-                market_value_usd=_decimal(row.get("marketValue"), "position market value"),
+                shares=decimal_value(row.get("quantity"), "position quantity"),
+                market_value_usd=decimal_value(row.get("marketValue"), "position market value"),
                 cusip=cusip,
                 isin=isin,
                 broker_position_id=position_id,
@@ -1950,9 +1915,9 @@ class EtradeReadAdapter:
                 as_of=as_of,
             )
         except ValidationError, ValueError:
-            _fail("etrade_read_position_invalid", "E*TRADE returned an invalid position.")
+            fail("etrade_read_position_invalid", "E*TRADE returned an invalid position.")
         if position_input.shares <= 0 or position_input.market_value_usd < 0:
-            _fail(
+            fail(
                 "etrade_read_position_invalid",
                 "E*TRADE returned an invalid position quantity or value.",
             )
@@ -1964,12 +1929,12 @@ class EtradeReadAdapter:
         position: PositionInput,
         as_of: datetime,
     ) -> LotInput:
-        lot_id = _identifier(row.get("positionLotId"), "lot ID", maximum=128)
-        remaining = _decimal(row.get("remainingQty"), "remaining quantity")
-        total_cost = _decimal(row.get("totalCost"), "total cost")
+        lot_id = identifier(row.get("positionLotId"), "lot ID", maximum=128)
+        remaining = decimal_value(row.get("remainingQty"), "remaining quantity")
+        total_cost = decimal_value(row.get("totalCost"), "total cost")
         acquired_value, acquired_source = _acquired_date(row)
         if remaining <= 0 or total_cost < 0:
-            _fail("etrade_read_lot_invalid", "E*TRADE returned an invalid lot quantity or cost.")
+            fail("etrade_read_lot_invalid", "E*TRADE returned an invalid lot quantity or cost.")
         unit_basis = _exact_unit_basis(total_cost, remaining)
         basis_approximate = not fraction_is_decimal_terminating(
             Fraction(total_cost) / Fraction(remaining)
@@ -1989,7 +1954,7 @@ class EtradeReadAdapter:
                 broker_acquired_date_source=_encode_acquired_date_source(acquired_source),
             )
         except ValidationError, ValueError:
-            _fail("etrade_read_lot_invalid", "E*TRADE returned an invalid exact lot.")
+            fail("etrade_read_lot_invalid", "E*TRADE returned an invalid exact lot.")
 
     @staticmethod
     def _validate_lot_coverage(
@@ -2000,13 +1965,13 @@ class EtradeReadAdapter:
         lots_by_ticker: dict[str, list[Decimal]] = {}
         for lot in lots:
             if lot.broker_lot_id in seen_lot_ids:
-                _fail("etrade_read_duplicate_lot", "E*TRADE returned duplicate lot IDs.")
+                fail("etrade_read_duplicate_lot", "E*TRADE returned duplicate lot IDs.")
             seen_lot_ids.add(lot.broker_lot_id)
             lots_by_ticker.setdefault(lot.ticker, []).append(lot.shares)
         for position in positions:
             reported_lots = lots_by_ticker.get(position.ticker, [])
             if exact_sum(reported_lots) != position.shares:
-                _fail(
+                fail(
                     "etrade_read_incomplete_lots",
                     "E*TRADE position lots do not exactly cover the position.",
                 )
@@ -2014,9 +1979,7 @@ class EtradeReadAdapter:
     def _now(self) -> datetime:
         value = self._clock()
         if value.tzinfo is None or value.utcoffset() is None:
-            _fail(
-                "etrade_read_clock_invalid", "The E*TRADE read clock must be timezone-aware.", 500
-            )
+            fail("etrade_read_clock_invalid", "The E*TRADE read clock must be timezone-aware.", 500)
         return value.astimezone(UTC)
 
 
@@ -2031,216 +1994,34 @@ def _is_retryable_http_response(response: requests.Response) -> bool:
     return False
 
 
-def _reject_json_constant(value: str) -> None:
-    raise ValueError(f"Invalid JSON numeric constant: {value}")
-
-
-def _fail(code: str, message: str, status_code: int = 422) -> NoReturn:
-    raise AppError(code, message, status_code=status_code)
-
-
 def _funding_amount(row: Mapping[str, object], field: str) -> str | None:
     value = row.get(field)
-    return format(_decimal(value, field), "zf") if value is not None else None
-
-
-def _as_mapping(value: object, field: str) -> dict[str, object]:
-    if not isinstance(value, dict) or any(not isinstance(key, str) for key in value):
-        _fail("etrade_read_response_malformed", f"E*TRADE {field} is malformed.")
-    return cast(dict[str, object], value)
-
-
-def _as_rows(value: object, field: str) -> list[dict[str, object]]:
-    if isinstance(value, list):
-        rows: list[dict[str, object]] = []
-        for item in value:
-            if not isinstance(item, dict) or any(not isinstance(key, str) for key in item):
-                _fail("etrade_read_response_malformed", f"E*TRADE {field} list is malformed.")
-            rows.append(cast(dict[str, object], item))
-        return rows
-    if isinstance(value, dict):
-        return [_as_mapping(value, field)]
-    _fail("etrade_read_response_malformed", f"E*TRADE {field} list is missing or malformed.")
-
-
-def _check_account(
-    row: Mapping[str, object], account: EtradeAccountCandidate, *, orders: bool = False
-) -> None:
-    for field, expected in (
-        ("accountIdKey", account.account_id_key),
-        ("accountId", account.account_id),
-    ):
-        # Portfolio identity is bound by the request path; optional echoes may be null.
-        if not orders and (row.get(field) is None or expected is None):
-            continue
-        if field in row and _identifier(row[field], field, maximum=128) != expected:
-            code = "etrade_orders_account" if orders else "etrade_read_portfolio_account_mismatch"
-            _fail(code, "E*TRADE returned data for a different account.")
-
-
-def _order_messages(
-    row: Mapping[str, object], account: EtradeAccountCandidate, *, per_order: bool = False
-) -> list[str]:
-    _check_account(row, account, orders=True)
-    messages: list[str] = []
-    allowed = {"INFO", "WARNING", "INFO_HOLD"}
-    if per_order:
-        allowed.add("ERROR")
-    for key in ("messages", "Messages", "MessageList"):
-        if row.get(key) is None:
-            continue
-        group = _as_mapping(row[key], "order messages")
-        if not group or ("Message" in group and group["Message"] is None):
-            continue
-        for message in _as_rows(group.get("Message"), "order messages"):
-            kind = _required_text(message, "type")
-            code = _identifier(message.get("code"), "message code", maximum=20)
-            if kind not in allowed or not code.isascii() or not code.isdecimal():
-                _fail(
-                    "etrade_orders_message", "E*TRADE reported an error or unknown order message."
-                )
-            description = _required_text(message, "description")
-            for secret in (account.account_id_key, account.account_id):
-                if secret:
-                    description = description.replace(secret, "[account]")
-            messages.append(f"{kind} {code}: {description}")
-    return messages
-
-
-def _valid_order_id(value: str) -> bool:
-    return bool(re.fullmatch(r"[1-9][0-9]{0,18}", value)) and int(value) < 2**63
-
-
-def _order_number(value: object) -> str | None:
-    if (
-        isinstance(value, (str, int))
-        and re.fullmatch(r"[0-9]{1,19}", str(value))
-        and int(value) > 0
-    ):
-        return str(value)
-    return None
-
-
-def _reported_instant(value: object) -> datetime | None:
-    # Do not guess units or turn a zero placeholder into a date.
-    if isinstance(value, (str, int)) and re.fullmatch(r"[1-9][0-9]{12}", str(value)):
-        return _UTC_EPOCH + timedelta(milliseconds=int(value))
-    return None
-
-
-def _order_amount(row: Mapping[str, object], field: str) -> str | None:
-    value = row.get(field)
-    return canonical_decimal(_decimal(value, field)) if value is not None else None
-
-
-def _decode_order(
-    row: Mapping[str, object], account: EtradeAccountCandidate, *, per_fill: bool = False
-) -> BrokerOrder:
-    order_id = _identifier(row.get("orderId"), "order ID", maximum=19)
-    if not _valid_order_id(order_id):
-        _fail("etrade_orders_id", "E*TRADE returned an invalid order ID.")
-    messages = _order_messages(row, account, per_order=True)
-    details: list[BrokerOrderDetail] = []
-    for detail in _as_rows(row.get("OrderDetail"), "order details"):
-        status = _optional_text(detail.get("status"), "order status") or "UNKNOWN"
-        instruments = _as_rows(detail.get("Instrument"), "instruments")
-        legs = [_order_leg(item, status, per_fill=per_fill) for item in instruments]
-        if any(item.get("lots") or item.get("Lots") for item in instruments):
-            # Never silently override explicit lot information with our modeled allocation.
-            messages.append("Broker reported lot information. Verify allocation at E*TRADE.")
-        if not legs:
-            _fail("etrade_orders_incomplete", "E*TRADE returned no order instruments.")
-        details.append(
-            BrokerOrderDetail(
-                order_number=_order_number(detail.get("orderNumber")),
-                order_value=_order_amount(detail, "orderValue"),
-                placed_at=_reported_instant(detail.get("placedTime")),
-                executed_at=_reported_instant(detail.get("executedTime")),
-                status=status,
-                messages=_order_messages(detail, account, per_order=True),
-                legs=legs,
-            )
-        )
-    if not details:
-        _fail("etrade_orders_incomplete", "E*TRADE returned no order details.")
-    return BrokerOrder(
-        order_id=order_id,
-        order_type=_required_text(row, "orderType"),
-        details=details,
-        messages=messages,
-    )
-
-
-def _order_leg(item: Mapping[str, object], status: str, *, per_fill: bool) -> BrokerOrderLeg:
-    product = _as_mapping(item.get("Product"), "order product")
-    ordered, filled, price = (
-        _decimal(item[key], key) if item.get(key) is not None else None
-        for key in ("orderedQuantity", "filledQuantity", "averageExecutionPrice")
-    )
-    # A fill fragment is not an order; orderedQuantity may describe the whole ticket.
-    if per_fill and ordered is not None and ordered >= 0:
-        ordered = None
-    if (
-        (ordered is not None and ordered <= 0)
-        or (filled is not None and filled < 0)
-        or (price is not None and price < 0)
-        or (ordered is not None and filled is not None and filled > ordered)
-    ):
-        _fail("etrade_orders_quantity", "E*TRADE returned invalid order quantities or price.")
-    executed = status == "EXECUTED"
-    # A zero price is a placeholder only when there is no execution evidence.
-    if price == 0 and not executed and (filled is None or filled == 0):
-        price = None
-    if (
-        price == 0
-        or (filled == 0 and (price is not None or executed))
-        or (ordered is not None and filled is not None and (filled == ordered) != executed)
-    ):
-        progress = "Conflicting evidence — verify at E*TRADE"
-    elif ordered is None or filled is None:
-        progress = "Fill unknown"
-    elif executed:
-        progress = "Filled"
-    elif filled > 0:
-        progress = "Partially filled"
-    else:
-        progress = "No fills reported"
-    return BrokerOrderLeg(
-        symbol=_required_text(product, "symbol"),
-        security_type=_required_text(product, "securityType"),
-        action=_required_text(item, "orderAction"),
-        ordered=canonical_decimal(ordered) if ordered is not None else None,
-        filled=canonical_decimal(filled) if filled is not None else None,
-        average_price=canonical_decimal(price) if price is not None else None,
-        estimated_commission=_order_amount(item, "estimatedCommission"),
-        estimated_fees=_order_amount(item, "estimatedFees"),
-        progress=progress,
-    )
+    return format(decimal_value(value, field), "zf") if value is not None else None
 
 
 def _transaction_page(payload: object) -> _TransactionPage:
-    root = _as_mapping(payload, "transaction response")
+    root = as_mapping(payload, "transaction response")
     if "TransactionListResponse" not in root:
-        _fail("etrade_read_transactions_malformed", "E*TRADE transaction response is malformed.")
-    response = _as_mapping(root["TransactionListResponse"], "transaction response")
+        fail("etrade_read_transactions_malformed", "E*TRADE transaction response is malformed.")
+    response = as_mapping(root["TransactionListResponse"], "transaction response")
     has_direct_rows = "Transaction" in response
     has_wrapped_rows = "Transactions" in response
     if has_direct_rows == has_wrapped_rows:
-        _fail("etrade_read_transactions_malformed", "E*TRADE transaction rows are ambiguous.")
+        fail("etrade_read_transactions_malformed", "E*TRADE transaction rows are ambiguous.")
     if has_direct_rows:
-        rows = _as_rows(response["Transaction"], "transactions")
+        rows = as_rows(response["Transaction"], "transactions")
     else:
-        wrapped = _as_mapping(response["Transactions"], "transactions")
+        wrapped = as_mapping(response["Transactions"], "transactions")
         if "Transaction" not in wrapped:
-            _fail("etrade_read_transactions_malformed", "E*TRADE transaction rows are missing.")
-        rows = _as_rows(wrapped["Transaction"], "transactions")
+            fail("etrade_read_transactions_malformed", "E*TRADE transaction rows are missing.")
+        rows = as_rows(wrapped["Transaction"], "transactions")
 
     if "transactionCount" not in response:
-        _fail("etrade_read_transactions_malformed", "E*TRADE transaction page count is missing.")
+        fail("etrade_read_transactions_malformed", "E*TRADE transaction page count is missing.")
     transaction_count = _page_integer(response["transactionCount"], "transaction count")
     more_transactions_value = response.get("moreTransactions")
     if more_transactions_value is not None and not isinstance(more_transactions_value, bool):
-        _fail("etrade_read_transactions_malformed", "E*TRADE transaction continuation is invalid.")
+        fail("etrade_read_transactions_malformed", "E*TRADE transaction continuation is invalid.")
 
     return _TransactionPage(
         rows=rows,
@@ -2260,7 +2041,7 @@ def _transaction_continuation(
     request_parameters: list[tuple[str, str]],
 ) -> str | None:
     if page.page_markers is not None and not isinstance(page.page_markers, str):
-        _fail(
+        fail(
             "etrade_read_transactions_pagination_invalid",
             "E*TRADE transaction markers are invalid.",
         )
@@ -2268,23 +2049,23 @@ def _transaction_continuation(
     has_marker = page.marker is not None
     if not has_next and not has_marker:
         if page.page_markers not in (None, ""):
-            _fail(
+            fail(
                 "etrade_read_transactions_incomplete",
                 "E*TRADE returned an opaque continuation without a validated next marker.",
             )
         return None
     if not has_next or not has_marker:
-        _fail(
+        fail(
             "etrade_read_transactions_pagination_invalid",
             "E*TRADE transaction continuation fields are inconsistent.",
         )
     if not isinstance(page.next_url, str) or not isinstance(page.marker, str) or not page.marker:
-        _fail(
+        fail(
             "etrade_read_transactions_pagination_invalid",
             "E*TRADE transaction marker is invalid.",
         )
     if len(page.marker) > 8192:
-        _fail(
+        fail(
             "etrade_read_transactions_pagination_invalid",
             "E*TRADE transaction marker is too large.",
         )
@@ -2294,7 +2075,7 @@ def _transaction_continuation(
         base_parts = urlsplit(base_url)
         query = parse_qsl(next_parts.query, keep_blank_values=True, strict_parsing=True)
     except ValueError:
-        _fail(
+        fail(
             "etrade_read_transactions_pagination_invalid",
             "E*TRADE transaction next URL is invalid.",
         )
@@ -2307,7 +2088,7 @@ def _transaction_continuation(
         or next_parts.password is not None
         or next_parts.fragment
     ):
-        _fail(
+        fail(
             "etrade_read_transactions_pagination_foreign",
             "E*TRADE returned a continuation outside the bound transaction endpoint.",
         )
@@ -2316,7 +2097,7 @@ def _transaction_continuation(
         len(query) == len(expected_echoes) and sorted(query) == sorted(expected_echoes)
     )
     if not accepted:
-        _fail(
+        fail(
             "etrade_read_transactions_pagination_invalid",
             "E*TRADE transaction continuation query is invalid.",
         )
@@ -2324,20 +2105,20 @@ def _transaction_continuation(
 
 
 def _transaction_time(value: object) -> datetime:
-    milliseconds = _decimal(value, "transaction date")
+    milliseconds = decimal_value(value, "transaction date")
     if milliseconds != milliseconds.to_integral_value():
-        _fail("etrade_read_transaction_date_invalid", "E*TRADE transaction date is invalid.")
+        fail("etrade_read_transaction_date_invalid", "E*TRADE transaction date is invalid.")
     try:
         return _UTC_EPOCH + timedelta(milliseconds=int(milliseconds))
     except OverflowError, ValueError:
-        _fail("etrade_read_transaction_date_invalid", "E*TRADE transaction date is out of range.")
+        fail("etrade_read_transaction_date_invalid", "E*TRADE transaction date is out of range.")
 
 
 def _optional_transaction_decimal(value: object | None, field: str) -> Decimal | None:
     if value is None:
         return None
     try:
-        return _decimal(value, field)
+        return decimal_value(value, field)
     except AppError:
         return None
 
@@ -2386,23 +2167,23 @@ def _decode_transaction_record(
     account: EtradeAccountCandidate,
     requested_start_date: date,
 ) -> EtradeTransactionRecord:
-    transaction_id = _identifier(row.get("transactionId"), "transaction ID", maximum=128)
+    transaction_id = identifier(row.get("transactionId"), "transaction ID", maximum=128)
     source_account_id = row.get("accountId")
     if source_account_id is None:
-        _fail(
+        fail(
             "etrade_read_transaction_account_identity_missing",
             "E*TRADE transaction account identity is missing.",
         )
-    account_id = _identifier(source_account_id, "transaction account ID", maximum=128)
+    account_id = identifier(source_account_id, "transaction account ID", maximum=128)
     if account.account_id is None or account_id != account.account_id:
-        _fail(
+        fail(
             "etrade_read_transaction_account_mismatch",
             "E*TRADE returned a transaction for a different account.",
         )
 
     transaction_date_source = row.get("transactionDate")
     if transaction_date_source is None:
-        _fail("etrade_read_transaction_date_missing", "E*TRADE transaction date is missing.")
+        fail("etrade_read_transaction_date_missing", "E*TRADE transaction date is missing.")
     transaction_time = _transaction_time(transaction_date_source)
     trade_date = transaction_time.date()
     transaction_type_source = row.get("transactionType")
@@ -2588,9 +2369,9 @@ def _decode_transaction_record(
 def _first_alias(row: Mapping[str, object], keys: tuple[str, ...], field: str) -> object:
     present = [row[key] for key in keys if key in row]
     if not present:
-        _fail("etrade_read_field_missing", f"E*TRADE {field} is missing.")
+        fail("etrade_read_field_missing", f"E*TRADE {field} is missing.")
     if len(present) > 1 and any(value != present[0] for value in present[1:]):
-        _fail("etrade_read_field_conflict", f"E*TRADE {field} fields conflict.")
+        fail("etrade_read_field_conflict", f"E*TRADE {field} fields conflict.")
     return present[0]
 
 
@@ -2598,23 +2379,8 @@ def _optional_mapping(value: object) -> Mapping[str, object]:
     if value is None:
         return {}
     if not isinstance(value, dict) or any(not isinstance(key, str) for key in value):
-        _fail("etrade_read_product_malformed", "E*TRADE product data is malformed.")
+        fail("etrade_read_product_malformed", "E*TRADE product data is malformed.")
     return cast(Mapping[str, object], value)
-
-
-def _required_text(row: Mapping[str, object], key: str) -> str:
-    value = row.get(key)
-    if not isinstance(value, str) or not value.strip():
-        _fail("etrade_read_field_missing", f"E*TRADE {key} field is missing or invalid.")
-    return value.strip()
-
-
-def _optional_text(value: object, field: str) -> str | None:
-    if value is None:
-        return None
-    if not isinstance(value, str) or not value.strip():
-        _fail("etrade_read_field_invalid", f"E*TRADE {field} is invalid.")
-    return value.strip()
 
 
 def _first_optional_text(
@@ -2629,43 +2395,8 @@ def _first_optional_text(
     if not values:
         return None
     if any(value != values[0] for value in values[1:]):
-        _fail("etrade_read_field_conflict", f"E*TRADE {field} fields conflict.")
-    return _optional_text(values[0], field)
-
-
-def _validate_account_key(value: object) -> str:
-    if not isinstance(value, str) or _ACCOUNT_KEY.fullmatch(value) is None:
-        _fail("etrade_read_account_id_invalid", "E*TRADE returned an invalid account ID.")
-    return value
-
-
-def _identifier(value: object, field: str, *, maximum: int) -> str:
-    if isinstance(value, bool):
-        _fail("etrade_read_identifier_invalid", f"E*TRADE {field} is invalid.")
-    if isinstance(value, int):
-        identifier = str(value)
-    elif isinstance(value, Decimal):
-        if not value.is_finite() or value != value.to_integral_value():
-            _fail("etrade_read_identifier_invalid", f"E*TRADE {field} is invalid.")
-        identifier = str(int(value))
-    elif isinstance(value, str):
-        identifier = value
-    else:
-        _fail("etrade_read_identifier_invalid", f"E*TRADE {field} is invalid.")
-    if not identifier or len(identifier) > maximum or not identifier.strip():
-        _fail("etrade_read_identifier_invalid", f"E*TRADE {field} is invalid.")
-    return identifier
-
-
-def _decimal(value: object, field: str) -> Decimal:
-    if isinstance(value, (bool, float)):
-        _fail("etrade_read_quantity_invalid", f"E*TRADE {field} is invalid.")
-    if not isinstance(value, (Decimal, int, str)):
-        _fail("etrade_read_field_missing", f"E*TRADE {field} is missing or invalid.")
-    try:
-        return parse_exact_decimal(value)
-    except ValueError:
-        _fail("etrade_read_quantity_invalid", f"E*TRADE {field} is invalid.")
+        fail("etrade_read_field_conflict", f"E*TRADE {field} fields conflict.")
+    return optional_text(values[0], field)
 
 
 def _normalize_symbol(value: object, field: str) -> str:
@@ -2676,23 +2407,23 @@ def _normalize_symbol(value: object, field: str) -> str:
         or "," in value
         or any(character.isspace() or ord(character) < 32 for character in value)
     ):
-        _fail("etrade_read_quote_symbol_invalid", f"E*TRADE {field} symbol is invalid.")
+        fail("etrade_read_quote_symbol_invalid", f"E*TRADE {field} symbol is invalid.")
     return value.strip().upper()
 
 
 def _balance_as_of_source(value: object) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-        _fail("etrade_read_balance_as_of_invalid", "E*TRADE balance as-of value is invalid.")
+        fail("etrade_read_balance_as_of_invalid", "E*TRADE balance as-of value is invalid.")
     return value
 
 
 def _balance_as_of_datetime(source_milliseconds: int) -> datetime:
     if type(source_milliseconds) is not int or source_milliseconds < 0:
-        _fail("etrade_read_balance_as_of_invalid", "E*TRADE balance as-of timestamp is invalid.")
+        fail("etrade_read_balance_as_of_invalid", "E*TRADE balance as-of timestamp is invalid.")
     try:
         return _UTC_EPOCH + timedelta(milliseconds=source_milliseconds)
     except OverflowError, ValueError:
-        _fail(
+        fail(
             "etrade_read_balance_as_of_invalid", "E*TRADE balance as-of timestamp is out of range."
         )
 
@@ -2733,9 +2464,9 @@ def _product_id(product: Mapping[str, object]) -> BrokerProductId | None:
     if value is None:
         return None
     if isinstance(value, bool) or not isinstance(value, (str, int, Decimal, dict)):
-        _fail("etrade_read_product_id_invalid", "E*TRADE product identity is invalid.")
+        fail("etrade_read_product_id_invalid", "E*TRADE product identity is invalid.")
     if isinstance(value, str) and not value.strip():
-        _fail("etrade_read_product_id_invalid", "E*TRADE product identity is invalid.")
+        fail("etrade_read_product_id_invalid", "E*TRADE product identity is invalid.")
     return value
 
 
@@ -2770,18 +2501,18 @@ def _encode_acquired_date_source(value: Decimal | int | str) -> str:
 def _acquired_date(row: Mapping[str, object]) -> tuple[date, Decimal | int | str]:
     raw = row.get("acquiredDate")
     if raw is None:
-        _fail("etrade_read_field_missing", "E*TRADE lot acquisition date is missing.")
+        fail("etrade_read_field_missing", "E*TRADE lot acquisition date is missing.")
     if not isinstance(raw, (Decimal, int, str)) or isinstance(raw, bool):
-        _fail("etrade_read_acquired_date_invalid", "E*TRADE acquisition timestamp is invalid.")
-    milliseconds = _decimal(raw, "acquired date")
+        fail("etrade_read_acquired_date_invalid", "E*TRADE acquisition timestamp is invalid.")
+    milliseconds = decimal_value(raw, "acquired date")
     if milliseconds != milliseconds.to_integral_value():
-        _fail("etrade_read_acquired_date_invalid", "E*TRADE acquisition timestamp is invalid.")
+        fail("etrade_read_acquired_date_invalid", "E*TRADE acquisition timestamp is invalid.")
     try:
         acquired = (
             (_UTC_EPOCH + timedelta(milliseconds=int(milliseconds))).astimezone(_EASTERN).date()
         )
     except OverflowError, ValueError:
-        _fail("etrade_read_acquired_date_invalid", "E*TRADE acquisition timestamp is invalid.")
+        fail("etrade_read_acquired_date_invalid", "E*TRADE acquisition timestamp is invalid.")
     return acquired, raw
 
 
@@ -2796,12 +2527,12 @@ def _page_markers(row: Mapping[str, object], current_page: int) -> _PageMarkers:
         if key in row and row[key] is not None
     ]
     if len(totals) > 1 and any(total != totals[0] for total in totals[1:]):
-        _fail("etrade_read_pagination_conflict", "E*TRADE portfolio page totals conflict.")
+        fail("etrade_read_pagination_conflict", "E*TRADE portfolio page totals conflict.")
     total_pages = totals[0] if totals else None
     if total_pages is not None and (total_pages < 1 or current_page > total_pages):
-        _fail("etrade_read_pagination_invalid", "E*TRADE portfolio page total is invalid.")
+        fail("etrade_read_pagination_invalid", "E*TRADE portfolio page total is invalid.")
     if total_pages is not None and total_pages > _MAX_PAGES:
-        _fail("etrade_read_page_limit", "E*TRADE portfolio exceeded the page limit.")
+        fail("etrade_read_page_limit", "E*TRADE portfolio exceeded the page limit.")
 
     explicit: list[int] = []
     if "next" in row and row["next"] is not None:
@@ -2809,36 +2540,36 @@ def _page_markers(row: Mapping[str, object], current_page: int) -> _PageMarkers:
     if "nextPageNo" in row and row["nextPageNo"] is not None:
         explicit.append(_page_integer(row["nextPageNo"], "next page number"))
     if len(explicit) > 1 and any(page != explicit[0] for page in explicit[1:]):
-        _fail("etrade_read_pagination_conflict", "E*TRADE portfolio continuation markers conflict.")
+        fail("etrade_read_pagination_conflict", "E*TRADE portfolio continuation markers conflict.")
     next_page = explicit[0] if explicit else None
     if next_page is not None and next_page <= current_page:
-        _fail(
+        fail(
             "etrade_read_pagination_repeated",
             "E*TRADE portfolio continuation marker repeated a page.",
         )
     if next_page is not None and next_page != current_page + 1:
-        _fail("etrade_read_pagination_invalid", "E*TRADE portfolio pagination is inconsistent.")
+        fail("etrade_read_pagination_invalid", "E*TRADE portfolio pagination is inconsistent.")
     if total_pages is not None:
         expected_next = current_page + 1 if current_page < total_pages else None
         if next_page is not None and next_page != expected_next:
-            _fail("etrade_read_pagination_conflict", "E*TRADE portfolio page markers conflict.")
+            fail("etrade_read_pagination_conflict", "E*TRADE portfolio page markers conflict.")
         next_page = expected_next
     return _PageMarkers(next_page, total_pages)
 
 
 def _next_url_page(value: object) -> int:
     if not isinstance(value, str) or not value:
-        _fail("etrade_read_pagination_invalid", "E*TRADE portfolio continuation marker is invalid.")
+        fail("etrade_read_pagination_invalid", "E*TRADE portfolio continuation marker is invalid.")
     query = parse_qs(urlsplit(value).query, keep_blank_values=True)
     pages = query.get("pageNumber", [])
     if len(pages) != 1:
-        _fail("etrade_read_pagination_invalid", "E*TRADE portfolio continuation marker is invalid.")
+        fail("etrade_read_pagination_invalid", "E*TRADE portfolio continuation marker is invalid.")
     return _page_integer(pages[0], "next page number")
 
 
 def _page_integer(value: object, field: str) -> int:
     if isinstance(value, bool):
-        _fail("etrade_read_pagination_invalid", f"E*TRADE {field} is invalid.")
+        fail("etrade_read_pagination_invalid", f"E*TRADE {field} is invalid.")
     if isinstance(value, int):
         result = value
     elif (
@@ -2846,5 +2577,5 @@ def _page_integer(value: object, field: str) -> int:
     ) or (isinstance(value, str) and value.isascii() and value.isdecimal()):
         result = int(value)
     else:
-        _fail("etrade_read_pagination_invalid", f"E*TRADE {field} is invalid.")
+        fail("etrade_read_pagination_invalid", f"E*TRADE {field} is invalid.")
     return result

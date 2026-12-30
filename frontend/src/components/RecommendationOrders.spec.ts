@@ -257,6 +257,7 @@ it.each(['mismatch', 'gain mismatch', 'broker error', 'unexpected success envelo
 it.each([
   'receipt',
   'order_preview_expired',
+  'order_placement_rejected',
   'run_not_found',
   'stale_optimizer_basket',
   'order_already_submitted',
@@ -491,4 +492,28 @@ it('checks status explicitly and retains fills and backend notices through missi
   expect(ui.submission(id)?.notice).toContain('Status check failed');
   expect(ui.submission(id)?.notice).toContain(conflict);
   expect(ui.submission(id)?.notice?.match(/Status check failed/g)).toHaveLength(1);
+});
+
+it('restores a failed placement without blocking a fresh preview', async () => {
+  const example = fixture();
+  const failed = {
+    ...example.response,
+    broker_order_id: null,
+    rejection_message: 'Broker declined this order.',
+    status: 'Failed',
+    notices: ['Broker declined this order.', 'Reservation released.'],
+  };
+  const fetcher = vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json([failed]))
+    .mockResolvedValueOnce(Response.json(example.previewResponse));
+  vi.stubGlobal('fetch', fetcher);
+  const ui = prepare(example);
+  await ui.restoreSubmissions();
+  expect(ui.placementErrors.get(ui.ticketKey(failed.leg_id))?.message).toContain(
+    'Broker declined this order.',
+  );
+  expect(ui.submission(failed.leg_id)).toBeUndefined();
+  await ui.request();
+  expect(ui.preview.value?.result).toBeTruthy();
 });

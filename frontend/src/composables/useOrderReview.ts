@@ -163,6 +163,15 @@ export function useOrderReview(
         seen.add(key);
         const previous = submissions.get(key);
         if (previous && (!checkedIds || previous.state === 'sending')) continue;
+        if (row.rejection_code != null || row.rejection_message != null) {
+          submissions.delete(key);
+          placementErrors.set(
+            key,
+            new ApiError('order_placement_rejected', [row.status, ...row.notices].join('. ')),
+          );
+          continue;
+        }
+        placementErrors.delete(key);
         const receipt = row.broker_order_id ? ` · Order ${row.broker_order_id}` : '';
         const filled = row.filled != null ? ` · ${row.filled} of ${row.shares} filled` : '';
         const asOf = row.observed_at
@@ -264,6 +273,7 @@ export function useOrderReview(
         [401, 403, 404, 409, 422].includes(error.status ?? 0) &&
         [
           'order_recheck_failed',
+          'order_placement_rejected',
           'order_preview_expired',
           'run_not_found',
           'stale_optimizer_basket',

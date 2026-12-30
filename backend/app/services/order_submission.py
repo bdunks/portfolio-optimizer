@@ -1,6 +1,7 @@
 """Single-use approval and committed dispatch."""
 
 import logging
+from dataclasses import asdict
 from datetime import UTC, datetime
 from functools import partial
 from uuid import UUID
@@ -9,13 +10,19 @@ from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.broker.etrade_placement import BoundPost, place_once
-from app.broker.etrade_read import EtradeAccountCandidate, EtradeReadAdapter
+from app.broker.etrade_fields import EtradeAccountCandidate
+from app.broker.etrade_placement import BoundPost, PlacementRejection, place_once
+from app.broker.etrade_read import EtradeReadAdapter
 from app.db.models import OrderIntent, OrderPreview, OrderTicket
 from app.dependencies import AppRuntime
 from app.schemas import OrderApproval
 from app.services.errors import AppError
-from app.services.order_intent import check_order_account, claim_dispatch, record_receipt
+from app.services.order_intent import (
+    check_order_account,
+    claim_dispatch,
+    placement_failed,
+    record_receipt,
+)
 
 
 def _invalid(message: str) -> AppError:
@@ -43,6 +50,8 @@ def place_approved(runtime: AppRuntime, leg_id: str, approval: OrderApproval) ->
         check_order_account(session, ticket.account_key)
         previous = session.get(OrderIntent, client_id)
         if previous is not None:
+            if previous.rejection is not None:
+                raise placement_failed(previous.rejection)
             if previous.request_id == str(approval.request_id):
                 return previous.broker_order_id
             raise AppError(
@@ -121,19 +130,27 @@ def submit_approved_order(
     try:
         with factory.begin() as session:
             session.connection(execution_options={"sqlite_begin_mode": "IMMEDIATE"})
-            record_receipt(
-                session,
-                account.account_id_key,
-                client_order_id,
-                receipt.broker_order_id,
-                receipt.received_at,
-            )
+            if isinstance(receipt, PlacementRejection):
+                intent = session.get_one(OrderIntent, client_order_id)
+                if intent.request_id != str(request_id) or intent.broker_order_id is not None:
+                    raise _invalid("Placement evidence changed.")
+                intent.rejection = asdict(receipt)
+            else:
+                record_receipt(
+                    session,
+                    account.account_id_key,
+                    client_order_id,
+                    receipt.broker_order_id,
+                    receipt.received_at,
+                )
     except SQLAlchemyError, AppError:
-        # The durable intent remains unresolved. Keep the authoritative ID for manual recovery.
+        # A failed commit cannot establish a release.
         logging.getLogger(__name__).exception(
-            "Could not save verified E*TRADE receipt for request %s: %r. Do not resubmit.",
+            "Could not save E*TRADE outcome for request %s: %r. Do not resubmit.",
             request_id,
             receipt,
         )
         return None
+    if isinstance(receipt, PlacementRejection):
+        raise placement_failed(asdict(receipt))
     return receipt.broker_order_id

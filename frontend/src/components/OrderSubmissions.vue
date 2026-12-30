@@ -60,7 +60,7 @@
           <p class="m-0" :class="{ 'font-semibold text-negative': order.broker_order_id === null }">
             {{ order.status }}
           </p>
-          <p v-if="order.broker_order_id === null" class="m-0">
+          <p v-if="unresolved(order)" class="m-0">
             No verified broker order ID. Inspect E*TRADE before taking any further action; a similar
             order is not proof of a match.
             <span v-if="!order.can_delete_reservation">
@@ -254,9 +254,16 @@ function receiptCandidates(attempt: OrderSubmission) {
     return [{ id: order.order_id, placedAt: detail.placed_at }];
   });
 }
+function unresolved(order: OrderSubmission) {
+  return (
+    order.broker_order_id === null &&
+    order.rejection_code == null &&
+    order.rejection_message == null
+  );
+}
 const ordered = computed(() =>
   (store.submissions ?? []).toSorted(
-    (left, right) => Number(left.broker_order_id !== null) - Number(right.broker_order_id !== null),
+    (left, right) => Number(unresolved(right)) - Number(unresolved(left)),
   ),
 );
 </script>

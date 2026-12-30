@@ -3171,6 +3171,31 @@
             ],
             "title": "Receipt At"
           },
+          "rejection_code": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rejection Code"
+          },
+          "rejection_message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rejection Message"
+          },
           "run_id": {
             "title": "Run Id",
             "type": "string"

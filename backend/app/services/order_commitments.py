@@ -193,7 +193,10 @@ def check_commitments(
     claims = session.execute(
         select(OrderTicket, OrderIntent, overlap)
         .join(OrderIntent, OrderIntent.client_order_id == OrderTicket.client_order_id)
-        .where(OrderTicket.account_key == account.broker_account_id_key)
+        .where(
+            OrderIntent.rejection.is_(None),
+            OrderTicket.account_key == account.broker_account_id_key,
+        )
     )
     available = min(Fraction(review.cash_usd), Fraction(review.settled_buying_power_usd))
     funding_unknown = False

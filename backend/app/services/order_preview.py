@@ -5,7 +5,7 @@ from time import monotonic
 
 from sqlalchemy.orm import Session
 
-from app.broker.etrade_preview import validate_equity_order
+from app.broker.etrade_order import validate_equity_order
 from app.broker.etrade_read import EtradeReadAdapter
 from app.schemas import OrderPreviewResponse, OrderReviewInput
 from app.services.errors import AppError

@@ -7,16 +7,8 @@ from typing import Protocol
 
 import requests
 
-from app.broker.etrade_preview import (
-    _check_reported_lots,
-    _id,
-    _notices,
-    _one,
-    _wire,
-    equity_ticket,
-    matching_order,
-)
-from app.broker.etrade_read import EtradeAccountCandidate, _validate_account_key
+from app.broker.etrade_fields import EtradeAccountCandidate, validate_account_key
+from app.broker.etrade_order import OrderError, OrderIdentity, parse_order_response, placement_body
 from app.schemas import OrderReviewResponse
 from app.services.errors import AppError
 
@@ -43,6 +35,11 @@ class PendingReceipt:
     disclosures: tuple[str, ...]
 
 
+@dataclass(frozen=True)
+class PlacementRejection(OrderError):
+    """A standalone broker error that releases this dispatch reservation."""
+
+
 def place_once(
     post: BoundPost,
     *,
@@ -51,10 +48,10 @@ def place_once(
     review: OrderReviewResponse,
     client_order_id: str,
     preview_id: str,
-) -> PendingReceipt | None:
+) -> PendingReceipt | PlacementRejection | None:
     """Only for the committed claim winner, using its original approved inputs.
 
-    None or any failure after claim means possibly placed. Keep all reservations;
+    None means possibly placed. Keep all reservations;
     never retry. A verified acknowledgement is pending, not execution evidence.
     """
     response: requests.Response | None = None
@@ -66,43 +63,31 @@ def place_once(
             or account.account_id_key != account_key
         ):
             return None
-        path = f"/accounts/{_validate_account_key(account_key)}/orders/place"
-        ticket = equity_ticket(review, client_order_id)
-        ticket["PreviewIds"] = [{"previewId": int(_id(preview_id))}]
+        path = f"/accounts/{validate_account_key(account_key)}/orders/place.json"
+        identity = OrderIdentity(
+            account_id=account.account_id,
+            account_key=account_key,
+            client_order_id=client_order_id,
+            preview_id=preview_id,
+        )
         response = post(
             path,
-            data=_wire({"PlaceOrderRequest": ticket}).encode(),
+            data=placement_body(review, client_order_id, preview_id),
             headers={"Accept": "application/json", "Content-Type": "application/json"},
             timeout=10,
             allow_redirects=False,
         )
         received_at = datetime.now(UTC)
-        reason = "HTTP status"
-        if response.status_code != 200:
+        reason = "placement response"
+        result = parse_order_response(response, review, identity, expected="PlaceOrderResponse")
+        if isinstance(result, OrderError):
+            return PlacementRejection(result.code, result.message)
+        if result.blockers:
+            reason = "broker notices or lot allocation"
             raise ValueError
-        reason = "receipt identity or terms"
-        result, _, leg = matching_order(response, "PlaceOrderResponse", review, account.account_id)
-        order_id = _id(_one(result["OrderIds"])["orderId"])
-        if "PreviewIds" in result and _id(_one(result["PreviewIds"])["previewId"]) != preview_id:
-            raise ValueError
-        reason = "broker notices or lot allocation"
-        blockers: list[str] = []
-        messages, disclosures = _notices(
-            result,
-            {
-                "accountId": account.account_id,
-                "accountIdKey": account_key,
-                "clientOrderId": client_order_id,
-                "previewId": preview_id,
-                "orderId": order_id,
-            },
-            blockers,
-            receipt=True,
+        return PendingReceipt(
+            result.response_id, received_at, tuple(result.messages), tuple(result.disclosures)
         )
-        _check_reported_lots(leg, review, blockers)
-        if blockers:
-            raise ValueError
-        return PendingReceipt(order_id, received_at, tuple(messages), tuple(disclosures))
     except (
         requests.RequestException,
         AppError,

@@ -156,7 +156,7 @@ def test_missing_continuation_is_not_a_complete_order_list(status: int, code: st
 
 
 def test_order_rejection_messages_stay_at_their_own_level() -> None:
-    rejected = {"type": "ERROR", "code": 1, "description": "Rejected for bound"}
+    rejected = {"type": "ERROR", "code": 1, "description": "Rejected for bound (110)"}
     row = {
         **order(1),
         "messages": {"Message": [rejected]},
@@ -174,7 +174,7 @@ def test_order_rejection_messages_stay_at_their_own_level() -> None:
         [response(ACCOUNTS), response({"OrdersResponse": page})], configured="bound"
     )
     first, second = reader.check_orders().orders
-    assert first.messages == ["ERROR 1: Rejected for [account]"]
+    assert first.messages == ["ERROR 1: Rejected for [account] ([account])"]
     assert first.details[0].messages == ["ERROR 1: Unavailable"]
     assert first.details[1].messages == []
     assert second.details[0].messages == []

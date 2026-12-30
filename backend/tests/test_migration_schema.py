@@ -693,19 +693,18 @@ def test_order_ticket_upgrade_preserves_existing_lots_without_requiring_quotes(
                     """INSERT INTO order_preview (client_order_id, preview_id, observed_at, evidence, binding) VALUES ('client','123','2026-01-01 12:00:00','{}','binding')"""
                 )
             )
-            session.add(
-                OrderIntent(
-                    client_order_id="client",
-                    request_id="req",
-                    claimed_at=datetime.now(UTC),
-                    gross_gain_hold_usd="0",
-                    positive_st_hold_usd="0",
-                    positive_lt_hold_usd="0",
-                    tax_hold_usd="0",
-                )
+            session.execute(
+                text("""
+                INSERT INTO order_intent (client_order_id, request_id, claimed_at,
+                    gross_gain_hold_usd, positive_st_hold_usd, positive_lt_hold_usd, tax_hold_usd)
+                VALUES ('client','req','2026-01-01 12:01:00','0','0','0','0')
+            """)
             )
         upgrade_database(engine)
         with engine.connect() as connection:
+            assert connection.execute(
+                text("SELECT request_id, rejection FROM order_intent")
+            ).one() == ("req", None)
             assert connection.execute(
                 text("SELECT acquired_date, adjusted_basis_usd FROM order_ticket_lot")
             ).one() == ("2024-02-01", "10/3")
@@ -747,6 +746,7 @@ def test_fresh_migration_schema_matches_current_sqlalchemy_metadata(tmp_path: Pa
             "policy",
             "sync_operation",
             "order_ticket_lot",
+            "order_intent",
         ):
             key = ("table", table)
             assert migrated_schema.pop(key).split() == reference_schema.pop(key).split()
@@ -759,7 +759,7 @@ def test_fresh_migration_schema_matches_current_sqlalchemy_metadata(tmp_path: Pa
         with migrated.connect() as connection:
             assert (
                 connection.scalar(text("SELECT version_num FROM alembic_version"))
-                == "0018_ticket_lot_basis"
+                == "0020_placement_error"
             )
             lot_columns = {
                 str(row[1])
@@ -1228,7 +1228,7 @@ def test_alembic_cli_uses_private_protected_engine_and_environment_url(tmp_path:
             assert connection.scalar(text("PRAGMA busy_timeout")) == 5000
             assert (
                 connection.scalar(text("SELECT version_num FROM alembic_version"))
-                == "0018_ticket_lot_basis"
+                == "0020_placement_error"
             )
     finally:
         engine.dispose()

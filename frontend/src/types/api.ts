@@ -482,6 +482,8 @@ export type OrderSubmission = {
   "notices": Array<string>;
   "sale_accounting"?: OrderSaleAccounting | null;
   "can_delete_reservation"?: boolean;
+  "rejection_code"?: number | string | null;
+  "rejection_message"?: string | null;
 };
 
 export type OrderTransaction = {

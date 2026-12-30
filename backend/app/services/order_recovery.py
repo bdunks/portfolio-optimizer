@@ -313,6 +313,7 @@ def _deletable_reservations() -> Select[OrderIntent]:
         .join(OrderPreview, OrderPreview.client_order_id == OrderIntent.client_order_id)
         .where(
             OrderPreview.expires_at <= datetime.now(UTC),
+            OrderIntent.rejection.is_(None),
             OrderIntent.broker_order_id.is_(None),
             OrderIntent.receipt_at.is_(None),
             ~select(OrderObservation.id)
@@ -397,6 +398,10 @@ def list_submissions(session: Session, *, allow_deletion: bool) -> list[OrderSub
         else set()
     )
     for ticket, intent in session.execute(_submissions()):
+        rejected = intent.rejection is not None
+        error = intent.rejection or {}
+        code = error.get("code")
+        message = error.get("message")
         results[ticket.client_order_id] = OrderSubmission(
             run_id=ticket.run_id,
             basket_revision=ticket.basket_revision,
@@ -408,14 +413,21 @@ def list_submissions(session: Session, *, allow_deletion: bool) -> list[OrderSub
             can_delete_reservation=ticket.client_order_id in deletable,
             broker_order_id=intent.broker_order_id,
             receipt_at=intent.receipt_at,
-            status="Submitted · pending"
+            rejection_code=code,
+            rejection_message=str(message) if message else None,
+            status=(f"Failed · E*TRADE error {code}" if code is not None else "Failed")
+            if rejected
+            else "Submitted · pending"
             if intent.broker_order_id
             else "May have been placed. Do not resubmit.",
             filled=None,
             observed_at=None,
-            notices=["Reservations retained. Verify at E*TRADE."],
+            notices=[*([str(message)] if message else []), "Reservation released."]
+            if rejected
+            else ["Reservations retained. Verify at E*TRADE."],
             sale_accounting=_sale_accounting(session, intent)
-            if ticket.side == "SELL"
+            if not rejected
+            and ticket.side == "SELL"
             and transition is not None
             and transition.status != "finished"
             and ticket.transition_id == transition.transition_id

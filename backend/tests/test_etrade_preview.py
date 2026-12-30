@@ -156,7 +156,7 @@ def test_preview_sell_order_value_uses_credit_sign_without_top_level_total() -> 
 
 
 @pytest.mark.parametrize("code", [7086, 7087, 9019])
-def test_preview_sends_string_lot_sizes_and_blocks_fallback(code: int) -> None:
+def test_preview_sends_numeric_lot_sizes_and_blocks_fallback(code: int) -> None:
     data = preview("SELL")
     leg = data["Order"][0]["Instrument"][0]
     leg["messages"] = {"Message": [{"type": "INFO", "code": code, "description": "Review"}]}
@@ -166,10 +166,8 @@ def test_preview_sends_string_lot_sizes_and_blocks_fallback(code: int) -> None:
     _, terms = reader.preview_order(SELL, CLIENT, "bound", reader.preview_session_id())
     body = api_calls(transport)[-1].body
     assert isinstance(body, bytes)
-    ticket = json.loads(body)["PreviewOrderRequest"]
-    assert ticket["Order"][0]["Instrument"][0]["Lots"] == {
-        "Lot": [{"id": 9007199254740993, "size": "0.001"}, {"id": 2, "size": "1"}]
-    }
+    ticket = json.loads(body, parse_float=Decimal)["PreviewOrderRequest"]
+    assert ticket["Order"][0]["Instrument"][0]["Lots"] == {"Lot": ALLOCATION}
     assert terms.estimated_total_usd == "-50"
     assert any(str(code) in blocker for blocker in terms.blockers)
 
@@ -343,3 +341,21 @@ def test_preview_login_survives_renewal_not_reconnect_or_disconnect() -> None:
     raise_code(lambda: reader.preview_order(BUY, CLIENT, "bound", login), "etrade_preview_session")
     oauth.close()
     raise_code(reader.preview_session_id, "etrade_auth_required")
+
+
+def test_preview_reports_redacted_broker_error_without_approval() -> None:
+    failure = response(
+        {"Error": {"code": "QTY", "message": f"Check quantity for {CLIENT} on bound."}},
+        status=400,
+    )
+    reader, *_ = adapter([response(ACCOUNTS), failure], configured="bound")
+    error = raise_code(
+        lambda: reader.preview_order(SELL, CLIENT, "bound", reader.preview_session_id()),
+        "etrade_preview_rejected",
+    )
+    assert (
+        error.message == "E*TRADE preview error QTY: Check quantity for [redacted] on [redacted]."
+    )
+    assert error.details == {
+        "Error": {"code": "QTY", "message": "Check quantity for [redacted] on [redacted]."}
+    }

@@ -544,6 +544,8 @@ class OrderSubmission(StrictModel):
     notices: list[str]
     sale_accounting: OrderSaleAccounting | None = None
     can_delete_reservation: bool = False
+    rejection_code: int | str | None = None
+    rejection_message: str | None = None
 
 
 class OrderCheckResponse(StrictModel):

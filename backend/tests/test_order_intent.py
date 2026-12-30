@@ -16,7 +16,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.broker.etrade_read import EtradeAccountCandidate
+from app.broker.etrade_fields import EtradeAccountCandidate
 from app.db.models import (
     Account,
     OrderFillObservation,
@@ -182,7 +182,7 @@ def test_submission_claim_precedes_single_attempt_and_replay(ticket: Ticket, los
     account = EtradeAccountCandidate(ticket.account, "Synthetic", "CASH", "BROKERAGE", None, "110")
 
     def attempt(path: str, *, data: bytes, **_options: object) -> requests.Response:
-        assert path.endswith("/orders/place")
+        assert path.endswith("/orders/place.json")
         body = json.loads(data)["PlaceOrderRequest"]
         with ticket.sessions.begin() as session:
             session.connection(execution_options={"sqlite_begin_mode": "IMMEDIATE"})

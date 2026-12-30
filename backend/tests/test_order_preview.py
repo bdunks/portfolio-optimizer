@@ -14,8 +14,9 @@ import requests
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from app.broker.etrade_preview import equity_ticket
-from app.broker.etrade_read import EtradeAccountCandidate, EtradeReadAdapter
+from app.broker.etrade_fields import EtradeAccountCandidate
+from app.broker.etrade_order import preview_body
+from app.broker.etrade_read import EtradeReadAdapter
 from app.domain.trade_dates import current_eastern_trade_date
 from app.optimizer.core import OptimizerRequest, OptimizerResult
 from app.optimizer.runtime import StageReporter
@@ -237,7 +238,9 @@ def test_individual_approval_and_recovery(ticket: Ticket, outcome: str) -> None:
     submit = url.replace("/preview", "/submit")
     origin = {"Origin": "http://localhost"}
     review, client_id, account, _ = broker.preview_order.call_args.args
-    order = json.loads(json.dumps(equity_ticket(review, client_id)["Order"]))
+    order = json.loads(preview_body(review, client_id), parse_float=Decimal)["PreviewOrderRequest"][
+        "Order"
+    ]
     if review.side == "SELL":
         del order[0]["Instrument"][0]["Lots"]
         order[0]["messages"] = {
@@ -272,7 +275,7 @@ def test_individual_approval_and_recovery(ticket: Ticket, outcome: str) -> None:
     broker.post_placement.assert_called_once()
     request = transport.calls[-1]
     assert request.url
-    assert request.url.endswith(f"/accounts/{account}/orders/place")
+    assert request.url.endswith(f"/accounts/{account}/orders/place.json")
     assert request.method == "POST"
     assert "Authorization" in request.headers
     assert isinstance(request.body, bytes)
@@ -321,3 +324,30 @@ def test_order_preview_uses_frozen_instructions_despite_policy_change(ticket: Ti
     broker.preview_order.side_effect = change_policy
     assert client.post(url, json=identity).is_success
     broker.preview_order.assert_called_once()
+
+
+@pytest.mark.parametrize("ticket", ["SELL"], indirect=True)
+def test_broker_rejection_releases_lots_but_consumes_approval(ticket: Ticket) -> None:
+    client, broker, url, identity = ticket
+    approval = _approve(ticket)
+    submit = url.replace("/preview", "/submit")
+    error = {"code": 8345, "message": "This order cannot be accepted."}
+    broker.post_placement.return_value = response({"Error": error}, status=422)
+    for request in (approval, {**approval, "request_id": str(uuid4())}):
+        result = client.post(submit, json=request)
+        assert result.status_code == 409
+        assert result.json()["code"] == "order_placement_rejected"
+        assert result.json()["details"] == {"Error": error}
+        assert error["message"] in result.json()["message"]
+    broker.post_placement.assert_called_once()
+    (failed,) = client.get("/api/v1/orders/submissions").json()
+    assert failed["rejection_code"] == error["code"]
+    assert failed["rejection_message"] == error["message"]
+    assert error["message"] in failed["notices"]
+    assert failed["status"].startswith("Failed")
+    assert not failed["can_delete_reservation"]
+    assert failed["sale_accounting"] is None
+    broker.preview_order.return_value = ("124", broker.preview_order.return_value[1])
+    fresh = client.post(url, json=identity).json()
+    assert fresh["approval_token"]
+    assert fresh["approval_token"] != approval["approval_token"]

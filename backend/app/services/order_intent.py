@@ -67,7 +67,11 @@ def has_order_intent(
     query = (
         select(OrderTicket.client_order_id)
         .join(OrderIntent, OrderIntent.client_order_id == OrderTicket.client_order_id)
-        .where(OrderTicket.run_id == run_id, OrderTicket.basket_revision == basket_revision)
+        .where(
+            OrderIntent.rejection.is_(None),
+            OrderTicket.run_id == run_id,
+            OrderTicket.basket_revision == basket_revision,
+        )
     )
     if leg_id is not None:
         query = query.where(OrderTicket.leg_id == leg_id)
@@ -82,7 +86,10 @@ def _check_available(session: Session, review: OrderReviewResponse) -> None:
         and session.scalar(
             select(OrderTicketLot.client_order_id)
             .join(OrderIntent, OrderTicketLot.client_order_id == OrderIntent.client_order_id)
-            .where(OrderTicketLot.lot_id.in_([lot.lot_id for lot in review.lots]))
+            .where(
+                OrderIntent.rejection.is_(None),
+                OrderTicketLot.lot_id.in_([lot.lot_id for lot in review.lots]),
+            )
             .limit(1)
         )
         is not None
@@ -198,6 +205,18 @@ class Claim:
     send_before: datetime | None = None
 
 
+def placement_failed(error: dict[str, int | str | None]) -> AppError:
+    code = error.get("code")
+    label = f"E*TRADE error {code}" if code is not None else "E*TRADE error"
+    message = error.get("message")
+    return AppError(
+        "order_placement_rejected",
+        f"{label}: {message}" if message else label,
+        status_code=409,
+        details={"Error": error},
+    )
+
+
 def claim_dispatch(
     factory: sessionmaker[Session],
     *,
@@ -221,6 +240,9 @@ def claim_dispatch(
             or preview.binding != approved_binding
         ):
             raise _conflict()
+        consumed = session.get(OrderIntent, client_order_id)
+        if consumed is not None and consumed.rejection is not None:
+            raise placement_failed(consumed.rejection)
         previous = session.scalar(
             select(OrderIntent).where(OrderIntent.request_id == str(request_id))
         )
@@ -340,7 +362,7 @@ def record_receipt(
     """Attach an independently verified receipt in a caller-owned IMMEDIATE transaction."""
     check_order_account(session, account_key)
     intent = session.get(OrderIntent, client_order_id)
-    if intent is None or not broker_order_id.strip():
+    if intent is None or intent.rejection is not None or not broker_order_id.strip():
         raise _conflict()
     if intent.broker_order_id == broker_order_id:
         return

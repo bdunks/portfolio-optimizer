@@ -712,7 +712,7 @@ class OrderPreview(Base):
 
 
 class OrderIntent(Base):
-    """Claim means possibly placed. Budget holds are exact nonnegative rational strings."""
+    """Rejected claims consume approval but no longer reserve lots or budget."""
 
     __tablename__ = "order_intent"
     __table_args__ = (
@@ -733,6 +733,7 @@ class OrderIntent(Base):
     tax_hold_usd: Mapped[str] = mapped_column(Text, nullable=False)
     broker_order_id: Mapped[str | None] = mapped_column(Text, unique=True)
     receipt_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
+    rejection: Mapped[dict[str, int | str | None] | None] = mapped_column(JSON(none_as_null=True))
 
 
 class OrderObservation(Base):

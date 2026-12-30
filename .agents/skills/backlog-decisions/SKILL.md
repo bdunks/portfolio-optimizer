@@ -23,12 +23,14 @@ Use Backlog as the canonical decision store; the project specs retain precedence
 
 ### When to create a record
 
-Create a decision record only when **both** are true:
+**Default to no new decision record.** Create one only when both are true:
 
-1. The settled choice establishes or changes durable product policy, a cross-cutting invariant, or an architectural constraint.
-2. A future maintainer needs rationale that the specs, code, and tests do not make clear, or needs explicit authority to reverse the choice.
+1. A settled choice resolves a consequential, non-obvious trade-off involving financial semantics, safety boundaries, architectural constraints, or competing cross-cutting requirements.
+2. Losing the rationale would create a material risk of future error that the specs, code, tests and existing decisions do not already address. Name the likely error before creating a record.
 
-**Do not record routine applications of an existing rule.** A broker label alias that reuses existing validation and downstream behavior belongs in code and tests. Owner approval, a plausible alternative, or a rejected edge case is not enough. Do not record provisional or withdrawn implementation proposals; revising a proposal is not a supersession event.
+Ordinary application design, UI choices, feature retention, cleanup instructions and delivery scope do not warrant records. For example, keeping the broker recorder belongs in the milestone, even if removal requires owner approval. Permanence, owner direction, implementation complexity and approval requirements are not substitutes for either test.
+
+Keep routine applications of existing rules in code and tests. Do not record provisional or withdrawn proposals; revising a proposal is not a supersession event.
 
 For qualifying decisions, record the choice, rationale and trade-off, and where the current rule lives. Keep together only rules that can be replaced together. Otherwise, use the spec for requirements, the milestone for delivery sequence, and the task or handoff for one-off approvals and delivery context when needed.
 

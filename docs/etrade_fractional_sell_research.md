@@ -14,7 +14,7 @@ Both attempts were after 4 p.m. ET with regular-session terms. The three earlier
 
 ## Follow-up on full exits · t-0336
 
-The owner confirmed E*TRADE accepted two previously rejected full exits after the app omitted lot instructions. One combined only sub-share lots and the other combined sub-share and larger lots. Both orders showed Open with FIFO on the website. This verifies placement for those cases. Execution and final lot assignment remain unverified (d-0128, d-0129). Partial exits still require explicit allocations.
+The owner confirmed E*TRADE accepted two previously rejected full exits after the app omitted lot instructions. One combined only sub-share lots and the other combined sub-share and larger lots. Both orders showed Open with FIFO on the website. This verifies placement for those cases. Execution and final lot assignment remain unverified (d-0128, d-0115). Partial exits still require explicit allocations.
 
 ## What the original seven recordings show
 
@@ -88,4 +88,4 @@ If only the small-first case fails, ordering matters. If both fail while the two
 
 > For a v1 equity market DAY SELL with explicit tax lots, preview accepts the exact total but placement returns HTTP 400, code 101, saying the share quantity is missing. This happens even for whole-share totals with a sub-share allocation in either array position. Is there a minimum on each Lot.size? Can you reproduce the two-share cases above internally, compare full consumption of a sub-share lot with partial consumption of a larger lot, and provide a supported example that preserves the requested lot IDs and sizes?
 
-Explicit sub-share allocations on partial exits remain an open question. Preserve their exact lot instructions. Omitting lots on a partial exit could change which shares are sold. Never automatically resize or retry an order. Relevant project decisions are d-0004, d-0113, d-0124 and d-0128.
+Explicit sub-share allocations on partial exits remain an open question. Preserve their exact lot instructions. Omitting lots on a partial exit could change which shares are sold. Never automatically resize or retry an order. See the [quantity rules](optimizer/functional_specification.md#which-lots-can-be-sold) and d-0004, d-0124 and d-0128.

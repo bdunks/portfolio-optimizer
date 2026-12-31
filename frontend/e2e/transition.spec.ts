@@ -106,7 +106,7 @@ test('Overview publishes a full sync through the operation API', async ({
   await expect(page.getByText(/· Sync 2$/)).toBeVisible();
   expect(syncRequests).toHaveLength(1);
 });
-test('an applied sale-group revision clears temporary reminders without changing sale-group intent', async ({
+test('a sale group can be removed and restored across plan revisions', async ({
   page,
   transitionApp,
 }) => {
@@ -133,16 +133,7 @@ test('an applied sale-group revision clears temporary reminders without changing
   const apply = editor.getByRole('button', { name: 'Apply & recalculate' });
   await choice.uncheck();
   const orders = page.getByRole('region', { name: 'Proposed orders' });
-  const startChecklist = orders.getByRole('button', { name: 'Start trade checklist' });
-  const lotReminder = orders.getByRole('checkbox', {
-    name: /Reminder for SELL AAPL lot opening-one/,
-  });
-  await startChecklist.click();
   await orders.getByRole('button', { name: /View planned lots · 2 SELL lots for AAPL/ }).click();
-  await lotReminder.check();
-  await expect(
-    orders.getByRole('checkbox', { name: /SELL AAPL lot opening-two/ }),
-  ).not.toBeChecked();
   const selection = page.waitForResponse(
     (r) => r.request().method() === 'POST' && new URL(r.url()).pathname.endsWith('/selection'),
   );
@@ -166,9 +157,7 @@ test('an applied sale-group revision clears temporary reminders without changing
   const restored = await restoring;
   expect(restored.status(), await restored.text()).toBe(202);
   expect(restored.request().postDataJSON()).toMatchObject({ basket_revision: 2 });
-  await startChecklist.click();
   await orders.getByRole('button', { name: /View planned lots · 2 SELL lots for AAPL/ }).click();
-  await expect(lotReminder).not.toBeChecked();
   const selectionPath = new URL(response.url()).pathname;
   expect(writes).toEqual([`${transition}/start`, runs, selectionPath, selectionPath]);
 });

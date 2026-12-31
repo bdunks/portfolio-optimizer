@@ -84,34 +84,8 @@
           </Button>
         </template>
         <slot name="actions" />
-        <Button
-          v-if="showOrders && enableReminders"
-          type="button"
-          size="sm"
-          variant="outline"
-          :aria-expanded="checklistActive"
-          :aria-controls="checklistActive ? 'trade-checklist' : undefined"
-          @click="toggleChecklist"
-        >
-          {{ checklistActive ? 'End trade checklist' : 'Start trade checklist' }}
-        </Button>
       </div>
     </div>
-    <section
-      v-if="checklistActive"
-      id="trade-checklist"
-      class="my-2 grid gap-1 border-l-2 border-info bg-info-surface px-3 py-2 text-info-foreground"
-      aria-labelledby="trade-checklist-title"
-    >
-      <h3 id="trade-checklist-title" class="m-0 text-sm font-semibold">
-        Temporary trade checklist
-      </h3>
-      <p class="m-0 text-sm">
-        Checks are reminders only. They don’t record fills, approve trades, change groups or count
-        the estimate. They clear when you end the checklist, leave the review, clear Activity or
-        switch plans or revisions.
-      </p>
-    </section>
     <slot name="before-list" />
     <template v-if="showOrders">
       <p role="status" :class="query.trim() ? 'my-2 text-xs font-medium' : 'sr-only'">
@@ -209,23 +183,6 @@
                       From the saved plan.
                     </p>
                   </template>
-                  <template #reminder="{ lot }">
-                    <div v-if="checklistActive" class="mt-2 flex flex-wrap items-center gap-2">
-                      <Checkbox
-                        :id="reminderKey(leg.leg_id, lot.broker_lot_id)"
-                        :aria-label="`Reminder for SELL ${leg.ticker ?? 'ticker unavailable'} lot ${lot.broker_lot_id} · ${lot.shares} shares · order #${leg.sequence}`"
-                        :model-value="reminders.has(reminderKey(leg.leg_id, lot.broker_lot_id))"
-                        @update:model-value="
-                          updateReminder(reminderKey(leg.leg_id, lot.broker_lot_id), $event)
-                        "
-                      />
-                      <Label
-                        class="flex min-h-8 cursor-pointer items-center"
-                        :for="reminderKey(leg.leg_id, lot.broker_lot_id)"
-                        >Reminder</Label
-                      >
-                    </div>
-                  </template>
                 </OrderLotTable>
                 <SaleWashNotices :leg="leg" :run="run" kind="conditional" />
                 <details class="mt-2 text-xs text-muted-foreground">
@@ -279,17 +236,6 @@
                 {{ priorities.join(', ') }}
               </p>
             </OrderFunding>
-            <div v-if="checklistActive" class="mt-2 flex items-center gap-2">
-              <Checkbox
-                :id="reminderKey(leg.leg_id)"
-                :aria-label="`Reminder for BUY ${leg.ticker ?? 'ticker unavailable'} · ${leg.shares} shares · order #${leg.sequence}`"
-                :model-value="reminders.has(reminderKey(leg.leg_id))"
-                @update:model-value="updateReminder(reminderKey(leg.leg_id), $event)"
-              />
-              <Label class="flex min-h-8 cursor-pointer items-center" :for="reminderKey(leg.leg_id)"
-                >Reminder</Label
-              >
-            </div>
           </template>
           <div v-if="submission(leg.leg_id)" class="grid gap-1 rounded-md bg-muted/60 p-3">
             <div class="flex flex-wrap items-center justify-between gap-2">
@@ -379,7 +325,6 @@ import { ArrowDown, ArrowUp, ChevronRight, Info, Search } from '@lucide/vue';
 import { computed, onMounted, ref, toRef, useId, watch } from 'vue';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Checkbox } from '@/components/ui/checkbox';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -416,7 +361,6 @@ import { isZeroExactUsd } from '@/utils/exact-usd';
 const props = defineProps<{
   run: OptimizerRecommendationsResponse;
   showOrders: boolean;
-  enableReminders?: boolean;
   enableOrderReview?: boolean;
 }>();
 const query = ref('');
@@ -426,30 +370,6 @@ watch(sortBy, (field) => {
   descending.value = field === 'amount' || field === 'lots';
 });
 const openSales = ref(new Set<string>());
-const reminders = ref(new Set<string>());
-const checklistActive = ref(false);
-function endChecklist(): void {
-  checklistActive.value = false;
-  reminders.value.clear();
-}
-function toggleChecklist(): void {
-  if (checklistActive.value) endChecklist();
-  else if (props.enableReminders) checklistActive.value = true;
-}
-watch(
-  [() => props.enableReminders, () => props.run.run_id, () => props.run.basket_revision],
-  endChecklist,
-  { flush: 'sync' },
-);
-const reminderId = useId();
-function reminderKey(legId: string, lotId?: string) {
-  return `${reminderId}-${encodeURIComponent(JSON.stringify([legId, lotId]))}`;
-}
-function updateReminder(key: string, value: unknown) {
-  if (!checklistActive.value) return;
-  if (value === true) reminders.value.add(key);
-  else reminders.value.delete(key);
-}
 const selectedLegs = computed(() => canonicalLegs(props.run).filter((leg) => leg.selected));
 const orders = computed(() =>
   proposedOrderRows(selectedLegs.value, props.run.groups, sortBy.value, descending.value),

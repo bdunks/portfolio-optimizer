@@ -55,7 +55,6 @@
         >
           <TableCell>
             {{ lot.acquired_date.replace(/^(\d{4})-(\d{2})-(\d{2})$/, '$2/$3/$1') }}
-            <slot v-if="sale" name="reminder" :lot="sale" />
           </TableCell>
           <TableCell class="text-end">{{ lot.cost_per_share_usd }}</TableCell>
           <TableCell class="text-end">{{ lot.available_shares ?? '—' }}</TableCell>

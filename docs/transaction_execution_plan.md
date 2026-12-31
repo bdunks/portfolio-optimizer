@@ -20,7 +20,7 @@ The original drawing is historical. Use the one-dialog flow below for current be
 | Recommendations → Proposed orders | Keep search, totals, sequence, lot expansion, funding and Adjust plan. Show the row action beside **Plan value** and submission status on the same order. Preserve the frozen estimated values even after fills. Show the account and last full sync once above the rows; label each broker observation with its own time. |
 | Debug Tools → E*TRADE orders | Open read-only receipt, status, fills and any unresolved evidence. **Check status** is a targeted read. Link to the matching plan when available. Keep outstanding orders reachable independently of deletable plan history, including after restart or clearing Activity. Explain that deletion cannot cancel an order. |
 | Recent plans or Activity → Open saved plan | Open the frozen revision in Recommendations. **Preview with E*TRADE** has the same frozen-budget and local-login requirements as a newly generated plan, including after reload or restart. Never start a solve, broker request or preview on open. Adjustments and budget confirmation remain separate. |
-| Comparison, Tax Lots, Wash Sales and Policy | Inspection and planning only. Link to relevant evidence. Do not start orders from these views, change a policy from a ticket, or turn a reminder into approval. |
+| Comparison, Tax Lots, Wash Sales and Policy | Inspection and planning only. Link to relevant evidence. Do not start orders from these views or change a policy from a ticket. |
 
 ### One order, one decision
 
@@ -40,7 +40,7 @@ The original drawing is historical. Use the one-dialog flow below for current be
 | Filled, cancelled, rejected or expired | Distinguish the actual filled quantity, average price and remaining unfilled amount. Show **Lot attribution pending** or **Settlement pending** independently. Never label an accepted order filled. Explain discrepancies and offer a new review only after revalidation. |
 | Outcome unknown | **May have been placed. Do not resubmit.** Keep a persistent warning, **Check status** and guidance to inspect E*TRADE. Surface unresolved orders above filtered results with **Show affected orders**. Never disguise an unknown outcome as a rejection. |
 
-**Keep decisions separate.** Adjust plan changes a proposal. Start trade checklist provides local reminders. Review budget impact counts a frozen estimate only for external-only plans. Once a plan is traded in-app, replace that action with a breakdown of confirmed fills, reserved exposure and remaining provisional headroom. An order never checks a reminder, rewrites the frozen report or starts a solve. Planning actions never authorize submission.
+**Keep decisions separate.** Adjust plan changes a proposal. Review budget impact counts a frozen estimate only for external-only plans. Once a plan is traded in-app, replace that action with a breakdown of confirmed fills, reserved exposure and remaining provisional headroom. An order never checks a reminder, rewrites the frozen report or starts a solve. Planning actions never authorize submission.
 
 **Explain what sends an order.** Planning never sends orders. Only a fresh matching broker preview without blockers offers a Place action, and each order still needs individual approval. After disconnect, preserve receipts and make clear which statuses are last known.
 

@@ -238,15 +238,13 @@ it('distinguishes validated cash and tax outcomes from search limits and deferre
   expect(html).toContain('$0.65');
 });
 
-it('keeps approximate basis and optional reminders available on a frozen transition plan', async () => {
+it('keeps approximate basis available on a frozen transition plan', async () => {
   const saved = fixture();
   saved.frozen_display_context.provisional_transition = estimatePreview.before;
   saved.frozen_display_context.transition_revision = 4;
   saved.consolidated_legs[0]!.selected_lots[0]!.adjusted_basis_usd = '11.000000000000000001';
   saved.optimizer_metrics = { approximate_unit_basis_lot_ids: ['REVIEW-QXAA-1', 'REVIEW-QXAA-2'] };
   const html = await renderSaved(saved, true);
-  expect(html).toContain('Start trade checklist');
-  expect(html).not.toContain('role="checkbox"');
   expect(html).toContain('Saved plan · frozen inputs');
   expect(html).toContain('Adjust plan');
   expect(html).toContain('$11.00 per share · Approximate');

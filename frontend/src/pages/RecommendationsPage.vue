@@ -310,7 +310,6 @@
           :key="planKey"
           :run="currentRun"
           :show-orders="showOrders"
-          :enable-reminders="Boolean(transitionIdentity)"
           :enable-order-review="!orderReviewUnavailable && route.path === '/recommendations'"
         >
           <template v-if="canAdjustPlan" #actions>

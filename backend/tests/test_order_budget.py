@@ -360,3 +360,147 @@ def test_order_fill_does_not_mask_other_stale_inputs(
         with ticket.sessions() as session, pytest.raises(AppError) as blocked:
             resolve_order(session, buy, identity)
         assert blocked.value.code == "stale_optimizer_input"
+
+
+def _expanded_report(ticker: str) -> str:
+    day = current_eastern_trade_date()
+    return f"""Account Summary
+Account
+Sample -0000
+
+Report Filters
+Account,Start Date,End  Date,Symbol,Security Type,Covered,Term
+Sample -0000,01/01/{day.year},{day:%m/%d/%Y},All,Stocks Options Mutual Funds Bonds ETFs,All,All,
+
+
+
+
+Symbol,Quantity,Date,Cost/Share $,Total Cost $,Date,Price/Share $,Proceeds $,Gain $,Deferred Loss $,Term,Lot Selection
+{ticker},1.5,--,--,150,--,--,165,15,--,Long,--
+    Sell,1,01/01/{day.year - 2},100,100,{day:%m/%d/%Y},120,120,20,--,Long,Specific Lot,
+    Sell,.5000000000000000000001,12/31/{day.year - 1},100,50,{day:%m/%d/%Y},90,45,-5,.00,Short,Specific Lot,
+Total,,,,150,,,165,15,.00,,
+"""
+
+
+def test_confirmed_report_survives_late_fill_and_reimport(
+    ticket: Ticket, sale: VerifiedOrderSale
+) -> None:
+    path = "/api/v1/transition/gains"
+    report = _expanded_report(sale.ticker)
+    review = ticket.client.post(path, json={"report": report}).raise_for_status().json()
+    (difference,) = review["differences"]
+    assert difference["counted"] is None
+    payload = {
+        "report": report,
+        "expected_revision": review["revision"],
+        "selected": [difference["key"]],
+    }
+    preview = ticket.client.post(path, json=payload).raise_for_status().json()
+    assert preview["projected"]["budget"]["counted"] == {
+        "gross_gain_usd": "20",
+        "realized_st_usd": "-5",
+        "realized_lt_usd": "20",
+    }
+    accepted = ticket.client.post(path, json={**payload, "accept": True}).raise_for_status().json()
+    assert accepted["differences"] == []
+    assert ticket.client.post(path, json={**payload, "accept": True}).status_code == 409
+    updated = replace_verified_sale(
+        ticket.sessions, sale, expected_revision=accepted["revision"], correlation_id="late"
+    )
+    assert updated.provisional is not None
+    assert updated.provisional.budget.counted.gross_gain_usd == 20
+    assert ticket.client.post(path, json={"report": report}).json()["differences"] == []
+
+
+def test_report_correction_replaces_verified_result(
+    ticket: Ticket, sale: VerifiedOrderSale
+) -> None:
+    replace_verified_sale(ticket.sessions, sale, expected_revision=1, correlation_id="fill")
+    path = "/api/v1/transition/gains"
+    report = _expanded_report(sale.ticker)
+    review = ticket.client.post(path, json={"report": report}).raise_for_status().json()
+    (difference,) = review["differences"]
+    assert difference["counted"] is not None
+    accepted = (
+        ticket.client.post(
+            path,
+            json={
+                "report": report,
+                "expected_revision": review["revision"],
+                "selected": [difference["key"]],
+                "accept": True,
+            },
+        )
+        .raise_for_status()
+        .json()
+    )
+    assert accepted["projected"]["budget"]["counted"]["realized_st_usd"] == "-5"
+    assert (
+        ticket.client.post(path, json={"report": report.split("    Sell")[0] + "Total"}).status_code
+        == 422
+    )
+
+
+@pytest.mark.parametrize(("difference", "matched"), [("0.01", 1), ("-0.01", 1), ("0.011", 0)])
+def test_report_matches_differences_up_to_one_cent(
+    ticket: Ticket, sale: VerifiedOrderSale, difference: str, matched: int
+) -> None:
+    gain, loss = sale.lots
+    gain = replace(
+        gain,
+        gross_proceeds_usd=gain.adjusted_basis_usd + gain.fees_usd + 20 + Fraction(difference),
+    )
+    replace_verified_sale(
+        ticket.sessions,
+        replace(sale, lots=(gain, loss)),
+        expected_revision=1,
+        correlation_id="fill",
+    )
+    review = (
+        ticket.client.post(
+            "/api/v1/transition/gains", json={"report": _expanded_report(sale.ticker)}
+        )
+        .raise_for_status()
+        .json()
+    )
+    assert review["matched"] == matched
+    assert len(review["differences"]) == 1 - matched
+
+
+def test_report_compares_split_and_reassigned_lots(ticket: Ticket, sale: VerifiedOrderSale) -> None:
+    gain, loss = sale.lots
+    day = current_eastern_trade_date()
+    gain = replace(
+        gain,
+        holding_start=day.replace(year=day.year - 2, month=1, day=1),
+        adjusted_basis_usd=Fraction(100),
+    )
+    replace_verified_sale(
+        ticket.sessions,
+        replace(sale, lots=(gain, loss)),
+        expected_revision=1,
+        correlation_id="fill",
+    )
+    report = _expanded_report(sale.ticker)
+    first = next(line for line in report.splitlines() if line.startswith("    Sell,1,"))
+    report = report.replace(
+        first,
+        first.replace("Sell,1,", "Sell,.75,").replace(",20,--", ",15,--")
+        + "\n"
+        + first.replace("Sell,1,", "Sell,.25,").replace(",20,--", ",5,--"),
+    )
+    review = (
+        ticket.client.post("/api/v1/transition/gains", json={"report": report})
+        .raise_for_status()
+        .json()
+    )
+    rows = review["differences"][0]["comparison"]
+    assert [
+        (r["acquired"], r["app_shares"], r["broker_shares"], r["difference"]) for r in rows
+    ] == [
+        (gain.holding_start.isoformat(), "1.000", "1.000", "0.000"),
+        (loss.holding_start.isoformat(), "0.500", "0.000", "-0.500"),
+        (f"{day.year - 1}-12-31", "0.000", "0.500", "0.500"),
+        (None, "1.500", "1.500", "0.000"),
+    ]

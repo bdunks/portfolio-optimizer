@@ -124,11 +124,14 @@ export const useOrderInspection = defineStore('order-inspection', () => {
       deletingReservation.value = false;
     }
   }
-  async function check() {
+  async function check(source: 'inspection' | 'reconciliation' = 'inspection') {
     if (busy.value) return;
     pending.value = true;
     try {
-      const result = await debugOrders.checkOrders(startInspection());
+      const result =
+        source === 'reconciliation'
+          ? await api.checkOrders()
+          : await debugOrders.checkOrders(startInspection());
       recordOrders(result);
       if (result.budget_changed) await useWorkspaceStore().loadTransition();
     } catch (cause) {
@@ -206,7 +209,7 @@ export const useOrderInspection = defineStore('order-inspection', () => {
       !!checkingActivity.value ||
       !!probe.value,
   );
-  async function inspectProbe(action: 'compare' | 'fills' | 'transaction', transactionId?: string) {
+  async function inspectProbe(action: 'transaction', transactionId?: string) {
     if (busy.value) return;
     probe.value = transactionId ? `transaction:${transactionId}` : action;
     const show = startInspection();

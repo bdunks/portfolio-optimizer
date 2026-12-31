@@ -7,7 +7,7 @@
       <div>
         <h2 id="broker-orders" class="font-semibold">E*TRADE orders</h2>
         <p class="text-muted-foreground">
-          Checking orders does not refresh your portfolio. Deleting a reservation is local only.
+          Checking orders does not refresh your portfolio. Review submissions in Reconciliation.
         </p>
       </div>
       <Button
@@ -22,7 +22,6 @@
         }}
       </Button>
     </div>
-    <OrderSubmissions />
     <ApiActionError :error="store.error" title="Order check failed" />
     <div v-if="store.latest" role="status">
       <strong v-if="store.error">Stale results · </strong>Last successful check:
@@ -374,7 +373,6 @@ import { computed } from 'vue';
 import { storeToRefs } from 'pinia';
 import { Input } from '@/components/ui/input';
 import ApiActionError from '@/components/ApiActionError.vue';
-import OrderSubmissions from '@/components/OrderSubmissions.vue';
 import { Button } from '@/components/ui/button';
 import { useOrderInspection } from '@/stores/order-inspection';
 import type { BrokerOrder } from '@/types/api';

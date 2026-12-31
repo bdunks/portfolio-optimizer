@@ -766,6 +766,19 @@ class OrderFillObservation(Base):
     price: Mapped[Decimal | None] = mapped_column(DecimalText())
 
 
+class ReconciledSale(Base):
+    """Accepted broker totals for all sales of one symbol on one trade date."""
+
+    __tablename__ = "reconciled_sale"
+    transition_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    ticker: Mapped[str] = mapped_column(Text, primary_key=True)
+    trade_date: Mapped[date] = mapped_column(Date, primary_key=True)
+    accepted_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
+    gross: Mapped[Decimal] = mapped_column(DecimalText(), nullable=False)
+    short: Mapped[Decimal] = mapped_column(DecimalText(), nullable=False)
+    long: Mapped[Decimal] = mapped_column(DecimalText(), nullable=False)
+
+
 class OrderLotContribution(Base):
     """Current verified totals per attributed lot, not individual fill observations."""
 

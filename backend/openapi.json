@@ -1302,6 +1302,206 @@
         "title": "FundingCheckResponse",
         "type": "object"
       },
+      "GainDifference": {
+        "additionalProperties": false,
+        "properties": {
+          "comparison": {
+            "items": {
+              "$ref": "#/components/schemas/LotComparison"
+            },
+            "title": "Comparison",
+            "type": "array"
+          },
+          "counted": {
+            "anyOf": [
+              {
+                "format": "fraction",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Counted"
+          },
+          "gross_delta": {
+            "format": "fraction",
+            "title": "Gross Delta",
+            "type": "string"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "long_delta": {
+            "format": "fraction",
+            "title": "Long Delta",
+            "type": "string"
+          },
+          "lots": {
+            "items": {
+              "$ref": "#/components/schemas/ReportLot"
+            },
+            "title": "Lots",
+            "type": "array"
+          },
+          "reported": {
+            "format": "fraction",
+            "title": "Reported",
+            "type": "string"
+          },
+          "short_delta": {
+            "format": "fraction",
+            "title": "Short Delta",
+            "type": "string"
+          },
+          "sold": {
+            "format": "date",
+            "title": "Sold",
+            "type": "string"
+          },
+          "ticker": {
+            "title": "Ticker",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "ticker",
+          "sold",
+          "lots",
+          "comparison",
+          "counted",
+          "reported",
+          "gross_delta",
+          "short_delta",
+          "long_delta"
+        ],
+        "title": "GainDifference",
+        "type": "object"
+      },
+      "GainReview": {
+        "additionalProperties": false,
+        "properties": {
+          "account_suffix": {
+            "title": "Account Suffix",
+            "type": "string"
+          },
+          "differences": {
+            "items": {
+              "$ref": "#/components/schemas/GainDifference"
+            },
+            "title": "Differences",
+            "type": "array"
+          },
+          "gross_delta": {
+            "format": "fraction",
+            "title": "Gross Delta",
+            "type": "string"
+          },
+          "has_estimates": {
+            "title": "Has Estimates",
+            "type": "boolean"
+          },
+          "long_delta": {
+            "format": "fraction",
+            "title": "Long Delta",
+            "type": "string"
+          },
+          "matched": {
+            "title": "Matched",
+            "type": "integer"
+          },
+          "projected": {
+            "$ref": "#/components/schemas/TransitionBudgetResponse"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "short_delta": {
+            "format": "fraction",
+            "title": "Short Delta",
+            "type": "string"
+          },
+          "start": {
+            "format": "date",
+            "title": "Start",
+            "type": "string"
+          },
+          "tax_delta": {
+            "anyOf": [
+              {
+                "format": "fraction",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tax Delta"
+          },
+          "through": {
+            "format": "date",
+            "title": "Through",
+            "type": "string"
+          }
+        },
+        "required": [
+          "revision",
+          "start",
+          "through",
+          "account_suffix",
+          "differences",
+          "matched",
+          "projected",
+          "gross_delta",
+          "short_delta",
+          "long_delta",
+          "tax_delta",
+          "has_estimates"
+        ],
+        "title": "GainReview",
+        "type": "object"
+      },
+      "GainReviewInput": {
+        "additionalProperties": false,
+        "properties": {
+          "accept": {
+            "default": false,
+            "title": "Accept",
+            "type": "boolean"
+          },
+          "expected_revision": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Revision"
+          },
+          "report": {
+            "maxLength": 8000000,
+            "title": "Report",
+            "type": "string"
+          },
+          "selected": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Selected",
+            "type": "array"
+          }
+        },
+        "required": [
+          "report"
+        ],
+        "title": "GainReviewInput",
+        "type": "object"
+      },
       "GroupImpactResponse": {
         "additionalProperties": false,
         "properties": {
@@ -1615,6 +1815,55 @@
           "quantity_coverage_complete"
         ],
         "title": "LotCacheStatusResponse",
+        "type": "object"
+      },
+      "LotComparison": {
+        "additionalProperties": false,
+        "properties": {
+          "acquired": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Acquired"
+          },
+          "app_shares": {
+            "title": "App Shares",
+            "type": "string"
+          },
+          "broker_shares": {
+            "title": "Broker Shares",
+            "type": "string"
+          },
+          "cost_per_share": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cost Per Share"
+          },
+          "difference": {
+            "title": "Difference",
+            "type": "string"
+          }
+        },
+        "required": [
+          "acquired",
+          "cost_per_share",
+          "app_shares",
+          "broker_shares",
+          "difference"
+        ],
+        "title": "LotComparison",
         "type": "object"
       },
       "LotPageResponse": {
@@ -4514,6 +4763,45 @@
           "details"
         ],
         "title": "RecommendationLegResponse",
+        "type": "object"
+      },
+      "ReportLot": {
+        "additionalProperties": false,
+        "properties": {
+          "acquired": {
+            "format": "date",
+            "title": "Acquired",
+            "type": "string"
+          },
+          "cost_per_share": {
+            "title": "Cost Per Share",
+            "type": "string"
+          },
+          "gain": {
+            "title": "Gain",
+            "type": "string"
+          },
+          "shares": {
+            "title": "Shares",
+            "type": "string"
+          },
+          "term": {
+            "enum": [
+              "Short",
+              "Long"
+            ],
+            "title": "Term",
+            "type": "string"
+          }
+        },
+        "required": [
+          "acquired",
+          "shares",
+          "cost_per_share",
+          "term",
+          "gain"
+        ],
+        "title": "ReportLot",
         "type": "object"
       },
       "RunPolicyAllowedSecurityResponse": {
@@ -9445,6 +9733,104 @@
           }
         },
         "summary": "Preview a whole frozen basket without counting it"
+      }
+    },
+    "/api/v1/transition/gains": {
+      "post": {
+        "operationId": "reconcile_gains_api_v1_transition_gains_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GainReviewInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GainReview"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Consistent API error envelope"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Consistent API error envelope"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Consistent API error envelope"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Consistent API error envelope"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Consistent API error envelope"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Consistent API error envelope"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Consistent API error envelope"
+          }
+        },
+        "summary": "Reconcile Gains"
       }
     },
     "/api/v1/transition/lifecycle/{action}": {

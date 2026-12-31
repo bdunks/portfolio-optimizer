@@ -95,6 +95,8 @@ Status text on a tinted surface uses its matching `*-foreground` and `*-surface`
 
 [Recommendations · results and expanded sale](recommendations.html) is the scale reference for hierarchy, spacing, color and density. The file opens directly in a browser. **13 lots** expands QXAA. The theme switch below the report belongs to the drawing. Other actions are illustrations. The 19 orders and all identifiers are synthetic.
 
+[Reconciliation](gain-reconciliation.html) shows unresolved orders and realized gain differences for an active Direct Index transition. Expand an order to verify a receipt or inspect a hold. Choose **Before upload** to try the expanded CSV, then accept selected differences. All data and actions are simulated.
+
 [Original manual order study](order-execution.html) illustrates fictional orders and recovery states. The current flow uses the single preview and inline status actions in the [execution plan](../transaction_execution_plan.md), not the study’s earlier inline ticket.
 
 [Saved-plan comparison](saved-plan-comparison.html) shows two Full portfolio proposals with different gross-gain limits. The finding leads, the reference and direction stay explicit, and each disclosure answers one question. The allocation example separates the proposed weight from its gap to target. Open the file locally, expand the sections and use **Dark theme** below the report.

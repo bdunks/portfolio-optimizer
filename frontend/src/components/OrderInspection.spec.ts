@@ -9,6 +9,7 @@ import { useOrderInspection } from '@/stores/order-inspection';
 import { debugOrders } from '@/services/debug-reads';
 import type { BrokerOrder, FundingCheckResponse, OrderSubmission } from '@/types/api';
 import BrokerReadList from './BrokerReadList.vue';
+import OrderSubmissions from './OrderSubmissions.vue';
 import OrderInspection from './OrderInspection.vue';
 
 vi.mock('@/components/DebugRecording.vue', () => ({ default: { render: () => null } }));
@@ -177,7 +178,7 @@ it('inspects one probe at a time without a recording, and clears temporary reads
     expect(request).not.toHaveBeenCalled();
     await Promise.all([
       store.inspectProbe('transaction', '101'),
-      store.inspectProbe('fills'),
+      store.inspectProbe('transaction', '102'),
       store.check(),
     ]);
     expect(request).toHaveBeenCalledExactlyOnceWith(
@@ -188,9 +189,9 @@ it('inspects one probe at a time without a recording, and clears temporary reads
     expect(store.inspection).toEqual(reads);
     store.clearInspection();
     expect(store.inspection).toBeNull();
-    await store.inspectProbe('compare');
+    await store.inspectProbe('transaction', '101');
     expect(request).toHaveBeenLastCalledWith(
-      '/api/v1/debug/inspect/compare',
+      '/api/v1/debug/inspect/transaction?value=101',
       expect.objectContaining({ method: 'POST' }),
     );
     expect(store.probeResult).toContain('probe failed');
@@ -298,10 +299,8 @@ it('retains dated comparisons and marks only the failed order stale', async () =
   let html: string;
   try {
     const beforeCheck = await renderDebug();
-    expect(beforeCheck).toContain('App order submissions');
+    expect(beforeCheck).not.toContain('App order submissions');
     expect(beforeCheck).toContain('Check lots &amp; open orders');
-    expect(beforeCheck).toContain('Compare executed orders &amp; fills');
-    expect(beforeCheck).toMatch(/Individual fills\s*(?:<!--.*?-->)?<\/button>/);
     expect(beforeCheck).not.toContain('Transaction details for a');
 
     await store.checkActivity('1');
@@ -425,7 +424,7 @@ it('offers a matching receipt only after an order check and links the exact conf
   vi.mocked(api.getOrderSubmissions)
     .mockResolvedValueOnce([attempt])
     .mockResolvedValueOnce([{ ...attempt, broker_order_id: '123', can_delete_reservation: false }]);
-  const render = () => renderToString(createSSRApp(OrderInspection).use(pinia));
+  const render = () => renderToString(createSSRApp(OrderSubmissions).use(pinia));
   try {
     await store.loadSubmissions();
     expect(await render()).not.toContain('Link receipt');
@@ -502,7 +501,7 @@ it('offers deletion only for an eligible attempt and refreshes the local list af
   const remove = vi.spyOn(api, 'deleteOrderReservation').mockResolvedValue();
   try {
     await store.loadSubmissions();
-    const html = await renderToString(createSSRApp(OrderInspection).use(pinia));
+    const html = await renderToString(createSSRApp(OrderSubmissions).use(pinia));
     expect(html.match(/Delete reservation/g)).toHaveLength(1);
     expect(remove).not.toHaveBeenCalled();
     await store.deleteReservation(attempt);
@@ -559,7 +558,7 @@ it('re-reads durable submission evidence on Check status and keeps its dated par
   expect(check).toHaveBeenCalledOnce();
   expect(load).toHaveBeenCalledTimes(2);
   await store.loadSubmissions();
-  const html = await renderToString(createSSRApp(OrderInspection).use(pinia));
+  const html = await renderToString(createSSRApp(OrderSubmissions).use(pinia));
   expect(html).toContain('Local submission records could not be refreshed');
   expect(html).toContain('Cancelled');
   expect(html).toContain('0.125 of 1.125 shares');

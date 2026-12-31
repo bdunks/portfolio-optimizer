@@ -1335,16 +1335,7 @@ class EtradeReadAdapter:
             conflicting_fields=conflicts,
         )
 
-    def compare_order_filters(self) -> str:
-        account = self._order_account()
-        self._list_orders(account, status="EXECUTED")
-        self._list_orders(account, status="INDIVIDUAL_FILLS")
-        return "Both filters checked. Compare order IDs, filled quantities and order values below."
-
-    def inspect_order_probe(self, transaction_id: str | None) -> str:
-        if transaction_id is None:
-            self._list_orders(self._order_account(), status="INDIVIDUAL_FILLS")
-            return "Individual fills request finished. This does not verify fills."
+    def inspect_order_probe(self, transaction_id: str) -> str:
         recorder = self.recorder
         path = None
         if recorder:

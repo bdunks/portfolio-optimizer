@@ -12,6 +12,7 @@ from app.schemas import (
     TransitionRevisionInput,
     TransitionStartInput,
 )
+from app.services.gain_reconciliation import GainReview, GainReviewInput, reconcile
 from app.services.managed_transition import (
     TransitionAction,
     change_transition,
@@ -77,3 +78,13 @@ def update_transition_lifecycle(
         return change_transition(
             session, action, payload.expected_revision, request.state.correlation_id
         )
+
+
+@router.post("/gains")
+def reconcile_gains(
+    payload: GainReviewInput, request: Request, session: Session = session_dependency
+) -> GainReview:
+    with session.begin():
+        if payload.accept:
+            session.connection(execution_options={"sqlite_begin_mode": "IMMEDIATE"})
+        return reconcile(session, payload, request.state.correlation_id)

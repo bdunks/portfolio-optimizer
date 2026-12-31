@@ -1,5 +1,6 @@
 import type {
   ActivityPageResponse,
+  GainReviewInput,
   ExposureCacheTickerResponse,
   EtradeAuthStartResponse,
   EtradeAuthStatusResponse,
@@ -329,6 +330,15 @@ export function createApiClient(fetchOverride?: typeof fetch) {
     });
   }
 
+  function reconcileGains(body: GainReviewInput) {
+    return jsonRequest({
+      operation: 'POST /api/v1/transition/gains',
+      path: '/api/v1/transition/gains',
+      method: 'POST',
+      body,
+    });
+  }
+
   function previewTransitionEstimate(body: TransitionEstimatePreviewInput) {
     return jsonRequest({
       operation: 'POST /api/v1/transition/estimate-preview',
@@ -514,6 +524,7 @@ export function createApiClient(fetchOverride?: typeof fetch) {
     getTransition,
     startTransition,
     changeTransition,
+    reconcileGains,
     previewTransitionEstimate,
     confirmTransitionEstimate,
     createRun,

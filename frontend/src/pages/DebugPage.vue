@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
+import { computed, nextTick, onUnmounted, ref, watch } from 'vue';
 import { useRoute } from 'vue-router';
 import BrokerReadList from '@/components/BrokerReadList.vue';
 import DebugRecording from '@/components/DebugRecording.vue';
@@ -20,7 +20,7 @@ import { formatEasternInstant } from '@/utils/date-display';
 
 const route = useRoute();
 const orders = useOrderInspection();
-onMounted(() => void orders.loadSubmissions());
+
 onUnmounted(orders.clearInspection);
 const transactions = computed(() => {
   const activity = orders.recentActivity;
@@ -110,31 +110,7 @@ watch(
     </template>
     <p v-if="error" role="alert" class="mt-4 text-destructive">{{ error }}</p>
     <OrderInspection />
-    <section aria-labelledby="broker-probes" class="mt-4 grid gap-2 rounded-md border p-3">
-      <h2 id="broker-probes" class="font-semibold">Broker probes</h2>
-      <p class="text-muted-foreground">
-        Compare EXECUTED and INDIVIDUAL_FILLS for the same account. No transaction history,
-        transaction details or changes to local orders.
-      </p>
-      <div class="flex flex-wrap items-center gap-2">
-        <Button
-          type="button"
-          size="sm"
-          :disabled="orders.busy"
-          @click="orders.inspectProbe('compare')"
-        >
-          {{ orders.probe === 'compare' ? 'Comparing…' : 'Compare executed orders & fills' }}
-        </Button>
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          :disabled="orders.busy"
-          @click="orders.inspectProbe('fills')"
-        >
-          {{ orders.probe === 'fills' ? 'Checking…' : 'Individual fills' }}
-        </Button>
-      </div>
+    <section v-if="transactions.length" class="mt-4 grid gap-2 border-t pt-3">
       <p v-if="orders.probeResult" role="status">{{ orders.probeResult }}</p>
       <details v-if="transactions.length">
         <summary class="cursor-pointer font-medium">Transaction details (optional)</summary>

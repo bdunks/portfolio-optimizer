@@ -8,7 +8,6 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import override
 from urllib.parse import parse_qs, urlencode, urlsplit
-from uuid import UUID
 
 import pytest
 import requests
@@ -16,7 +15,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from requests.adapters import BaseAdapter
 
-from app.broker.debug_reads import Recorder, SessionName
+from app.broker.debug_reads import Recorder
 from app.broker.etrade_oauth import EtradeOAuthService
 from app.broker.etrade_read import EtradeReadAdapter, EtradeTransactionHistory
 from app.domain.allocation import AllocationPolicy
@@ -442,74 +441,6 @@ def test_order_activity_requires_current_order_before_reading_history() -> None:
     assert (
         _raise_code(lambda: adapter.check_activity("999"), "order_not_returned").status_code == 409
     )
-
-
-def test_compare_order_filters_keeps_split_rows_without_reading_transactions(
-    tmp_path: Path,
-) -> None:
-    def row(quantity: str) -> dict[str, object]:
-        return {
-            "orderId": 123,
-            "OrderDetail": [{"status": "EXECUTED", "Instrument": [{"filledQuantity": quantity}]}],
-        }
-
-    adapter, transport = _adapter(
-        [
-            _response(_account_payload()),
-            _response({"OrdersResponse": {"Order": [row("1.125")]}}),
-            _response({"OrdersResponse": {"Order": [row("1"), row("0.125")]}}),
-        ]
-    )
-    adapter.recorder = Recorder(tmp_path / "reads")
-    app = FastAPI()
-    app.include_router(debug_router)
-    app.state.runtime = SimpleNamespace(broker=adapter)
-    reply = TestClient(app).post("/api/v1/debug/inspect/compare")
-    reply.raise_for_status()
-    payload = reply.json()
-    assert "error" not in payload
-    calls = _api_calls(transport)
-    assert len(calls) == 3
-    assert [urlsplit(call.url or "").query for call in calls[1:]] == [
-        "count=100&status=EXECUTED",
-        "count=100&status=INDIVIDUAL_FILLS",
-    ]
-    account, executed, fills = payload["reads"]
-    assert account["operation"] == "accounts"
-    assert json.loads(executed["body"])["OrdersResponse"]["Order"] == [row("1.125")]
-    assert json.loads(fills["body"])["OrdersResponse"]["Order"] == [row("1"), row("0.125")]
-
-
-@pytest.mark.parametrize("recording", [False, True])
-def test_inspect_individual_fills_uses_bound_order_filter(tmp_path: Path, recording: bool) -> None:
-    first = {"Order": [{"orderId": 1}, {"orderId": 1}], "marker": "more"}
-    adapter, transport = _adapter(
-        [_response(_account_payload()), _response({"OrdersResponse": first}), _orders()]
-    )
-    recorder = Recorder(tmp_path / "reads")
-    adapter.recorder = recorder
-    if recording:
-        recorder.start(SessionName(name="filter"))
-    app = FastAPI()
-    app.include_router(debug_router)
-    app.state.runtime = SimpleNamespace(broker=adapter)
-    client = TestClient(app)
-    reply = client.post("/api/v1/debug/inspect/fills")
-    reply.raise_for_status()
-    reads = reply.json()["reads"]
-    assert len(_api_calls(transport)) == 3
-    assert [row["number"] for row in reads] == [1, 2, 3]
-    assert reads[-1]["request"].endswith(
-        "/orders?count=100&status=INDIVIDUAL_FILLS&marker=%5Bredacted%5D"
-    )
-    assert "[account]" in reads[-1]["request"]
-    assert '"OrdersResponse"' in reads[-1]["body"]
-    if recording:
-        sid = UUID(str(recorder.session_id()))
-        recorder.stop(sid)
-        assert recorder.reads(sid) == reads
-    else:
-        assert not recorder.root.exists()
 
 
 @pytest.mark.parametrize("foreign", [False, True])

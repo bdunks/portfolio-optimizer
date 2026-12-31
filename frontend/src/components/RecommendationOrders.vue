@@ -122,10 +122,13 @@
         >
       </p>
       <p v-if="statusError" role="alert">
-        Saved order status unavailable. Check Debug Tools before proceeding.
+        Saved order status unavailable. Check
+        <RouterLink class="underline" to="/reconciliation">Reconciliation</RouterLink> before
+        proceeding.
       </p>
       <div v-if="unresolvedTickers.length" role="alert" class="my-2 text-sm">
-        {{ unresolvedTickers.join(', ') }}: May have been placed. Do not resubmit. Check Debug Tools
+        {{ unresolvedTickers.join(', ') }}: May have been placed. Do not resubmit. Check
+        <RouterLink class="underline" to="/reconciliation">Reconciliation</RouterLink>
         and E*TRADE.
         <Button v-if="query.trim()" type="button" variant="outline" size="sm" @click="query = ''"
           >Show affected orders</Button

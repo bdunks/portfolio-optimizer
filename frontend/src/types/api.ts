@@ -191,6 +191,41 @@ export type FundingCheckResponse = {
   "quote_quality": "good" | "missing" | "unusable";
 };
 
+export type GainDifference = {
+  "key": string;
+  "ticker": string;
+  "sold": string;
+  "lots": Array<ReportLot>;
+  "comparison": Array<LotComparison>;
+  "counted": string | null;
+  "reported": string;
+  "gross_delta": string;
+  "short_delta": string;
+  "long_delta": string;
+};
+
+export type GainReview = {
+  "revision": number;
+  "start": string;
+  "through": string;
+  "account_suffix": string;
+  "differences": Array<GainDifference>;
+  "matched": number;
+  "projected": TransitionBudgetResponse;
+  "gross_delta": string;
+  "short_delta": string;
+  "long_delta": string;
+  "tax_delta": string | null;
+  "has_estimates": boolean;
+};
+
+export type GainReviewInput = {
+  "report": string;
+  "expected_revision"?: number | null;
+  "selected"?: Array<string>;
+  "accept"?: boolean;
+};
+
 export type GroupImpactResponse = {
   "wash_status": string;
   "selected_sell_lots_count": number;
@@ -231,6 +266,14 @@ export type LotCacheStatusResponse = {
   "covered_position_count": number;
   "lot_count": number;
   "quantity_coverage_complete": boolean;
+};
+
+export type LotComparison = {
+  "acquired": string | null;
+  "cost_per_share": string | null;
+  "app_shares": string;
+  "broker_shares": string;
+  "difference": string;
 };
 
 export type LotPageResponse = {
@@ -684,6 +727,14 @@ export type RecommendationLegResponse = {
   "selected_lots": Array<SelectedLotResponse>;
   "plan_lots"?: Array<PlanLotResponse>;
   "details": Record<string, JSONValue>;
+};
+
+export type ReportLot = {
+  "acquired": string;
+  "shares": string;
+  "cost_per_share": string;
+  "term": "Short" | "Long";
+  "gain": string;
 };
 
 export type RunPolicyAllowedSecurityResponse = {
@@ -1348,6 +1399,21 @@ export interface ApiOperations {
     request: TransitionRevisionInput;
     responses: {
       "200": ManagedTransitionResponse;
+      "403": ErrorEnvelope;
+      "404": ErrorEnvelope;
+      "409": ErrorEnvelope;
+      "422": ErrorEnvelope;
+      "500": ErrorEnvelope;
+      "502": ErrorEnvelope;
+      "503": ErrorEnvelope;
+    };
+  };
+  "POST /api/v1/transition/gains": {
+    path: Record<never, never>;
+    query: Record<never, never>;
+    request: GainReviewInput;
+    responses: {
+      "200": GainReview;
       "403": ErrorEnvelope;
       "404": ErrorEnvelope;
       "409": ErrorEnvelope;

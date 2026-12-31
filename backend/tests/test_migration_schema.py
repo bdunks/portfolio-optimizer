@@ -612,6 +612,19 @@ def test_order_budget_repair_upgrades_early_0014_schema(tmp_path: Path) -> None:
         engine.dispose()
 
 
+def test_reconciliation_upgrade_repairs_early_0021(tmp_path: Path) -> None:
+    engine = create_database_engine(f"sqlite:///{tmp_path / 'early-reconciliation.sqlite3'}")
+    try:
+        _upgrade_schema(engine, "0021_reconciled_sale")
+        with engine.begin() as connection:
+            connection.exec_driver_sql("ALTER TABLE reconciled_sale DROP COLUMN accepted_at")
+        upgrade_database(engine)
+        with engine.connect() as connection:
+            assert connection.exec_driver_sql("SELECT accepted_at FROM reconciled_sale").all() == []
+    finally:
+        engine.dispose()
+
+
 def test_existing_sync_operations_default_to_all(tmp_path: Path) -> None:
     engine = create_database_engine(f"sqlite:///{tmp_path / 'sync-scope.sqlite3'}")
     try:
@@ -759,7 +772,7 @@ def test_fresh_migration_schema_matches_current_sqlalchemy_metadata(tmp_path: Pa
         with migrated.connect() as connection:
             assert (
                 connection.scalar(text("SELECT version_num FROM alembic_version"))
-                == "0020_placement_error"
+                == "0022_repair_reconciled_sale"
             )
             lot_columns = {
                 str(row[1])
@@ -1228,7 +1241,7 @@ def test_alembic_cli_uses_private_protected_engine_and_environment_url(tmp_path:
             assert connection.scalar(text("PRAGMA busy_timeout")) == 5000
             assert (
                 connection.scalar(text("SELECT version_num FROM alembic_version"))
-                == "0020_placement_error"
+                == "0022_repair_reconciled_sale"
             )
     finally:
         engine.dispose()

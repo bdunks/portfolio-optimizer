@@ -255,14 +255,12 @@ def record_transition_advance(
     counted: ProvisionalTotals,
     correlation_id: str,
     *,
-    source: Literal["estimate", "verified_sale"] = "estimate",
+    source: Literal["estimate", "verified_sale", "reconciled"] = "estimate",
 ) -> None:
     row.counted = cast(dict[str, Any], _TOTALS.dump_python(counted, mode="json"))
     row.revision += 1
     row.updated_at = datetime.now(UTC)
-    _audit(
-        session, row, "verified_sale" if source == "verified_sale" else "advanced", correlation_id
-    )
+    _audit(session, row, "advanced" if source == "estimate" else source, correlation_id)
 
 
 def _opening_direct_stock_value(

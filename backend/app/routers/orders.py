@@ -40,7 +40,7 @@ session_dependency = Depends(get_session)
 
 @debug_router.post("/api/v1/debug/inspect/{action}")
 def inspect_order(
-    action: Literal["orders", "position", "funding", "activity", "compare", "fills", "transaction"],
+    action: Literal["orders", "position", "funding", "activity", "transaction"],
     request: Request,
     value: str = Query(default="", max_length=128),
     runtime: AppRuntime = runtime_dependency,
@@ -74,10 +74,8 @@ def inspect_order(
                 case "activity":
                     with runtime.session_factory() as session:
                         result = check_activity(value, runtime, session)
-                case "compare":
-                    result = broker.compare_order_filters()
-                case "fills" | "transaction":
-                    result = broker.inspect_order_probe(value if action == "transaction" else None)
+                case "transaction":
+                    result = broker.inspect_order_probe(value)
         except AppError as exc:
             return {
                 "reads": reads,

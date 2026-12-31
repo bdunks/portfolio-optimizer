@@ -15,6 +15,7 @@ from app.db.models import (
     OrderLotContribution,
     OrderTicket,
     OrderTicketLot,
+    ReconciledSale,
 )
 from app.domain.trade_dates import classify_holding_period, current_eastern_trade_date
 from app.domain.transition import ProvisionalTotals
@@ -98,7 +99,19 @@ def _validate(
         raise _invalid()
 
 
-def _totals(lots: tuple[VerifiedLotSale, ...]) -> ProvisionalTotals:
+def recorded_lot(lot: OrderLotContribution) -> VerifiedLotSale:
+    return VerifiedLotSale(
+        lot_id=lot.lot_id,
+        shares=lot.shares,
+        trade_date=lot.trade_date,
+        holding_start=lot.holding_start,
+        gross_proceeds_usd=Fraction(lot.gross_proceeds_usd),
+        adjusted_basis_usd=Fraction(lot.adjusted_basis_usd),
+        fees_usd=Fraction(lot.fees_usd),
+    )
+
+
+def sale_totals(lots: tuple[VerifiedLotSale, ...]) -> ProvisionalTotals:
     gross = short = long = Fraction()
     for lot in lots:
         gain = lot.gross_proceeds_usd - lot.adjusted_basis_usd - lot.fees_usd
@@ -163,23 +176,24 @@ def apply_verified_sale(
     _validate(session, ticket, sale, row.tax_year, current_eastern_trade_date(claimed_at))
     key = OrderLotContribution.client_order_id == ticket.client_order_id
     previous = tuple(
-        VerifiedLotSale(
-            lot_id=lot.lot_id,
-            shares=lot.shares,
-            trade_date=lot.trade_date,
-            holding_start=lot.holding_start,
-            gross_proceeds_usd=Fraction(lot.gross_proceeds_usd),
-            adjusted_basis_usd=Fraction(lot.adjusted_basis_usd),
-            fees_usd=Fraction(lot.fees_usd),
-        )
-        for lot in session.scalars(select(OrderLotContribution).where(key))
+        recorded_lot(lot) for lot in session.scalars(select(OrderLotContribution).where(key))
     )
     if set(previous) == set(sale.lots):
         return read_transition(session)
     assert_transition_current(session, expected_revision, sale.lots[0].trade_date)
     # Subtract only this order, preserving other orders and counted external plans.
     counted = transition_budget(row).counted
-    old, new = _totals(previous), _totals(sale.lots)
+
+    # A confirmed day already includes earlier orders, even if their fills arrive late.
+    def uncovered(lots: tuple[VerifiedLotSale, ...]) -> ProvisionalTotals:
+        accepted = (
+            session.get(ReconciledSale, (row.transition_id, ticket.ticker, lots[0].trade_date))
+            if lots
+            else None
+        )
+        return sale_totals(() if accepted and claimed_at <= accepted.accepted_at else lots)
+
+    old, new = uncovered(previous), uncovered(sale.lots)
     if counted.gross_gain_usd < old.gross_gain_usd:
         raise _invalid()
     combined = ProvisionalTotals(

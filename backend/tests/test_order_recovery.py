@@ -3,14 +3,16 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from fractions import Fraction
 from pathlib import Path
+from typing import cast
 from unittest.mock import patch
 from uuid import uuid4
 
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
-from app.db.models import OrderFillObservation, OrderIntent, OrderObservation
+from app.db.models import OrderFillObservation, OrderObservation, OrderTicketLot
 from app.db.session import create_database_engine, make_session_factory
 from app.services.order_intent import record_receipt
 from tests.etrade_snapshot_support import (
@@ -54,7 +56,13 @@ def restored(
 
 
 def _page(
-    ticket: Ticket, status: str, filled: str | None, *, symbol: str | None = None, **fields: object
+    ticket: Ticket,
+    status: str,
+    filled: str | None,
+    *,
+    symbol: str | None = None,
+    price: Decimal | None = None,
+    **fields: object,
 ) -> dict[str, object]:
     review = ticket.result.review
     leg = {
@@ -62,6 +70,7 @@ def _page(
         "orderAction": review.side,
         "orderedQuantity": Decimal(review.shares),
         "filledQuantity": Decimal(filled) if filled is not None else None,
+        "averageExecutionPrice": price,
     }
     return {
         "orderId": 123,
@@ -144,6 +153,11 @@ def test_check_status_counts_complete_net_sale_once_and_replaces_corrections(
 ) -> None:
     client, transport = restored
     assert client.delete("/api/v1/activity").status_code == 204
+    with cast(FastAPI, client.app).state.runtime.session_factory() as session:
+        assert {lot.lot_id: lot.shares for lot in session.scalars(select(OrderTicketLot))} == {
+            "gain-lt": Decimal(10),
+            "loss-st": Decimal(1),
+        }
     instant = int(datetime.now(UTC).timestamp() * 1000)
     whole = _page(ticket, "EXECUTED", "10.5", executedTime=instant, orderValue="1055")
     part = _page(ticket, "EXECUTED", "0.5", executedTime=instant, orderValue="50.50")
@@ -165,11 +179,22 @@ def test_check_status_counts_complete_net_sale_once_and_replaces_corrections(
     assert Fraction(counted["realized_st_usd"]) + Fraction(counted["realized_lt_usd"]) == 3
     assert not _check_sale(client, transport, ticket, whole)
     assert client.get(TRANSITION).json() == budget
-    corrected = _page(ticket, "EXECUTED", "0.5", executedTime=instant, orderValue="51.50")
+    # Corrected proceeds of 1500.50 less 1102.50 basis exceed both opening limits.
+    corrected = _page(ticket, "EXECUTED", "0.5", executedTime=instant, orderValue="445.50")
     assert _check_sale(client, transport, ticket, whole, corrected)
     (row,) = client.get(f"{ORDERS}/submissions").json()
-    assert row["sale_accounting"]["verified_net_gain_usd"] == "4"
-    assert client.get(TRANSITION).json()["revision"] == 3
+    assert row["sale_accounting"]["verified_net_gain_usd"] == "398"
+    updated = client.get(TRANSITION).json()
+    assert updated["revision"] == 3
+    provisional = updated["provisional"]
+    assert provisional["budget"]["counted"]["gross_gain_usd"] == "398"
+    assert provisional["remaining_gain_budget_usd"] == "0"
+    assert Fraction(provisional["counted_cumulative_tax_usd"]) == Fraction("119.40")
+    assert Fraction(provisional["remaining_cumulative_tax_usd"]) == Fraction("-19.40")
+    assert (
+        client.get("/api/v1/policy").json()["policy"]["settings"]["ytd_realized_st_usd"]
+        == "-2999.9"
+    )
 
 
 @pytest.mark.parametrize("ticket", ["SELL"], indirect=True)
@@ -178,6 +203,10 @@ def test_incomplete_or_conflicting_sell_evidence_keeps_the_gain_hold(
 ) -> None:
     client, transport = restored
     _check(client, transport, _page(ticket, "OPEN", "1"))
+    (partial,) = client.get(f"{ORDERS}/submissions").json()
+    assert partial["filled"] == "1"
+    assert partial["sale_accounting"]["outstanding_gain_hold_usd"] == "0.833333333333"
+    assert partial["sale_accounting"]["accounted_shares"] == "0"
     instant = int(datetime.now(UTC).timestamp() * 1000)
     wrong = _page(ticket, "EXECUTED", "11", symbol="OTHER", executedTime=instant, orderValue="100")
     missing = _page(ticket, "EXECUTED", "11", executedTime=instant)
@@ -186,8 +215,7 @@ def test_incomplete_or_conflicting_sell_evidence_keeps_the_gain_hold(
         assert not _check_sale(client, transport, ticket, *rows)
 
     (row,) = client.get(f"{ORDERS}/submissions").json()
-    assert row["sale_accounting"]["outstanding_gain_hold_usd"] == "0.833333333333"
-    assert row["sale_accounting"]["accounted_shares"] == "0"
+    assert row["sale_accounting"] == partial["sale_accounting"]
     assert client.get(TRANSITION).json()["revision"] == 1
 
 
@@ -296,11 +324,12 @@ def test_order_status_keeps_partial_through_gaps_cancel_and_conflicting_evidence
 
 
 def test_order_activity_records_repeated_fragments_without_credit(
-    restored: tuple[TestClient, StubTransport], ticket: Ticket, tmp_path: Path
+    restored: tuple[TestClient, StubTransport], ticket: Ticket
 ) -> None:
     client, transport = restored
     review = ticket.result.review
-    fragment = _page(ticket, "EXECUTED", "0.5")
+    price = Decimal("10.123456789012345678901")
+    fragment = _page(ticket, "EXECUTED", "0.5", price=price)
     trade = transaction(ticker=review.ticker, trade_date=review.proposed_trade_date)
     trade.update(
         transactionId="101",
@@ -324,15 +353,9 @@ def test_order_activity_records_repeated_fragments_without_credit(
         )
         result = client.post(f"{ORDERS}/check-activity", params={"order_id": "123"})
         assert result.is_success, result.text
-    assert client.delete("/api/v1/activity").status_code == 204
     (submission,) = client.get(f"{ORDERS}/submissions").json()
     assert submission["filled"] == "1"
     assert any("Linked transaction" in notice for notice in submission["notices"])
-    engine = create_database_engine(f"sqlite:///{tmp_path / 'restored.sqlite3'}")
-    try:
-        with make_session_factory(engine)() as session:
-            assert len(session.scalars(select(OrderObservation)).all()) == 2
-            assert len(session.scalars(select(OrderFillObservation)).all()) == 4
-            assert session.get_one(OrderIntent, ticket.client_id).buy_debit_usd is not None
-    finally:
-        engine.dispose()
+    with cast(FastAPI, client.app).state.runtime.session_factory() as session:
+        assert len(session.scalars(select(OrderObservation)).all()) == 2
+        assert session.scalars(select(OrderFillObservation.price)).all() == [price] * 4

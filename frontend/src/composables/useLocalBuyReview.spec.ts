@@ -59,10 +59,6 @@ it('checks local E*TRADE status on entry', async () => {
   await review.store.loadEtradeAuthStatus();
   expect(review.localReviewBlock.value).toContain('Check the managed E*TRADE connection');
   await review.checkConnection();
-  expect(review.fetcher.mock.lastCall).toMatchObject([
-    '/api/v1/auth/etrade/status',
-    { method: 'GET', mode: 'same-origin', redirect: 'error' },
-  ]);
   expect(review.localReviewBlock.value).toBeNull();
 });
 

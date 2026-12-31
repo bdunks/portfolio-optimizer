@@ -110,13 +110,19 @@ def send(
     )
 
 
-@pytest.mark.parametrize("review", [BUY, SELL])
-def test_only_preview_id_is_added_to_the_exact_ticket(review: OrderReviewResponse) -> None:
-    post = Mock(return_value=response({"PlaceOrderResponse": acknowledgement(review)}))
+@pytest.mark.parametrize(
+    ("review", "code", "notice"), [(BUY, 1026, "Created"), (SELL, 1027, "Queued for review")]
+)
+def test_only_preview_id_is_added_to_the_exact_ticket(
+    review: OrderReviewResponse, code: int, notice: str
+) -> None:
+    data = acknowledgement(review)
+    data["Order"][0]["messages"]["Message"][0].update(code=code, description=notice)
+    post = Mock(return_value=response({"PlaceOrderResponse": data}))
     receipt = send(post, review)
     assert isinstance(receipt, PendingReceipt)
     assert receipt.broker_order_id == "12345"
-    assert receipt.messages == ("WARNING 1026: Created",)
+    assert receipt.messages == (f"WARNING {code}: {notice}",)
     post.assert_called_once()
     assert post.call_args.args == ("/accounts/bound/orders/place.json",)
     assert post.call_args.kwargs["allow_redirects"] is False
@@ -183,6 +189,16 @@ def test_lost_acknowledgement_stays_uncertain_without_retry(
         ("leg", {"quantity": 1}),
         ("leg", {"lots": {"lot": ALLOCATION[:1]}}),
         ("leg", {"Error": {"code": 1028}}),
+        *[
+            ("message", {"type": kind, "code": code, "description": "Check"})
+            for kind, code in [
+                ("WARNING", 7086),
+                ("INFO", 7087),
+                ("INFO", 9019),
+                ("ERROR", 1028),
+                ("WARNING", 99990),
+            ]
+        ],
     ],
 )
 def test_conflicting_or_missing_evidence_is_not_a_receipt(
@@ -190,19 +206,10 @@ def test_conflicting_or_missing_evidence_is_not_a_receipt(
 ) -> None:
     data = acknowledgement(SELL)
     order = data["Order"][0]
-    {"receipt": data, "order": order, "leg": order["Instrument"][0]}[level].update(change)
-    assert send(Mock(return_value=response({"PlaceOrderResponse": data})), SELL) is None
-
-
-@pytest.mark.parametrize(
-    ("kind", "code"),
-    [("WARNING", 7086), ("INFO", 7087), ("INFO", 9019), ("ERROR", 1028), ("WARNING", 99990)],
-)
-def test_nested_substitution_or_error_cannot_confirm_pending(kind: str, code: int) -> None:
-    data = acknowledgement(SELL)
-    data["Order"][0]["messages"]["Message"].append(
-        {"type": kind, "code": code, "description": "Check"}
-    )
+    if level == "message":
+        order["messages"]["Message"].append(change)
+    else:
+        {"receipt": data, "order": order, "leg": order["Instrument"][0]}[level].update(change)
     assert send(Mock(return_value=response({"PlaceOrderResponse": data})), SELL) is None
 
 

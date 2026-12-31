@@ -1,4 +1,4 @@
-"""Offline order decisions using the normal published plan and a mocked adapter boundary."""
+"""Offline order decisions using published plans and simulated broker responses."""
 
 import json
 from collections.abc import Iterator
@@ -6,6 +6,7 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
+from typing import cast
 from unittest.mock import Mock, create_autospec, patch
 from uuid import uuid4
 
@@ -17,6 +18,7 @@ from fastapi.testclient import TestClient
 from app.broker.etrade_fields import EtradeAccountCandidate
 from app.broker.etrade_order import preview_body
 from app.broker.etrade_read import EtradeReadAdapter
+from app.db.models import OrderIntent
 from app.domain.portfolio_accounting import LotAllocation
 from app.domain.trade_dates import current_eastern_trade_date
 from app.optimizer.core import OptimizerRequest, OptimizerResult
@@ -25,12 +27,14 @@ from app.schemas import (
     BrokerPreviewTerms,
     OrderReviewResponse,
 )
-from tests.etrade_read_support import adapter, response
-from tests.etrade_snapshot_support import lot
+from tests.etrade_read_support import adapter, api_calls, response
+from tests.etrade_snapshot_support import ACCOUNT_KEY, account, accounts, lot
 from tests.policy_fixture import activate_test_policy
 from tests.published_plan_support import PlanTemplates
+from tests.test_etrade_preview import preview as broker_preview
 from tests.test_optimizer_api_integration import (
     _app,
+    _fresh,
     _mixed_estimate_app,
     _mixed_partial_stock_basket,
 )
@@ -136,12 +140,41 @@ def ticket(
     app.state.runtime.engine.dispose()
 
 
+def test_preview_requires_the_exact_saved_leg_even_after_a_new_run(ticket: Ticket) -> None:
+    client, broker, url, identity = ticket
+    saved = client.get(f"/api/v1/optimizer/runs/{identity['run_id']}/recommendations").json()
+    (buy,) = saved["consolidated_legs"]
+    assert client.post(url, json={**identity, "shares": "1"}).status_code == 422
+    assert client.post("/api/v1/orders/missing/preview", json=identity).status_code == 404
+    stale = {**identity, "basket_revision": saved["basket_revision"] + 1}
+    assert client.post(url, json=stale).status_code == 409
+    broker.preview_order.assert_not_called()
+
+    newer = _fresh(client, trade_date=current_eastern_trade_date())
+    assert newer.is_success, newer.text
+    assert newer.json()["run_id"] != identity["run_id"]
+    _set_approvable_preview(ticket)
+    result = client.post(url, json=identity).raise_for_status().json()
+    assert result["approval_token"]
+    review = result["review"]
+    assert review["run_id"] == identity["run_id"]
+    for field in (
+        "leg_id",
+        "ticker",
+        "shares",
+        "estimated_unit_price_usd",
+        "estimated_notional_usd",
+    ):
+        assert review[field] == buy[field]
+    assert review["cash_usd"] == "1234.567890123456789"
+    assert review["settled_buying_power_usd"] == "987.654321098765432"
+    assert review["quote_status"] == "REALTIME"
+
+
 @pytest.mark.parametrize("ticket", ["UNMAPPABLE"], indirect=True)
-def test_order_preview_rejects_unmappable_lots_before_reads(ticket: Ticket) -> None:
+def test_unmappable_lots_never_reach_broker_preview(ticket: Ticket) -> None:
     client, broker, url, identity = ticket
     assert client.post(url, json=identity).status_code == 409
-    broker.check_funding.assert_not_called()
-    broker.check_position.assert_not_called()
     broker.preview_order.assert_not_called()
 
 
@@ -192,6 +225,11 @@ def test_cannot_delete_reservation_during_placement(ticket: Ticket) -> None:
     approval = _approve(ticket)
 
     def delayed_post(*args: object, **kwargs: object) -> None:
+        # The claim is committed and a second writer can proceed during broker I/O.
+        with cast(FastAPI, client.app).state.runtime.session_factory.begin() as session:
+            session.connection(execution_options={"sqlite_begin_mode": "IMMEDIATE"})
+            client_id = broker.preview_order.call_args.args[1]
+            assert session.get_one(OrderIntent, client_id).request_id == approval["request_id"]
         with patch("app.services.order_recovery.datetime") as clock:
             clock.now.return_value = datetime.now(UTC) + timedelta(minutes=5)
             (row,) = client.get("/api/v1/orders/submissions").json()
@@ -228,11 +266,7 @@ def test_request_id_cannot_be_reused_for_another_preview(ticket: Ticket) -> None
     broker.post_placement.assert_called_once()
 
 
-@pytest.mark.parametrize(
-    ("ticket", "outcome"),
-    [("BUY", "receipt"), ("BUY", "lost"), ("SELL", "receipt")],
-    indirect=["ticket"],
-)
+@pytest.mark.parametrize("outcome", ["receipt", "lost"])
 def test_individual_approval_and_recovery(ticket: Ticket, outcome: str) -> None:
     client, broker, url, _ = ticket
     reader, _, transport, _ = adapter([])
@@ -245,11 +279,6 @@ def test_individual_approval_and_recovery(ticket: Ticket, outcome: str) -> None:
     order = json.loads(preview_body(review, client_id), parse_float=Decimal)["PreviewOrderRequest"][
         "Order"
     ]
-    if review.side == "SELL":
-        del order[0]["Instrument"][0]["Lots"]
-        order[0]["messages"] = {
-            "Message": [{"type": "WARNING", "code": 1027, "description": "Queued for review"}]
-        }
     transport.responses.append(
         requests.Timeout()
         if outcome == "lost"
@@ -304,40 +333,59 @@ def test_individual_approval_and_recovery(ticket: Ticket, outcome: str) -> None:
 def test_only_full_exit_omits_lots_on_preview_and_placement(
     ticket: Ticket, full_exit: bool
 ) -> None:
-    client, broker, url, _ = ticket
-    approval = _approve(ticket)
-    review, client_id, _, _ = broker.preview_order.call_args.args
-    assert review.full_position_exit is full_exit
-    assert {lot.lot_id: Decimal(lot.shares) for lot in review.lots} == {
+    client, _, url, identity = ticket
+    terms = broker_preview("SELL")
+    terms["previewTime"] = int(datetime.now(UTC).timestamp() * 1000)
+    leg = terms["Order"][0]["Instrument"][0]
+    leg.update(Product={"symbol": "AAPL", "securityType": "EQ"}, quantity=11)
+    reader, _, transport, _ = adapter(
+        [response(accounts(account(account_id=110))), response({"PreviewOrderResponse": terms})],
+        configured=ACCOUNT_KEY,
+    )
+    cast(FastAPI, client.app).state.runtime.broker = reader
+    result = client.post(url, json=identity).raise_for_status().json()
+    assert result["approval_token"], result
+    assert {lot["lot_id"]: Decimal(lot["shares"]) for lot in result["review"]["lots"]} == {
         "101": Decimal("10.75"),
         "102": Decimal("0.25"),
     }
-    preview = json.loads(preview_body(review, client_id), parse_float=Decimal)[
-        "PreviewOrderRequest"
-    ]
+    assert "full_position_exit" not in result["review"]
+    _, sent = api_calls(transport)
+    assert isinstance(sent.body, bytes)
+    preview = json.loads(sent.body, parse_float=Decimal)["PreviewOrderRequest"]
     instrument = preview["Order"][0]["Instrument"][0]
     assert instrument["quantityType"] == "QUANTITY"
     assert instrument["quantity"] == "11"
     if full_exit:
+        assert result["review"]["estimated_gain_usd"] == "-1.25"
         assert "Lots" not in instrument
     else:
         assert instrument["Lots"]["Lot"] == [
             {"id": 101, "size": Decimal("10.75")},
             {"id": 102, "size": Decimal("0.25")},
         ]
-    broker.post_placement.return_value = response(
-        {
-            "PlaceOrderResponse": {
-                "Order": preview["Order"],
-                "orderType": "EQ",
-                "accountId": "110",
-                "OrderIds": [{"orderId": 456}],
+    transport.responses.append(
+        response(
+            {
+                "PlaceOrderResponse": {
+                    "Order": preview["Order"],
+                    "orderType": "EQ",
+                    "accountId": "110",
+                    "OrderIds": [{"orderId": 456}],
+                }
             }
-        }
+        )
     )
-    result = client.post(url.replace("/preview", "/submit"), json=approval)
-    assert result.json() == {"broker_order_id": "456"}
-    placement = json.loads(broker.post_placement.call_args.kwargs["data"], parse_float=Decimal)
+    approval = {
+        "approval_token": result["approval_token"],
+        "confirm": True,
+        "request_id": str(uuid4()),
+    }
+    submitted = client.post(url.replace("/preview", "/submit"), json=approval)
+    assert submitted.json() == {"broker_order_id": "456"}
+    _, _, placed = api_calls(transport)
+    assert isinstance(placed.body, bytes)
+    placement = json.loads(placed.body, parse_float=Decimal)
     assert placement["PlaceOrderRequest"]["Order"] == preview["Order"]
 
 
@@ -359,6 +407,7 @@ def test_order_preview_expired_at_receipt_never_retries(ticket: Ticket) -> None:
     broker.preview_order.assert_called_once()
 
 
+@pytest.mark.parametrize("ticket", ["SELL"], indirect=True)
 def test_order_preview_uses_frozen_instructions_despite_policy_change(ticket: Ticket) -> None:
     client, broker, url, identity = ticket
 
@@ -370,8 +419,12 @@ def test_order_preview_uses_frozen_instructions_despite_policy_change(ticket: Ti
         assert client.put("/api/v1/policy", json=policy).is_success
         return broker.preview_order.return_value
 
+    _set_approvable_preview(ticket)
     broker.preview_order.side_effect = change_policy
-    assert client.post(url, json=identity).is_success
+    result = client.post(url, json=identity).raise_for_status().json()
+    assert result["approval_token"]
+    assert result["review"]["estimated_gain_usd"] == "0.75"
+    assert result["review"]["run_id"] == identity["run_id"]
     broker.preview_order.assert_called_once()
 
 

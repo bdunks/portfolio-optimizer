@@ -372,24 +372,6 @@ def test_order_funding_rejects_non_string_quote_status() -> None:
     _raise_code(lambda: reader.check_funding("AAA"), "etrade_read_quotes_malformed")
 
 
-@pytest.mark.parametrize(
-    ("key", "code"),
-    [
-        ("other", "etrade_read_balance_account_mismatch"),
-        ("", "etrade_read_account_id_invalid"),
-    ],
-)
-def test_order_funding_rejects_invalid_balance_key_before_quote(key: str, code: str) -> None:
-    balance = _balance_payload()
-    response = balance["BalanceResponse"]
-    assert isinstance(response, dict)
-    response["accountIdKey"] = key
-    reader, _, _ = _adapter(
-        [_response(_account_payload()), _response(status=204), _response(balance)]
-    )
-    _raise_code(lambda: reader.check_funding("AAA"), code)
-
-
 def test_balances_preserve_exact_distinct_values_identity_metadata_and_never_publish() -> None:
     quote_response = _quote_payload(_quote("AAA"))
     reader, _, transport = _adapter(
@@ -446,13 +428,29 @@ def test_balances_preserve_exact_distinct_values_identity_metadata_and_never_pub
         engine.dispose()
 
 
-def test_balance_identity_mismatch_and_missing_identity_fail_closed() -> None:
-    mismatch, _, mismatch_transport = _adapter(
-        [_response(_account_payload()), _response(_balance_payload(account_id=999))]
+@pytest.mark.parametrize(
+    ("identity", "code"),
+    [
+        ({"accountId": 999}, "etrade_read_balance_account_mismatch"),
+        ({"accountIdKey": "other"}, "etrade_read_balance_account_mismatch"),
+        ({"accountIdKey": ""}, "etrade_read_account_id_invalid"),
+    ],
+)
+def test_balance_identity_mismatch_stops_before_quote(
+    identity: dict[str, object], code: str
+) -> None:
+    balance = _balance_payload()
+    response = balance["BalanceResponse"]
+    assert isinstance(response, dict)
+    response.update(identity)
+    reader, _, transport = _adapter(
+        [_response(_account_payload()), _response(status=204), _response(balance)]
     )
-    _raise_code(mismatch.fetch_balances, "etrade_read_balance_account_mismatch")
-    assert len(_api_calls(mismatch_transport)) == 2
+    _raise_code(lambda: reader.check_funding("AAA"), code)
+    assert len(_api_calls(transport)) == 3
 
+
+def test_missing_account_identity_stops_before_balance() -> None:
     missing_account = dict(_account_payload())
     account_list = missing_account["AccountListResponse"]
     assert isinstance(account_list, dict)
@@ -629,15 +627,14 @@ def test_bad_quote_timestamps_fail_closed() -> None:
 
 
 def test_nonpositive_and_missing_last_trade_prices_are_unusable() -> None:
-    rows = (
-        _quote("ZERO", last=Decimal(0)),
-        _quote("NO-PRICE", last=None),
-    )
+    absent = _quote("ABSENT")
+    absent["Fundamental"] = dict[str, object]()
+    rows = (_quote("ZERO", last=Decimal(0)), _quote("NO-PRICE", last=None), absent)
     reader, _, _ = _adapter([_response(_quote_payload(*rows))])
-    result = reader.get_quotes([_position("ZERO"), _position("NO-PRICE")], [])
+    result = reader.get_quotes([_position(ticker) for ticker in ("ZERO", "NO-PRICE", "ABSENT")], [])
 
     assert not result.complete
-    assert result.unusable_symbols == ("ZERO", "NO-PRICE")
+    assert result.unusable_symbols == ("ZERO", "NO-PRICE", "ABSENT")
     assert all(record.quality == "unusable" for record in result.records)
     assert result.records[0].last_usd == Decimal(0)
 
@@ -658,12 +655,6 @@ def test_duplicate_foreign_malformed_and_batch_cap_responses_fail_closed() -> No
         lambda: foreign_reader.get_quotes([_position("AAA")], []),
         "etrade_read_quote_symbol_foreign",
     )
-
-    malformed_reader, _, _ = _adapter(
-        [_response(_quote_payload({"Product": {"symbol": "AAA"}, "Fundamental": {}}))]
-    )
-    coverage = malformed_reader.get_quotes([_position("AAA")], [])
-    assert coverage.unusable_symbols == ("AAA",)
 
     bad_price_reader, _, _ = _adapter(
         [

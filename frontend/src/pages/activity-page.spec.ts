@@ -1,4 +1,3 @@
-import { createPinia } from 'pinia';
 import { createSSRApp } from 'vue';
 import { renderToString } from '@vue/server-renderer';
 import { createMemoryHistory, createRouter } from 'vue-router';
@@ -14,7 +13,7 @@ vi.mock('@/components/ResourceFreshnessNotice.vue', () => ({ default: { render: 
 vi.mock('@/components/WorkspacePageHeader.vue', () => ({ default: { render: () => null } }));
 vi.mock('@/components/WorkspacePagination.vue', () => ({ default: { render: () => null } }));
 
-it('shows filtered audit history without broker inspection controls', async () => {
+it('shows filtered audit history', async () => {
   storeRef.current = {
     activity: {
       items: [
@@ -50,12 +49,8 @@ it('shows filtered audit history without broker inspection controls', async () =
 
   const router = createRouter({ history: createMemoryHistory(), routes: [] });
   const app = createSSRApp(ActivityPage);
-  const pinia = createPinia();
-  app.use(pinia);
   app.use(router);
   const html = await renderToString(app);
-  expect(html).not.toContain('broker-orders');
-  expect(html).not.toContain('App order submissions');
 
   expect(html).toContain('2026-01-02T12:00:00Z');
   expect(html).toContain('Recommendation selection');

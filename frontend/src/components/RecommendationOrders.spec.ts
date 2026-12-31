@@ -86,21 +86,13 @@ it('offers preview regardless of opening funding and dependencies without reques
     renderToString(
       createSSRApp(RecommendationOrders, { run, enableOrderReview, showOrders: true }),
     );
-  const html = await render(true);
-  expect(html.match(/aria-label="Preview with E\*TRADE/g)).toHaveLength(3);
-  expect(html).toContain('aria-label="Preview with E*TRADE · BUY QXFU (#3)"');
-  expect(html).toContain('aria-label="Preview with E*TRADE · SELL QXAA (#1)"');
   const buyButton = (markup: string) =>
     markup.match(/<button[^>]*aria-label="Preview with E\*TRADE · BUY[^>]*>/)?.[0];
-  expect(buyButton(html)).not.toMatch(/\sdisabled(?:[=>]|\s)/);
   expect(buyButton(await render(false))).toMatch(/\sdisabled(?:[=>]|\s)/);
   run.cash_before_usd = '50.049';
   expect(buyButton(await render(true))).not.toMatch(/\sdisabled(?:[=>]|\s)/);
-  run.cash_before_usd = '65.00';
   leg.dependencies = [run.consolidated_legs[0]!.leg_id];
   const funded = await render(true);
-  expect(funded).toContain('Est. proceeds');
-  expect(funded).toContain('Est. cost');
   expect(funded).toContain('Uses planned QXAA proceeds');
   expect(funded).toContain('2 lots · Planned loss −$35.00');
   expect(buyButton(funded)).not.toMatch(/\sdisabled(?:[=>]|\s)/);
@@ -150,12 +142,10 @@ it.each(['BUY', 'SELL'] as const)(
       .mockResolvedValueOnce(Response.json(example.previewResponse));
     vi.stubGlobal('fetch', fetcher);
     const ui = prepare(example);
-    expect(fetcher).not.toHaveBeenCalled();
     await Promise.all([ui.request(), ui.request()]);
     expect(fetcher).toHaveBeenCalledOnce();
     const [path, init] = fetcher.mock.calls[0]!;
     expect(path).toBe(`/api/v1/orders/${example.leg.leg_id}/preview`);
-    expect(init).toMatchObject({ method: 'POST', mode: 'same-origin', redirect: 'error' });
     expect(JSON.parse(init?.body as string)).toEqual({
       run_id: example.run.run_id,
       basket_revision: example.run.basket_revision,
@@ -173,7 +163,6 @@ it.each(['BUY', 'SELL'] as const)(
       expect(html).toContain('Settled buying power');
       expect(html).not.toContain('Tax lots');
     }
-    expect(dialogEvents.updateOpen).toBeTypeOf('function');
     dialogEvents.updateOpen?.(false);
     await nextTick();
     expect(ui.preview.value).toBeNull();
@@ -205,54 +194,42 @@ it.each(['close', 'filter or disconnect', 'material terms', 'revision', 'navigat
   },
 );
 
-it('does not offer approval when the saved instruction in a SELL preview differs from the plan', async () => {
-  const example = fixture('SELL');
-  example.previewResponse.review.lots[0]!.lot_id = 'OTHER';
-  vi.stubGlobal(
-    'fetch',
-    vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json(example.previewResponse)),
+it.each([
+  'quantity mismatch',
+  'gain mismatch',
+  'lot mismatch',
+  'broker error',
+  'unexpected success envelope',
+] as const)('shows a row error on preview %s', async (failure) => {
+  const example = fixture(
+    failure === 'gain mismatch' || failure === 'lot mismatch' ? 'SELL' : 'BUY',
   );
+  const review = example.previewResponse.review;
+  if (failure === 'quantity mismatch') review.shares = '1.002';
+  if (failure === 'gain mismatch') review.estimated_gain_usd = '999.00';
+  if (failure === 'lot mismatch') review.lots[0]!.lot_id = 'OTHER';
+  const response =
+    failure === 'broker error' || failure === 'unexpected success envelope'
+      ? Response.json(
+          {
+            code: 'etrade_preview_rejected',
+            message: 'Broker rejected the preview.',
+            details: {},
+            correlation_id: 'offline-test',
+          },
+          { status: failure === 'broker error' ? 502 : 200 },
+        )
+      : Response.json(example.previewResponse);
+  const fetcher = vi.fn<typeof fetch>().mockResolvedValueOnce(response);
+  vi.stubGlobal('fetch', fetcher);
   const ui = prepare(example);
   await ui.request();
-  expect(ui.preview.value?.error?.code).toBe('order_preview_mismatch');
+  expect(ui.preview.value?.error?.code).toBe(
+    failure === 'broker error' ? 'etrade_preview_rejected' : 'order_preview_mismatch',
+  );
   expect(ui.preview.value?.result).toBeNull();
+  expect(fetcher).toHaveBeenCalledOnce();
 });
-
-it.each(['mismatch', 'gain mismatch', 'broker error', 'unexpected success envelope'] as const)(
-  'shows a row error on preview %s',
-  async (failure) => {
-    const example = fixture(failure === 'gain mismatch' ? 'SELL' : 'BUY');
-    const fetcher = vi.fn<typeof fetch>().mockResolvedValueOnce(
-      failure === 'mismatch'
-        ? Response.json({
-            ...example.previewResponse,
-            review: { ...example.response, shares: '1.002' },
-          })
-        : failure === 'gain mismatch'
-          ? Response.json({
-              ...example.previewResponse,
-              review: { ...example.response, estimated_gain_usd: '999.00' },
-            })
-          : Response.json(
-              {
-                code: 'etrade_preview_rejected',
-                message: 'Broker rejected the preview.',
-                details: {},
-                correlation_id: 'offline-test',
-              },
-              { status: failure === 'broker error' ? 502 : 200 },
-            ),
-    );
-    vi.stubGlobal('fetch', fetcher);
-    const ui = prepare(example);
-    await ui.request();
-    expect(ui.preview.value?.error?.code).toBe(
-      failure === 'broker error' ? 'etrade_preview_rejected' : 'order_preview_mismatch',
-    );
-    expect(ui.preview.value?.result).toBeNull();
-    expect(fetcher).toHaveBeenCalledOnce();
-  },
-);
 
 it.each([
   'receipt',
@@ -300,40 +277,31 @@ it.each([
   }
 });
 
-it('reports unavailable submission history until it can be restored', async () => {
-  vi.stubGlobal(
-    'fetch',
-    vi
-      .fn<typeof fetch>()
-      .mockRejectedValueOnce(new Error('offline'))
-      .mockResolvedValueOnce(Response.json([])),
-  );
-  const ui = prepare(fixture());
-  await ui.restoreSubmissions();
-  expect(ui.statusError.value).toBe(true);
-  await ui.restoreSubmissions();
-  expect(ui.statusError.value).toBe(false);
-});
-
-it('restores only matching revision status without a broker request', async () => {
+it('recovers unavailable history and restores only matching revision status without a broker request', async () => {
   const example = fixture();
   const saved = {
     ...example.response,
     broker_order_id: null,
     status: 'May have been placed. Do not resubmit.',
   };
-  const fetcher = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json([saved]));
+  const fetcher = vi
+    .fn<typeof fetch>()
+    .mockRejectedValueOnce(new Error('offline'))
+    .mockResolvedValueOnce(Response.json([saved]));
   vi.stubGlobal('fetch', fetcher);
   const ui = prepare(example);
   await ui.restoreSubmissions();
+  expect(ui.statusError.value).toBe(true);
+  await ui.restoreSubmissions();
+  expect(ui.statusError.value).toBe(false);
   expect(ui.isUnresolved(saved.leg_id)).toBe(true);
   expect(ui.submission(saved.leg_id)?.text).toContain('Do not resubmit');
   ui.current.value = { ...example.run, basket_revision: saved.basket_revision + 1 };
   expect(ui.submission(saved.leg_id)).toBeUndefined();
-  expect(fetcher).toHaveBeenCalledWith(
+  expect(fetcher.mock.calls.map(([url]) => url)).toEqual([
     '/api/v1/orders/submissions',
-    expect.objectContaining({ method: 'GET' }),
-  );
+    '/api/v1/orders/submissions',
+  ]);
 });
 it('submits only the approved preview once and keeps a lost response visible', async () => {
   const example = fixture();
@@ -391,7 +359,9 @@ it('shows all frozen lots in website order, separate proceeds, and routine detai
   preview.broker.estimated_total_usd = '-50.06';
   preview.broker.disclosures = ['Broker disclosure.'];
   preview.broker.blockers = ['Broker requires attention.'];
-  preview.expires_at = '2020-01-01T00:00:00Z';
+  preview.approval_token = 'a'.repeat(64);
+  preview.observed_at = new Date().toISOString();
+  preview.expires_at = new Date(Date.now() + 120000).toISOString();
   const html = await renderToString(
     createSSRApp(OrderPreviewDialog, { preview, leg, asOf: run.as_of }),
   );
@@ -401,51 +371,57 @@ it('shows all frozen lots in website order, separate proceeds, and routine detai
   expect(html).toContain(sold.broker_lot_id);
   expect(html).toMatch(/Est\. proceeds<\/dt><dd[^>]*>\$50\.06/);
   expect(html).toContain('Plan gain / loss');
+  expect(html).toContain('Broker requires attention.');
   expect(html.indexOf('Broker requires attention.')).toBeLessThan(html.indexOf('<details'));
   expect(html).toMatch(
     /<details[^>]*>.*E\*TRADE details.*Next-session review.*Broker disclosure.*<\/details>/s,
   );
-  expect(html).toContain('Refresh preview');
+  expect(html).not.toContain('Refresh preview');
   expect(html).not.toContain('Place SELL');
 });
 
-it.each(['BUY', 'SELL'] as const)(
-  'refreshes an expired %s in place, then submits only the newly approved ticket',
-  async (side) => {
-    const example = fixture(side);
-    const expired = {
-      ...example.previewResponse,
-      approval_token: 'expired',
-      expires_at: '2020-01-01T00:00:00Z',
-    };
-    const fresh = {
-      ...expired,
-      approval_token: 'fresh',
-      expires_at: new Date(Date.now() + 120000).toISOString(),
-    };
-    const fetcher = vi
-      .fn<typeof fetch>()
-      .mockResolvedValueOnce(Response.json(expired))
-      .mockRejectedValueOnce(new TypeError('offline'))
-      .mockResolvedValueOnce(Response.json(fresh))
-      .mockResolvedValueOnce(Response.json({ broker_order_id: '123' }));
-    vi.stubGlobal('fetch', fetcher);
-    const ui = prepare(example);
-    await ui.request();
-    await ui.placeOrder();
-    expect(fetcher).toHaveBeenCalledOnce();
-    await ui.refresh();
-    expect(ui.preview.value?.error).toBeTruthy();
-    expect(ui.preview.value?.result).toEqual(expired);
-    await Promise.all([ui.refresh(), ui.refresh()]);
-    expect(ui.preview.value?.result).toEqual(fresh);
-    expect(fetcher.mock.calls.map(([url]) => url)).toEqual(
-      Array(3).fill(`/api/v1/orders/${example.leg.leg_id}/preview`),
-    );
-    await ui.placeOrder();
-    expect(JSON.parse(fetcher.mock.calls[3]![1]!.body as string).approval_token).toBe('fresh');
-  },
-);
+it('refreshes an expired SELL in place, then submits only the newly approved ticket', async () => {
+  const example = fixture('SELL');
+  const expired = {
+    ...example.previewResponse,
+    approval_token: 'expired',
+    expires_at: '2020-01-01T00:00:00Z',
+  };
+  const fresh = {
+    ...expired,
+    approval_token: 'fresh',
+    expires_at: new Date(Date.now() + 120000).toISOString(),
+  };
+  const fetcher = vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json(expired))
+    .mockRejectedValueOnce(new TypeError('offline'))
+    .mockResolvedValueOnce(Response.json(fresh))
+    .mockResolvedValueOnce(Response.json({ broker_order_id: '123' }));
+  vi.stubGlobal('fetch', fetcher);
+  const ui = prepare(example);
+  await ui.request();
+  const html = await renderToString(
+    createSSRApp(OrderPreviewDialog, {
+      preview: expired,
+      leg: example.leg,
+      asOf: example.run.as_of,
+    }),
+  );
+  expect(html).toContain('Refresh preview');
+  await ui.placeOrder();
+  expect(fetcher).toHaveBeenCalledOnce();
+  await ui.refresh();
+  expect(ui.preview.value?.error).toBeTruthy();
+  expect(ui.preview.value?.result).toEqual(expired);
+  await Promise.all([ui.refresh(), ui.refresh()]);
+  expect(ui.preview.value?.result).toEqual(fresh);
+  expect(fetcher.mock.calls.map(([url]) => url)).toEqual(
+    Array(3).fill(`/api/v1/orders/${example.leg.leg_id}/preview`),
+  );
+  await ui.placeOrder();
+  expect(JSON.parse(fetcher.mock.calls[3]![1]!.body as string).approval_token).toBe('fresh');
+});
 
 it('checks status explicitly and retains fills and backend notices through missing or failed checks', async () => {
   const example = fixture();

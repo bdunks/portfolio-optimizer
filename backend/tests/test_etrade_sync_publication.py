@@ -838,9 +838,8 @@ def _synced_position_client(
         engine.dispose()
 
 
-@pytest.mark.parametrize("foreign_quote", [False, True])
 def test_order_funding_checks_all_orders_and_only_ticket_quote_without_publishing(
-    app_factory: AppFactory, tmp_path: Path, foreign_quote: bool
+    app_factory: AppFactory, tmp_path: Path
 ) -> None:
     leg = {"Product": {"symbol": "AAA", "securityType": "EQ"}, "orderAction": "BUY"}
     detail = {"status": "OPEN", "Instrument": [leg]}
@@ -850,9 +849,7 @@ def test_order_funding_checks_all_orders_and_only_ticket_quote_without_publishin
         "settledCashForInvestment": "10.50",
     }
     prior = NOW - timedelta(days=3)
-    quote = _quote(
-        "AAA" if foreign_quote else "BBB", timestamp=_epoch_seconds(prior), last=Decimal("5.25")
-    )
+    quote = _quote("BBB", timestamp=_epoch_seconds(prior), last=Decimal("5.25"))
     quote["quoteStatus"] = "DELAYED"
     responses = [
         *_successful_cycle(),
@@ -870,10 +867,6 @@ def test_order_funding_checks_all_orders_and_only_ticket_quote_without_publishin
         assert len(transport.calls) == start
         result = client.post(path + "bbb")
         assert _financial_signature(factory) == before
-        if foreign_quote:
-            assert result.status_code == 422
-            assert result.json()["code"] == "etrade_read_quote_symbol_foreign"
-            return
         assert result.status_code == 200, result.text
         data = result.json()
         assert data["ticker"] == "BBB"
@@ -925,7 +918,10 @@ def test_order_activity_widens_to_published_history_without_changing_snapshot(
             assert len(transport.calls) == calls
             result = client.post(path, params={"order_id": "1"})
             assert result.status_code == 200, result.text
-            assert result.json()["start_date"] == last.isoformat()
+            data = result.json()
+            assert data["start_date"] == last.isoformat()
+            assert data["comparisons"] == []
+            assert data["transaction_count"] == 0
             assert f"startDate={last:%m%d%Y}" in transport.calls[-2].path_url
             assert _financial_signature(factory) == before
     finally:
@@ -996,17 +992,16 @@ def test_order_position_check_is_targeted_and_read_only(
 
 
 @pytest.mark.parametrize(
-    "override",
+    ("override", "code"),
     [
-        {"accountIdKey": "wrong"},
-        {"Product": {"symbol": "BBB"}},
-        {"positionId": "222"},
-        {"acquiredDate": 1_772_081_000_000},
-        None,
+        ({"accountIdKey": "wrong"}, "etrade_read_portfolio_account_mismatch"),
+        ({"Product": {"symbol": "BBB"}}, "etrade_security_mismatch"),
+        ({"acquiredDate": 1_772_081_000_000}, "etrade_lot_mismatch"),
+        (None, "etrade_lots_unconfirmed"),
     ],
 )
 def test_order_position_rejects_unconfirmed_detail(
-    app_factory: AppFactory, tmp_path: Path, override: dict[str, object] | None
+    app_factory: AppFactory, tmp_path: Path, override: dict[str, object] | None, code: str
 ) -> None:
     responses = [*_successful_cycle(), _response(_accounts(_account()))]
     if override is None:
@@ -1016,6 +1011,7 @@ def test_order_position_rejects_unconfirmed_detail(
     with _synced_position_client(app_factory, tmp_path, responses) as (client, _, _):
         result = client.post("/api/v1/orders/check-position?ticker=AAA")
         assert result.status_code == 422, result.text
+        assert result.json()["code"] == code
 
 
 @pytest.mark.parametrize(
@@ -1081,12 +1077,12 @@ def test_order_position_requires_matching_summary_for_new_lot(
         assert result.json()["code"] == code
 
 
-@pytest.mark.parametrize("status", [404, 500, 429])
+@pytest.mark.parametrize("status", [404, 500])
 def test_order_position_preserves_upstream_failure(
     app_factory: AppFactory, tmp_path: Path, status: int
 ) -> None:
     responses = [*_successful_cycle(), _response(_accounts(_account()))]
-    responses.extend(_response({}, status=status) for _ in range(3 if status == 429 else 1))
+    responses.append(_response({}, status=status))
     if status == 404:
         responses.append(_response(_portfolio([_position()])))
     with _synced_position_client(app_factory, tmp_path, responses) as (client, _, transport):

@@ -1,4 +1,5 @@
 import pytest
+import requests
 
 from tests.etrade_read_support import account, accounts, adapter, api_calls, raise_code, response
 
@@ -118,20 +119,6 @@ def test_order_evidence_fails_closed(page: dict[str, object], code: str) -> None
     raise_code(reader.check_orders, code)
 
 
-def test_order_marker_loop() -> None:
-    reader, *_ = adapter(
-        [
-            response(ACCOUNTS),
-            *(
-                response({"OrdersResponse": {"Order": [order(n)], "marker": "again"}})
-                for n in (1, 2)
-            ),
-        ],
-        configured="bound",
-    )
-    raise_code(reader.check_orders, "etrade_orders_marker")
-
-
 @pytest.mark.parametrize("status", [204, 200])
 def test_empty_orders(status: int) -> None:
     reader, *_ = adapter(
@@ -142,14 +129,24 @@ def test_empty_orders(status: int) -> None:
 
 
 @pytest.mark.parametrize(
-    ("status", "code"), [(204, "etrade_read_response_malformed"), (200, "etrade_orders_invalid")]
+    ("continuation", "code"),
+    [
+        (response(None, status=204), "etrade_read_response_malformed"),
+        (response(None), "etrade_orders_invalid"),
+        (
+            response({"OrdersResponse": {"Order": [order(2)], "marker": "more"}}),
+            "etrade_orders_marker",
+        ),
+    ],
 )
-def test_missing_continuation_is_not_a_complete_order_list(status: int, code: str) -> None:
+def test_invalid_continuation_is_not_a_complete_order_list(
+    continuation: requests.Response, code: str
+) -> None:
     reader, *_ = adapter(
         [
             response(ACCOUNTS),
             response({"OrdersResponse": {"Order": [order(1)], "marker": "more"}}),
-            response(None, status=status),
+            continuation,
         ],
         configured="bound",
     )

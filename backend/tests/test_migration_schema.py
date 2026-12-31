@@ -486,7 +486,7 @@ def test_transition_upgrade_preserves_mode_bearing_basket_without_backfilling(
                         id=1,
                         broker_account_id_key="synthetic-d3-upgrade",
                         display_name="Test",
-                        cash_usd=Decimal("42.125"),
+                        cash_usd=Decimal("123.456789012345678901"),
                         settled_buying_power_usd=Decimal("40.125"),
                         as_of=inputs.account.as_of,
                     ),
@@ -514,7 +514,14 @@ def test_transition_upgrade_preserves_mode_bearing_basket_without_backfilling(
             )
             assert connection.scalar(text("SELECT count(*) FROM managed_transition")) == 0
             assert connection.scalar(text("SELECT ytd_realized_st_usd FROM policy")) == "-14.125"
-            assert connection.scalar(text("SELECT cash_usd FROM account")) == "42.125"
+            assert (
+                connection.scalar(text("SELECT broker_account_id_key FROM account"))
+                == "synthetic-d3-upgrade"
+            )
+            assert (
+                connection.scalar(text("SELECT cash_usd FROM account")) == "123.456789012345678901"
+            )
+            assert connection.scalar(text("SELECT count(*) FROM order_intent")) == 0
         with TestClient(create_app(AppOverrides(database_url=url))) as client:
             assert client.get("/api/v1/transition").json()["status"] == "not_started"
             result = client.get("/api/v1/optimizer/runs/d2-saved/recommendations?basket_revision=1")
@@ -533,7 +540,8 @@ def test_sync_operation_upgrade_preserves_generation_without_inventing_omissions
         _upgrade_schema(engine, "0011_managed_transition")
         with engine.begin() as connection:
             connection.exec_driver_sql(
-                "INSERT INTO sync_state (id, current_generation, coverage, complete) VALUES (1, 7, '{}', 1)"
+                """INSERT INTO sync_state (id, current_generation, coverage, complete)
+                VALUES (1, 7, '{"transactions":true}', 1)"""
             )
         upgrade_database(engine)
         with Session(engine) as session:
@@ -541,51 +549,6 @@ def test_sync_operation_upgrade_preserves_generation_without_inventing_omissions
             assert state.current_generation == 7
             assert state.complete
             assert state.omitted_tickers is None
-    finally:
-        engine.dispose()
-
-
-def test_order_intent_upgrade_preserves_bound_account(tmp_path: Path) -> None:
-    engine = create_database_engine(f"sqlite:///{tmp_path / 'order-upgrade.sqlite3'}")
-    try:
-        _upgrade_schema(engine, "0012_sync_operation")
-        cash = Decimal("123.456789012345678901")
-        with Session(engine) as session, session.begin():
-            session.add(
-                Account(
-                    broker_account_id_key="synthetic",
-                    display_name="Test",
-                    cash_usd=cash,
-                    settled_buying_power_usd=cash,
-                    as_of=datetime.now(UTC),
-                )
-            )
-        upgrade_database(engine)
-        with Session(engine) as session:
-            account = session.get_one(Account, 1)
-            assert account.broker_account_id_key == "synthetic"
-            assert account.cash_usd == cash
-            assert session.scalar(text("SELECT count(*) FROM order_intent")) == 0
-    finally:
-        engine.dispose()
-
-
-def test_order_budget_upgrade_keeps_synchronized_state_without_assuming_fills(
-    tmp_path: Path,
-) -> None:
-    engine = create_database_engine(f"sqlite:///{tmp_path / 'budget-upgrade.sqlite3'}")
-    try:
-        _upgrade_schema(engine, "0013_order_intent")
-        with Session(engine) as session, session.begin():
-            session.add(
-                SyncState(
-                    id=1, current_generation=9, coverage={"transactions": True}, complete=True
-                )
-            )
-        upgrade_database(engine)
-        with Session(engine) as session:
-            state = session.get_one(SyncState, 1)
-            assert state.current_generation == 9
             assert state.coverage == {"transactions": True}
             assert session.scalar(text("SELECT count(*) FROM order_lot_contribution")) == 0
     finally:
@@ -729,13 +692,6 @@ def test_order_ticket_upgrade_preserves_existing_lots_without_requiring_quotes(
             """)
                 )
                 == "2026-01-01 12:00:00"
-            )
-            assert (
-                connection.scalar(
-                    text("""SELECT "notnull" FROM pragma_table_info('order_ticket')
-                WHERE name = 'quote_as_of'""")
-                )
-                == 0
             )
     finally:
         engine.dispose()

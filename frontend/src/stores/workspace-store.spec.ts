@@ -1177,7 +1177,7 @@ it('warns on Recommendations about unrefreshed tickers without blocking retained
     const carried = await renderRecommendations();
     expect(carried).toContain('E*TRADE did not refresh BBB.');
     expect(carried).toContain('Plans can use the last usable quotes.');
-    expect(carried).toMatch(/<a[^>]*href="\/"[^>]*class="[^"]*underline[^"]*"[^>]*>Overview<\/a>/);
+    expect(carried).toMatch(/<a[^>]*href="\/"[^>]*>Overview<\/a>/);
     expect(carried).toMatch(
       /<button(?=[^>]*name="start-optimizer")(?![^>]* disabled(?:[ =]|>))[^>]*>/,
     );

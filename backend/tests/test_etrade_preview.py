@@ -129,22 +129,6 @@ def test_preview_buy_preserves_terms_and_unknowns_and_records_without_auth(tmp_p
     assert "access-token-test" not in str(entry)
 
 
-@pytest.mark.parametrize(
-    ("kind", "description"),
-    [("INFO_HOLD", "Review"), ("INFO", "FIFO will be applied to this order.")],
-)
-def test_preview_blocks_hold_or_explicit_fallback(kind: str, description: str) -> None:
-    data = preview("SELL")
-    data["Order"][0]["messages"] = {
-        "Message": [{"type": kind, "code": 1234, "description": description}]
-    }
-    reader, *_ = adapter(
-        [response(ACCOUNTS), response({"PreviewOrderResponse": data})], configured="bound"
-    )
-    _, terms = reader.preview_order(SELL, CLIENT, "bound", reader.preview_session_id())
-    assert any("1234" in blocker for blocker in terms.blockers)
-
-
 def test_preview_sell_order_value_uses_credit_sign_without_top_level_total() -> None:
     data = preview("SELL")
     del data["totalOrderValue"]
@@ -156,11 +140,23 @@ def test_preview_sell_order_value_uses_credit_sign_without_top_level_total() -> 
     assert terms.estimated_order_value_usd == "-50"
 
 
-@pytest.mark.parametrize("code", [7086, 7087, 9019])
-def test_preview_sends_numeric_lot_sizes_and_blocks_fallback(code: int) -> None:
+@pytest.mark.parametrize(
+    ("level", "kind", "code", "description"),
+    [
+        ("order", "INFO_HOLD", 1234, "Review"),
+        ("order", "INFO", 1234, "FIFO will be applied to this order."),
+        ("leg", "INFO", 7086, "Review"),
+        ("leg", "INFO", 7087, "Review"),
+        ("leg", "INFO", 9019, "Review"),
+    ],
+)
+def test_preview_sends_numeric_lot_sizes_and_blocks_fallback(
+    level: str, kind: str, code: int, description: str
+) -> None:
     data = preview("SELL")
-    leg = data["Order"][0]["Instrument"][0]
-    leg["messages"] = {"Message": [{"type": "INFO", "code": code, "description": "Review"}]}
+    order = data["Order"][0]
+    target = order if level == "order" else order["Instrument"][0]
+    target["messages"] = {"Message": [{"type": kind, "code": code, "description": description}]}
     reader, _, transport, _ = adapter(
         [response(ACCOUNTS), response({"PreviewOrderResponse": data})], configured="bound"
     )

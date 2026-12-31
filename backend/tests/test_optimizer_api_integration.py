@@ -506,6 +506,16 @@ def test_transition_estimate_uses_whole_exact_basket_after_price_refresh_and_syn
         planned = _fresh(client, trade_date=clock.date())
         assert planned.status_code == 200, planned.text
         basket = planned.json()
+        sell, buy = basket["consolidated_legs"]
+        assert buy["dependencies"] == [sell["leg_id"]]
+        assert {
+            (lot["broker_lot_id"], lot["available_shares"], lot["cost_per_share_usd"], lot["st_lt"])
+            for lot in sell["plan_lots"]
+        } == {("gain-lt", "12", "100.166667", "LT"), ("loss-st", "12", "100.833333", "ST")}
+        assert buy["plan_lots"] == []
+        assert Decimal(sell["net_st_realized_usd"]) + Decimal(
+            sell["net_lt_realized_usd"]
+        ) == Decimal("0.25")
         payload = {
             "run_id": basket["run_id"],
             "basket_revision": basket["basket_revision"],
@@ -1299,132 +1309,6 @@ def test_optimizer_http_persists_wash_notices_for_reopen(
     app.state.runtime.engine.dispose()
 
 
-def test_resolve_order_resolves_a_frozen_buy_even_after_a_new_run(
-    app_factory: AppFactory, tmp_path: Path
-) -> None:
-    today = current_eastern_trade_date()
-    clock = datetime.combine(today, NOW.timetz())
-    app, client = _app(
-        app_factory, tmp_path, "order-review.sqlite3", holding="AAA", snapshot_at=clock
-    )
-    with client:
-        activate_test_policy(client, allocation_targets=("100", "0"))
-        assert _open_transition(client).status_code == 200
-        run = _fresh(client, trade_date=today).json()
-        (buy,) = run["consolidated_legs"]
-        url = f"/api/v1/orders/{buy['leg_id']}/preview"
-        identity = {"run_id": run["run_id"], "basket_revision": run["basket_revision"]}
-        review_input = OrderReviewInput.model_validate(identity)
-        with app.state.runtime.session_factory() as session:
-            resolved = resolve_order(session, buy["leg_id"], review_input).review.model_dump(
-                mode="json"
-            )
-        assert resolved == {
-            **identity,
-            "side": "BUY",
-            "lots": [],
-            "estimated_gain_usd": None,
-            "leg_id": buy["leg_id"],
-            "ticker": "VTI",
-            "shares": buy["shares"],
-            "estimated_unit_price_usd": buy["estimated_unit_price_usd"],
-            "estimated_notional_usd": buy["estimated_notional_usd"],
-            "quote_as_of": clock.isoformat().replace("+00:00", "Z"),
-            "quote_status": "REALTIME",
-            "proposed_trade_date": str(today),
-            "cash_usd": "1234.567890123456789",
-            "settled_buying_power_usd": "987.654321098765432",
-        }
-        assert client.post(url, json={**identity, "shares": "1"}).status_code == 422
-        assert client.post("/api/v1/orders/missing/preview", json=identity).status_code == 404
-        stale = {**identity, "basket_revision": run["basket_revision"] + 1}
-        assert client.post(url, json=stale).status_code == 409
-        newer = _fresh(client, trade_date=today)
-        assert newer.status_code == 200, newer.text
-        assert newer.json()["run_id"] != run["run_id"]
-        with app.state.runtime.session_factory() as session:
-            assert (
-                resolve_order(session, buy["leg_id"], review_input).review.model_dump(mode="json")
-                == resolved
-            )
-    app.state.runtime.engine.dispose()
-
-
-@pytest.mark.parametrize(
-    ("case", "code"),
-    [
-        ("unsealed", "stale_run_source"),
-        ("counted", "stale_optimizer_input"),
-    ],
-)
-def test_order_preview_rejects_unsealed_and_counted_plans(
-    app_factory: AppFactory, tmp_path: Path, case: str, code: str
-) -> None:
-    today = current_eastern_trade_date()
-    clock = datetime.combine(today, NOW.timetz())
-    app, client = _app(
-        app_factory,
-        tmp_path,
-        "blocked-buy.sqlite3",
-        holding="AAA",
-        snapshot_at=clock,
-    )
-    with client:
-        activate_test_policy(client, allocation_targets=("100", "0"))
-        opened = _open_transition(client).json() if case != "unsealed" else None
-        run = _fresh(client, trade_date=today).json()
-        (buy,) = run["consolidated_legs"]
-        identity = {"run_id": run["run_id"], "basket_revision": run["basket_revision"]}
-        if case == "counted":
-            assert opened is not None
-            counted = client.post(
-                f"{TRANSITION}/estimate-confirmation",
-                json={
-                    **identity,
-                    "transition_id": opened["provisional"]["budget"]["transition_id"],
-                    "expected_transition_revision": opened["revision"],
-                    "reviewed_policy_save_token": run["policy_revision_id"],
-                },
-            )
-            assert counted.is_success, counted.text
-
-        preview = client.post(f"/api/v1/orders/{buy['leg_id']}/preview", json=identity)
-        assert preview.status_code == 409, preview.text
-        assert preview.json()["code"] == code
-    app.state.runtime.engine.dispose()
-
-
-def test_resolve_order_resolves_exact_sale_and_sale_dependent_buy(
-    app_factory: AppFactory, tmp_path: Path
-) -> None:
-    app, client, clock = _mixed_estimate_app(app_factory, tmp_path)
-    with client:
-        assert _open_transition(client).is_success
-        run = _fresh(client, trade_date=clock.date()).json()
-        sell, buy = run["consolidated_legs"]
-        assert buy["dependencies"] == [sell["leg_id"]]
-        review_input = OrderReviewInput.model_validate(
-            {"run_id": run["run_id"], "basket_revision": run["basket_revision"]}
-        )
-        assert {
-            (lot["broker_lot_id"], lot["available_shares"], lot["cost_per_share_usd"], lot["st_lt"])
-            for lot in sell["plan_lots"]
-        } == {("gain-lt", "12", "100.166667", "LT"), ("loss-st", "12", "100.833333", "ST")}
-        assert buy["plan_lots"] == []
-        with app.state.runtime.session_factory() as session:
-            ticket = resolve_order(session, sell["leg_id"], review_input).review
-            assert ticket.side == "SELL"
-            assert ticket.estimated_gain_usd is not None
-            assert Decimal(ticket.estimated_gain_usd) == Decimal("0.25")
-            assert {lot.lot_id: Decimal(lot.shares) for lot in ticket.lots} == {
-                "gain-lt": 10,
-                "loss-st": 1,
-            }
-            buy_ticket = resolve_order(session, buy["leg_id"], review_input).review
-            assert buy_ticket.leg_id == buy["leg_id"]
-    app.state.runtime.engine.dispose()
-
-
 def test_cash_only_review_explains_stock_hold_and_remaining_band_need(
     app_factory: AppFactory, tmp_path: Path
 ) -> None:
@@ -1439,6 +1323,10 @@ def test_cash_only_review_explains_stock_hold_and_remaining_band_need(
         (buy,) = run["consolidated_legs"]
         assert (buy["side"], buy["ticker"], buy["dependencies"]) == ("BUY", "VTI", [])
         assert buy["details"]["purpose"] == "Fund an underweight sleeve"
+        identity = {"run_id": run["run_id"], "basket_revision": run["basket_revision"]}
+        preview = client.post(f"/api/v1/orders/{buy['leg_id']}/preview", json=identity)
+        assert preview.status_code == 409
+        assert preview.json()["code"] == "stale_run_source"
         review = run["optimizer_metrics"]["allocation_review"]
         assert review["cash_only"] == review["proposed"]
         frozen = run["frozen_display_context"]["settings"]

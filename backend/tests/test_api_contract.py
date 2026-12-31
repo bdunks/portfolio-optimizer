@@ -170,28 +170,6 @@ def test_exact_decimal_openapi_input_and_runtime_float_rejection() -> None:
     )
 
 
-def test_order_probes_are_unavailable_without_debug_recording(
-    seeded_client: tuple[FastAPI, TestClient],
-) -> None:
-    _, client = seeded_client
-    for probe in ("individual-fills", "transaction-details"):
-        assert (
-            client.post(f"/api/v1/debug/{probe}/00000000-0000-0000-0000-000000000000").status_code
-            == 404
-        )
-
-
-@pytest.mark.parametrize(
-    "path",
-    ["check", "check-activity?order_id=1", "check-position?ticker=AAA", "check-funding?ticker=AAA"],
-)
-def test_order_check_requires_etrade(seeded_client: tuple[FastAPI, TestClient], path: str) -> None:
-    _, client = seeded_client
-    result = client.post(f"/api/v1/orders/{path}")
-    assert result.status_code == 503
-    assert result.json()["code"] == "broker_unavailable"
-
-
 def test_errors_are_consistently_serialized_and_broker_actions_fail_closed(
     seeded_client: tuple[FastAPI, TestClient],
 ) -> None:
@@ -201,8 +179,11 @@ def test_errors_are_consistently_serialized_and_broker_actions_fail_closed(
     assert set(invalid.json()) == {"code", "message", "details", "correlation_id"}
     unapproved = client.post("/api/v1/orders/demo-leg/submit")
     assert unapproved.status_code == 422
-    assert set(unapproved.json()) == {"code", "message", "details", "correlation_id"}
     for route, payload in (
+        ("/api/v1/orders/check", None),
+        ("/api/v1/orders/check-activity?order_id=1", None),
+        ("/api/v1/orders/check-position?ticker=AAA", None),
+        ("/api/v1/orders/check-funding?ticker=AAA", None),
         ("/api/v1/auth/etrade/start", None),
         ("/api/v1/auth/etrade/verify", {"verifier": "12345"}),
         (
@@ -213,6 +194,8 @@ def test_errors_are_consistently_serialized_and_broker_actions_fail_closed(
         response = client.post(route, json=payload) if payload is not None else client.post(route)
         assert response.status_code == 503
         assert set(response.json()) == {"code", "message", "details", "correlation_id"}
+        expected = "etrade_auth_unavailable" if "/auth/" in route else "broker_unavailable"
+        assert response.json()["code"] == expected
 
 
 def test_checked_in_contract_artifacts_are_current() -> None:

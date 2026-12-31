@@ -11,7 +11,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
-from app.db.models import OrderIntent, OrderLotContribution, Policy
+from app.db.models import OrderLotContribution
 from app.domain.trade_dates import current_eastern_trade_date
 from app.domain.transition import ProvisionalTotals
 from app.optimizer.core import OptimizerRequest, OptimizerResult
@@ -75,48 +75,6 @@ def _record_sale(ticket: Ticket) -> VerifiedOrderSale:
     )
 
 
-def test_partial_order_budget_is_exact_replay_safe_and_keeps_all_holds(
-    ticket: Ticket, sale: VerifiedOrderSale
-) -> None:
-    with ticket.sessions() as session:
-        original = session.get_one(OrderIntent, ticket.client_id)
-        holds = (original.gross_gain_hold_usd, original.tax_hold_usd)
-    path = "/api/v1/orders/submissions"
-    before = ticket.client.get(path).json()[0]["sale_accounting"]
-    assert before["accounted_shares"] == "0"
-    assert before["outstanding_gain_hold_usd"] == "0.833333333333"
-    assert ticket.client.delete("/api/v1/activity").status_code == 204
-    result = replace_verified_sale(
-        ticket.sessions, sale, expected_revision=1, correlation_id="partial"
-    )
-    assert result.revision == 2
-    assert result.provisional is not None
-    assert result.provisional.budget.counted == ProvisionalTotals(
-        gross_gain_usd=Fraction(64, 3),
-        realized_st_usd=Fraction(-5),
-        realized_lt_usd=Fraction(64, 3),
-    )
-    assert result.provisional.counted_cumulative_tax_usd == Fraction("4.90")
-    assert (
-        replace_verified_sale(
-            ticket.sessions,
-            replace(sale, lots=sale.lots[::-1]),
-            expected_revision=1,
-            correlation_id="repeat",
-        )
-        == result
-    )
-    with ticket.sessions() as session:
-        intent = session.get_one(OrderIntent, ticket.client_id)
-        assert (intent.gross_gain_hold_usd, intent.tax_hold_usd) == holds
-        assert session.get_one(Policy, 1).ytd_realized_st_usd == Decimal("-2999.9")
-    accounting = ticket.client.get(path).json()[0]["sale_accounting"]
-    assert accounting["accounted_shares"] == "1.5"
-    assert accounting["verified_gross_gain_usd"] == "21.333333333333"
-    assert accounting["verified_net_gain_usd"] == "16.333333333333"
-    assert accounting["outstanding_gain_hold_usd"] == "0.75"
-
-
 def test_sale_accounting_does_not_carry_into_a_new_transition(
     ticket: Ticket, sale: VerifiedOrderSale
 ) -> None:
@@ -139,37 +97,6 @@ def test_sale_accounting_does_not_carry_into_a_new_transition(
     assert old["sale_accounting"] is None
 
 
-def test_late_order_fill_and_fee_correction_replace_instead_of_adding(
-    ticket: Ticket, sale: VerifiedOrderSale
-) -> None:
-    replace_verified_sale(ticket.sessions, sale, expected_revision=1, correlation_id="partial")
-    gain, loss = sale.lots
-    increased = replace(
-        gain,
-        shares=Decimal(2),
-        adjusted_basis_usd=Fraction(601, 3),
-        gross_proceeds_usd=Fraction(650),
-        fees_usd=Fraction(2, 3),
-    )
-    late = replace(sale, cumulative_shares=Decimal("2.5"), lots=(increased, loss))
-    after = replace_verified_sale(ticket.sessions, late, expected_revision=2, correlation_id="late")
-    assert after.provisional is not None
-    assert after.provisional.budget.counted.gross_gain_usd == 449
-    assert after.provisional.remaining_gain_budget_usd == 0
-    assert after.provisional.remaining_cumulative_tax_usd == Fraction("-33.20")
-    corrected = replace(late, lots=(replace(increased, fees_usd=Fraction(5, 3)), loss))
-    result = replace_verified_sale(
-        ticket.sessions, corrected, expected_revision=3, correlation_id="correction"
-    )
-    assert result.provisional is not None
-    assert result.provisional.budget.counted.gross_gain_usd == 448
-    assert result.provisional.counted_cumulative_tax_usd == Fraction("132.9")
-    with pytest.raises(AppError):
-        replace_verified_sale(ticket.sessions, late, expected_revision=2, correlation_id="stale")
-    with ticket.sessions() as session:
-        assert read_transition(session) == result
-
-
 def test_app_sale_preserves_other_counted_estimate(ticket: Ticket, sale: VerifiedOrderSale) -> None:
     run = _fresh(ticket.client, trade_date=ticket.result.review.proposed_trade_date).json()
     payload = {
@@ -184,6 +111,8 @@ def test_app_sale_preserves_other_counted_estimate(ticket: Ticket, sale: Verifie
     assert before is not None
     prior = before.budget.counted
     assert prior.gross_gain_usd > 0
+    with pytest.raises(AppError):
+        replace_verified_sale(ticket.sessions, sale, expected_revision=1, correlation_id="stale")
     after = replace_verified_sale(
         ticket.sessions, sale, expected_revision=2, correlation_id="independent"
     )
@@ -416,7 +345,12 @@ def test_confirmed_report_survives_late_fill_and_reimport(
 def test_report_correction_replaces_verified_result(
     ticket: Ticket, sale: VerifiedOrderSale
 ) -> None:
-    replace_verified_sale(ticket.sessions, sale, expected_revision=1, correlation_id="fill")
+    before = replace_verified_sale(
+        ticket.sessions, sale, expected_revision=1, correlation_id="fill"
+    )
+    assert before.provisional is not None
+    counted = before.provisional.budget.counted
+    assert counted.gross_gain_usd == counted.realized_lt_usd == Fraction(64, 3)
     path = "/api/v1/transition/gains"
     report = _expanded_report(sale.ticker)
     review = ticket.client.post(path, json={"report": report}).raise_for_status().json()
@@ -435,7 +369,10 @@ def test_report_correction_replaces_verified_result(
         .raise_for_status()
         .json()
     )
-    assert accepted["projected"]["budget"]["counted"]["realized_st_usd"] == "-5"
+    corrected = accepted["projected"]["budget"]["counted"]
+    assert corrected["gross_gain_usd"] == corrected["realized_lt_usd"] == "20"
+    assert corrected["realized_st_usd"] == "-5"
+    assert ticket.client.get(TRANSITION).json()["provisional"]["budget"]["counted"] == corrected
     assert (
         ticket.client.post(path, json={"report": report.split("    Sell")[0] + "Total"}).status_code
         == 422

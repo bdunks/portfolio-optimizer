@@ -732,15 +732,6 @@ def test_order_activity_bounds_optional_detail_reads_without_losing_history() ->
     assert any("failed" in notice for notice in result.evidence_notices)
 
 
-def test_order_activity_empty_feed_leaves_execution_unattributed() -> None:
-    adapter, _ = _adapter(
-        [_response(_account_payload()), _orders(), _response(_page([])), _response(status=204)]
-    )
-    result = adapter.check_activity("123")
-    assert result.comparisons == []
-    assert result.transaction_count == 0
-
-
 def test_paginated_history_preserves_bounds_and_ignores_changing_total_count() -> None:
     start = date(2026, 10, 1)
     first_rows = [

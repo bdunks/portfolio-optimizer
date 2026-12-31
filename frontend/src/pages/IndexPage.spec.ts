@@ -131,9 +131,6 @@ it.each([
     const html = await renderOverview();
     if (view === 'current') {
       expect(html).toMatch(/1 of 20 orders · \d+ sell lots/);
-      const store = storeRef.current;
-      store.actionState = { ...(store.actionState as object), syncPortfolio: { pending: true } };
-      expect(await renderOverview()).toContain('#adjust-plan');
     }
 
     expect(html.includes('72.34%')).toBe(view !== 'unverified');
@@ -294,8 +291,8 @@ it('keeps published omissions visible during unconfirmed sync and clears them on
   expect(complete).not.toContain('Totals and analysis exclude');
 });
 
-it.each(['all', 'prices', 'transactions', 'holdings'])(
-  'labels the active %s sync',
+it.each(['prices', 'holdings'])(
+  'labels the active %s sync and allows planning from usable saved inputs',
   async (choice) => {
     holdingsReport();
     const store = storeRef.current!;
@@ -304,28 +301,15 @@ it.each(['all', 'prices', 'transactions', 'holdings'])(
     store.activeSyncScope = choice === 'prices' ? null : choice;
     vi.stubGlobal('localStorage', { getItem: () => 'prices' });
     try {
-      const button = (await renderOverview()).match(
-        /<button[^>]*aria-busy="true"[^>]*>.*?<\/button>/,
-      )?.[0];
+      const html = await renderOverview();
+      const button = html.match(/<button[^>]*aria-busy="true"[^>]*>.*?<\/button>/)?.[0];
       expect(button).toContain(`Syncing ${choice}…`);
+      expect(html).toMatch(
+        /<button(?=[^>]*name="start-optimizer")(?![^>]* disabled(?:[ =]|>))[^>]*>/,
+      );
     } finally {
       vi.unstubAllGlobals();
     }
-  },
-);
-
-it.each(['syncPortfolio', 'refreshPrices'] as const)(
-  'allows a new plan while %s is pending when saved inputs are usable',
-  async (action) => {
-    holdingsReport();
-    const store = storeRef.current!;
-    store.actionState = { ...(store.actionState as object), [action]: { pending: true } };
-
-    const html = await renderOverview();
-    expect(html).toMatch(
-      /<button(?=[^>]*name="start-optimizer")(?![^>]* disabled(?:[ =]|>))[^>]*>/,
-    );
-    expect(html).not.toContain('Wait for the portfolio update to finish.');
   },
 );
 

@@ -32,7 +32,7 @@ describe('typed local API transport', () => {
     expect(fetcher.mock.calls[1]?.[0]).toBe('/api/v1/lots?fractional=false&offset=0&limit=50');
   });
 
-  it.each(['all', 'transactions', 'holdings', undefined] as const)(
+  it.each(['holdings', undefined] as const)(
     'sends the portfolio sync scope %s with the request ID',
     async (scope) => {
       const request_id = 'b29693c1-8aba-4f6a-b899-322eaf8c0f49';

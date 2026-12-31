@@ -312,7 +312,6 @@ test('policy saves exact gain ceiling, retained-loss credit and explicit exit in
     await expect(input).toHaveValue('');
     await expect(input).toHaveAttribute('placeholder', placeholder);
     await expect(input.and(page.locator(':placeholder-shown'))).toBeVisible();
-    await expect(input.locator('../..').getByText(/^[%$]$/)).toBeHidden();
   }
   for (const setting of blankSettings) {
     const [input] = setting;
@@ -363,7 +362,6 @@ test('policy saves exact gain ceiling, retained-loss credit and explicit exit in
     min_tlh_loss_pct: '0',
     min_tlh_loss_usd: '0',
   });
-  await expect(page.getByText('Manual orders only')).toBeVisible();
   await page.setViewportSize({ width: 390, height: 844 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
     true,

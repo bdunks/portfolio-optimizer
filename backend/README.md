@@ -12,17 +12,21 @@ uv run alembic upgrade head
 uv run uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
-Pending Alembic migrations also run automatically on startup (additive; existing data is preserved). The default SQLite database is `backend/data/portfolio.sqlite3`; override with `PORTFOLIO_DATABASE_URL`.
+## Local storage
+
+Every checkout uses the same private per-user storage by default. Startup applies pending migrations, so **do not start an experimental branch against live data**. Alembic and the app share the same database default and respect `PORTFOLIO_DATABASE_URL`.
+
+| XDG base (default) | Files under `portfolio-optimizer/` |
+| --- | --- |
+| `XDG_CONFIG_HOME` (`~/.config`) | `.env` |
+| `XDG_DATA_HOME` (`~/.local/share`) | `portfolio.sqlite3`, manual `backups/` and `imports/` |
+| `XDG_STATE_HOME` (`~/.local/state`) | `recordings/`; use `logs/` for manually saved logs |
+
+Only absolute XDG paths are honored. Logs go to the console by default. Keep directories private (0700), files 0600, and all account data outside Git.
 
 ## E\*TRADE credentials and logging
 
-Copy `backend/.env.example` to `backend/.env`, fill in `ETRADE_CONSUMER_KEY` and `ETRADE_CONSUMER_SECRET` (plus optional `ETRADE_ACCOUNT_ID_KEY`), and restrict file permissions (`chmod 600 backend/.env`). Never commit `.env` or `backend/data/`.
-
-The app does not load `.env` automatically; pass `--env-file .env` to Uvicorn:
-
-```bash
-uv run uvicorn app.main:app --host 127.0.0.1 --port 8000 --env-file .env
-```
+For a new installation, copy `backend/.env.example` to `~/.config/portfolio-optimizer/.env` and set `ETRADE_CONSUMER_KEY`, `ETRADE_CONSUMER_SECRET` and optionally `ETRADE_ACCOUNT_ID_KEY`. The backend reads these automatically; process values take precedence. No `--env-file` is needed. Do not overwrite an existing configuration.
 
 - App creation, startup, and status GETs never contact E\*TRADE.
 - Completed OAuth access survives backend reloads via the OS keyring (Linux Secret Service/KWallet, macOS Keychain or Windows Credential Manager). Use the same OS user and an unlocked keyring. If unavailable, the backend warns and runs memory-only; there is no plaintext fallback. A pending verifier exchange must be restarted after reload.
@@ -51,7 +55,7 @@ uv run uvicorn app.main:app --host 127.0.0.1 --port 8000 --env-file .env
 **Broker probes.** To compare broker grouping, start a recording and click **Compare executed orders & fills** once. The app verifies the bound account once, then pages List Orders with `status=EXECUTED` and `status=INDIVIDUAL_FILLS`. Compare rows with the same order ID, including filled quantity and order value. Repeated IDs are preserved, not summed. No transaction history, transaction details or local order updates are involved. Stop the recording to review it later.
 
 **Optional transaction diagnostics.** Only use **Check transactions & fills** on an expanded order if you need transaction history. It also makes matching transaction details available for separate inspection using validated same-account links on the fixed API base.
-Private account data stays under `~/.portfolio-optimizer-reads/<uuid>/` (directories 0700, files 0600). Each numbered JSON file is one attempt. Debug Tools shows the HTTP status and reported media type when available. It formats JSON and displays UTF-8 XML, HTML and other text literally, never as active markup. The recorder masks known client IDs and account keys in non-JSON text. Suspected sensitive content and unreadable bodies are withheld and flagged incomplete. No other response headers are saved. Interrupted sessions do not resume. Closing a tab does not stop recording. Files have no automatic expiry; keep them out of Git, reports and shared folders.
+Private account data stays under `~/.local/state/portfolio-optimizer/recordings/<uuid>/` (directories 0700, files 0600). Each numbered JSON file is one attempt. Debug Tools shows the HTTP status and reported media type when available. It formats JSON and displays UTF-8 XML, HTML and other text literally, never as active markup. The recorder masks known client IDs and account keys in non-JSON text. Suspected sensitive content and unreadable bodies are withheld and flagged incomplete. No other response headers are saved. Interrupted sessions do not resume. Closing a tab does not stop recording. Files have no automatic expiry; keep them out of Git, reports and shared folders.
 
 At m-026 close, review removal of temporary captures and probes with the owner. Preserve access to order checks and local submissions; confirm retention before deleting any saved evidence.
 ## Typical workflow

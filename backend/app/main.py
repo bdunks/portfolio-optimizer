@@ -1,10 +1,8 @@
 from __future__ import annotations
 
-import os
 from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
 from datetime import datetime
-from pathlib import Path
 from typing import Any, cast, override
 from urllib.parse import urlsplit
 from uuid import UUID, uuid4
@@ -42,6 +40,7 @@ from app.services.market_data import VanguardFundConfig
 from app.services.optimizer_operations import OptimizerOperations, prepare_operation
 from app.services.optimizer_review import validate_review
 from app.services.sync_operations import SyncOperations
+from app.storage import database_url, xdg_dir
 
 DEFAULT_ORIGINS = [
     "http://localhost:9000",
@@ -124,15 +123,13 @@ def create_app(overrides: AppOverrides | None = None) -> FastAPI:
     """Create an app; environment E*TRADE composition is opt-in except for bare defaults."""
     configuration = overrides or AppOverrides()
     use_environment_etrade = overrides is None or configuration.use_environment_etrade
-    db_url = configuration.database_url or os.getenv(
-        "PORTFOLIO_DATABASE_URL", "sqlite:///data/portfolio.sqlite3"
-    )
+    db_url = configuration.database_url or database_url()
     cors_origins = (
         DEFAULT_ORIGINS if configuration.allowed_origins is None else configuration.allowed_origins
     )
     engine = configuration.engine
     broker = configuration.broker
-    recorder = Recorder(Path.home() / ".portfolio-optimizer-reads")
+    recorder = Recorder(xdg_dir("XDG_STATE_HOME", ".local/state") / "recordings")
     if isinstance(broker, EtradeReadAdapter):
         broker.recorder = recorder
     publication_hook = configuration.publication_hook

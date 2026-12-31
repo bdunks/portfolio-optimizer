@@ -1122,6 +1122,27 @@ def test_expiry_uses_next_eastern_midnight_across_dst(
     service.close()
 
 
+def test_default_launch_uses_private_user_storage(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("XDG_CONFIG_HOME")
+    monkeypatch.setenv("XDG_DATA_HOME", "relative")
+    for key in ("ETRADE_CONSUMER_KEY", "ETRADE_CONSUMER_SECRET", "ETRADE_ACCOUNT_ID_KEY"):
+        monkeypatch.delenv(key, raising=False)
+    config = tmp_path / ".config/portfolio-optimizer"
+    config.mkdir(parents=True)
+    (config / ".env").write_text(
+        "ETRADE_CONSUMER_KEY=synthetic\nETRADE_CONSUMER_SECRET=synthetic\n"
+    )
+
+    with TestClient(create_app(), base_url="http://localhost:8000") as client:
+        assert client.get("/api/v1/auth/etrade/status").json()["available"] is True
+        assert (tmp_path / ".local/share/portfolio-optimizer/portfolio.sqlite3").is_file()
+        client.post("/api/v1/debug/start", json={"name": "storage"}).raise_for_status()
+        assert (tmp_path / "XDG_STATE_HOME/portfolio-optimizer/recordings").is_dir()
+
+
 def test_create_app_composes_etrade_from_env_without_network_calls(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

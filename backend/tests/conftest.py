@@ -11,6 +11,13 @@ from tests.published_plan_support import PlanTemplates
 from tests.test_support import AppFactory, PolicyPayloadBuilder, create_app, policy_payload
 
 
+@pytest.fixture(autouse=True)
+def isolated_storage(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    for variable in ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"):
+        monkeypatch.setenv(variable, str(tmp_path / variable))
+    monkeypatch.delenv("PORTFOLIO_DATABASE_URL", raising=False)
+
+
 @pytest.fixture
 def app_factory() -> AppFactory:
     return create_app

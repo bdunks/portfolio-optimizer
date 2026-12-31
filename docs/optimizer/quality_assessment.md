@@ -59,7 +59,7 @@ For an offline synthetic check run `uv run pytest tests/test_ivv_transition.py` 
 **Owner only:** For a current-schema local database, the [alignment report](../../backend/scripts/report_us_alignment.py) reads aggregate gaps without migrating, refreshing or creating runs:
 
 ```sh
-uv run --offline python -m scripts.report_us_alignment data/portfolio.sqlite3
+uv run --offline python -m scripts.report_us_alignment "${XDG_DATA_HOME:-$HOME/.local/share}/portfolio-optimizer/portfolio.sqlite3"
 ```
 
 A null comparison is not a zero gap. Real provider and broker verification requires a human.

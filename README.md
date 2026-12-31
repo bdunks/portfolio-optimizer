@@ -16,16 +16,16 @@ Local, single-user, **single-account**, tax-aware decision-support app for one m
 cd backend
 uv sync
 uv run alembic upgrade head
-uv run uvicorn app.main:app --reload --host 127.0.0.1 --port 8000 --env-file .env  # ITOT and IVV refresh is available manually by default
+uv run uvicorn app.main:app --reload --host 127.0.0.1 --port 8000  # ITOT and IVV refresh is available manually by default
 # Terminal 2 — Frontend UI (http://127.0.0.1:9000)
 cd frontend
 npm install
 npm run dev
 ```
 
-For local E\*TRADE read debugging, start the backend with `uv run uvicorn app.main:app --reload --host 127.0.0.1 --port 8000 --env-file .env --log-level debug` from `backend/`. DEBUG logs include complete raw E\*TRADE response bodies and may contain sensitive account data; keep them local and do not share or commit them.
+For local E\*TRADE read debugging, start the backend with `uv run uvicorn app.main:app --reload --host 127.0.0.1 --port 8000 --log-level debug` from `backend/`. DEBUG logs include complete raw E\*TRADE response bodies and may contain sensitive account data; keep them local and do not share or commit them.
 
-Keep `backend/.env` and `backend/data/` out of Git. Without E\*TRADE credentials in the environment, the backend starts disconnected until configured.
+**All checkouts share the live database and broker configuration by default.** See [backend storage](backend/README.md#local-storage) for locations. Keep credentials, account data, and debug recordings out of Git.
 
 ## Format, typecheck, and test
 
@@ -60,6 +60,7 @@ To isolate backend/database writes in a worktree, start a separate API with its 
 
 ```bash
 cd backend
+XDG_CONFIG_HOME="$PWD/data/preview/config" XDG_STATE_HOME="$PWD/data/preview/state" \
 PORTFOLIO_DATABASE_URL=sqlite:///data/preview.sqlite3 \
   uv run uvicorn app.main:app --reload --host 127.0.0.1 --port 8001
 ```

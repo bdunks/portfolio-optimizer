@@ -113,7 +113,7 @@ Only the backend holds E\*TRADE credentials and talks to E\*TRADE. Validate untr
 
 ### 5.1 Single-account E\*TRADE OAuth 1.0a (`oob`)
 
-- Configured via `ETRADE_CONSUMER_KEY`, `ETRADE_CONSUMER_SECRET`, and optional `ETRADE_ACCOUNT_ID_KEY` in process environment (e.g. `uvicorn --env-file .env`). App construction, startup, and local status GETs never contact E\*TRADE.
+- Configured via `ETRADE_CONSUMER_KEY`, `ETRADE_CONSUMER_SECRET`, and optional `ETRADE_ACCOUNT_ID_KEY` in the XDG configuration file or process environment (process takes precedence). App construction, startup, and local status GETs never contact E\*TRADE.
 - `POST /api/v1/auth/etrade/start` fetches a temporary request token (`oauth_callback="oob"`) and returns `{authorize_url}`.
 - `POST /api/v1/auth/etrade/verify` exchanges the one-use verifier. Only the completed access token, secret, last activity and original expiry persist, in the OS keyring scoped to the production consumer and configured account (`d-0123`, amending `d-0011`). If unavailable warn and continue in memory; never use plaintext files or SQLite. Restore locally with a new preview session identity. Pending tokens stay in memory. Authentication does not create a durable account binding; first binding publishes atomically on the first complete sync.
 - `GET /api/v1/auth/etrade/status` reports local grant state without renewing or recording activity. `idle_expires_at` marks inactivity, not logout: after ≥2 hours idle set `renewal_due` and renew via `GET /oauth/renew_access_token` before the next requested read or explicit preview. Never extend the original next America/New_York midnight deadline (`expires_at`). Discard expired, rejected (HTTP 401) or unsuccessfully renewed grants. No background keepalive or replay.
@@ -295,7 +295,7 @@ For optimizer creation, reads and selection, persist group-level wash notices wi
 
 - **Local binding & CORS:** Backend binds to `127.0.0.1`. Browser writes with an `Origin` header must match the request origin or a configured Vite dev origin (`localhost`/`127.0.0.1` on ports `9000` and `5173`). An authenticated reverse proxy must preserve the public `Host` and forward the original scheme. CORS exposes `ETag` and disables credentials.
 - **Unrestricted local backend logging:** This is a single-user local application. Backend logs are unrestricted and may log full E\*TRADE HTTP requests, responses, headers, and payloads to aid debugging.
-- **Git & local storage hygiene:** Keep `backend/.env`, `backend/data/` (SQLite DB and backups), real credentials, and exported account files out of Git. Protect local DB and `.env` with OS user file permissions.
+- **Git & local storage hygiene:** Keep credentials, account files and recordings outside Git. All checkouts default to `portfolio-optimizer/` under the user's XDG config (`.env`), data (`portfolio.sqlite3`, backups and imports), and state (recordings and saved logs) directories. Protect private directories (0700) and files (0600).
 - **Migrations:** Schema changes go through Alembic scripts in `backend/migrations/versions/` and run automatically on startup (and via `uv run alembic upgrade head`).
   Migration `0003_remove_group_annotations` removes obsolete recommendation-group annotation columns from older databases that still have them, without deleting recommendation rows (historical approval: `d-0050`).
 

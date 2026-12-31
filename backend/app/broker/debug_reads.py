@@ -179,7 +179,7 @@ class SessionName(BaseModel):
 
 class Recorder:
     def check_storage(self) -> None:
-        self.root.mkdir(mode=0o700, exist_ok=True)
+        self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
         info = self.root.lstat()
         if self.root.is_symlink() or info.st_uid != os.getuid() or info.st_mode & 0o077:
             raise HTTPException(403, "Private storage required")

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import os
 from logging.config import fileConfig
 
 from alembic import context
@@ -8,6 +7,7 @@ from sqlalchemy.engine import Connection
 
 from app.db.models import Base
 from app.db.session import create_database_engine
+from app.storage import database_url
 
 config = context.config
 if config.config_file_name is not None:
@@ -17,12 +17,7 @@ target_metadata = Base.metadata
 
 
 def _database_url() -> str:
-    database_url = os.environ.get("PORTFOLIO_DATABASE_URL") or config.get_main_option(
-        "sqlalchemy.url"
-    )
-    if database_url is None:
-        raise RuntimeError("Alembic database URL is not configured")
-    return database_url
+    return database_url(config.get_main_option("sqlalchemy.url"))
 
 
 def _validate_foreign_key_integrity(connection: Connection) -> None:

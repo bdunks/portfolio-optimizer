@@ -1,16 +1,22 @@
 # E*TRADE specific-lot SELLs below one share
 
-Research note · December 30, 2026 · Read-only review of seven saved sessions
+Research note · December 30, 2026 · Read-only review of eight saved sessions
 
-**All three SELLs with a requested lot size below 1.000 passed preview and failed placement. All four with every requested lot size at least 1.000 received placement receipts.** The strongest evidence comes from two rejected whole-share orders. One combined two small lots into exactly one share. The other combined a small lot and a larger lot into more than one share. Both requested a full position exit.
+**All four recorded SELLs with any explicit lot size below 1.000 passed preview and failed placement. All four with every requested lot size at least 1.000 received placement receipts.** Three rejected orders had whole-share totals. Two were full exits and one was a partial exit.
 
-This is an observed limitation of the tested order path. The published API contract supplies no one-share minimum per lot. The only mixed case placed the smaller lot first, so the observations also fit a check of the first element alone.
+The published API contract supplies no one-share minimum per lot. Both orderings of mixed fractional lots have now failed. Sorting larger lots first is insufficient as a workaround.
+
+## Follow-up on a larger-first partial exit
+
+The eighth recording was an `F-MIX-MULTI-PART` SELL. The first allocation exceeded one share and the second was below one. Together they equaled the whole-share order quantity. Both exactly exhausted the selected lots and left other lots untouched. The recorded preview and placement instructions matched. Preview returned HTTP 200 with reminder 1078 and the correct total. Placement returned HTTP 400 with code 101 and the same missing-share message. The local history records two rejections for that allocation and no receipt. Count this as one scenario.
+
+Both attempts were after 4 p.m. ET with regular-session terms. The three earlier sub-share failures occurred during regular hours. The mixed cases differed in security, coverage and timing, so they cannot isolate the broker's validation logic. Keep explicit allocations on partial exits. The website accepted a separate owner-entered sub-share sale, but the API's handling of these allocations remains unresolved.
 
 ## Follow-up on full exits · t-0336
 
 The owner confirmed E*TRADE accepted two previously rejected full exits after the app omitted lot instructions. One combined only sub-share lots and the other combined sub-share and larger lots. Both orders showed Open with FIFO on the website. This verifies placement for those cases. Execution and final lot assignment remain unverified (d-0128, d-0129). Partial exits still require explicit allocations.
 
-## What the original recordings show
+## What the original seven recordings show
 
 Each label classifies the quantity requested from each tax lot. The total is a separate diagnostic. Coverage was checked against the saved plan's original lot inventory. Every selected lot was requested in full. No recording tested a partial withdrawal from a lot.
 
@@ -64,7 +70,7 @@ I found no independently documented successful public v1 API placement with an e
 
 ## What would distinguish the explanations
 
-A placement check that treats the integer part of a positive sub-share size as zero would fit the missing-quantity message. A deliberate minimum, a first-element check, and an issue specific to small remaining balances also fit. The recordings do not reveal broker internals. They contain no reversed mixed case, no partial-lot case and no pair holding the security and total fixed while varying the allocations.
+A placement check that treats the integer part of a positive sub-share size as zero would fit the missing-quantity message. A deliberate minimum or an issue specific to small remaining balances would also fit. The recordings do not distinguish an allocation below one taken from a larger lot from the sale of an entire sub-share lot. There is no controlled comparison holding the security and total fixed while varying allocations.
 
 The most useful next step is a broker-side comparison using synthetic examples, with identical eligible security, lot IDs, terms and total throughout. Assume both source lots have sufficient balance. Keep each size attached to its own ID when reversing array order.
 
@@ -80,6 +86,6 @@ If only the small-first case fails, ordering matters. If both fail while the two
 
 [Developer Support](https://developer.etrade.com/support) lists **1-800-387-2331** and asks callers to mention the E*TRADE API.
 
-> For a v1 equity market DAY SELL with explicit tax lots, preview accepts the exact total but placement returns HTTP 400, code 101, saying the share quantity is missing. This happens even for a whole-share full exit when a selected lot is below one share. Is there a minimum on each Lot.size, or does placement convert the first or any size to an integer during validation? Can you reproduce the two-share cases above internally, confirm support for full and partial sub-share lots, and provide a supported example that preserves the requested lot IDs and sizes?
+> For a v1 equity market DAY SELL with explicit tax lots, preview accepts the exact total but placement returns HTTP 400, code 101, saying the share quantity is missing. This happens even for whole-share totals with a sub-share allocation in either array position. Is there a minimum on each Lot.size? Can you reproduce the two-share cases above internally, compare full consumption of a sub-share lot with partial consumption of a larger lot, and provide a supported example that preserves the requested lot IDs and sizes?
 
 Explicit sub-share allocations on partial exits remain an open question. Preserve their exact lot instructions. Omitting lots on a partial exit could change which shares are sold. Never automatically resize or retry an order. Relevant project decisions are d-0004, d-0113, d-0124 and d-0128.

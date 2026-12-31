@@ -14,7 +14,11 @@ uv run uvicorn app.main:app --host 127.0.0.1 --port 8000
 
 ## Local storage
 
-Every checkout uses the same private per-user storage by default. Startup applies pending migrations, so **do not start an experimental branch against live data**. Alembic and the app share the same database default and respect `PORTFOLIO_DATABASE_URL`.
+By default the API and Alembic use shared XDG storage. Startup applies pending migrations. Run [worktree setup](../README.md#worktree-setup) before starting an experimental branch.
+
+An isolated checkout reads `.local/storage.toml` from the repository root independently of the working directory. Its `[storage]` keys `data = "data"` and `state = "state"` refer to directories relative to that file. Setup publishes the file only after verification and dependency installation. Missing configuration inside `.local/`, invalid paths or a missing snapshot block startup instead of selecting live storage.
+
+Explicit application database arguments take precedence over `PORTFOLIO_DATABASE_URL`, then checkout storage, then XDG defaults. `PORTFOLIO_STATE_DIR` overrides the application state directory (recordings go under `recordings/`). Explicit overrides do not lift the worktree trading restriction. Credentials still come from the process and shared XDG configuration.
 
 | XDG base (default) | Files under `portfolio-optimizer/` |
 | --- | --- |

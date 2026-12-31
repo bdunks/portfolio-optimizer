@@ -7,7 +7,7 @@ from sqlalchemy.engine import Connection
 
 from app.db.models import Base
 from app.db.session import create_database_engine
-from app.storage import database_url
+from app.storage import storage
 
 config = context.config
 if config.config_file_name is not None:
@@ -17,7 +17,7 @@ target_metadata = Base.metadata
 
 
 def _database_url() -> str:
-    return database_url(config.get_main_option("sqlalchemy.url"))
+    return storage().database_url(config.get_main_option("sqlalchemy.url"))
 
 
 def _validate_foreign_key_integrity(connection: Connection) -> None:

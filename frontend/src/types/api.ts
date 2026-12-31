@@ -244,6 +244,7 @@ export type HealthResponse = {
   "broker_mode": string;
   "live_broker_enabled": false;
   "order_submission_enabled": false;
+  "worktree_snapshot"?: boolean;
 };
 
 export type InspectedLot = {

@@ -1611,6 +1611,11 @@
             ],
             "title": "Status",
             "type": "string"
+          },
+          "worktree_snapshot": {
+            "default": false,
+            "title": "Worktree Snapshot",
+            "type": "boolean"
           }
         },
         "required": [

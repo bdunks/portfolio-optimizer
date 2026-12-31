@@ -57,6 +57,7 @@ class AppRuntime:
     publication_hook: Callable[[], None] | None
     optimizer_operations: OptimizerOperations
     sync_operations: SyncOperations
+    worktree_snapshot: bool = False
     active_placements: set[object] = field(default_factory=set)
 
 

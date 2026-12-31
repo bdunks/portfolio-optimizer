@@ -16,6 +16,8 @@ def isolated_storage(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     for variable in ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"):
         monkeypatch.setenv(variable, str(tmp_path / variable))
     monkeypatch.delenv("PORTFOLIO_DATABASE_URL", raising=False)
+    monkeypatch.delenv("PORTFOLIO_STATE_DIR", raising=False)
+    monkeypatch.setattr("app.storage.LOCAL", tmp_path / ".local")
 
 
 @pytest.fixture

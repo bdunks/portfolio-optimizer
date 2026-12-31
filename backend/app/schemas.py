@@ -393,6 +393,7 @@ class HealthResponse(StrictModel):
     broker_mode: str
     live_broker_enabled: Literal[False]
     order_submission_enabled: Literal[False]
+    worktree_snapshot: bool = False
 
 
 class SyncResponseDTO(StrictModel):

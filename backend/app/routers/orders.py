@@ -32,6 +32,7 @@ from app.services.order_recovery import (
 )
 from app.services.order_submission import place_approved
 
+SNAPSHOT_BLOCKER = "Live order placement is disabled in worktree snapshots."
 router = APIRouter()
 debug_router = APIRouter(include_in_schema=False)
 runtime_dependency = Depends(get_runtime)
@@ -213,6 +214,8 @@ def preview_order(
     if not isinstance(runtime.broker, EtradeReadAdapter):
         raise AppError("broker_unavailable", "Order preview requires E*TRADE.", status_code=503)
     result, binding = request_preview(session, runtime.broker, leg_id, payload)
+    if runtime.worktree_snapshot:
+        result.blockers.append(SNAPSHOT_BLOCKER)
     if not result.blockers and not result.broker.blockers:
         result.approval_token = binding
     return result
@@ -225,6 +228,8 @@ def submit_order(
     runtime: AppRuntime = runtime_dependency,
 ) -> OrderReceipt:
     # A committed intent is visible while the single broker POST can still be in flight.
+    if runtime.worktree_snapshot:
+        raise AppError("worktree_placement_disabled", SNAPSHOT_BLOCKER, status_code=403)
     attempt = object()
     runtime.active_placements.add(attempt)
     try:

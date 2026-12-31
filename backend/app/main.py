@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
 from datetime import datetime
@@ -40,7 +41,7 @@ from app.services.market_data import VanguardFundConfig
 from app.services.optimizer_operations import OptimizerOperations, prepare_operation
 from app.services.optimizer_review import validate_review
 from app.services.sync_operations import SyncOperations
-from app.storage import database_url, xdg_dir
+from app.storage import storage
 
 DEFAULT_ORIGINS = [
     "http://localhost:9000",
@@ -123,13 +124,14 @@ def create_app(overrides: AppOverrides | None = None) -> FastAPI:
     """Create an app; environment E*TRADE composition is opt-in except for bare defaults."""
     configuration = overrides or AppOverrides()
     use_environment_etrade = overrides is None or configuration.use_environment_etrade
-    db_url = configuration.database_url or database_url()
+    paths = storage()
+    db_url = configuration.database_url or paths.database_url()
     cors_origins = (
         DEFAULT_ORIGINS if configuration.allowed_origins is None else configuration.allowed_origins
     )
     engine = configuration.engine
     broker = configuration.broker
-    recorder = Recorder(xdg_dir("XDG_STATE_HOME", ".local/state") / "recordings")
+    recorder = Recorder(paths.recordings)
     if isinstance(broker, EtradeReadAdapter):
         broker.recorder = recorder
     publication_hook = configuration.publication_hook
@@ -166,6 +168,7 @@ def create_app(overrides: AppOverrides | None = None) -> FastAPI:
         owned_exposure_client = True
 
     runtime = AppRuntime(
+        worktree_snapshot=paths.snapshot,
         engine=db_engine,
         session_factory=sessions,
         broker=broker,
@@ -183,6 +186,12 @@ def create_app(overrides: AppOverrides | None = None) -> FastAPI:
     async def lifespan(application: FastAPI) -> AsyncGenerator[None]:
         nonlocal broker, etrade_oauth
         with database_owner(db_engine):
+            logging.getLogger("uvicorn.error").info(
+                "Storage: %s",
+                "worktree snapshot (live placement disabled)"
+                if paths.snapshot
+                else "shared defaults or explicit overrides",
+            )
             runtime.optimizer_operations = optimizer_owner()
             runtime.sync_operations = SyncOperations(sessions)
             try:

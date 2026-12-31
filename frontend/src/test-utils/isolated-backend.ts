@@ -92,7 +92,7 @@ export async function startIsolatedBackend(
         UV_NO_PROGRESS: '1',
         PYTHONUNBUFFERED: '1',
         PORTFOLIO_DATABASE_URL: `sqlite:///${databasePath}`,
-        XDG_STATE_HOME: dirname(databasePath),
+        PORTFOLIO_STATE_DIR: dirname(databasePath),
         XDG_CONFIG_HOME: dirname(databasePath),
       },
       stdio: ['ignore', 'pipe', 'pipe'],

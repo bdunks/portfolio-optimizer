@@ -31,4 +31,5 @@ def health(
         "broker_mode": runtime.broker_mode,
         "live_broker_enabled": False,
         "order_submission_enabled": False,
+        "worktree_snapshot": runtime.worktree_snapshot,
     }

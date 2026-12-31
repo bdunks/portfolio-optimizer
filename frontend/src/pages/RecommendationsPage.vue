@@ -25,12 +25,6 @@
             New plan
             <ChevronDown aria-hidden="true" data-icon="inline-end" />
           </Button>
-          <RecommendationExport
-            v-if="currentRun && canReviewPlan"
-            :key="planKey"
-            :run-id="currentRun.run_id"
-            :revision="currentRun.basket_revision"
-          />
           <Button v-if="!currentRun" as-child variant="outline">
             <RouterLink to="/activity">Open Activity</RouterLink>
           </Button>
@@ -54,16 +48,35 @@
               role="status"
             >
               Unclassified holdings remain included in account value, but are not assigned to a
-              sleeve or treated as equity, ETF, or cash. Review the broker classification and sync
-              again; new runs and re-solves are blocked until classification is supported.
+              sleeve or treated as equity, ETF, or cash. Review the broker classification, then
+              choose Holdings or Sync All in Overview. New runs and re-solves are blocked until
+              classification is supported.
             </p>
             <p v-else class="m-0 text-sm text-muted-foreground" role="status">
-              A new run requires a ready synchronized portfolio, healthy local API, and valid active
+              A new run requires a usable saved portfolio, a healthy local API, and a valid active
               policy.
             </p>
           </section>
         </section>
       </div>
+
+      <Alert
+        v-if="workspaceReadiness.unrefreshedTickers.length"
+        variant="warning"
+        class="border-warning"
+        role="status"
+      >
+        <AlertDescription>
+          E*TRADE did not refresh {{ workspaceReadiness.unrefreshedTickers.join(', ') }}.
+          <template v-if="workspaceReadiness.unpricedTickers.length">
+            Missing prices block new plans until usable quotes are saved.
+          </template>
+          <template v-else>Plans can use the last usable quotes.</template>
+          To try again, choose Prices from the sync menu on
+          <RouterLink to="/" class="font-semibold underline underline-offset-3">Overview</RouterLink
+          >.
+        </AlertDescription>
+      </Alert>
 
       <div class="grid min-w-0 gap-2 empty:hidden" aria-label="Recommendation request errors">
         <ApiActionError
@@ -113,11 +126,7 @@
           :class="{ 'sr-only': planStatus === 'Current API-confirmed plan' }"
           role="status"
         >
-          {{
-            canReviewPlan && !planBusy && runPresentation.state === 'saved'
-              ? 'Frozen plan · read-only'
-              : planStatus
-          }}
+          {{ planStatus }}
         </p>
       </section>
 
@@ -301,7 +310,7 @@
           :key="planKey"
           :run="currentRun"
           :show-orders="showOrders"
-          :enable-reminders="Boolean(transitionIdentity)"
+          :enable-order-review="!orderReviewUnavailable && route.path === '/recommendations'"
         >
           <template v-if="canAdjustPlan" #actions>
             <Button
@@ -317,6 +326,13 @@
             </Button>
           </template>
           <template #before-list>
+            <p
+              v-if="showOrders && orderReviewUnavailable"
+              role="status"
+              class="my-2 text-sm text-muted-foreground"
+            >
+              {{ orderReviewUnavailable }}
+            </p>
             <section
               v-if="adjustmentDraft"
               id="plan-adjustment"
@@ -333,6 +349,10 @@
                 <p class="m-0 text-sm text-muted-foreground">
                   Choose sale groups. Clear all to request no sales. Recalculation sizes purchases,
                   including any funded with available cash.
+                  <template v-if="store.currentRunView === 'saved'">
+                    Applying uses this plan’s frozen inputs and saves a new plan without changing
+                    this one.
+                  </template>
                 </p>
               </header>
               <FieldSet>
@@ -418,7 +438,7 @@
                       ? 'No unapplied changes.'
                       : `${unappliedChanges} unapplied ${unappliedChanges === 1 ? 'change' : 'changes'}.`
                   }}
-                  Orders, totals and exports stay confirmed until recalculation succeeds.
+                  Orders and totals stay confirmed until recalculation succeeds.
                 </p>
                 <div class="flex flex-wrap items-center gap-2">
                   <Button type="button" variant="outline" @click="cancelAdjustment">
@@ -499,7 +519,6 @@ import AllocationReview from '@/components/AllocationReview.vue';
 import RecommendationOutcome from '@/components/RecommendationOutcome.vue';
 import ApiActionError from '@/components/ApiActionError.vue';
 import ResourceFreshnessNotice from '@/components/ResourceFreshnessNotice.vue';
-import RecommendationExport from '@/components/RecommendationExport.vue';
 import TransitionEstimateReview from '@/components/TransitionEstimateReview.vue';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import RecommendationOrders from '@/components/RecommendationOrders.vue';
@@ -521,6 +540,7 @@ import {
   FieldLegend,
   FieldSet,
 } from '@/components/ui/field';
+import { useLocalBuyReview } from '@/composables/useLocalBuyReview';
 import { usePlanAdjustment } from '@/composables/usePlanAdjustment';
 import { formatCalendarDate } from '@/utils/date-display';
 import { optimizerModeLabel } from '@/utils/optimizer-mode';
@@ -635,6 +655,14 @@ function sleeveLabel(key: string): string {
 const visibleUnlinkedLegs = computed(() =>
   currentRun.value ? unlinkedLegs(currentRun.value) : [],
 );
+const canAdjustSelection = computed(
+  () =>
+    canChangeSelection.value ||
+    (store.currentRunView === 'saved' &&
+      store.optimizerControlsAvailable &&
+      canReviewPlan.value &&
+      currentRun.value?.constraints_satisfied === true),
+);
 const {
   groups: adjustableGroups,
   available: canAdjustPlan,
@@ -645,7 +673,7 @@ const {
   choose: chooseGroup,
   cancel: discardAdjustment,
   apply: submitAdjustment,
-} = usePlanAdjustment(currentRun, canChangeSelection, store.recalculateSelection);
+} = usePlanAdjustment(currentRun, canAdjustSelection, store.recalculateSelection);
 const planKey = computed(() =>
   JSON.stringify([currentRun.value?.run_id, currentRun.value?.basket_revision]),
 );
@@ -667,6 +695,22 @@ const transitionIdentity = computed<TransitionEstimatePreviewInput | null>(() =>
     expected_transition_revision: context.transition_revision,
   };
 });
+const { checkConnection, localReviewBlock } = useLocalBuyReview(store);
+const hasFrozenOrderBudget = computed(() =>
+  Boolean(currentRun.value?.frozen_display_context?.provisional_transition?.budget),
+);
+watch(
+  [currentRun, showOrders, hasFrozenOrderBudget, () => store.health?.broker_mode],
+  ([, visible, hasBudget]) => {
+    if (visible && hasBudget) void checkConnection();
+  },
+  { immediate: true },
+);
+const orderReviewUnavailable = computed(() =>
+  hasFrozenOrderBudget.value
+    ? localReviewBlock.value
+    : 'Order preview requires a plan with a frozen transition budget.',
+);
 const planWarnings = computed(() => {
   const run = currentRun.value;
   if (!run) return [];

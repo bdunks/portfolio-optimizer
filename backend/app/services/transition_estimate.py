@@ -24,6 +24,7 @@ from app.services.managed_transition import (
     transition_budget,
 )
 from app.services.optimizer_service import get_run, read_frozen_basket
+from app.services.order_intent import has_order_intent
 
 
 def _invalid_evidence() -> AppError:
@@ -41,6 +42,13 @@ def preview_transition_estimate(
     row = session.get(ManagedTransition, 1)
     if row is None or row.status != "active" or row.transition_id != str(payload.transition_id):
         raise _invalid_evidence()
+    # Confirmation holds the same SQLite IMMEDIATE lock as dispatch admission.
+    if has_order_intent(session, str(payload.run_id), payload.basket_revision):
+        raise AppError(
+            "order_intent_exists",
+            "A submitted or uncertain order prevents counting this whole estimate",
+            status_code=409,
+        )
     if row.revision != payload.expected_transition_revision:
         raise AppError(
             "stale_transition_revision",

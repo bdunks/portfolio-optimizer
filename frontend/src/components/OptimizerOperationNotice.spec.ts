@@ -29,7 +29,7 @@ async function notice(
 it('explains unavailable starts without suggesting saved reads are disabled', async () => {
   const rendered = await notice({ starts_available: false, operation: null });
   expect(rendered).toContain('Optimizer starts and plan adjustments are unavailable');
-  expect(rendered).toContain('Saved plans can still be opened and exported');
+  expect(rendered).toContain('Saved plans can still be opened');
 });
 
 it('announces the active stage and offers explicit cancellation', async () => {

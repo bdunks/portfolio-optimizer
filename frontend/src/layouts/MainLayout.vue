@@ -15,6 +15,14 @@
             <span class="truncate text-sm text-muted-foreground"> Single-account workspace </span>
           </div>
         </header>
+        <div
+          v-if="workspace.health?.worktree_snapshot"
+          role="status"
+          class="border-b bg-muted px-4 py-1 text-sm"
+        >
+          Worktree snapshot · Live order placement disabled
+        </div>
+        <DebugRecording v-if="$route.name !== 'debug'" />
 
         <div id="main-content" tabindex="-1">
           <router-view />
@@ -25,12 +33,21 @@
 </template>
 
 <script setup lang="ts">
+import DebugRecording from '@/components/DebugRecording.vue';
 import { Separator } from '@/components/ui/separator';
 import { SidebarInset, SidebarProvider, SidebarTrigger } from '@/components/ui/sidebar';
 import { useUiStore } from '@/stores/ui-store';
+import { useWorkspaceStore } from '@/stores/workspace-store';
+import { onMounted } from 'vue';
 import WorkspaceSidebar from './WorkspaceSidebar.vue';
 
 const ui = useUiStore();
+const workspace = useWorkspaceStore();
+onMounted(() => {
+  if (!workspace.health && !workspace.actionState.loadHealth.pending) {
+    void workspace.loadHealth().catch(() => undefined);
+  }
+});
 
 function focusMainContent(): void {
   document.getElementById('main-content')?.focus();

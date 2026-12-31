@@ -36,10 +36,22 @@ const routes: RouteRecordRaw[] = [
         meta: { title: 'Wash Sales' },
       },
       {
+        path: 'reconciliation',
+        name: 'reconciliation',
+        component: () => import('@/pages/ReconciliationPage.vue'),
+        meta: { title: 'Reconciliation' },
+      },
+      {
         path: 'activity',
         name: 'activity',
         component: () => import('@/pages/ActivityPage.vue'),
         meta: { title: 'Activity' },
+      },
+      {
+        path: 'debug',
+        name: 'debug',
+        component: () => import('@/pages/DebugPage.vue'),
+        meta: { title: 'Debug Tools' },
       },
     ],
   },

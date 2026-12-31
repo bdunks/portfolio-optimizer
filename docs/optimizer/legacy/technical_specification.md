@@ -1,15 +1,15 @@
 # Optimizer search and validation
 
-[Financial rules](functional_specification.md) · [Application architecture](../02_technical_specification.md) · [Quality assessment](quality_assessment.md)
+[Financial rules](functional_specification.md) · [Application architecture](../../02_technical_specification.md) · [Quality assessment](quality_assessment.md)
 
 The worker proposes trades. The backend independently evaluates the resulting orders from frozen inputs before publication. **A continuous solution is neither an executable basket nor the final ranking.**
 
 ## Freeze inputs
 
-Use local holdings, exact basis, cash, saved policy, cached exposures, wash evidence, accepted quotes and [transition state](../02_technical_specification.md#45-provisional-transition-state). Freeze and recheck the holdings generation, price publication, policy, exposure and transition inputs.
+Use local holdings, exact basis, cash, saved policy, cached exposures, wash evidence, accepted quotes and [transition state](../../02_technical_specification.md#45-provisional-transition-state). Freeze and recheck the holdings generation, price publication, policy, exposure and transition inputs.
 
-- **Replan:** Plan Next Batch starts a fresh run on usable local data. Count a reviewed frozen estimate separately without requiring a new sync. Recommend a full sync before planning again after external trades; it is not a gate (`d-0100`).
-- **Block:** Refuse a run without saved policy or with unclassified or unresolved holdings. For missing required marks, direct users to Refresh Prices for holdings or Sync Portfolio for unheld candidates.
+- **Replan:** Plan Next Batch starts a fresh run on usable local data. Count a reviewed frozen estimate separately without requiring a new sync. Do not prompt for sync before replanning (`d-0122`).
+- **Block:** Refuse a run without saved policy or with unclassified or unresolved holdings. For missing required marks, direct users to Prices for holdings or Sync All for unheld candidates.
 - **Freshness:** Never call the broker during optimization. Snapshot age alone does not block planning.
 
 Broker-sourced E*TRADE positions and lots must match their frozen full-sync generation and must not be dated after its completion. Preserve their original as-of. A later quote timestamp does not imply later quantities.
@@ -34,13 +34,13 @@ Use frozen classification and sleeve assignment, not a ticker name or legacy buc
 - **Stocks:** Require verified direct-stock assignment and full-exit intent. Prioritize marginal tax benefit per dollar and positive opening ticker and sector deviations where available. Do not impose a per-lot minimum, index membership or overweight requirement.
 - **Replacement:** Use the first saved ETF after actual wash exclusions. For a nonzero target, aggregate harvested notional by sleeve. Require one positive replacement covering it to within one 0.001-share step. A shared BUY may include discretionary cash. Reject split ranks, same-ticker round trips, orphan sales and unfunded swaps. No replacement is required for a qualifying zero-target exit.
 
-Apply [wash checks](../02_technical_specification.md#7-wash-sale-implementation-domainwashpy-serviceswash_salespy) during screening and validation. Screened but unsold lots and review-only gaps do not exclude a BUY.
+Apply [wash checks](../../02_technical_specification.md#7-wash-sale-implementation-domainwashpy-serviceswash_salespy) during screening and validation. Screened but unsold lots and review-only gaps do not exclude a BUY.
 
 ### Sizing and repair
 
 Decision variables: $s_l \in [0, \text{remaining}_l]$ (shares sold from lot $l$), $b_i \ge 0$ (shares bought of allowed security $i$), no short positions. Post-trade shares $q'_i = q_i - \sum_{l \in \text{lots}(i)} s_l + b_i$.
 
-Use the [shared tax model](../02_technical_specification.md#62-exact-irs-stlt-tax-netting) to enumerate affine regions by sign, cross-netting, deduction and retained-loss breakpoints. Solve convex subproblems with CVXPY and OSQP, with CLARABEL fallback. The search limits harvest variants and repair attempts; it does not enumerate all lot sets or quantities.
+Use the [shared tax model](../../02_technical_specification.md#62-exact-irs-stlt-tax-netting) to enumerate affine regions by sign, cross-netting, deduction and retained-loss breakpoints. Solve convex subproblems with CVXPY and OSQP, with CLARABEL fallback. The search limits harvest variants and repair attempts; it does not enumerate all lot sets or quantities.
 
 Round each continuous SELL proposal independently to the nearest **0.001 share** (ties to even) using exact arithmetic, capped at the frozen remaining balance. Prefer exact full exits over otherwise equivalent partial sales. Preserve mandatory full wash clearances. Omit zeros and empty orders or groups; sum the surviving allocations exactly by ticker. Fund BUYs from actual proceeds and available balances on the **0.001-share** grid.
 
@@ -91,7 +91,7 @@ Use unambiguous IVV sector labels only. Do not renormalize missing weights. Warn
 
 ## Ranking valid baskets
 
-Compare `outcome_key` in [validation.py](../../backend/app/optimizer/validation.py) from top to bottom. **Only a tie advances to the next criterion.** Use exact quantities and values, not rounded display amounts.
+Compare `outcome_key` in [validation.py](../../../backend/app/optimizer/validation.py) from top to bottom. **Only a tie advances to the next criterion.** Use exact quantities and values, not rounded display amounts.
 
 | Priority | Prefer |
 | --- | --- |
@@ -112,4 +112,4 @@ Use this same order to select the strongest valid no-gain baseline, including th
 - **Selection:** Require exact equality with the SELL-lot set owned by the selected groups. An explicit empty set requests no sales. Recompute BUYs, funding links, exposures, marginal tax and clearances. Do not fetch quotes, substitute lots, toggle independent BUYs or retry as a fresh run.
 - **Coverage:** Finish finite scheduled work, not a timed loop. Report skipped alternatives, quantity limits, stop reason and validation. Optional omissions may leave an eligible partial fresh result only if all mandatory comparisons are present. Distinguish no improvement, inconclusive work and proven infeasibility.
 - **Supervision:** Use isolated processes, bounded concurrency and stage progress. No application deadline, elapsed-time tracking, client cutoff or sentinel timeout. Leave the OSQP vendor default untouched. Cancellation, failure, shutdown or supersession must stop and reap native work, not merely cancel an await.
-- **Publication:** Workers never persist results. Check ownership, cancellation and input currentness atomically at commit. Preserve the prior confirmed basket on failure. See the [operation lifecycle](../02_technical_specification.md#8-backend-api-contracts).
+- **Publication:** Workers never persist results. Check ownership and cancellation atomically at commit, with currentness for fresh or in-place work and a source basket revision check for a separate saved version. Preserve the prior confirmed basket on failure. See the [operation lifecycle](../../02_technical_specification.md#8-backend-api-contracts).

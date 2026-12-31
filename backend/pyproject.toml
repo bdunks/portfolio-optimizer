@@ -14,6 +14,7 @@ dependencies = [
     "osqp>=1.1.3",
     "polars>=2.1.0",
     "pydantic-settings>=2.16.2",
+    "python-dotenv>=1.2.4",
     "scipy>=1.18.1",
     "sqlalchemy>=2.1.8",
 ]
@@ -37,6 +38,8 @@ output-format = "min-text"
 [tool.pytest.ini_options]
 asyncio_default_fixture_loop_scope = "fixture-scope"
 pythonpath = ["."]
+addopts = "-m 'not stress'"
+markers = ["stress: scale-only regression, opt in with -m stress"]
 
 [tool.ruff]
 line-length = 100

@@ -142,7 +142,7 @@ def _assert_source_version(session: Session, pinned: SourceVersion) -> None:
 @dataclass(frozen=True, slots=True)
 class Preparation:
     database_path: str
-    source: SourceVersion
+    source: SourceVersion | None
     operation_id: str
     request: dict[str, Any]
     mode: OptimizerMode
@@ -156,7 +156,8 @@ def prepare_operation(pin: Preparation, _report: StageReporter) -> PreparationRe
     try:
         with Session(engine) as session, session.begin():
             session.connection().exec_driver_sql("BEGIN")
-            _assert_source_version(session, pin.source)
+            if pin.source is not None:
+                _assert_source_version(session, pin.source)
             if pin.request["kind"] == "selection":
                 selection = prepare_selection(
                     session,
@@ -166,6 +167,7 @@ def prepare_operation(pin: Preparation, _report: StageReporter) -> PreparationRe
                             "request_id": pin.operation_id,
                             "basket_revision": pin.request["basket_revision"],
                             "selected_group_ids": pin.request["selected_group_ids"],
+                            "save_as_new": pin.request.get("save_as_new", False),
                         }
                     ),
                 )
@@ -256,6 +258,8 @@ class OptimizerOperations:
         operation_id = str(payload.request_id)
         request = payload.model_dump(mode="json", exclude={"request_id"})
         if isinstance(payload, OptimizerSelectionInput):
+            if not payload.save_as_new:
+                request.pop("save_as_new")  # Preserve idempotency for existing selection requests.
             request.update(
                 kind="selection",
                 run_id=run_id,
@@ -310,21 +314,22 @@ class OptimizerOperations:
                         "This saved basket is read-only",
                         status_code=409,
                     )
-                source = _source_version(session)
-                if generation != source.generation:
-                    raise AppError(
-                        "stale_run_source",
-                        "The saved optimizer run no longer matches the current portfolio source",
-                        status_code=409,
-                        details={"basket_unchanged": True},
-                    )
-                if policy != source.policy:
-                    raise AppError(
-                        "stale_optimizer_input",
-                        "The saved optimizer run no longer matches current policy",
-                        status_code=409,
-                        details={"basket_unchanged": True},
-                    )
+                source = None if payload.save_as_new else _source_version(session)
+                if source is not None:
+                    if generation != source.generation:
+                        raise AppError(
+                            "stale_run_source",
+                            "The saved optimizer run no longer matches the current portfolio source",
+                            status_code=409,
+                            details={"basket_unchanged": True},
+                        )
+                    if policy != source.policy:
+                        raise AppError(
+                            "stale_optimizer_input",
+                            "The saved optimizer run no longer matches current policy",
+                            status_code=409,
+                            details={"basket_unchanged": True},
+                        )
             else:
                 trade_date, mode = (
                     resolve_proposed_trade_date(payload.proposed_trade_date),
@@ -332,7 +337,8 @@ class OptimizerOperations:
                 )
                 source = _source_version(session)
                 expected_transition = source.transition_revision
-            assert_transition_current(session, expected_transition, trade_date)
+            if source is not None:
+                assert_transition_current(session, expected_transition, trade_date)
             pin = Preparation(self._database_path, source, operation_id, request, mode, trade_date)
             row = OptimizerOperation(
                 id=operation_id,
@@ -358,7 +364,7 @@ class OptimizerOperations:
         if worker is None or not self.starts_available:
             raise AppError(
                 "optimizer_starts_unavailable",
-                "Optimizer starts are unavailable. Saved baskets can still be reviewed and exported.",
+                "Optimizer starts are unavailable. Saved baskets can still be reviewed.",
                 status_code=503,
             )
         return await self._admission.start(
@@ -549,12 +555,13 @@ class OptimizerOperations:
             row = session.get(OptimizerOperation, job.id)
             if row is None or row.status != "active" or job.stop is not None:
                 return None
-            _assert_source_version(session, job.pin.source)
+            if job.pin.source is not None:
+                _assert_source_version(session, job.pin.source)
+                if plan is None:
+                    assert_transition_current(
+                        session, prepared.inputs.transition_revision, prepared.proposed_trade_date
+                    )
             run: OptimizerRun | None = None
-            if plan is None:
-                assert_transition_current(
-                    session, prepared.inputs.transition_revision, prepared.proposed_trade_date
-                )
             if plan is not None:
                 run = publish_optimizer_result(
                     session,

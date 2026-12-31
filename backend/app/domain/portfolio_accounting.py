@@ -724,7 +724,6 @@ def evaluate_portfolio(
                 f"Broker lot {lot.broker_lot_id} has invalid remaining shares",
             )
         lots_by_id[lot.broker_lot_id] = lot
-    lot_shares_by_ticker: dict[str, Decimal] = {}
     for lot in lots_by_id.values():
         ticker = lot.ticker.strip().upper()
         position = positions_by_ticker.get(ticker)
@@ -739,15 +738,6 @@ def evaluate_portfolio(
         ):
             raise _invalid(
                 "invalid_lot_basis", f"Broker lot {lot.broker_lot_id} has an invalid basis"
-            )
-        lot_shares_by_ticker[ticker] = exact_sum(
-            (lot_shares_by_ticker.get(ticker, Decimal(0)), lot.shares)
-        )
-    for ticker, lot_shares in lot_shares_by_ticker.items():
-        if lot_shares > positions_by_ticker[ticker].shares:
-            raise _invalid(
-                "lot_shares_exceed_position",
-                f"Broker lots exceed current position shares for {ticker}",
             )
 
     lot_allocations: dict[str, tuple[ConsolidatedLeg, LotAllocation]] = {}

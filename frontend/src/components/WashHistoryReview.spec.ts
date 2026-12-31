@@ -48,9 +48,13 @@ function setup(client: Partial<ApiClient> = {}) {
 }
 
 async function renderSaved(run: OptimizerRecommendationsResponse, showLots = false) {
-  const { store, render } = setup({ getRecommendations: () => Promise.resolve(run) });
+  const { store, render } = setup({
+    getRecommendations: () => Promise.resolve(run),
+    getActiveOptimizerOperation: () => Promise.resolve({ starts_available: true, operation: null }),
+  });
   try {
     await store.openSavedRun(run.run_id);
+    await store.observeOptimizer();
     return await render(RecommendationsPage, {}, showLots);
   } finally {
     store.$dispose();
@@ -64,12 +68,22 @@ function textContent(html: string) {
 it('keeps each wash notice with its group and the shared BUY in both', async () => {
   const run = fixture();
   const reviews = run.groups[0]!.wash_history_reviews!;
+  const buyReview = reviews.find((review) => review.side === 'BUY')!;
+  buyReview.verified_interval = ['2026-07-05', '2026-07-05'];
+  buyReview.missing_intervals = [
+    ['2026-07-08', '2026-07-10'],
+    ['2026-07-06', '2026-07-06'],
+    ['2026-07-06', '2026-07-06'],
+  ];
   reviews.push(...reviews);
   const html = textContent(await renderSaved(run));
   expect(html.match(/BUY QXFU\b/g)).toHaveLength(1);
   const [, first, second] = html.split('Manual wash history review');
   expect(first).toContain('REVIEW-QXAA-1, REVIEW-QXAA-2');
   expect(first).toContain('2026-07-06 through 2026-07-10');
+  expect(first).toContain(
+    'Verified coverage: 2026-07-05 Uncovered dates: 2026-07-06; 2026-07-08 through 2026-07-10',
+  );
   expect(first?.match(/QXAA loss SELL/g)).toHaveLength(1);
   expect(second).not.toContain('QXAA loss SELL');
   for (const group of [first, second]) expect(group?.match(/QXFU BUY/g)).toHaveLength(1);
@@ -224,17 +238,16 @@ it('distinguishes validated cash and tax outcomes from search limits and deferre
   expect(html).toContain('$0.65');
 });
 
-it('keeps approximate basis and optional reminders available on a frozen transition plan', async () => {
+it('keeps approximate basis available on a frozen transition plan', async () => {
   const saved = fixture();
   saved.frozen_display_context.provisional_transition = estimatePreview.before;
   saved.frozen_display_context.transition_revision = 4;
   saved.consolidated_legs[0]!.selected_lots[0]!.adjusted_basis_usd = '11.000000000000000001';
   saved.optimizer_metrics = { approximate_unit_basis_lot_ids: ['REVIEW-QXAA-1', 'REVIEW-QXAA-2'] };
   const html = await renderSaved(saved, true);
-  expect(html).toContain('Start trade checklist');
-  expect(html).not.toContain('role="checkbox"');
-  expect(html).toContain('Frozen plan · read-only');
-  expect(html).toContain('$11.00 · Approximate');
+  expect(html).toContain('Saved plan · frozen inputs');
+  expect(html).toContain('Adjust plan');
+  expect(html).toContain('$11.00 per share · Approximate');
   expect(html).not.toContain('11.000000000000000001');
   expect(html.match(/ · Approximate/g)).toHaveLength(2);
   expect(html).toContain('broker total cost is authoritative');
@@ -385,7 +398,6 @@ it('withholds plan metrics and trade review when saved basket links cannot be ve
   expect(html).toContain('Unverified plan');
   expect(html).not.toContain('Est. net gain / loss');
   expect(html).not.toContain('Proposed orders');
-  expect(html).not.toMatch(/<button\b[^>]*>\s*Export\s*</);
   expect(html).not.toContain('Review budget impact');
 });
 
@@ -473,7 +485,8 @@ it.each(['other run', 'newer revision'] as const)(
       await store.openSavedRun(saved.run_id);
       await store.observeOptimizer();
       const html = await render(RecommendationsPage);
-      expect(html).toContain('Frozen plan · read-only');
+      expect(html).toContain('Saved plan · frozen inputs');
+      expect(html).not.toContain('Adjust plan');
       expect(html).toContain('Saved basket explanation');
       expect(html).not.toContain('Confirmed best-found basket ready');
       expect(html).not.toContain('Cash only: skipped or incomplete');

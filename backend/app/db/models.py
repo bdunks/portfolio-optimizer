@@ -262,6 +262,7 @@ class SyncOperation(Base):
     status: Mapped[str] = mapped_column(String(16), nullable=False)
     result: Mapped[dict[str, Any] | None] = mapped_column(JSON)
     error: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    scope: Mapped[str] = mapped_column(String(16), nullable=False, server_default="all")
 
 
 class SyncState(Base):
@@ -279,6 +280,17 @@ class SyncState(Base):
     last_attempted_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
     prices_updated_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
     omitted_tickers: Mapped[list[str] | None] = mapped_column(JSON)
+
+    @property
+    def unrefreshed_tickers(self) -> tuple[str, ...]:
+        if not isinstance(self.coverage, dict):
+            return ()
+        tickers = self.coverage.get("unrefreshed_tickers")
+        return (
+            tuple(ticker for ticker in tickers if isinstance(ticker, str))
+            if isinstance(tickers, list)
+            else ()
+        )
 
 
 class LotCacheState(Base):
@@ -632,3 +644,160 @@ class ActivityEvent(Base):
     status: Mapped[str] = mapped_column(String(24), nullable=False)
     correlation_id: Mapped[str] = mapped_column(String(64), nullable=False)
     details: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+
+
+class OrderTicket(Base):
+    """Reviewed local facts; run and transition IDs outlive their replaceable sources."""
+
+    __tablename__ = "order_ticket"
+    __table_args__ = (
+        CheckConstraint("side IN ('BUY', 'SELL')", name="ck_order_ticket_side"),
+        Index("ix_order_ticket_plan", "run_id", "basket_revision", "leg_id"),
+    )
+
+    client_order_id: Mapped[str] = mapped_column(String(20), primary_key=True)
+    account_key: Mapped[str] = mapped_column(
+        String(128), ForeignKey("account.broker_account_id_key"), nullable=False
+    )
+    transition_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    transition_revision: Mapped[int] = mapped_column(Integer, nullable=False)
+    run_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    basket_revision: Mapped[int] = mapped_column(Integer, nullable=False)
+    leg_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    session_id: Mapped[str] = mapped_column(Text, nullable=False)
+    side: Mapped[str] = mapped_column(String(4), nullable=False)
+    ticker: Mapped[str] = mapped_column(Text, nullable=False)
+    shares: Mapped[Decimal] = mapped_column(DecimalText(), nullable=False)
+    estimated_unit_price_usd: Mapped[Decimal] = mapped_column(DecimalText(), nullable=False)
+    estimated_notional_usd: Mapped[Decimal] = mapped_column(DecimalText(), nullable=False)
+    estimated_gain_usd: Mapped[Decimal | None] = mapped_column(DecimalText())
+    quote_as_of: Mapped[datetime | None] = mapped_column(UTCDateTime())
+    quote_status: Mapped[str | None] = mapped_column(Text)
+    proposed_trade_date: Mapped[date] = mapped_column(Date, nullable=False)
+    cash_usd: Mapped[Decimal] = mapped_column(DecimalText(), nullable=False)
+    settled_buying_power_usd: Mapped[Decimal] = mapped_column(DecimalText(), nullable=False)
+    review_digest: Mapped[str] = mapped_column(String(64), nullable=False)
+
+
+class OrderTicketLot(Base):
+    """Exact instructions, reserved only by a matching intent."""
+
+    __tablename__ = "order_ticket_lot"
+
+    client_order_id: Mapped[str] = mapped_column(
+        String(20), ForeignKey("order_ticket.client_order_id"), primary_key=True
+    )
+    lot_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    shares: Mapped[Decimal] = mapped_column(DecimalText(), nullable=False)
+    # Set only at claim. Keep the original exposure unchanged through fill corrections.
+    planned_term: Mapped[str | None] = mapped_column(String(2))
+    planned_positive_usd: Mapped[str | None] = mapped_column(Text)
+    acquired_date: Mapped[date | None] = mapped_column(Date)
+    adjusted_basis_usd: Mapped[str | None] = mapped_column(Text)
+
+
+class OrderPreview(Base):
+    """Immutable app-projected evidence, never a raw broker response."""
+
+    __tablename__ = "order_preview"
+
+    client_order_id: Mapped[str] = mapped_column(
+        String(20), ForeignKey("order_ticket.client_order_id"), primary_key=True
+    )
+    preview_id: Mapped[str] = mapped_column(Text, nullable=False, unique=True)
+    observed_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
+    expires_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
+    evidence: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
+    binding: Mapped[str] = mapped_column(String(64), nullable=False)
+
+
+class OrderIntent(Base):
+    """Rejected claims consume approval but no longer reserve lots or budget."""
+
+    __tablename__ = "order_intent"
+    __table_args__ = (
+        CheckConstraint(
+            "(broker_order_id IS NULL) = (receipt_at IS NULL)", name="ck_intent_receipt"
+        ),
+    )
+
+    client_order_id: Mapped[str] = mapped_column(
+        String(20), ForeignKey("order_preview.client_order_id"), primary_key=True
+    )
+    request_id: Mapped[str] = mapped_column(String(36), nullable=False, unique=True)
+    claimed_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
+    buy_debit_usd: Mapped[Decimal | None] = mapped_column(DecimalText())
+    gross_gain_hold_usd: Mapped[str] = mapped_column(Text, nullable=False)
+    positive_st_hold_usd: Mapped[str] = mapped_column(Text, nullable=False)
+    positive_lt_hold_usd: Mapped[str] = mapped_column(Text, nullable=False)
+    tax_hold_usd: Mapped[str] = mapped_column(Text, nullable=False)
+    broker_order_id: Mapped[str | None] = mapped_column(Text, unique=True)
+    receipt_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
+    rejection: Mapped[dict[str, int | str | None] | None] = mapped_column(JSON(none_as_null=True))
+
+
+class OrderObservation(Base):
+    """One bound List Orders observation with nested app-projected details."""
+
+    __tablename__ = "order_observation"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    client_order_id: Mapped[str] = mapped_column(
+        String(20), ForeignKey("order_intent.client_order_id"), nullable=False
+    )
+    observed_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
+    order_type: Mapped[str] = mapped_column(Text, nullable=False)
+    messages: Mapped[list[str]] = mapped_column(JSON, nullable=False)
+    details: Mapped[list[dict[str, Any]]] = mapped_column(JSON, nullable=False)
+
+
+class OrderFillObservation(Base):
+    """A repeated observation is not a new execution or an execution identity."""
+
+    __tablename__ = "order_fill_observation"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    observation_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("order_observation.id"), nullable=False
+    )
+    observed_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
+    executed_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
+    shares: Mapped[Decimal] = mapped_column(DecimalText(), nullable=False)
+    price: Mapped[Decimal | None] = mapped_column(DecimalText())
+
+
+class ReconciledSale(Base):
+    """Accepted broker totals for all sales of one symbol on one trade date."""
+
+    __tablename__ = "reconciled_sale"
+    transition_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    ticker: Mapped[str] = mapped_column(Text, primary_key=True)
+    trade_date: Mapped[date] = mapped_column(Date, primary_key=True)
+    accepted_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
+    gross: Mapped[Decimal] = mapped_column(DecimalText(), nullable=False)
+    short: Mapped[Decimal] = mapped_column(DecimalText(), nullable=False)
+    long: Mapped[Decimal] = mapped_column(DecimalText(), nullable=False)
+
+
+class OrderLotContribution(Base):
+    """Current verified totals per attributed lot, not individual fill observations."""
+
+    __tablename__ = "order_lot_contribution"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["client_order_id", "lot_id"],
+            ["order_ticket_lot.client_order_id", "order_ticket_lot.lot_id"],
+        ),
+    )
+
+    client_order_id: Mapped[str] = mapped_column(
+        String(20), ForeignKey("order_intent.client_order_id"), primary_key=True
+    )
+    lot_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    shares: Mapped[Decimal] = mapped_column(DecimalText(), nullable=False)
+    trade_date: Mapped[date] = mapped_column(Date, nullable=False)
+    holding_start: Mapped[date] = mapped_column(Date, nullable=False)
+    # Exact rational strings retain recurring allocated basis and fee amounts.
+    gross_proceeds_usd: Mapped[str] = mapped_column(Text, nullable=False)
+    adjusted_basis_usd: Mapped[str] = mapped_column(Text, nullable=False)
+    fees_usd: Mapped[str] = mapped_column(Text, nullable=False)

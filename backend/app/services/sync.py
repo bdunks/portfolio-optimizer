@@ -1,17 +1,16 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
-from decimal import Decimal
 from uuid import uuid4
 
 from pydantic import ValidationError
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.broker.etrade_read import EtradeReadAdapter
+from app.broker.etrade_read import EtradeReadAdapter, EtradeTransactionHistory
 from app.broker.protocol import ReadOnlyBroker
 from app.db.models import (
     Account,
@@ -28,9 +27,15 @@ from app.db.models import (
     SyncState,
 )
 from app.domain.allocation import SecurityIdentity
-from app.domain.decimal_math import exact_sum
 from app.domain.financial_inputs import SecurityInput, configured_buy_candidates_from
-from app.schemas import BrokerSnapshot, LotCacheStatusResponse, SyncResponseDTO
+from app.schemas import (
+    BrokerSnapshot,
+    LotCacheStatusResponse,
+    PriceRefreshResponse,
+    SyncResponseDTO,
+    SyncScope,
+    TransactionInput,
+)
 from app.schemas import QuoteInput as SnapshotQuoteInput
 from app.services.errors import AppError
 from app.services.financial_input_loader import load_allocation_policy
@@ -52,10 +57,12 @@ def _eligible_etrade_candidates(session: Session, policy: Policy) -> set[str]:
     }
 
 
-def _fetch_etrade_quotes(broker: EtradeReadAdapter, symbols: set[str]) -> list[SnapshotQuoteInput]:
+def _fetch_etrade_quotes(
+    broker: EtradeReadAdapter, symbols: set[str], *, required: set[str]
+) -> tuple[list[SnapshotQuoteInput], list[str]]:
     tickers = sorted(symbols)
     if not tickers:
-        return []
+        return [], []
     try:
         quotes = broker.get_quotes((), tickers)
     except AppError:
@@ -78,16 +85,15 @@ def _fetch_etrade_quotes(broker: EtradeReadAdapter, symbols: set[str]) -> list[S
         and record.last_usd.is_finite()
         and record.last_usd > 0
     )
-    accepted_tickers = {record.ticker.upper() for record in accepted_records}
+    accepted_tickers = {record.ticker for record in accepted_records}
     failed = set(quotes.missing_symbols) | set(quotes.unusable_symbols)
-    affected = sorted(
-        failed | (requested - accepted_tickers) | (requested ^ set(quotes.requested_symbols))
-    )
+    affected = sorted(failed | (requested - accepted_tickers))
     if (
-        not quotes.complete
-        or set(quotes.requested_symbols) != requested
-        or len(accepted_records) != len(tickers)
-        or accepted_tickers != requested
+        set(quotes.requested_symbols) != requested
+        or len(accepted_records) != len(accepted_tickers)
+        or not (accepted_tickers | failed) <= requested
+        or bool(accepted_tickers & failed)
+        or not required <= accepted_tickers
     ):
         raise AppError(
             "etrade_sync_quote_unavailable",
@@ -110,15 +116,20 @@ def _fetch_etrade_quotes(broker: EtradeReadAdapter, symbols: set[str]) -> list[S
                 else None,
             )
         )
-    return snapshot_quotes
+    return snapshot_quotes, affected
 
 
-def _pricing_base(session: Session) -> tuple[int, datetime | None]:
+PricingBase = tuple[int, datetime | None, tuple[str, ...]]
+
+
+def _pricing_base(session: Session) -> PricingBase:
     state = session.get(SyncState, 1)
-    return (state.current_generation, state.prices_updated_at) if state else (0, None)
+    if state is None:
+        return (0, None, ())
+    return (state.current_generation, state.prices_updated_at, state.unrefreshed_tickers)
 
 
-def _assert_pricing_base(session: Session, expected: tuple[int, datetime | None]) -> None:
+def _assert_pricing_base(session: Session, expected: PricingBase) -> None:
     if _pricing_base(session) != expected:
         raise AppError(
             "etrade_pricing_inputs_changed",
@@ -141,7 +152,21 @@ def _current_quote(security_id: int, quote: SnapshotQuoteInput, generation: int)
     )
 
 
-def refresh_prices(factory: sessionmaker[Session], broker: EtradeReadAdapter) -> datetime:
+def _has_usable_etrade_quote(quote: CurrentQuote, generation: int) -> bool:
+    return (
+        quote.quality == "good"
+        and quote.sync_generation == generation
+        and quote.source.upper() == "ETRADE"
+        and quote.as_of.utcoffset() == UTC.utcoffset(quote.as_of)
+        and quote.last_usd is not None
+        and quote.last_usd.is_finite()
+        and quote.last_usd > 0
+    )
+
+
+def refresh_prices(
+    factory: sessionmaker[Session], broker: EtradeReadAdapter
+) -> PriceRefreshResponse:
     with factory() as session:
         account = session.get(Account, 1)
         state = session.get(SyncState, 1)
@@ -154,10 +179,10 @@ def refresh_prices(factory: sessionmaker[Session], broker: EtradeReadAdapter) ->
         ):
             raise AppError(
                 "portfolio_sync_required",
-                "Run Sync Portfolio before refreshing prices",
+                "Run Sync All before refreshing prices",
                 status_code=409,
             )
-        base = (state.current_generation, state.prices_updated_at)
+        base = _pricing_base(session)
         holdings = {
             ticker.upper(): security_id
             for ticker, security_id in session.execute(
@@ -167,23 +192,42 @@ def refresh_prices(factory: sessionmaker[Session], broker: EtradeReadAdapter) ->
             )
         }
 
-    quotes = _fetch_etrade_quotes(broker, set(holdings))
+    quotes, unrefreshed = _fetch_etrade_quotes(broker, set(holdings), required=set())
     with factory.begin() as session:
         session.connection(execution_options={"sqlite_begin_mode": "IMMEDIATE"})
         _assert_pricing_base(session, base)
         state = session.get(SyncState, 1)
         assert state is not None
-        if holdings:
-            session.execute(
-                delete(CurrentQuote).where(CurrentQuote.security_id.in_(holdings.values()))
-            )
+        if quotes:
+            updated_ids = [holdings[quote.ticker] for quote in quotes]
+            session.execute(delete(CurrentQuote).where(CurrentQuote.security_id.in_(updated_ids)))
             session.add_all(
                 _current_quote(holdings[quote.ticker], quote, base[0]) for quote in quotes
             )
-        updated_at = datetime.now(UTC)
-        state.prices_updated_at = updated_at
-        state.coverage = {**state.coverage, "quotes": True}
-        return updated_at
+        coverage = {**state.coverage}
+        if unrefreshed:
+            coverage["unrefreshed_tickers"] = unrefreshed
+            if quotes and coverage.get("quotes") is not True:
+                remaining_ids = {holdings[ticker] for ticker in unrefreshed}
+                retained_quotes = session.scalars(
+                    select(CurrentQuote).where(CurrentQuote.security_id.in_(remaining_ids))
+                )
+                covered_remaining = {
+                    row.security_id
+                    for row in retained_quotes
+                    if _has_usable_etrade_quote(row, base[0])
+                }
+                if covered_remaining == remaining_ids:
+                    coverage["quotes"] = True
+        else:
+            coverage.pop("unrefreshed_tickers", None)
+            coverage["quotes"] = True
+        if quotes or not holdings:
+            state.prices_updated_at = datetime.now(UTC)
+        state.coverage = coverage
+        return PriceRefreshResponse(
+            prices_updated_at=state.prices_updated_at, unrefreshed_tickers=unrefreshed
+        )
 
 
 def get_lot_cache_status(session: Session) -> LotCacheStatusResponse:
@@ -226,7 +270,8 @@ def get_lot_cache_status(session: Session) -> LotCacheStatusResponse:
             quantities = (
                 position.shares.is_finite()
                 and position.shares > 0
-                and exact_sum(lot.shares for lot in position_lots) == position.shares
+                and bool(position_lots)
+                and all(lot.shares.is_finite() and lot.shares > 0 for lot in position_lots)
             )
         except ArithmeticError, TypeError, ValueError:
             quantities = False
@@ -272,14 +317,19 @@ def get_lot_cache_status(session: Session) -> LotCacheStatusResponse:
 
 
 REQUIRED_COVERAGE = ("positions", "lots", "transactions", "balances")
+HISTORY_FIELDS = {"transactions", "transaction_history_start_date", "transaction_history_end_date"}
 
 
-def validate_snapshot(snapshot: BrokerSnapshot) -> None:
+def validate_snapshot(snapshot: BrokerSnapshot, *, include_history: bool = True) -> None:
     """Validate a complete single-account payload before opening a publication transaction."""
     required_coverage = REQUIRED_COVERAGE + (
         () if snapshot.source.upper() == "ETRADE" else ("quotes",)
     )
-    missing = [key for key in required_coverage if not getattr(snapshot.coverage, key)]
+    missing = [
+        key
+        for key in required_coverage
+        if (include_history or key != "transactions") and not getattr(snapshot.coverage, key)
+    ]
     if missing:
         raise AppError(
             "incomplete_sync",
@@ -297,7 +347,7 @@ def validate_snapshot(snapshot: BrokerSnapshot) -> None:
         raise AppError(
             "duplicate_position", "Broker snapshot contains duplicate positions", status_code=422
         )
-    lots_by_ticker: dict[str, list[Decimal]] = defaultdict(list)
+    lot_tickers: set[str] = set()
     lot_ids = [lot.broker_lot_id for lot in snapshot.lots]
     if len(set(lot_ids)) != len(lot_ids):
         raise AppError(
@@ -335,7 +385,7 @@ def validate_snapshot(snapshot: BrokerSnapshot) -> None:
                 "Broker lot total cost must be finite and nonnegative",
                 status_code=422,
             )
-        lots_by_ticker[lot.ticker].append(lot.shares)
+        lot_tickers.add(lot.ticker)
 
     for ticker, position in positions.items():
         if position.shares <= 0 or position.market_value_usd < 0:
@@ -344,10 +394,10 @@ def validate_snapshot(snapshot: BrokerSnapshot) -> None:
                 "Positions require positive shares and nonnegative value",
                 status_code=422,
             )
-        if exact_sum(lots_by_ticker[ticker]) != position.shares:
+        if ticker not in lot_tickers:
             raise AppError(
                 "incomplete_lots",
-                "Reported open lots must exactly cover each current position",
+                "Each current position requires at least one open lot",
                 status_code=422,
                 details={"ticker": ticker},
             )
@@ -379,23 +429,7 @@ def validate_snapshot(snapshot: BrokerSnapshot) -> None:
         if quote.bid_usd and quote.ask_usd and quote.bid_usd > quote.ask_usd:
             raise AppError("invalid_quote", "Quote bid cannot exceed ask", status_code=422)
 
-    transaction_keys: set[str] = set()
-    for transaction in snapshot.transactions:
-        key = transaction.broker_transaction_key
-        if key in transaction_keys:
-            raise AppError(
-                "duplicate_transaction",
-                f"Broker snapshot contains duplicate transaction ID {key!r} "
-                f"({transaction.transaction_kind} {transaction.ticker!r} on {transaction.trade_date})",
-                status_code=422,
-            )
-        transaction_keys.add(key)
-    if any(not key.strip() for key in transaction_keys):
-        raise AppError(
-            "incomplete_transaction",
-            "Broker transactions require stable broker IDs",
-            status_code=422,
-        )
+    _validate_transactions(snapshot.transactions)
 
     exposure_keys = [
         (item.ticker, item.dimension, item.exposure_key, item.provider)
@@ -457,6 +491,7 @@ def _record_failure(
     factory: sessionmaker[Session],
     *,
     error: AppError,
+    scope: SyncScope,
     correlation_id: str,
     started_at: datetime,
     operation_id: str | None,
@@ -491,8 +526,9 @@ def _record_failure(
                 status="failed",
                 correlation_id=correlation_id,
                 details={
+                    "scope": scope,
                     "code": code,
-                    "message": summary[:300],
+                    "message": summary[:500],
                     "attempt_started_at": started_at.isoformat(),
                     "status_ignored": status_ignored,
                 },
@@ -500,18 +536,246 @@ def _record_failure(
         )
 
 
+def _validate_transactions(transactions: Sequence[TransactionInput]) -> None:
+    transaction_keys: set[str] = set()
+    for transaction in transactions:
+        key = transaction.broker_transaction_key
+        if key in transaction_keys:
+            raise AppError(
+                "duplicate_transaction",
+                f"Broker snapshot contains duplicate transaction ID {key!r} "
+                f"({transaction.transaction_kind} {transaction.ticker!r} on {transaction.trade_date})",
+                status_code=422,
+            )
+        transaction_keys.add(key)
+    if any(not key.strip() for key in transaction_keys):
+        raise AppError(
+            "incomplete_transaction",
+            "Broker transactions require stable broker IDs",
+            status_code=422,
+        )
+
+
+def _publish_transactions(session: Session, transactions: Sequence[TransactionInput]) -> None:
+    if not transactions:
+        return
+    tickers = {transaction.ticker for transaction in transactions}
+    securities = {
+        row.ticker: row
+        for row in session.scalars(select(Security).where(Security.ticker.in_(tickers)))
+    }
+    for transaction in transactions:
+        security = securities.get(transaction.ticker)
+        if security is None:
+            security = _security_for_ticker(session, transaction.ticker, "EQUITY")
+            securities[transaction.ticker] = security
+        existing = session.scalar(
+            select(BrokerTransaction).where(
+                BrokerTransaction.broker_transaction_key == transaction.broker_transaction_key
+            )
+        )
+        if existing is None:
+            existing = BrokerTransaction(
+                broker_transaction_key=transaction.broker_transaction_key,
+                account_id=1,
+                security_id=security.id,
+                transaction_kind=transaction.transaction_kind,
+                transaction_time=transaction.transaction_time,
+                trade_date=transaction.trade_date,
+                shares=transaction.shares,
+                amount_usd=transaction.amount_usd,
+                realized_pl_usd=transaction.realized_pl_usd,
+                is_acquisition=transaction.is_acquisition,
+                broker_lot_id=transaction.broker_lot_id,
+                source=transaction.source,
+            )
+            session.add(existing)
+        else:
+            existing.security_id = security.id
+            existing.transaction_kind = transaction.transaction_kind
+            existing.transaction_time = transaction.transaction_time
+            existing.trade_date = transaction.trade_date
+            existing.shares = transaction.shares
+            existing.amount_usd = transaction.amount_usd
+            existing.realized_pl_usd = transaction.realized_pl_usd
+            existing.is_acquisition = transaction.is_acquisition
+            existing.broker_lot_id = transaction.broker_lot_id
+            existing.source = transaction.source
+
+
+def _publish_holdings(
+    session: Session,
+    snapshot: BrokerSnapshot,
+    account: Account | None,
+    state: SyncState,
+    generation: int,
+    keep_prices: bool,
+    publication_hook: Callable[[], None] | None,
+) -> Account:
+    coverage = snapshot.coverage.model_dump(mode="json")
+    if not snapshot.exposures:
+        cached_lookthrough = state.coverage.get("lookthrough")
+        if type(cached_lookthrough) is bool:
+            coverage["lookthrough"] = cached_lookthrough
+    # All destructive changes are after payload validation and remain transaction-scoped.
+    cache_managed_tickers: set[str] = set()
+    if snapshot.exposures:
+        cache_managed_tickers = set(
+            session.scalars(
+                select(ExposureCacheState.ticker).where(
+                    ExposureCacheState.publication_revision > 0,
+                    ExposureCacheState.provider.is_not(None),
+                    ExposureCacheState.as_of_date.is_not(None),
+                )
+            ).all()
+        )
+    session.execute(delete(CurrentTaxLot))
+    session.execute(delete(CurrentPosition))
+    if not keep_prices:
+        session.execute(delete(CurrentQuote))
+    if publication_hook is not None:
+        publication_hook()
+
+    if account is None:
+        account = Account(
+            id=1,
+            broker_account_id_key=snapshot.account_id_key,
+            display_name=snapshot.display_name,
+            account_type=snapshot.account_type,
+            tax_treatment=snapshot.tax_treatment,
+            cash_usd=snapshot.cash_usd,
+            settled_buying_power_usd=snapshot.settled_buying_power_usd,
+            source=snapshot.source,
+            as_of=snapshot.as_of,
+        )
+        session.add(account)
+    else:
+        account.display_name = snapshot.display_name
+        account.account_type = snapshot.account_type
+        account.tax_treatment = snapshot.tax_treatment
+        account.cash_usd = snapshot.cash_usd
+        account.settled_buying_power_usd = snapshot.settled_buying_power_usd
+        account.source = snapshot.source
+        account.as_of = snapshot.as_of
+    session.flush()
+
+    securities: dict[str, Security] = {}
+    for position in snapshot.positions:
+        security = _security_for_ticker(
+            session,
+            position.ticker,
+            position.asset_type,
+            from_current_position=True,
+            is_completion_etf=position.is_completion_etf,
+            cusip=position.cusip,
+            isin=position.isin,
+        )
+        securities[position.ticker] = security
+        session.add(
+            CurrentPosition(
+                account_id=1,
+                security_id=security.id,
+                shares=position.shares,
+                market_value_usd=position.market_value_usd,
+                sync_generation=generation,
+                as_of=position.as_of if position.as_of is not None else snapshot.as_of,
+                broker_position_id=position.broker_position_id,
+                broker_product_id=position.broker_product_id,
+            )
+        )
+    for lot in snapshot.lots:
+        security = securities[lot.ticker]
+        fractional = lot.shares != lot.shares.to_integral_value()
+        session.add(
+            CurrentTaxLot(
+                account_id=1,
+                broker_lot_id=lot.broker_lot_id,
+                security_id=security.id,
+                acquired_date=lot.acquired_date,
+                shares=lot.shares,
+                adjusted_unit_basis_usd=lot.adjusted_unit_basis_usd,
+                broker_wash_adjustment_usd=lot.broker_wash_adjustment_usd,
+                source=lot.source,
+                as_of=lot.as_of,
+                quality_flags=lot.quality_flags,
+                fractional_cleanup_unsupported=fractional,
+                sync_generation=generation,
+                broker_total_cost_usd=lot.broker_total_cost_usd,
+                broker_total_cost_source_usd=lot.broker_total_cost_usd,
+                broker_acquired_date_source=lot.broker_acquired_date_source,
+            )
+        )
+    for quote in snapshot.quotes:
+        security = securities.get(quote.ticker)
+        if security is None:
+            security = _security_for_ticker(session, quote.ticker, "ETF")
+            securities[quote.ticker] = security
+        session.add(_current_quote(security.id, quote, generation))
+
+    if snapshot.exposures:
+        session.execute(
+            delete(SecurityExposure).where(
+                SecurityExposure.security_id.not_in(
+                    select(Security.id).where(Security.ticker.in_(cache_managed_tickers))
+                )
+            )
+        )
+        for exposure in snapshot.exposures:
+            if exposure.ticker in cache_managed_tickers:
+                continue
+            security = securities.get(exposure.ticker) or _security_for_ticker(
+                session, exposure.ticker, "ETF"
+            )
+            securities[exposure.ticker] = security
+            session.add(
+                SecurityExposure(
+                    security_id=security.id,
+                    dimension=exposure.dimension,
+                    exposure_key=exposure.exposure_key,
+                    weight=exposure.weight,
+                    provider=exposure.provider,
+                    as_of_date=exposure.as_of_date,
+                )
+            )
+
+    if keep_prices:
+        for key in HISTORY_FIELDS & state.coverage.keys():
+            coverage[key] = state.coverage[key]
+        held = {position.ticker for position in snapshot.positions}
+        policy = session.get(Policy, 1)
+        candidates = _eligible_etrade_candidates(session, policy) if policy else set()
+        applicable = select(Security.id).where(Security.ticker.in_(held | candidates))
+        session.execute(delete(CurrentQuote).where(CurrentQuote.security_id.not_in(applicable)))
+        quoted = {
+            ticker
+            for ticker, quote in session.execute(
+                select(Security.ticker, CurrentQuote).join(
+                    CurrentQuote, CurrentQuote.security_id == Security.id
+                )
+            )
+            if _has_usable_etrade_quote(quote, state.current_generation)
+        }
+        coverage["quotes"] = held <= quoted
+        unresolved = sorted(held.intersection(state.unrefreshed_tickers))
+        if unresolved:
+            coverage["unrefreshed_tickers"] = unresolved
+    state.coverage = coverage
+    return account
+
+
 def sync_portfolio(
     factory: sessionmaker[Session],
     broker: ReadOnlyBroker,
     *,
     correlation_id: str,
+    scope: SyncScope = "all",
     publication_hook: Callable[[], None] | None = None,
     operation_id: str | None = None,
     report: Callable[[str], None] = lambda _: None,
 ) -> dict[str, object]:
     """Capture and validate a broker snapshot before atomically publishing its full generation."""
     candidate_policy_save_token: str | None = None
-    pricing_base: tuple[int, datetime | None] = (0, None)
+    pricing_base: PricingBase = (0, None, ())
     with factory.begin() as session:
         # Order capture start against optimizer publication's write transaction, not just its clock.
         session.connection(execution_options={"sqlite_begin_mode": "IMMEDIATE"})
@@ -523,37 +787,48 @@ def sync_portfolio(
         _record_failure(
             factory,
             error=error,
+            scope=scope,
             correlation_id=correlation_id,
             started_at=started_at,
             operation_id=operation_id,
         )
 
     omitted_tickers: tuple[str, ...] = ()
+    unpriced_candidates: list[str] = []
     try:
-        raw_snapshot = (
-            broker.fetch_snapshot(report)
-            if isinstance(broker, EtradeReadAdapter)
-            else broker.fetch_snapshot()
-        )
-        report("Validating portfolio")
-        if isinstance(raw_snapshot, BrokerSnapshot):
-            omitted_tickers = raw_snapshot._omitted_tickers
-        snapshot = BrokerSnapshot.model_validate(raw_snapshot)
-        validate_snapshot(snapshot)
-        if isinstance(broker, EtradeReadAdapter):
-            with factory() as session:
-                policy = session.get(Policy, 1)
-                candidate_policy_save_token = policy.save_token if policy else None
-                candidates = _eligible_etrade_candidates(session, policy) if policy else set()
-            held = {position.ticker for position in snapshot.positions}
-            report("Reading quotes")
-            quotes = _fetch_etrade_quotes(broker, held | candidates)
-            snapshot = snapshot.model_copy(
-                update={
-                    "quotes": quotes,
-                    "coverage": snapshot.coverage.model_copy(update={"quotes": True}),
-                }
+        if scope != "all" and not isinstance(broker, EtradeReadAdapter):
+            raise AppError("broker_unavailable", "Scoped sync requires E*TRADE", status_code=503)
+        snapshot: BrokerSnapshot | EtradeTransactionHistory
+        if scope == "transactions" and isinstance(broker, EtradeReadAdapter):
+            snapshot = broker.fetch_sync_history(report)
+            _validate_transactions(snapshot.transactions)
+        else:
+            raw_snapshot = (
+                broker.fetch_snapshot(report, include_history=scope == "all")
+                if isinstance(broker, EtradeReadAdapter)
+                else broker.fetch_snapshot()
             )
+            report("Validating portfolio")
+            if isinstance(raw_snapshot, BrokerSnapshot):
+                omitted_tickers = raw_snapshot._omitted_tickers
+            snapshot = BrokerSnapshot.model_validate(raw_snapshot)
+            validate_snapshot(snapshot, include_history=scope == "all")
+            if isinstance(broker, EtradeReadAdapter) and scope == "all":
+                with factory() as session:
+                    policy = session.get(Policy, 1)
+                    candidate_policy_save_token = policy.save_token if policy else None
+                    candidates = _eligible_etrade_candidates(session, policy) if policy else set()
+                held = {position.ticker for position in snapshot.positions}
+                report("Reading quotes")
+                quotes, unpriced_candidates = _fetch_etrade_quotes(
+                    broker, held | candidates, required=held
+                )
+                snapshot = snapshot.model_copy(
+                    update={
+                        "quotes": quotes,
+                        "coverage": snapshot.coverage.model_copy(update={"quotes": True}),
+                    }
+                )
     except AppError as exc:
         record_failure(exc)
         raise
@@ -579,206 +854,84 @@ def sync_portfolio(
         with factory.begin() as session:
             session.connection(execution_options={"sqlite_begin_mode": "IMMEDIATE"})
             if isinstance(broker, EtradeReadAdapter):
+                _assert_pricing_base(session, pricing_base)
+            if isinstance(broker, EtradeReadAdapter) and scope == "all":
                 current_policy_save_token = session.scalar(
                     select(Policy.save_token).where(Policy.id == 1)
                 )
-                _assert_pricing_base(session, pricing_base)
                 if current_policy_save_token != candidate_policy_save_token:
                     raise AppError(
                         "etrade_sync_policy_changed",
-                        "E*TRADE policy changed while candidate quotes were being fetched; retry Sync Portfolio",
+                        "E*TRADE policy changed while candidate quotes were being fetched; retry Sync All",
                         status_code=409,
                         details={"retry_sync": True},
                     )
             account = session.get(Account, 1)
-            if account is not None and account.broker_account_id_key != snapshot.account_id_key:
+            key = (
+                snapshot.account.account_id_key
+                if isinstance(snapshot, EtradeTransactionHistory)
+                else snapshot.account_id_key
+            )
+            if account is not None and account.broker_account_id_key != key:
                 raise AppError(
                     "managed_account_mismatch",
                     "Sync payload does not match the single managed account",
                     status_code=409,
                 )
             state = session.get(SyncState, 1)
-            generation = (state.current_generation if state else 0) + 1
-
-            coverage = snapshot.coverage.model_dump(mode="json")
-            if not snapshot.exposures and state is not None and isinstance(state.coverage, dict):
-                cached_lookthrough = state.coverage.get("lookthrough")
-                if type(cached_lookthrough) is bool:
-                    coverage["lookthrough"] = cached_lookthrough
-            # All destructive changes are after payload validation and remain transaction-scoped.
-            cache_managed_tickers: set[str] = set()
-            if snapshot.exposures:
-                cache_managed_tickers = set(
-                    session.scalars(
-                        select(ExposureCacheState.ticker).where(
-                            ExposureCacheState.publication_revision > 0,
-                            ExposureCacheState.provider.is_not(None),
-                            ExposureCacheState.as_of_date.is_not(None),
-                        )
-                    ).all()
-                )
-            session.execute(delete(CurrentTaxLot))
-            session.execute(delete(CurrentPosition))
-            session.execute(delete(CurrentQuote))
-            if publication_hook is not None:
-                publication_hook()
-
-            if account is None:
-                account = Account(
-                    id=1,
-                    broker_account_id_key=snapshot.account_id_key,
-                    display_name=snapshot.display_name,
-                    account_type=snapshot.account_type,
-                    tax_treatment=snapshot.tax_treatment,
-                    cash_usd=snapshot.cash_usd,
-                    settled_buying_power_usd=snapshot.settled_buying_power_usd,
-                    source=snapshot.source,
-                    as_of=snapshot.as_of,
-                )
-                session.add(account)
-            else:
-                account.display_name = snapshot.display_name
-                account.account_type = snapshot.account_type
-                account.tax_treatment = snapshot.tax_treatment
-                account.cash_usd = snapshot.cash_usd
-                account.settled_buying_power_usd = snapshot.settled_buying_power_usd
-                account.source = snapshot.source
-                account.as_of = snapshot.as_of
-            session.flush()
-
-            securities: dict[str, Security] = {}
-            for position in snapshot.positions:
-                security = _security_for_ticker(
-                    session,
-                    position.ticker,
-                    position.asset_type,
-                    from_current_position=True,
-                    is_completion_etf=position.is_completion_etf,
-                    cusip=position.cusip,
-                    isin=position.isin,
-                )
-                securities[position.ticker] = security
-                session.add(
-                    CurrentPosition(
-                        account_id=1,
-                        security_id=security.id,
-                        shares=position.shares,
-                        market_value_usd=position.market_value_usd,
-                        sync_generation=generation,
-                        as_of=position.as_of if position.as_of is not None else snapshot.as_of,
-                        broker_position_id=position.broker_position_id,
-                        broker_product_id=position.broker_product_id,
-                    )
-                )
-            for lot in snapshot.lots:
-                security = securities[lot.ticker]
-                fractional = lot.shares != lot.shares.to_integral_value()
-                session.add(
-                    CurrentTaxLot(
-                        account_id=1,
-                        broker_lot_id=lot.broker_lot_id,
-                        security_id=security.id,
-                        acquired_date=lot.acquired_date,
-                        shares=lot.shares,
-                        adjusted_unit_basis_usd=lot.adjusted_unit_basis_usd,
-                        broker_wash_adjustment_usd=lot.broker_wash_adjustment_usd,
-                        source=lot.source,
-                        as_of=lot.as_of,
-                        quality_flags=lot.quality_flags,
-                        fractional_cleanup_unsupported=fractional,
-                        sync_generation=generation,
-                        broker_total_cost_usd=lot.broker_total_cost_usd,
-                        broker_total_cost_source_usd=lot.broker_total_cost_usd,
-                        broker_acquired_date_source=lot.broker_acquired_date_source,
-                    )
-                )
-            for quote in snapshot.quotes:
-                security = securities.get(quote.ticker)
-                if security is None:
-                    security = _security_for_ticker(session, quote.ticker, "ETF")
-                    securities[quote.ticker] = security
-                session.add(_current_quote(security.id, quote, generation))
-
-            if snapshot.exposures:
-                session.execute(
-                    delete(SecurityExposure).where(
-                        SecurityExposure.security_id.not_in(
-                            select(Security.id).where(Security.ticker.in_(cache_managed_tickers))
-                        )
-                    )
-                )
-                for exposure in snapshot.exposures:
-                    if exposure.ticker in cache_managed_tickers:
-                        continue
-                    security = securities.get(exposure.ticker) or _security_for_ticker(
-                        session, exposure.ticker, "ETF"
-                    )
-                    securities[exposure.ticker] = security
-                    session.add(
-                        SecurityExposure(
-                            security_id=security.id,
-                            dimension=exposure.dimension,
-                            exposure_key=exposure.exposure_key,
-                            weight=exposure.weight,
-                            provider=exposure.provider,
-                            as_of_date=exposure.as_of_date,
-                        )
-                    )
-
-            for transaction in snapshot.transactions:
-                security = securities.get(transaction.ticker) or _security_for_ticker(
-                    session, transaction.ticker, "EQUITY"
-                )
-                existing = session.scalar(
-                    select(BrokerTransaction).where(
-                        BrokerTransaction.broker_transaction_key
-                        == transaction.broker_transaction_key
-                    )
-                )
-                if existing is None:
-                    existing = BrokerTransaction(
-                        broker_transaction_key=transaction.broker_transaction_key,
-                        account_id=1,
-                        security_id=security.id,
-                        transaction_kind=transaction.transaction_kind,
-                        transaction_time=transaction.transaction_time,
-                        trade_date=transaction.trade_date,
-                        shares=transaction.shares,
-                        amount_usd=transaction.amount_usd,
-                        realized_pl_usd=transaction.realized_pl_usd,
-                        is_acquisition=transaction.is_acquisition,
-                        broker_lot_id=transaction.broker_lot_id,
-                        source=transaction.source,
-                    )
-                    session.add(existing)
-                else:
-                    existing.security_id = security.id
-                    existing.transaction_kind = transaction.transaction_kind
-                    existing.transaction_time = transaction.transaction_time
-                    existing.trade_date = transaction.trade_date
-                    existing.shares = transaction.shares
-                    existing.amount_usd = transaction.amount_usd
-                    existing.realized_pl_usd = transaction.realized_pl_usd
-                    existing.is_acquisition = transaction.is_acquisition
-                    existing.broker_lot_id = transaction.broker_lot_id
-                    existing.source = transaction.source
-
             if state is None:
-                state = SyncState(id=1, current_generation=generation)
+                state = SyncState(id=1, current_generation=0, coverage={})
                 session.add(state)
+            generation = state.current_generation + 1
+            counts: dict[str, int] = {}
+            if isinstance(snapshot, EtradeTransactionHistory):
+                account = session.get_one(Account, 1)
+                state.coverage = {
+                    **state.coverage,
+                    **snapshot.coverage.model_dump(mode="json", include=HISTORY_FIELDS),
+                }
+                if publication_hook is not None:
+                    publication_hook()
+                for model in (CurrentPosition, CurrentTaxLot):
+                    session.execute(
+                        update(model)
+                        .where(model.sync_generation == state.current_generation)
+                        .values(sync_generation=generation)
+                    )
+            else:
+                account = _publish_holdings(
+                    session,
+                    snapshot,
+                    account,
+                    state,
+                    generation,
+                    scope == "holdings",
+                    publication_hook,
+                )
+                state.started_at = started_at
+                state.completed_at = datetime.now(UTC)
+                state.omitted_tickers = list(omitted_tickers)
+                if scope == "all":
+                    state.prices_updated_at = (
+                        state.completed_at if isinstance(broker, EtradeReadAdapter) else None
+                    )
+                counts.update(positions=len(snapshot.positions), lots=len(snapshot.lots))
+            if scope != "holdings":
+                _publish_transactions(session, snapshot.transactions)
+                counts["transactions"] = len(snapshot.transactions)
+            if scope != "all":
+                # Carry saved marks into the new input generation without changing broker times.
+                session.execute(
+                    update(CurrentQuote)
+                    .where(CurrentQuote.sync_generation == state.current_generation)
+                    .values(sync_generation=generation)
+                )
             state.current_generation = generation
-            state.started_at = started_at
-            state.completed_at = datetime.now(UTC)
-            state.prices_updated_at = (
-                state.completed_at if isinstance(broker, EtradeReadAdapter) else None
-            )
-            # Success publishes in commit order without rolling back attempt ordering.
             state.last_attempted_at = max(state.last_attempted_at or started_at, started_at)
-            state.coverage = coverage
-            state.omitted_tickers = list(omitted_tickers)
             state.complete = True
             state.last_error_code = None
             state.last_error_summary = None
+            coverage = {k: v for k, v in state.coverage.items() if k != "unrefreshed_tickers"}
             session.add(
                 ActivityEvent(
                     id=str(uuid4()),
@@ -787,22 +940,26 @@ def sync_portfolio(
                     status="complete",
                     correlation_id=correlation_id,
                     details={
+                        "scope": scope,
                         "generation": generation,
-                        "source": snapshot.source,
+                        "source": account.source,
                         "coverage": coverage,
-                        "positions": len(snapshot.positions),
-                        "lots": len(snapshot.lots),
-                        "transactions": len(snapshot.transactions),
+                        **counts,
+                        **(
+                            {"unpriced_candidates": unpriced_candidates}
+                            if unpriced_candidates
+                            else {}
+                        ),
                     },
                 )
             )
             result: dict[str, object] = {
                 "generation": generation,
                 "status": "complete",
-                "as_of": snapshot.as_of,
+                "as_of": account.as_of,
                 "coverage": coverage,
-                "account": snapshot.display_name,
-                "omitted_tickers": state.omitted_tickers,
+                "account": account.display_name,
+                "omitted_tickers": state.omitted_tickers or [],
             }
             if operation_id is not None:
                 operation = session.get_one(SyncOperation, operation_id)

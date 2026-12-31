@@ -1,0 +1,799 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Reconciliation · Direct Index design study</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0;
+      font:
+        0.875rem/1.43 system-ui,
+        sans-serif;
+      font-variant-numeric: tabular-nums;
+    }
+    #study {
+      --frame: #edf3f6;
+      --paper: white;
+      --ink: #172f3e;
+      --quiet: #526773;
+      --rule: #d9e2e6;
+      --input: #708590;
+      --teal: #00635b;
+      --on: white;
+      --detail: #edf7f6;
+      --warn: #805315;
+      --error: #ac3038;
+      background: var(--frame);
+      color: var(--ink);
+      padding-bottom: 24px;
+      color-scheme: light;
+    }
+    #study:has(#dark:checked) {
+      --frame: #091421;
+      --paper: #102031;
+      --ink: #eef6fa;
+      --quiet: #b5c9d5;
+      --rule: #324b5e;
+      --input: #809aaa;
+      --teal: #67d5bf;
+      --on: #07221e;
+      --detail: #15353e;
+      --warn: #ffd489;
+      --error: #ff9f9f;
+      color-scheme: dark;
+    }
+    nav,
+    header,
+    footer {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    nav {
+      max-width: 1200px;
+      margin: auto;
+      padding: 16px;
+      color: var(--quiet);
+      font-size: 0.8125rem;
+    }
+    nav b,
+    header h1 {
+      margin-right: auto;
+    }
+    label {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    #frame {
+      container-type: inline-size;
+      margin: auto;
+      max-width: 1200px;
+    }
+    #frame.narrow {
+      max-width: 320px;
+    }
+    main,
+    dialog {
+      background: var(--paper);
+      color: var(--ink);
+      border: 1px solid var(--rule);
+      border-radius: 10px;
+      padding: 28px;
+    }
+    header {
+      border-bottom: 1px solid var(--rule);
+      padding-bottom: 16px;
+      margin-bottom: 12px;
+    }
+    h1,
+    h2,
+    h3,
+    p {
+      margin: 0;
+    }
+    h1 {
+      font-size: 1.5rem;
+      line-height: 1.25;
+      font-weight: 650;
+    }
+    h2 {
+      font-size: 1.75rem;
+      line-height: 1.22;
+      font-weight: 600;
+      margin: 24px 0 8px;
+      text-wrap: balance;
+    }
+    h3,
+    dialog h2 {
+      font-size: 1.125rem;
+      line-height: 1.33;
+      font-weight: 650;
+      margin: 0;
+    }
+    p,
+    ol {
+      max-width: 72ch;
+    }
+    p + p,
+    li + li {
+      margin-top: 8px;
+    }
+    section {
+      margin-top: 28px;
+    }
+    small,
+    .context,
+    th,
+    nav {
+      font-size: 0.8125rem;
+      color: var(--quiet);
+    }
+    button,
+    select {
+      font: inherit;
+      font-weight: 550;
+      background: var(--paper);
+      color: var(--ink);
+      border: 1px solid var(--input);
+      border-radius: 6px;
+      padding: 7px 12px;
+      min-height: 36px;
+      max-width: 100%;
+      cursor: pointer;
+    }
+    button:hover,
+    summary:hover {
+      background: var(--detail);
+    }
+    .primary {
+      background: var(--teal);
+      border-color: var(--teal);
+      color: var(--on);
+    }
+    .primary:hover {
+      opacity: 0.9;
+      background: var(--teal);
+    }
+    :focus-visible {
+      outline: 2px solid var(--ink);
+      outline-offset: 3px;
+    }
+    input {
+      width: 16px;
+      height: 16px;
+      accent-color: var(--teal);
+    }
+    .metrics {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 16px;
+      margin: 20px 0;
+      padding: 16px 0;
+      border-block: 1px solid var(--rule);
+    }
+    dt {
+      color: var(--quiet);
+      font-size: 0.8125rem;
+    }
+    dd {
+      margin: 4px 0 0;
+      font-size: 1.3125rem;
+      font-weight: 600;
+      line-height: 1.33;
+    }
+    table {
+      border-collapse: collapse;
+      width: 100%;
+      margin: 12px 0;
+    }
+    th,
+    td {
+      text-align: right;
+      padding: 12px 8px;
+      border-bottom: 1px solid var(--rule);
+      white-space: nowrap;
+    }
+    th {
+      font-weight: 500;
+    }
+    th:first-child,
+    td:first-child {
+      text-align: left;
+      padding-left: 0;
+      white-space: normal;
+    }
+    th:last-child,
+    td:last-child {
+      padding-right: 0;
+    }
+    thead th {
+      background: var(--paper);
+      position: sticky;
+      top: 0;
+    }
+    tbody th {
+      color: var(--ink);
+      font-size: inherit;
+    }
+    details {
+      border-bottom: 1px solid var(--rule);
+    }
+    summary {
+      color: var(--teal);
+      font-weight: 600;
+      cursor: pointer;
+      padding: 12px 0;
+    }
+    details[open] {
+      background: var(--detail);
+      padding: 0 12px 12px;
+    }
+    footer {
+      justify-content: end;
+      margin-top: 24px;
+      border-top: 1px solid var(--rule);
+      padding-top: 16px;
+    }
+    footer p {
+      margin-right: auto;
+    }
+    [hidden] {
+      display: none !important;
+    }
+    h2 {
+      font-size: 1.35rem;
+    }
+    .sale {
+      padding: 16px 0;
+      border-bottom: 1px solid var(--rule);
+    }
+    .line {
+      display: grid;
+      grid-template-columns: 1.4fr 1fr 1fr 1fr 1.6fr;
+      align-items: center;
+      gap: 12px;
+    }
+    .line > span {
+      text-align: right;
+    }
+    .line > label,
+    .line > strong {
+      justify-self: end;
+    }
+    .line > strong {
+      color: var(--teal);
+    }
+    .line small {
+      display: block;
+      font-weight: 400;
+    }
+    .line label {
+      justify-content: end;
+      font-weight: 550;
+    }
+    .line select {
+      width: 100%;
+    }
+    .columns {
+      margin-top: 16px;
+      padding-bottom: 8px;
+      border-bottom: 1px solid var(--rule);
+      color: var(--quiet);
+      font-size: 0.8125rem;
+    }
+    .columns :last-child {
+      text-align: right;
+    }
+    details {
+      border: 0;
+      margin-top: 4px;
+    }
+    summary {
+      width: fit-content;
+      padding: 6px 0;
+      font-size: 0.8125rem;
+    }
+
+    .bar {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .bar h2 {
+      margin: 0 auto 0 0;
+      font-size: 1.125rem;
+    }
+    .bar + p {
+      margin-top: 6px;
+    }
+    #orders {
+      margin-top: 24px;
+    }
+    #sales {
+      margin-top: 32px;
+      border-top: 1px solid var(--rule);
+      padding-top: 24px;
+    }
+    #orders .line {
+      grid-template-columns: 1.1fr 1.35fr 1.2fr 1fr 1.4fr;
+    }
+    #orders .line > span:last-child {
+      text-align: right;
+    }
+    .order {
+      margin: 0;
+      border-bottom: 1px solid var(--rule);
+    }
+    .order summary {
+      width: 100%;
+      padding: 12px 0;
+      color: var(--ink);
+      font-weight: 400;
+      font-size: 0.875rem;
+    }
+    .order summary::-webkit-details-marker {
+      display: none;
+    }
+    .order summary b {
+      color: var(--teal);
+    }
+    .order summary b:before {
+      content: "›";
+      display: inline-block;
+      width: 16px;
+      font-size: 1.1rem;
+    }
+    .order[open] summary b:before {
+      content: "⌄";
+    }
+    .order[open] {
+      padding: 0 0 12px;
+    }
+    .order[open] .bar {
+      margin: 0 12px;
+      justify-content: space-between;
+    }
+    .attention {
+      color: var(--warn);
+      font-weight: 600;
+    }
+    dialog {
+      width: min(440px, 94%);
+      padding: 24px;
+      box-shadow: 0 12px 44px #051a2c33;
+    }
+    dialog h2 {
+      margin: 0 0 16px;
+    }
+    dialog::backdrop {
+      background: #051a2c88;
+    }
+    #impact {
+      font-weight: 550;
+    }
+    #sales .metrics {
+      margin: 12px 0 0;
+    }
+    #sales .columns {
+      border: 0;
+    }
+    #sales article {
+      border-top: 1px solid var(--rule);
+      border-bottom: 0;
+      padding: 12px 0;
+    }
+    #sales footer {
+      margin-top: 0;
+    }
+    #orders .columns {
+      margin-top: 12px;
+    }
+    #orders .columns b:last-child {
+      text-align: right;
+    }
+    #finding {
+      font-size: 1.5rem;
+      line-height: 1.3;
+      margin: 20px 0 4px;
+    }
+    @container (width < 800px) {
+      #orders .line {
+        grid-template-columns: 1fr;
+      }
+      #orders .line > span:last-child {
+        text-align: left;
+      }
+      .order summary {
+        padding: 12px 0;
+      }
+      #finding {
+        font-size: 1.25rem;
+      }
+    }
+    @container (width < 1024px) {
+      main {
+        padding: 20px;
+      }
+      .metrics {
+        grid-template-columns: repeat(2, 1fr);
+      }
+    }
+    @container (width < 800px) {
+      main {
+        padding: 16px;
+        border: 0;
+        border-radius: 0;
+      }
+      h1,
+      h2 {
+        font-size: 1.25rem;
+      }
+      dd {
+        font-size: 1.125rem;
+      }
+      button,
+      select {
+        min-height: 44px;
+      }
+      .columns {
+        display: none;
+      }
+      .line {
+        grid-template-columns: 1fr 1fr;
+        gap: 8px;
+      }
+      .line > span {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: space-between;
+        gap: 8px;
+        grid-column: 1/-1;
+      }
+      .line > span:before {
+        content: attr(data-label);
+        color: var(--quiet);
+      }
+      .line > label,
+      .line > strong {
+        grid-row: 1;
+        grid-column: 2;
+      }
+      table,
+      tbody,
+      tr {
+        display: block;
+      }
+      thead {
+        position: absolute;
+        clip-path: inset(50%);
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+      }
+      tr {
+        padding: 8px 0;
+        border-top: 1px solid var(--rule);
+      }
+      td {
+        display: flex;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: 8px;
+        border: 0;
+        padding: 4px 0;
+      }
+      td:before {
+        content: attr(data-label);
+        color: var(--quiet);
+      }
+    }
+    @container (width < 360px) {
+      .metrics {
+        grid-template-columns: 1fr;
+      }
+      .line > label,
+      .line > strong {
+        grid-row: auto;
+        grid-column: 1/-1;
+        justify-self: start;
+      }
+    }
+  </style>
+  <div id="study">
+    <nav aria-label="Design review">
+      <b>Design study · Sample orders & CSV</b>
+      <button onclick="location.reload()">Reset study</button>
+      <label><input type="checkbox" id="before" />Before upload</label
+      ><label><input type="checkbox" id="width" />320 px</label>
+      <label><input type="checkbox" id="dark" />Dark theme</label>
+    </nav>
+    <div id="frame">
+      <main>
+        <header>
+          <h1>Reconciliation</h1>
+          <button id="check">Check order status</button>
+        </header>
+        <p class="context">
+          Direct Index · Active since 2026-04-06 ·
+          <span id="time" role="status">Orders checked Jul 1, 2026, 9:40 AM ET</span>
+        </p>
+        <h2 id="finding" aria-live="polite"></h2>
+        <p class="context" id="holds">Estimated gain on hold: $180.00 · Not counted</p>
+        <section id="orders">
+          <div class="bar">
+            <h2>Orders</h2>
+            <label class="context"
+              >Show
+              <select id="filter">
+                <option value="pending">Unresolved</option>
+                <option value="all">All orders</option>
+                <option value="done">Resolved</option>
+              </select></label
+            >
+          </div>
+          <div class="line columns">
+            <b>Order</b><span>Filled / ordered</span><span>Execution</span><span>Gain hold</span
+            ><b>Next step</b>
+          </div>
+          <details class="order" id="receipt">
+            <summary class="line">
+              <b>QXEF · BUY</b><span data-label="Filled / ordered" id="quantity">Unavailable / 8.000</span
+              ><span data-label="Execution" id="execution">Unverified</span
+              ><span data-label="Gain hold">—</span
+              ><span class="attention" data-label="Next step" id="next">Verify receipt</span>
+            </summary>
+            <div class="bar">
+              <p id="attempt">
+                Plan 14 · Jul 1, 2026, 9:32:04 AM ET<br /><span class="attention"
+                  >Placement uncertain. Do not resubmit.</span
+                >
+              </p>
+              <button id="verify">Verify receipt…</button>
+            </div>
+          </details>
+          <details class="order">
+            <summary class="line">
+              <b>QXRD · SELL</b><span data-label="Filled / ordered">3.500 / 8.000</span
+              ><span data-label="Execution">Partial</span><span data-label="Gain hold">$180.00</span
+              ><span data-label="Next step">Await full fill</span>
+            </summary>
+            <div class="bar">
+              <p>Plan 14 · Order <code>70042</code> · 2026-07-01<br />Remaining: 4.500 shares</p>
+              <p class="context">Counted: 0.000 shares · Full fill required</p>
+            </div>
+          </details>
+          <details class="order" data-resolved hidden>
+            <summary class="line">
+              <b>QXGP · SELL</b><span data-label="Filled / ordered">6.000 / 6.000</span
+              ><span data-label="Execution">Filled</span><span data-label="Gain hold">$0.00</span
+              ><span data-label="Next step">Counted</span>
+            </summary>
+            <div class="bar">
+              <p>
+                Plan 11 · Order <code>70036</code> · 2026-06-24<br />Verified fills: 6.000 shares · $540.00
+                net
+              </p>
+              <p>Counted long-term gain: +$90.00</p>
+            </div>
+          </details>
+        </section>
+        <section id="sales">
+          <div class="bar">
+            <h2>Realized gains & losses</h2>
+            <button id="upload">Upload expanded CSV</button>
+          </div>
+          <p id="prompt" class="context" hidden>E*TRADE · Year to date · All securities · Lots expanded</p>
+          <div id="review">
+            <p id="report" class="context" role="status">
+              Expanded.csv · 2026-01-01 to 2026-06-30 · 18 matched
+            </p>
+            <dl class="metrics" aria-label="Pending changes">
+              <div>
+                <dt>Gross gain change</dt>
+                <dd id="gross"></dd>
+              </div>
+              <div>
+                <dt>Short-term change</dt>
+                <dd id="short"></dd>
+              </div>
+              <div>
+                <dt>Long-term change</dt>
+                <dd id="long"></dd>
+              </div>
+              <div>
+                <dt>Modeled tax change</dt>
+                <dd id="tax"></dd>
+              </div>
+            </dl>
+            <div class="line columns">
+              <b>Sale</b><span>Counted</span><span>Broker</span><span>Net change</span><b>Review</b>
+            </div>
+            <article class="sale">
+              <div class="line">
+                <b>QXBC<small>2026-06-26 · Missing</small></b> <span data-label="Counted">Not counted</span
+                ><span data-label="Broker">+$275.00</span
+                ><span data-label="Net change"><b>+$275.00</b></span>
+                <label><input type="checkbox" id="missing" aria-label="Select QXBC" />Select</label
+                ><strong hidden>Accepted</strong>
+              </div>
+              <details>
+                <summary>Inspect 2 lots</summary>
+                <p class="context">Plan 12 · 15.000 shares · Verify sale before accepting</p>
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Acquired</th>
+                      <th>Shares</th>
+                      <th>Cost/share</th>
+                      <th>Proceeds</th>
+                      <th>Gain / loss</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <td>2024-02-12 · LT</td>
+                      <td>10.000</td>
+                      <td>$60.00</td>
+                      <td>$1,000.00</td>
+                      <td>+$400.00</td>
+                    </tr>
+                    <tr>
+                      <td>2026-03-11 · ST</td>
+                      <td>5.000</td>
+                      <td>$125.00</td>
+                      <td>$500.00</td>
+                      <td>−$125.00</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </details>
+            </article>
+            <article class="sale">
+              <div class="line">
+                <b>QXAA<small>2026-06-22 · Correction</small></b> <span data-label="Counted">+$600.00</span
+                ><span data-label="Broker">+$650.00</span
+                ><span data-label="Net change"><b>+$50.00</b></span>
+                <label><input type="checkbox" id="accept" aria-label="Select QXAA" />Select</label
+                ><strong hidden>Accepted</strong>
+              </div>
+              <details>
+                <summary>Inspect 1 lot</summary>
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Acquired</th>
+                      <th>Shares</th>
+                      <th>Cost/share</th>
+                      <th>Proceeds</th>
+                      <th>Gain / loss</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <td>2023-07-10 · LT</td>
+                      <td>10.000</td>
+                      <td>$35.00</td>
+                      <td>$1,000.00</td>
+                      <td>+$650.00</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </details>
+            </article>
+            <footer aria-live="polite">
+              <p id="impact" class="context"></p>
+              <button id="apply" class="primary" hidden>Apply selected</button>
+            </footer>
+          </div>
+        </section>
+        <dialog id="dialog" aria-labelledby="question">
+          <h2 id="question">Confirm original receipt?</h2>
+          <p>
+            <b>BUY QXEF · 8.000 shares</b><br />Order <code>70043</code> · Jul 1, 2026, 9:32:05.126 AM ET
+          </p>
+          <p>
+            Verify both ID and time against the original receipt. This permanently associates the order with
+            Plan 14.
+          </p>
+          <footer>
+            <button autofocus onclick="$('dialog').close()">Cancel</button
+            ><button class="primary" id="confirm">Confirm receipt</button>
+          </footer>
+        </dialog>
+      </main>
+    </div>
+  </div>
+  <script>
+    const $ = (id) => document.getElementById(id);
+    $("width").onchange = (e) => $("frame").classList.toggle("narrow", e.target.checked);
+    for (const table of document.querySelectorAll("table")) {
+      for (const cell of table.querySelectorAll("td"))
+        cell.dataset.label = table.rows[0].cells[cell.cellIndex].textContent;
+    }
+
+    const rows = [...document.querySelectorAll(".order")];
+    const choices = [$("missing"), $("accept")];
+    const money = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
+    function signed(n) {
+      return (n > 0 ? "+" : n < 0 ? "−" : "") + money.format(Math.abs(n));
+    }
+    function refresh() {
+      const pending = rows.filter((row) => !row.hasAttribute("data-resolved"));
+      for (const row of rows)
+        row.hidden =
+          $("filter").value === "pending"
+            ? !pending.includes(row)
+            : $("filter").value === "done" && pending.includes(row);
+      const [missing, correction] = choices.map((c) => !c.parentElement.hidden);
+      const count = Number(missing) + Number(correction);
+      const summary =
+        count === 0 ? "No sale differences" : count === 1 ? "1 sale difference" : "2 sale differences";
+      $("finding").textContent =
+        (pending.length === 1 ? "1 unresolved order" : pending.length + " unresolved orders") +
+        " · " +
+        ($("before").checked ? "No report uploaded" : summary);
+      $("review").hidden = $("before").checked;
+      $("prompt").hidden = !$("before").checked;
+      const gross = (missing ? 400 : 0) + (correction ? 50 : 0);
+      $("gross").textContent = $("long").textContent = signed(gross);
+      $("short").textContent = signed(missing ? -125 : 0);
+      $("tax").textContent = signed((missing ? 40 : 0) + (correction ? 10 : 0));
+      const selected = choices.filter((c) => c.checked && !c.parentElement.hidden).length;
+      $("apply").hidden = !selected;
+      $("apply").textContent = "Accept selected (" + selected + ")";
+      const [a, b] = choices.map((c) => c.checked);
+      $("impact").textContent =
+        (selected ? "Remaining after acceptance" : "Remaining") +
+        " · Gains " +
+        money.format(3000 - 400 * a - 50 * b) +
+        " · Tax " +
+        money.format(760 - 40 * a - 10 * b);
+    }
+    $("filter").onchange = $("before").onchange = refresh;
+    for (const c of choices) c.onchange = refresh;
+    $("apply").onclick = () => {
+      for (const c of choices)
+        if (c.checked) {
+          c.parentElement.hidden = true;
+          c.parentElement.nextElementSibling.hidden = false;
+        }
+      refresh();
+      $("upload").focus({ preventScroll: true });
+    };
+    $("upload").onclick = () => {
+      if (!$("before").checked)
+        $("report").textContent = "Expanded.csv · Through 2026-06-30 · Same report, no new sales";
+      $("before").checked = false;
+      refresh();
+    };
+    $("verify").onclick = () => $("dialog").showModal();
+    $("confirm").onclick = () => {
+      $("dialog").close();
+      $("verify").hidden = true;
+      $("attempt").textContent = "Plan 14 · Receipt verified · Order 70043";
+      $("next").textContent = "Check status";
+      $("execution").textContent = "Receipt verified";
+      $("check").focus();
+    };
+    $("check").onclick = () => {
+      $("time").textContent = "Orders checked Jul 1, 2026, 9:45 AM ET";
+      if ($("verify").hidden) {
+        $("receipt").setAttribute("data-resolved", "");
+        $("next").textContent = "Complete";
+        $("next").classList.remove("attention");
+        $("quantity").textContent = "8.000 / 8.000";
+        $("execution").textContent = "Filled";
+        $("receipt").open = false;
+      }
+      refresh();
+    };
+    refresh();
+  </script>
+</html>

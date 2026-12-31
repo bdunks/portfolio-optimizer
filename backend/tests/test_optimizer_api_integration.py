@@ -1,9 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import csv
-import io
-import json
 import os
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
@@ -43,7 +40,12 @@ from app.optimizer.core import OptimizerMetadata, OptimizerRequest, OptimizerRes
 from app.optimizer.diagnostics import DIAGNOSTICS_KEY
 from app.optimizer.runtime import StageReporter
 from app.optimizer.validation import ReviewValidation
-from app.schemas import OptimizerMode, OptimizerOperationResponse, OptimizerRunInput
+from app.schemas import (
+    OptimizerMode,
+    OptimizerOperationResponse,
+    OptimizerRunInput,
+    OrderReviewInput,
+)
 from app.services.exposure_cache import LocalCsvExposureConfig, refresh_exposure_cache
 from app.services.optimizer_operations import (
     OptimizerOperations,
@@ -55,6 +57,7 @@ from app.services.optimizer_operations import (
     prepare_operation,
 )
 from app.services.optimizer_review import validate_review
+from app.services.optimizer_service import resolve_order
 from app.services.sync import refresh_prices, sync_portfolio
 from tests.etrade_snapshot_support import (
     BALANCE_AS_OF_MS,
@@ -81,6 +84,8 @@ from tests.optimizer_operation_support import (
 )
 from tests.optimizer_process_gate import ProcessGate, gate_worker
 from tests.policy_fixture import activate_test_policy
+from tests.published_plan_support import TRANSITION, PlanTemplates
+from tests.published_plan_support import open_transition as _open_transition
 from tests.test_support import AppFactory
 
 
@@ -182,21 +187,6 @@ def _app(
     sync_portfolio(app.state.runtime.session_factory, broker, correlation_id="setup")
     activate_test_policy(client)
     return app, client
-
-
-TRANSITION = "/api/v1/transition"
-
-
-def _open_transition(client: TestClient, revision: int = 0) -> Response:
-    policy = client.get("/api/v1/policy")
-    return client.post(
-        f"{TRANSITION}/start",
-        json={
-            "expected_revision": revision,
-            "reviewed_policy_save_token": policy.headers["ETag"].strip('"'),
-            "reviewed_tax_year": current_eastern_trade_date().year,
-        },
-    )
 
 
 def _fresh(client: TestClient, *, trade_date: date = HISTORY_END) -> Response:
@@ -370,13 +360,6 @@ def test_frozen_transition_budget_survives_planning_pause_sync_and_activity_rese
             stale = start_selection(client, basket, [])
             assert stale.status_code == 409
             assert stale.json()["code"] == "stale_optimizer_input"
-            path = f"{RUNS}/{basket['run_id']}/export?basket_revision={basket['basket_revision']}"
-            assert client.get(path).json()["run"] == basket
-            csv_export = list(csv.DictReader(io.StringIO(client.get(f"{path}&format=csv").text)))
-            assert (
-                json.loads(csv_export[0]["frozen_display_context_json"])
-                == basket["frozen_display_context"]
-            )
         with client:
             assert client.get(TRANSITION).json() == pause
             resumed = client.post(
@@ -523,6 +506,16 @@ def test_transition_estimate_uses_whole_exact_basket_after_price_refresh_and_syn
         planned = _fresh(client, trade_date=clock.date())
         assert planned.status_code == 200, planned.text
         basket = planned.json()
+        sell, buy = basket["consolidated_legs"]
+        assert buy["dependencies"] == [sell["leg_id"]]
+        assert {
+            (lot["broker_lot_id"], lot["available_shares"], lot["cost_per_share_usd"], lot["st_lt"])
+            for lot in sell["plan_lots"]
+        } == {("gain-lt", "12", "100.166667", "LT"), ("loss-st", "12", "100.833333", "ST")}
+        assert buy["plan_lots"] == []
+        assert Decimal(sell["net_st_realized_usd"]) + Decimal(
+            sell["net_lt_realized_usd"]
+        ) == Decimal("0.25")
         payload = {
             "run_id": basket["run_id"],
             "basket_revision": basket["basket_revision"],
@@ -617,12 +610,6 @@ def test_transition_estimate_uses_whole_exact_basket_after_price_refresh_and_syn
         assert client.get("/api/v1/activity").json() == activity_after_sync
         assert client.get("/api/v1/policy").json()["policy"] == policy
         assert start_selection(client, basket, []).json()["code"] == "stale_run_source"
-        assert (
-            client.get(
-                f"{RUNS}/{basket['run_id']}/export?basket_revision={basket['basket_revision']}"
-            ).json()["run"]
-            == basket
-        )
 
         # A policy edit does not reprice the evidence or consume anything; current caps are independent.
         policy["settings"].update(gain_budget_usd="0", max_incremental_tax_cost_usd="0.04")
@@ -797,8 +784,8 @@ def test_transition_confirmation_counts_once_and_fences_real_planning(
             ] == ["gain-next"]
             run_id = preview_input["run_id"]
             revision = preview_input["basket_revision"]
-            export = f"{RUNS}/{run_id}/export?basket_revision={revision}"
-            reviewed_basket = client.get(export).json()["run"]
+            recommendations = f"{RUNS}/{run_id}/recommendations?basket_revision={revision}"
+            reviewed_basket = client.get(recommendations).json()
             portfolio, lots, wash = (
                 client.get(f"/api/v1/{endpoint}").json()
                 for endpoint in ("portfolio", "lots", "wash-sales")
@@ -844,11 +831,7 @@ def test_transition_confirmation_counts_once_and_fences_real_planning(
             )
             assert rebound.status_code == 409
             assert rebound.json()["code"] == "invalid_transition_estimate_evidence"
-            assert client.get(export).json()["run"] == reviewed_basket
-            assert (
-                client.get(f"{RUNS}/{run_id}/recommendations?basket_revision={revision}").json()
-                == reviewed_basket
-            )
+            assert client.get(recommendations).json() == reviewed_basket
             assert client.get("/api/v1/policy").json()["policy"] == policy
             assert client.get("/api/v1/portfolio").json() == portfolio
             assert client.get("/api/v1/lots").json() == lots
@@ -863,7 +846,7 @@ def test_transition_confirmation_counts_once_and_fences_real_planning(
             assert context["provisional_transition"] == winner.json()["provisional"]
             persisted = client.get(TRANSITION).json()
             assert client.delete("/api/v1/activity").status_code == 204
-            assert client.get(export).status_code == 404
+            assert client.get(recommendations).status_code == 404
     finally:
         app.state.runtime.engine.dispose()
         gate.close()
@@ -969,14 +952,15 @@ def test_transition_estimate_guards_basket_and_transition_revisions(
 
 @pytest.mark.parametrize("invalid_evidence", ["account", "frozen_bundle", "leg"])
 def test_transition_estimate_rejects_contradictory_saved_evidence(
-    app_factory: AppFactory, tmp_path: Path, invalid_evidence: str
+    app_factory: AppFactory, tmp_path: Path, plan_templates: PlanTemplates, invalid_evidence: str
 ) -> None:
-    app, client = _app(app_factory, tmp_path, "invalid-estimate.sqlite3")
-    with client:
-        opened = _open_transition(client).json()
-        basket = confirmed_basket(
-            client, client.post(RUNS, json={"request_id": str(uuid4())})
-        ).json()
+    path = tmp_path / "invalid-estimate.sqlite3"
+    plan = plan_templates.copy_to(
+        path, "invalid-estimate", lambda folder: _app(app_factory, folder, path.name)
+    )
+    opened, basket = plan.transition, plan.basket
+    app = app_factory(database_url=f"sqlite:///{path}")
+    with TestClient(app, base_url="http://localhost") as client:
         # No public write can forge these contradictions. Alter only this synthetic fixture.
         with app.state.runtime.session_factory.begin() as session:
             if invalid_evidence == "account":
@@ -1009,14 +993,19 @@ def test_transition_estimate_rejects_contradictory_saved_evidence(
     "corruption", ["comparison", "allocations", "allocation_review", "missing_proof"]
 )
 def test_transition_estimate_cannot_borrow_gain_approval(
-    app_factory: AppFactory, tmp_path: Path, corruption: str
+    app_factory: AppFactory, tmp_path: Path, plan_templates: PlanTemplates, corruption: str
 ) -> None:
-    app, client, clock = _mixed_estimate_app(app_factory, tmp_path)
-    with client:
-        opened = _open_transition(client).json()
-        accepted = start_fresh(client, clock.date())
-        basket = confirmed_basket(client, accepted).json()
-        operation_id = accepted.json()["operation_id"]
+    def build(folder: Path) -> tuple[FastAPI, TestClient]:
+        app, client, _ = _mixed_estimate_app(app_factory, folder)
+        return app, client
+
+    path = tmp_path / "transition-preview.sqlite3"
+    plan = plan_templates.copy_to(
+        path, "gain-estimate", build, trade_date=date(current_eastern_trade_date().year, 1, 1)
+    )
+    opened, basket, operation_id = plan.transition, plan.basket, plan.operation_id
+    app = app_factory(database_url=f"sqlite:///{path}")
+    with TestClient(app, base_url="http://localhost") as client:
         status = client.get(f"{OPERATIONS}/{operation_id}").json()
         payload = {
             "run_id": basket["run_id"],
@@ -1068,12 +1057,6 @@ def test_transition_estimate_cannot_borrow_gain_approval(
             f"{RUNS}/{basket['run_id']}/recommendations?basket_revision={basket['basket_revision']}"
         )
         assert review.status_code == 200
-        assert (
-            client.get(
-                f"{RUNS}/{basket['run_id']}/export?basket_revision={basket['basket_revision']}"
-            ).status_code
-            == 200
-        )
     app.state.runtime.engine.dispose()
 
 
@@ -1175,7 +1158,7 @@ def _proposed_wash_basket(request: OptimizerRequest, _report: StageReporter) -> 
     )
 
 
-def test_optimizer_http_persists_wash_notices_for_reopen_and_export(
+def test_optimizer_http_persists_wash_notices_for_reopen(
     app_factory: AppFactory, tmp_path: Path
 ) -> None:
     app, client = _app(
@@ -1323,28 +1306,6 @@ def test_optimizer_http_persists_wash_notices_for_reopen_and_export(
     with client:
         reopened = client.get(f"{path}/recommendations")
         assert reopened.json() == basket
-        exported = client.get(
-            f"{path}/export?format=json", params={"basket_revision": basket["basket_revision"]}
-        )
-        exported_json = exported.json()
-        assert exported_json["run"]["groups"] == basket["groups"]
-        assert exported_json["metadata"]["optimizer_metrics"] == metrics
-        assert exported_json["run"]["optimizer_metrics"] == metrics
-        csv_export = client.get(
-            f"{path}/export", params={"format": "csv", "basket_revision": basket["basket_revision"]}
-        )
-        assert csv_export.is_success
-        rows = list(csv.DictReader(io.StringIO(csv_export.text)))
-        assert len(rows) == 3
-        assert rows[0]["wash_history_reviews_json"] == ""
-        assert json.loads(rows[0]["optimizer_metrics_json"]) == metrics
-        trades = {(row["side"], row["broker_lot_id"]): row for row in rows[1:]}
-        for side, lot_id in (("SELL", "synthetic-loss"), ("BUY", "")):
-            row = trades[side, lot_id]
-            assert json.loads(row["wash_history_reviews_json"]) == [
-                {**notices[side], "group_id": group["group_id"]}
-            ]
-            assert row["leg_id"] == notices[side]["leg_id"]
     app.state.runtime.engine.dispose()
 
 
@@ -1362,6 +1323,10 @@ def test_cash_only_review_explains_stock_hold_and_remaining_band_need(
         (buy,) = run["consolidated_legs"]
         assert (buy["side"], buy["ticker"], buy["dependencies"]) == ("BUY", "VTI", [])
         assert buy["details"]["purpose"] == "Fund an underweight sleeve"
+        identity = {"run_id": run["run_id"], "basket_revision": run["basket_revision"]}
+        preview = client.post(f"/api/v1/orders/{buy['leg_id']}/preview", json=identity)
+        assert preview.status_code == 409
+        assert preview.json()["code"] == "stale_run_source"
         review = run["optimizer_metrics"]["allocation_review"]
         assert review["cash_only"] == review["proposed"]
         frozen = run["frozen_display_context"]["settings"]
@@ -1422,7 +1387,16 @@ def test_optimizer_http_publishes_validated_incumbent_with_incomplete_search_evi
             replacement_ticker="ITOT",
             allocation_targets=("100", "0"),
         )
-        initial = _fresh(client)
+        before_events = client.get("/api/v1/activity").json()["total"]
+        operation = terminal_operation(client, start_fresh(client, HISTORY_END))
+        assert operation["status"] == "completed"
+        assert operation["outcome"] == "validated_with_omissions"
+        assert operation["basket_revision"] is not None
+        assert client.get("/api/v1/activity").json()["total"] == before_events + 1
+        initial = client.get(
+            f"{RUNS}/{operation['result_run_id']}/recommendations",
+            params={"basket_revision": operation["basket_revision"]},
+        )
         assert initial.status_code == 200, initial.text
         run_id = initial.json()["run_id"]
         saved = client.get(f"/api/v1/optimizer/runs/{run_id}/recommendations").json()
@@ -1471,6 +1445,85 @@ def test_cash_only_recalculation_keeps_sell_groups_restorable(
             ("SELL", "VTI"),
             ("BUY", "ITOT"),
         ]
+    app.state.runtime.engine.dispose()
+
+
+@pytest.mark.parametrize("changed_inputs", [False, True])
+def test_saved_plan_adjustment_publishes_a_separate_cash_only_basket(
+    app_factory: AppFactory, tmp_path: Path, changed_inputs: bool
+) -> None:
+    today = current_eastern_trade_date()
+    app, client = _app(
+        app_factory,
+        tmp_path,
+        "saved-adjustment.sqlite3",
+        # Keep the simulated sync at the start of the Eastern day, not ahead of its completion.
+        snapshot_at=datetime.combine(today, NOW.timetz().replace(hour=5)),
+    )
+    with client:
+        activate_test_policy(client, replacement_ticker="ITOT", allocation_targets=("100", "0"))
+        opened = _open_transition(client).json()
+        original = _fresh(client, trade_date=today).json()
+        assert any(leg["side"] == "SELL" for leg in original["consolidated_legs"])
+        newer = _fresh(client, trade_date=today).json()
+        assert newer["run_id"] != original["run_id"]
+        if changed_inputs:
+            policy = client.get("/api/v1/policy").json()["policy"]
+            policy["settings"]["gain_budget_usd"] = "0"
+            assert client.put("/api/v1/policy", json=policy).is_success
+            for action, revision in (
+                ("pause", opened["revision"]),
+                ("resume", opened["revision"] + 1),
+            ):
+                assert client.post(
+                    f"{TRANSITION}/lifecycle/{action}", json={"expected_revision": revision}
+                ).is_success
+
+        path = f"{RUNS}/{original['run_id']}"
+        payload: dict[str, object] = {
+            "request_id": str(uuid4()),
+            "basket_revision": original["basket_revision"],
+            "selected_group_ids": [],
+            "save_as_new": True,
+        }
+        adjusted = confirmed_basket(client, client.post(f"{path}/selection", json=payload)).json()
+        assert adjusted["run_id"] not in {original["run_id"], newer["run_id"]}
+        assert adjusted["basket_revision"] == 1
+        assert adjusted["input_fingerprint"] == original["input_fingerprint"]
+        assert adjusted["frozen_display_context"]["transition_revision"] == opened["revision"]
+        assert (
+            client.get(
+                f"{path}/recommendations", params={"basket_revision": original["basket_revision"]}
+            ).json()
+            == original
+        )
+        (buy,) = adjusted["consolidated_legs"]
+        assert (buy["side"], buy["ticker"], buy["dependencies"]) == ("BUY", "VTI", [])
+        identity = {"run_id": adjusted["run_id"], "basket_revision": adjusted["basket_revision"]}
+        if changed_inputs:
+            preview = client.post(f"/api/v1/orders/{buy['leg_id']}/preview", json=identity)
+            assert preview.status_code == 409, preview.text
+            assert preview.json()["code"] == "stale_optimizer_input"
+        else:
+            with app.state.runtime.session_factory() as session:
+                assert (
+                    resolve_order(
+                        session, buy["leg_id"], OrderReviewInput.model_validate(identity)
+                    ).review.leg_id
+                    == buy["leg_id"]
+                )
+        budget = client.post(
+            f"{TRANSITION}/estimate-preview",
+            json={
+                **identity,
+                "transition_id": opened["provisional"]["budget"]["transition_id"],
+                "expected_transition_revision": opened["revision"],
+            },
+        )
+        if changed_inputs:
+            assert budget.json()["code"] == "stale_transition_revision"
+        else:
+            assert budget.is_success, budget.text
     app.state.runtime.engine.dispose()
 
 
@@ -1622,17 +1675,7 @@ def test_optimizer_diagnostics_persist_privately_and_report_actual_mode_and_wash
             and event["details"].get("run_id") == run_id
             for event in activity_events
         )
-        for payload in (
-            created,
-            reopened,
-            *(
-                client.get(
-                    f"/api/v1/optimizer/runs/{run_id}/export",
-                    params={"format": fmt, "basket_revision": created.json()["basket_revision"]},
-                )
-                for fmt in ("json", "csv")
-            ),
-        ):
+        for payload in (created, reopened):
             assert payload.is_success
             assert DIAGNOSTICS_KEY not in payload.text
         with app.state.runtime.session_factory() as session:
@@ -1673,12 +1716,13 @@ def test_optimizer_diagnostics_persist_privately_and_report_actual_mode_and_wash
 def test_optimizer_http_explains_fully_excluded_run_without_publishing_lot_diagnostics(
     app_factory: AppFactory, tmp_path: Path
 ) -> None:
-    lot_count = 250
+    lot_count = 13
     recent = HISTORY_END - timedelta(days=7)
     app, client = _app(
         app_factory,
         tmp_path,
         "optimizer-excluded.sqlite3",
+        holding_shares=Decimal("0.004") * lot_count,
         lots=tuple(
             lot(lot_id=f"excluded-{i}", shares=Decimal("0.004"), total_cost=Decimal(1))
             for i in range(lot_count)
@@ -1805,91 +1849,26 @@ def test_selection_retry_after_commit_and_revision_guarded_reads(
             )
             assert stale.status_code == 409
             assert stale.json()["code"] == "stale_optimizer_basket"
-            for path in ("recommendations", "export"):
-                stale_read = client.get(
-                    f"{run_path}/{path}", params={"basket_revision": first["basket_revision"]}
-                )
-                assert stale_read.status_code == 409
-            saved = client.get(
-                f"{run_path}/export", params={"basket_revision": terminal["basket_revision"]}
-            ).json()
-            assert (
-                saved["metadata"]["basket_revision"]
-                == saved["run"]["basket_revision"]
-                == terminal["basket_revision"]
+            stale_read = client.get(
+                f"{run_path}/recommendations", params={"basket_revision": first["basket_revision"]}
             )
-            assert saved["metadata"]["mode"] == saved["run"]["mode"] == "full_portfolio"
-            assert saved["run"]["batch_settings"] == {"mode": "full_portfolio", "order_limit": None}
+            assert stale_read.status_code == 409
+            saved = client.get(
+                f"{run_path}/recommendations",
+                params={"basket_revision": terminal["basket_revision"]},
+            ).json()
+            assert saved["basket_revision"] == terminal["basket_revision"]
+            assert saved["mode"] == "full_portfolio"
+            assert saved["batch_settings"] == {"mode": "full_portfolio", "order_limit": None}
             for key in (
                 "proposed_trade_date",
                 "input_fingerprint",
                 "source_checksum",
                 "policy_revision_id",
             ):
-                assert saved["run"][key] == first[key]
+                assert saved[key] == first[key]
     finally:
         app.state.runtime.engine.dispose()
-
-
-def test_export_keeps_one_snapshot_when_selection_publishes_during_read(
-    app_factory: AppFactory,
-    tmp_path: Path,
-) -> None:
-    app, client = _app(app_factory, tmp_path, "export-snapshot.sqlite3")
-    engine = app.state.runtime.engine
-    reading, resume = Event(), Event()
-
-    def pause_after_run_select(
-        _connection: Connection,
-        _cursor: object,
-        statement: str,
-        _params: object,
-        _context: object,
-        _executemany: bool,
-    ) -> None:
-        if (
-            not reading.is_set()
-            and " from optimizer_run " in f" {' '.join(statement.lower().split())} "
-        ):
-            reading.set()
-            resume.wait()
-
-    try:
-        with client:
-            activate_test_policy(client, replacement_ticker="ITOT", allocation_targets=("100", "0"))
-            original = _fresh(client).json()
-            assert any(leg["side"] == "SELL" for leg in original["consolidated_legs"])
-            path = f"{RUNS}/{original['run_id']}/export"
-            event.listen(engine, "after_cursor_execute", pause_after_run_select)
-            try:
-                with ThreadPoolExecutor(max_workers=1) as executor:
-                    exporting = executor.submit(
-                        client.get,
-                        path,
-                        params={
-                            "basket_revision": original["basket_revision"],
-                        },
-                    )
-                    exporting.add_done_callback(lambda _: reading.set())
-                    try:
-                        reading.wait()
-                        assert not exporting.done(), (
-                            "export must load the guarded run before the write"
-                        )
-                        selected = confirmed_basket(
-                            client, start_selection(client, original, [])
-                        ).json()
-                    finally:
-                        resume.set()
-                    response = exporting.result()
-            finally:
-                event.remove(engine, "after_cursor_execute", pause_after_run_select)
-            assert selected["basket_revision"] == original["basket_revision"] + 1
-            assert all(leg["side"] == "BUY" for leg in selected["consolidated_legs"])
-            assert response.is_success
-            assert response.json()["run"] == original
-    finally:
-        engine.dispose()
 
 
 def test_activity_reset_fences_active_work_and_forgets_request_ids(
@@ -2306,12 +2285,8 @@ def _candidate_with_evidence(
 ) -> OptimizerResult:
     if request.inputs.proposed_trade_date != HISTORY_END:
         return _no_trade(request, report)
-    if scenario in {"infeasible", "ready", "no_trade"}:
-        raw = (
-            _no_trade(request, report)
-            if scenario == "no_trade"
-            else _proposed_wash_basket(request, report)
-        )
+    if scenario in {"infeasible", "ready"}:
+        raw = _proposed_wash_basket(request, report)
         if scenario == "infeasible":
             return replace(
                 raw, status="infeasible", metadata=replace(raw.metadata, status="infeasible")
@@ -2323,15 +2298,11 @@ def _candidate_with_evidence(
     return replace(
         raw,
         legs=_proposed_wash_basket(request, report).legs,
-        metadata=replace(raw.metadata, comparisons=(("no_trade", "validated"),))
-        if scenario == "missing_omission"
-        else raw.metadata,
+        metadata=replace(raw.metadata, comparisons=(("no_trade", "validated"),)),
     )
 
 
-@pytest.mark.parametrize(
-    "scenario", ["infeasible", "ready", "no_trade", "missing_omission", "partial"]
-)
+@pytest.mark.parametrize("scenario", ["infeasible", "ready", "missing_omission"])
 def test_owner_requires_consistent_raw_candidate_evidence(
     app_factory: AppFactory,
     tmp_path: Path,
@@ -2353,12 +2324,6 @@ def test_owner_requires_consistent_raw_candidate_evidence(
             prior = _fresh(client, trade_date=HISTORY_END + timedelta(days=1)).json()
             before_events = client.get("/api/v1/activity").json()["total"]
             result = terminal_operation(client, start_fresh(client, HISTORY_END))
-            if scenario == "partial":
-                assert result["status"] == "completed"
-                assert result["outcome"] == "validated_with_omissions"
-                assert result["basket_revision"] is not None
-                assert client.get("/api/v1/activity").json()["total"] == before_events + 1
-                return
             assert result["status"] == "failed"
             assert result["reason"] == "optimizer_core_contract_error"
             assert result["result_run_id"] is None

@@ -6,6 +6,8 @@ import type {
 
 import {
   canonicalLegs,
+  type OrderSort,
+  proposedOrderRows,
   selectableSellGroups,
   postTradeNetLossUsd,
   selectedSellGainUsd,
@@ -182,6 +184,24 @@ const run = {
     },
   ],
 } satisfies OptimizerRecommendationsResponse;
+
+it('sorts proposed orders within each side without changing the funding sequence', () => {
+  const [first, second, buy] = canonicalLegs(run);
+  const legs = [
+    { ...first!, net_lt_realized_usd: '5', estimated_notional_usd: '9.99' },
+    { ...second!, selected_lots: second!.selected_lots.map((lot) => ({ ...lot, selected: true })) },
+    { ...buy!, ticker: 'VTI', estimated_notional_usd: '100' },
+    { ...buy!, ticker: 'BND', leg_id: 'buy-bond', sequence: 4, estimated_notional_usd: '900' },
+  ];
+  const tickers = (field: OrderSort, descending = false) =>
+    proposedOrderRows(legs, run.groups, field, descending).map(({ leg }) => leg.ticker);
+  expect(tickers('ticker')).toEqual(['AAPL', 'MSFT', 'BND', 'VTI']);
+  expect(tickers('amount', true)).toEqual(['MSFT', 'AAPL', 'BND', 'VTI']);
+  expect(tickers('gain')).toEqual(['MSFT', 'AAPL', 'VTI', 'BND']);
+  expect(tickers('gain', true)).toEqual(['AAPL', 'MSFT', 'VTI', 'BND']);
+  expect(tickers('lots', true)).toEqual(['MSFT', 'AAPL', 'VTI', 'BND']);
+  expect(tickers('plan')).toEqual(['AAPL', 'MSFT', 'VTI', 'BND']);
+});
 
 describe('recommendations selection state', () => {
   it('sums selected negative lot P/L exactly and excludes signed leg nets and unselected lots', () => {

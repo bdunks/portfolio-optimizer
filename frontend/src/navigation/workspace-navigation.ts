@@ -1,4 +1,6 @@
 import {
+  BugIcon,
+  ClipboardCheckIcon,
   HistoryIcon,
   LayoutDashboardIcon,
   ListChecksIcon,
@@ -28,5 +30,12 @@ export const workspaceLinks = [
     icon: ShieldAlertIcon,
     to: '/wash-sales',
   },
+  {
+    label: 'Reconciliation',
+    caption: 'Orders and realized gains',
+    icon: ClipboardCheckIcon,
+    to: '/reconciliation',
+  },
   { label: 'Activity', caption: 'Recent account events', icon: HistoryIcon, to: '/activity' },
+  { label: 'Debug Tools', caption: 'Inspect E*TRADE reads', to: '/debug', icon: BugIcon },
 ] as const;

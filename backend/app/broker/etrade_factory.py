@@ -10,11 +10,14 @@ import os
 from collections.abc import Callable
 from datetime import datetime
 
+from dotenv import dotenv_values
 from requests.adapters import BaseAdapter
 from sqlalchemy.orm import Session, sessionmaker
 
+from app.broker.etrade_credentials import AccessStore, system_keyring
 from app.broker.etrade_oauth import EtradeOAuthService
 from app.broker.etrade_read import EtradeReadAdapter
+from app.storage import xdg_dir
 
 
 def build_etrade_services_from_env(
@@ -24,9 +27,11 @@ def build_etrade_services_from_env(
     clock: Callable[[], datetime] | None = None,
     oauth_clock: Callable[[], datetime] | None = None,
 ) -> tuple[EtradeOAuthService, EtradeReadAdapter] | None:
-    """Compose production read services from the backend process environment."""
-    consumer_key = os.getenv("ETRADE_CONSUMER_KEY")
-    consumer_secret = os.getenv("ETRADE_CONSUMER_SECRET")
+    """Use process credentials before the user's private config file."""
+    config = xdg_dir("XDG_CONFIG_HOME", ".config") / ".env"
+    settings = {**dotenv_values(config), **os.environ}
+    consumer_key = settings.get("ETRADE_CONSUMER_KEY")
+    consumer_secret = settings.get("ETRADE_CONSUMER_SECRET")
     if (
         not consumer_key
         or not consumer_key.strip()
@@ -35,12 +40,17 @@ def build_etrade_services_from_env(
     ):
         return None
 
-    account_id_key = os.getenv("ETRADE_ACCOUNT_ID_KEY")
+    account_id_key = settings.get("ETRADE_ACCOUNT_ID_KEY")
     if account_id_key is not None and not account_id_key.strip():
         account_id_key = None
 
+    backend = system_keyring()
     oauth = EtradeOAuthService(
-        consumer_key, consumer_secret, transport=transport, clock=oauth_clock
+        consumer_key,
+        consumer_secret,
+        transport=transport,
+        clock=oauth_clock,
+        store=AccessStore(backend, consumer_key, account_id_key) if backend is not None else None,
     )
 
     try:

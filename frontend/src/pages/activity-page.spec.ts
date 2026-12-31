@@ -13,7 +13,7 @@ vi.mock('@/components/ResourceFreshnessNotice.vue', () => ({ default: { render: 
 vi.mock('@/components/WorkspacePageHeader.vue', () => ({ default: { render: () => null } }));
 vi.mock('@/components/WorkspacePagination.vue', () => ({ default: { render: () => null } }));
 
-it('renders the known Recommendation selection activity category', async () => {
+it('shows filtered audit history', async () => {
   storeRef.current = {
     activity: {
       items: [
@@ -33,7 +33,7 @@ it('renders the known Recommendation selection activity category', async () => {
     activityFilters: {
       since: null,
       until: null,
-      eventType: '',
+      eventType: 'production_recommendation_selection',
       status: '',
       correlationId: '',
       limit: 25,

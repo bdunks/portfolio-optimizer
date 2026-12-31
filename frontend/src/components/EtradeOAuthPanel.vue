@@ -60,13 +60,13 @@ const connectionHelp = computed(() => {
   }
   if (props.first) {
     if (connected.value)
-      return 'Sync to load balances, holdings, tax lots, transactions and prices.';
+      return 'Choose Sync All to load balances, holdings, tax lots, transactions and prices.';
     if (status.value.status === 'expired')
       return 'Authorization expired. Reconnect, then sync your portfolio.';
     return 'Authorize read-only access, then sync your portfolio. Connecting does not start a sync.';
   }
   if (connected.value)
-    return 'Sync Portfolio updates balances, positions, tax lots, transactions and quotes.';
+    return 'Sync All updates balances, positions, tax lots, transactions and quotes. Holdings updates balances, positions and tax lots. Transactions updates transaction history.';
   return 'Connect to update from E*TRADE. Connecting does not change the saved portfolio.';
 });
 const authorizeLabel = computed(() =>
@@ -153,7 +153,7 @@ async function verifyAuthorization() {
     await store.verifyEtradeAuth(submittedVerifier);
     clearVerifier();
     notice.value = props.first
-      ? 'E*TRADE is connected. Sync Portfolio is ready.'
+      ? 'E*TRADE is connected. Sync actions are available.'
       : 'Reconnected. Portfolio data is unchanged.';
     await focusNextAction();
   } catch {

@@ -12,7 +12,7 @@ import pytest
 from alembic import command
 from alembic.config import Config
 from fastapi.testclient import TestClient
-from sqlalchemy import Connection, Engine, text
+from sqlalchemy import Connection, Engine, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -29,6 +29,8 @@ from app.db.models import (
     ExposureListing,
     OptimizerOperation,
     OptimizerRun,
+    OrderIntent,
+    OrderTicketLot,
     Policy,
     PolicyAllowedSecurity,
     PolicySleeve,
@@ -463,11 +465,6 @@ def test_retirement_upgrade_preserves_financial_state_and_phase_c_review(tmp_pat
                     "us_sleeve_whole_portfolio_pct"
                 ]
             }
-            exported = client.get(f"{endpoint}/export", params={"basket_revision": 3})
-            assert exported.status_code == 200, exported.text
-            assert exported.json()["run"] == body
-            stale = client.get(f"{endpoint}/export", params={"basket_revision": 2})
-            assert stale.status_code == 409
     finally:
         engine.dispose()
 
@@ -489,7 +486,7 @@ def test_transition_upgrade_preserves_mode_bearing_basket_without_backfilling(
                         id=1,
                         broker_account_id_key="synthetic-d3-upgrade",
                         display_name="Test",
-                        cash_usd=Decimal("42.125"),
+                        cash_usd=Decimal("123.456789012345678901"),
                         settled_buying_power_usd=Decimal("40.125"),
                         as_of=inputs.account.as_of,
                     ),
@@ -517,15 +514,20 @@ def test_transition_upgrade_preserves_mode_bearing_basket_without_backfilling(
             )
             assert connection.scalar(text("SELECT count(*) FROM managed_transition")) == 0
             assert connection.scalar(text("SELECT ytd_realized_st_usd FROM policy")) == "-14.125"
-            assert connection.scalar(text("SELECT cash_usd FROM account")) == "42.125"
+            assert (
+                connection.scalar(text("SELECT broker_account_id_key FROM account"))
+                == "synthetic-d3-upgrade"
+            )
+            assert (
+                connection.scalar(text("SELECT cash_usd FROM account")) == "123.456789012345678901"
+            )
+            assert connection.scalar(text("SELECT count(*) FROM order_intent")) == 0
         with TestClient(create_app(AppOverrides(database_url=url))) as client:
             assert client.get("/api/v1/transition").json()["status"] == "not_started"
-            result = client.get("/api/v1/optimizer/runs/d2-saved/export?basket_revision=1")
+            result = client.get("/api/v1/optimizer/runs/d2-saved/recommendations?basket_revision=1")
             assert result.status_code == 200, result.text
-            assert result.json()["metadata"]["input_fingerprint"] == fingerprint
-            assert (
-                result.json()["metadata"]["frozen_display_context"]["transition_revision"] is None
-            )
+            assert result.json()["input_fingerprint"] == fingerprint
+            assert result.json()["frozen_display_context"]["transition_revision"] is None
     finally:
         engine.dispose()
 
@@ -538,7 +540,8 @@ def test_sync_operation_upgrade_preserves_generation_without_inventing_omissions
         _upgrade_schema(engine, "0011_managed_transition")
         with engine.begin() as connection:
             connection.exec_driver_sql(
-                "INSERT INTO sync_state (id, current_generation, coverage, complete) VALUES (1, 7, '{}', 1)"
+                """INSERT INTO sync_state (id, current_generation, coverage, complete)
+                VALUES (1, 7, '{"transactions":true}', 1)"""
             )
         upgrade_database(engine)
         with Session(engine) as session:
@@ -546,6 +549,150 @@ def test_sync_operation_upgrade_preserves_generation_without_inventing_omissions
             assert state.current_generation == 7
             assert state.complete
             assert state.omitted_tickers is None
+            assert state.coverage == {"transactions": True}
+            assert session.scalar(text("SELECT count(*) FROM order_lot_contribution")) == 0
+    finally:
+        engine.dispose()
+
+
+def test_order_budget_repair_upgrades_early_0014_schema(tmp_path: Path) -> None:
+    engine = create_database_engine(f"sqlite:///{tmp_path / 'early-order-budget.sqlite3'}")
+    try:
+        _upgrade_schema(engine, "0014_order_budget")
+        # Recreate the original 0014 shape without changing its Alembic stamp.
+        with engine.begin() as connection:
+            for column in ("positive_st_hold_usd", "positive_lt_hold_usd"):
+                connection.exec_driver_sql(f"ALTER TABLE order_intent DROP COLUMN {column}")
+            for column in ("planned_term", "planned_positive_usd"):
+                connection.exec_driver_sql(f"ALTER TABLE order_ticket_lot DROP COLUMN {column}")
+
+        upgrade_database(engine)
+
+        with Session(engine) as session:
+            assert session.scalars(select(OrderIntent)).all() == []
+            assert session.scalars(select(OrderTicketLot)).all() == []
+    finally:
+        engine.dispose()
+
+
+def test_reconciliation_upgrade_repairs_early_0021(tmp_path: Path) -> None:
+    engine = create_database_engine(f"sqlite:///{tmp_path / 'early-reconciliation.sqlite3'}")
+    try:
+        _upgrade_schema(engine, "0021_reconciled_sale")
+        with engine.begin() as connection:
+            connection.exec_driver_sql("ALTER TABLE reconciled_sale DROP COLUMN accepted_at")
+        upgrade_database(engine)
+        with engine.connect() as connection:
+            assert connection.exec_driver_sql("SELECT accepted_at FROM reconciled_sale").all() == []
+    finally:
+        engine.dispose()
+
+
+def test_existing_sync_operations_default_to_all(tmp_path: Path) -> None:
+    engine = create_database_engine(f"sqlite:///{tmp_path / 'sync-scope.sqlite3'}")
+    try:
+        _upgrade_schema(engine, "0015_repair_order_budget")
+        with engine.begin() as connection:
+            connection.exec_driver_sql(
+                "INSERT INTO sync_operation (id, correlation_id, status) VALUES ('old', 'request', 'completed')"
+            )
+        upgrade_database(engine)
+        with engine.connect() as connection:
+            assert (
+                connection.scalar(text("SELECT scope FROM sync_operation WHERE id = 'old'"))
+                == "all"
+            )
+    finally:
+        engine.dispose()
+
+
+def test_order_ticket_upgrade_preserves_existing_lots_without_requiring_quotes(
+    tmp_path: Path,
+) -> None:
+    engine = create_database_engine(f"sqlite:///{tmp_path / 'ticket-quote.sqlite3'}")
+    try:
+        _upgrade_schema(engine, "0016_sync_scope")
+        with Session(engine) as session, session.begin():
+            session.add(
+                Account(
+                    broker_account_id_key="synthetic",
+                    display_name="Test",
+                    cash_usd=Decimal(0),
+                    settled_buying_power_usd=Decimal(0),
+                    as_of=datetime.now(UTC),
+                )
+            )
+            session.flush()
+            session.execute(
+                text("""
+                INSERT INTO order_ticket (
+                    client_order_id, account_key, transition_id, transition_revision, run_id,
+                    basket_revision, leg_id, session_id, side, ticker, shares, estimated_unit_price_usd,
+                    estimated_notional_usd, quote_as_of, proposed_trade_date, cash_usd,
+                    settled_buying_power_usd, review_digest
+                ) VALUES ('client', 'synthetic', 'transition', 1, 'run', 1, 'leg', 'login', 'SELL',
+                    'AAA', '1', '10', '10', '2026-01-01 12:00:00', '2026-01-01', '0', '0', 'digest')
+            """)
+            )
+            session.execute(
+                text(
+                    "INSERT INTO order_ticket_lot (client_order_id, lot_id, shares) VALUES ('client', '101', '1')"
+                )
+            )
+            bundle = {
+                "transition_budget": {"transition_id": "transition"},
+                "lots": [
+                    {
+                        "ticker": "AAA",
+                        "broker_lot_id": "101",
+                        "shares": "3",
+                        "broker_total_cost_usd": "10",
+                        "acquired_date": "2024-02-01",
+                    }
+                ],
+            }
+            fingerprint = _fingerprint_bundle(bundle)
+            session.add(
+                OptimizerRun(
+                    id="run",
+                    policy_revision_id="policy",
+                    source_generation=1,
+                    as_of=datetime.now(UTC),
+                    status="COMPLETE",
+                    metrics={"basket_revision": 1},
+                    input_fingerprint=fingerprint,
+                    frozen_input_bundle={**bundle, "input_fingerprint": fingerprint},
+                )
+            )
+            session.execute(
+                text(
+                    """INSERT INTO order_preview (client_order_id, preview_id, observed_at, evidence, binding) VALUES ('client','123','2026-01-01 12:00:00','{}','binding')"""
+                )
+            )
+            session.execute(
+                text("""
+                INSERT INTO order_intent (client_order_id, request_id, claimed_at,
+                    gross_gain_hold_usd, positive_st_hold_usd, positive_lt_hold_usd, tax_hold_usd)
+                VALUES ('client','req','2026-01-01 12:01:00','0','0','0','0')
+            """)
+            )
+        upgrade_database(engine)
+        with engine.connect() as connection:
+            assert connection.execute(
+                text("SELECT request_id, rejection FROM order_intent")
+            ).one() == ("req", None)
+            assert connection.execute(
+                text("SELECT acquired_date, adjusted_basis_usd FROM order_ticket_lot")
+            ).one() == ("2024-02-01", "10/3")
+            assert (
+                connection.scalar(
+                    text("""
+                SELECT quote_as_of FROM order_ticket JOIN order_ticket_lot USING(client_order_id)
+                WHERE lot_id = '101'
+            """)
+                )
+                == "2026-01-01 12:00:00"
+            )
     finally:
         engine.dispose()
 
@@ -562,14 +709,26 @@ def test_fresh_migration_schema_matches_current_sqlalchemy_metadata(tmp_path: Pa
         migrated_schema.pop(("table", "current_tax_lot"))
         reference_schema.pop(("table", "current_tax_lot"))
         # SQLite appends nullable columns with different whitespace in sqlite_master.
-        for table in ("sync_state", "current_quote", "policy"):
+        for table in (
+            "sync_state",
+            "current_quote",
+            "policy",
+            "sync_operation",
+            "order_ticket_lot",
+            "order_intent",
+        ):
             key = ("table", table)
             assert migrated_schema.pop(key).split() == reference_schema.pop(key).split()
+        # SQLite quotes the table name when Alembic renames a rebuilt table.
+        key = ("table", "order_ticket")
+        migrated_schema[key] = migrated_schema[key].replace(
+            'CREATE TABLE "order_ticket"', "CREATE TABLE order_ticket"
+        )
         assert migrated_schema == reference_schema
         with migrated.connect() as connection:
             assert (
                 connection.scalar(text("SELECT version_num FROM alembic_version"))
-                == "0012_sync_operation"
+                == "0022_repair_reconciled_sale"
             )
             lot_columns = {
                 str(row[1])
@@ -1038,7 +1197,7 @@ def test_alembic_cli_uses_private_protected_engine_and_environment_url(tmp_path:
             assert connection.scalar(text("PRAGMA busy_timeout")) == 5000
             assert (
                 connection.scalar(text("SELECT version_num FROM alembic_version"))
-                == "0012_sync_operation"
+                == "0022_repair_reconciled_sale"
             )
     finally:
         engine.dispose()

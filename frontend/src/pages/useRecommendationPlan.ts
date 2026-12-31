@@ -16,8 +16,6 @@ export function useRecommendationPlan(store: ReturnType<typeof useWorkspaceStore
       activePolicy: store.activePolicy,
       resourceFreshness: store.resourceFreshness,
       resourceReadsPending: store.workspaceResourceLoadPending,
-      syncPending:
-        store.actionState.syncPortfolio.pending || store.actionState.refreshPrices?.pending,
       runPending: store.actionState.runOptimizer.pending,
       openSavedRunPending: store.actionState.openSavedRun.pending,
     }),
@@ -43,7 +41,6 @@ export function useRecommendationPlan(store: ReturnType<typeof useWorkspaceStore
       runPresentation.value.currentRunMatches &&
       store.currentRunView === 'current' &&
       !workspaceReadiness.value.unclassifiedHoldings &&
-      !store.actionState.syncPortfolio.pending &&
       !planBusy.value &&
       !runPresentation.value.reviewMutationPending &&
       linkageValid.value,
@@ -57,11 +54,11 @@ export function useRecommendationPlan(store: ReturnType<typeof useWorkspaceStore
   });
   const planStatus = computed(() => {
     if (!canReviewPlan.value)
-      return 'Run provenance or recommendation linkage could not be verified. Totals, order review and adjustments are unavailable. Reopen the plan from Activity or check Technical details.';
+      return 'Run provenance or recommendation linkage could not be verified. Totals, order preview and adjustments are unavailable. Reopen the plan from Activity or check Technical details.';
     if (planBusy.value)
       return 'The last confirmed revision is read-only while a request is unresolved. Plan totals and analysis are withheld.';
     if (runPresentation.value.state === 'saved')
-      return 'Historical saved run · frozen API context · read-only. This is not the current portfolio plan.';
+      return 'Saved plan · frozen inputs. This is not the current portfolio plan.';
     if (runPresentation.value.state === 'stale')
       return 'This plan is stale and read-only. Returned values are not current portfolio recommendations.';
     return 'Current API-confirmed plan';

@@ -9,19 +9,13 @@ import {
   recommendationPolicyComparisonPlans,
   recommendationReviewFixture,
 } from './recommendation-review-fixture';
-import { estimatePreview } from './transition-fixture';
 
 export async function prepareRecommendationReview(
   example: Parameters<typeof recommendationReviewFixture>[0],
   view: 'current' | 'saved' = 'current',
-  withChecklist = false,
   comparison: 'scope' | 'policy' | null = null,
 ) {
   const { run, portfolio, policy } = recommendationReviewFixture(example);
-  if (withChecklist) {
-    run.frozen_display_context.provisional_transition = estimatePreview.before;
-    run.frozen_display_context.transition_revision = estimatePreview.transition_revision;
-  }
   // Typed display evidence for the comparison study, not a solver result or a live source.
   const comparisons =
     comparison === 'policy'

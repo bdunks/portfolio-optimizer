@@ -1,10 +1,7 @@
-"""Phase C revisions and exports against a small, isolated current-state book."""
+"""Phase C revisions against a small, isolated current-state book."""
 
 from __future__ import annotations
 
-import csv
-import io
-import json
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -115,7 +112,7 @@ def _publish_ivv(sessions: sessionmaker[Session], path: Path, as_of: datetime, t
 @pytest.mark.parametrize(
     ("mode", "cap", "orders"), [("orders_20", 20, 20), ("full_portfolio", None, 21)]
 )
-def test_real_mode_round_trips_frozen_review_and_exports(
+def test_real_mode_round_trips_frozen_review(
     app_factory: AppFactory,
     tmp_path: Path,
     mode: OptimizerMode,
@@ -206,21 +203,5 @@ def test_real_mode_round_trips_frozen_review_and_exports(
                 client.get("/api/v1/optimizer/operations/active").json()["starts_available"] is True
             )
             assert client.get(f"{run_path}/recommendations", params=guard).json() == basket
-            exported = client.get(f"{run_path}/export", params=guard).json()
-            assert exported["run"] == basket
-            csv_response = client.get(f"{run_path}/export", params={**guard, "format": "csv"})
-            assert csv_response.is_success
-            header, *rows = list(csv.DictReader(io.StringIO(csv_response.text)))
-            assert header["prices_updated_at"] == basket["prices_updated_at"]
-            assert json.loads(header["batch_settings_json"]) == basket["batch_settings"]
-            assert json.loads(header["optimizer_metrics_json"]) == metrics
-            assert (
-                json.loads(header["frozen_display_context_json"])
-                == basket["frozen_display_context"]
-            )
-            assert int(header["orders_count"]) == orders
-            (csv_buy,) = [row for row in rows if row["side"] == "BUY"]
-            assert json.loads(csv_buy["dependencies"]) == buy["dependencies"]
-            assert csv_buy["estimated_notional_usd"] == buy["estimated_notional_usd"]
     finally:
         runtime.engine.dispose()

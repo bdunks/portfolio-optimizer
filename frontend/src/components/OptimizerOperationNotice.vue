@@ -69,7 +69,7 @@ const message = computed(() => {
   if (operationMessage.value) return operationMessage.value;
   if (store.optimizerOperationPending) return 'Preparing optimizer operation';
   if (store.optimizerStartsAvailable === false) {
-    return 'Optimizer starts and plan adjustments are unavailable. Saved plans can still be opened and exported.';
+    return 'Optimizer starts and plan adjustments are unavailable. Saved plans can still be opened.';
   }
   return store.optimizerStartsAvailable === null ? 'Checking optimizer availability' : null;
 });

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-import os
+import logging
 from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
 from datetime import datetime
@@ -16,7 +16,9 @@ from fastapi.responses import JSONResponse
 from starlette.middleware.base import RequestResponseEndpoint
 from starlette.responses import Response
 
+from app.broker.debug_reads import Recorder, debug_router
 from app.broker.etrade_factory import build_etrade_services_from_env
+from app.broker.etrade_read import EtradeReadAdapter
 from app.db.migrate import upgrade_database
 from app.db.session import create_database_engine, database_owner, make_session_factory
 from app.dependencies import AppOverrides, AppRuntime
@@ -39,6 +41,7 @@ from app.services.market_data import VanguardFundConfig
 from app.services.optimizer_operations import OptimizerOperations, prepare_operation
 from app.services.optimizer_review import validate_review
 from app.services.sync_operations import SyncOperations
+from app.storage import storage
 
 DEFAULT_ORIGINS = [
     "http://localhost:9000",
@@ -121,14 +124,16 @@ def create_app(overrides: AppOverrides | None = None) -> FastAPI:
     """Create an app; environment E*TRADE composition is opt-in except for bare defaults."""
     configuration = overrides or AppOverrides()
     use_environment_etrade = overrides is None or configuration.use_environment_etrade
-    db_url = configuration.database_url or os.getenv(
-        "PORTFOLIO_DATABASE_URL", "sqlite:///data/portfolio.sqlite3"
-    )
+    paths = storage()
+    db_url = configuration.database_url or paths.database_url()
     cors_origins = (
         DEFAULT_ORIGINS if configuration.allowed_origins is None else configuration.allowed_origins
     )
     engine = configuration.engine
     broker = configuration.broker
+    recorder = Recorder(paths.recordings)
+    if isinstance(broker, EtradeReadAdapter):
+        broker.recorder = recorder
     publication_hook = configuration.publication_hook
     etrade_oauth = configuration.etrade_oauth
     exposure_sources = (
@@ -163,6 +168,7 @@ def create_app(overrides: AppOverrides | None = None) -> FastAPI:
         owned_exposure_client = True
 
     runtime = AppRuntime(
+        worktree_snapshot=paths.snapshot,
         engine=db_engine,
         session_factory=sessions,
         broker=broker,
@@ -180,6 +186,12 @@ def create_app(overrides: AppOverrides | None = None) -> FastAPI:
     async def lifespan(application: FastAPI) -> AsyncGenerator[None]:
         nonlocal broker, etrade_oauth
         with database_owner(db_engine):
+            logging.getLogger("uvicorn.error").info(
+                "Storage: %s",
+                "worktree snapshot (live placement disabled)"
+                if paths.snapshot
+                else "shared defaults or explicit overrides",
+            )
             runtime.optimizer_operations = optimizer_owner()
             runtime.sync_operations = SyncOperations(sessions)
             try:
@@ -195,6 +207,7 @@ def create_app(overrides: AppOverrides | None = None) -> FastAPI:
                     )
                     if etrade_services is not None:
                         etrade_oauth, broker = etrade_services
+                        broker.recorder = recorder
                         runtime.broker = broker
                         runtime.broker_mode = getattr(broker, "mode", "unavailable")
                         runtime.etrade_oauth = etrade_oauth
@@ -239,6 +252,8 @@ def create_app(overrides: AppOverrides | None = None) -> FastAPI:
                 response.headers["X-Correlation-ID"] = correlation_id
                 return response
         response = await call_next(request)
+        if request.url.path.startswith("/api/v1/debug"):
+            response.headers["Cache-Control"] = "no-store"
         response.headers["X-Correlation-ID"] = correlation_id
         return response
 
@@ -351,6 +366,8 @@ def create_app(overrides: AppOverrides | None = None) -> FastAPI:
     application.include_router(transition.router)
     application.include_router(auth.router)
     application.include_router(orders.router)
+    application.include_router(orders.debug_router)
+    application.include_router(debug_router(recorder))
 
     return application
 

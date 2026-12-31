@@ -256,25 +256,30 @@ export function createWorkspaceReviewController({
       const result = await client.getRecommendations(runId, revision);
       if (version !== observation || state.operationId !== id) return;
       const previous = currentRun.value;
+      const fork =
+        response.kind === 'selection' &&
+        response.source_run_id !== null &&
+        runId !== response.source_run_id;
       if (
         response.kind === 'selection' &&
-        (!replacementMatchesObservedResources(result) ||
+        ((fork ? revision !== 1 : !replacementMatchesObservedResources(result)) ||
           (response.outcome !== 'validated' && response.outcome !== 'no_beneficial_trades') ||
-          result.run_id !== response.source_run_id ||
+          response.source_run_id === null ||
           result.mode !== response.mode ||
           result.proposed_trade_date !== response.proposed_trade_date ||
           result.constraints_satisfied !== true ||
           !hasValidRunLinkage(result) ||
-          (previous?.run_id === runId &&
-            (state.currentRunView === 'stale' ||
-              revision <= previous.basket_revision ||
+          (previous?.run_id === response.source_run_id &&
+            ((!fork &&
+              (state.currentRunView === 'stale' || revision <= previous.basket_revision)) ||
               result.mode !== previous.mode ||
               result.input_fingerprint !== previous.input_fingerprint)))
       ) {
         release(id);
-        markCurrentRunStale();
-        state.operationNotice =
-          'The selection result could not be confirmed as current. The last confirmed basket was not replaced.';
+        if (!fork) markCurrentRunStale();
+        state.operationNotice = fork
+          ? 'The adjusted saved plan could not be verified. The original plan is still open.'
+          : 'The selection result could not be confirmed as current. The last confirmed basket was not replaced.';
         return;
       }
       if (result.run_id !== runId || result.basket_revision !== revision) {
@@ -288,7 +293,11 @@ export function createWorkspaceReviewController({
       }
       if (showOperationResult) {
         currentRun.value = result;
-        state.currentRunView = replacementMatchesObservedResources(result) ? 'current' : 'stale';
+        state.currentRunView = fork
+          ? 'saved'
+          : replacementMatchesObservedResources(result)
+            ? 'current'
+            : 'stale';
       }
     }
     release(id);
@@ -461,16 +470,16 @@ export function createWorkspaceReviewController({
 
   function recalculateSelection({ selected_group_ids }: SelectionIntent) {
     const run = currentRun.value;
-    if (!run || state.currentRunView !== 'current') {
-      return Promise.reject(
-        new ApiError('no_current_run', 'A current confirmed basket is required'),
-      );
+    const saveAsNew = state.currentRunView === 'saved';
+    if (!run || (!saveAsNew && state.currentRunView !== 'current')) {
+      return Promise.reject(new ApiError('no_current_run', 'A confirmed basket is required'));
     }
     return start('recalculateSelection', (request_id) =>
       client.recalculateSelection(run.run_id, {
         request_id,
         basket_revision: run.basket_revision,
         selected_group_ids: [...selected_group_ids],
+        ...(saveAsNew ? { save_as_new: true } : {}),
       }),
     );
   }

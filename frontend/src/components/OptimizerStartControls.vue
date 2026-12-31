@@ -108,8 +108,7 @@ async function runOptimizer(): Promise<void> {
       </template>
     </p>
     <p v-if="overview" class="optimizer-hint text-xs text-muted-foreground">
-      Uses local holdings and prices. Activity since the last sync may be missing. No orders are
-      placed.
+      Uses saved holdings and prices. No orders are placed.
     </p>
     <PortfolioDataTimes
       v-if="store.portfolio?.status === 'ready' && (!overview || active)"
@@ -120,8 +119,7 @@ async function runOptimizer(): Promise<void> {
     />
     <p v-if="active && store.transitionPlanningAvailable" class="m-0 text-xs text-muted-foreground">
       Replanning uses current local inputs and the transition's latest counted estimates. Without
-      changes the same plan may return. After external trades, sync before planning again to refresh
-      holdings, lots, and cash. Sync is recommended, not required.
+      changes the same plan may return.
     </p>
     <p v-if="verifiedTransition?.planning_block_reason" role="status" class="m-0 text-sm">
       {{

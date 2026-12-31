@@ -36,6 +36,49 @@ export type AllocationWeightsResponse = {
   "sleeve_weights_pct": Record<string, string>;
 };
 
+export type BrokerOrder = {
+  "order_id": string;
+  "order_type": string;
+  "messages": Array<string>;
+  "details": Array<BrokerOrderDetail>;
+};
+
+export type BrokerOrderDetail = {
+  "status": string;
+  "messages": Array<string>;
+  "legs": Array<BrokerOrderLeg>;
+  "order_number"?: string | null;
+  "order_value"?: string | null;
+  "placed_at"?: string | null;
+  "executed_at"?: string | null;
+};
+
+export type BrokerOrderLeg = {
+  "symbol": string;
+  "security_type": string;
+  "action": string;
+  "ordered": string | null;
+  "filled": string | null;
+  "average_price": string | null;
+  "progress": string;
+  "estimated_commission"?: string | null;
+  "estimated_fees"?: string | null;
+};
+
+export type BrokerPreviewTerms = {
+  "preview_time": string | null;
+  "market_session": "REGULAR";
+  "execution_date": string | null;
+  "estimated_order_value_usd": string | null;
+  "estimated_commission_usd": string | null;
+  "estimated_fees_usd": string | null;
+  "estimated_total_usd"?: string | null;
+  "estimated_net_usd": string | null;
+  "messages": Array<string>;
+  "disclosures": Array<string>;
+  "blockers": Array<string>;
+};
+
 export type CoverageResponse = {
   "positions": boolean;
   "lots": boolean;
@@ -129,6 +172,60 @@ export type FrozenRunDisplayContextResponse = {
   "unavailable_reason": string | null;
 };
 
+export type FundingCheckResponse = {
+  "ticker": string;
+  "listing": OrderCheckResponse;
+  "investable_cash_usd": string;
+  "settled_buying_power_usd": string;
+  "open_order_cash_usd": string | null;
+  "withheld_purchase_power_usd": string | null;
+  "withheld_withdrawal_usd": string | null;
+  "unsettled_cash_usd": string | null;
+  "cash_call_usd": string | null;
+  "balance_as_of": string | null;
+  "balance_observed_at": string;
+  "quote_observed_at": string;
+  "quote_as_of": string | null;
+  "quote_status": string | null;
+  "last_trade_usd": string | null;
+  "quote_quality": "good" | "missing" | "unusable";
+};
+
+export type GainDifference = {
+  "key": string;
+  "ticker": string;
+  "sold": string;
+  "lots": Array<ReportLot>;
+  "comparison": Array<LotComparison>;
+  "counted": string | null;
+  "reported": string;
+  "gross_delta": string;
+  "short_delta": string;
+  "long_delta": string;
+};
+
+export type GainReview = {
+  "revision": number;
+  "start": string;
+  "through": string;
+  "account_suffix": string;
+  "differences": Array<GainDifference>;
+  "matched": number;
+  "projected": TransitionBudgetResponse;
+  "gross_delta": string;
+  "short_delta": string;
+  "long_delta": string;
+  "tax_delta": string | null;
+  "has_estimates": boolean;
+};
+
+export type GainReviewInput = {
+  "report": string;
+  "expected_revision"?: number | null;
+  "selected"?: Array<string>;
+  "accept"?: boolean;
+};
+
 export type GroupImpactResponse = {
   "wash_status": string;
   "selected_sell_lots_count": number;
@@ -147,6 +244,13 @@ export type HealthResponse = {
   "broker_mode": string;
   "live_broker_enabled": false;
   "order_submission_enabled": false;
+  "worktree_snapshot"?: boolean;
+};
+
+export type InspectedLot = {
+  "lot_id": string;
+  "acquired_date": string;
+  "remaining": string;
 };
 
 export type LotCacheStatusResponse = {
@@ -163,6 +267,14 @@ export type LotCacheStatusResponse = {
   "covered_position_count": number;
   "lot_count": number;
   "quantity_coverage_complete": boolean;
+};
+
+export type LotComparison = {
+  "acquired": string | null;
+  "cost_per_share": string | null;
+  "app_shares": string;
+  "broker_shares": string;
+  "difference": string;
 };
 
 export type LotPageResponse = {
@@ -206,6 +318,12 @@ export type ManagedTransitionResponse = {
   "provisional": TransitionBudgetResponse | null;
 };
 
+export type ObservedFill = {
+  "executed_at": string | null;
+  "shares": string;
+  "price": string | null;
+};
+
 export type OpeningTaxFacts = {
   "short_term_tax_rate": string | null;
   "long_term_tax_rate": string | null;
@@ -223,35 +341,9 @@ export type OperationAccepted = {
   "status_url": string;
 };
 
-export type OperationRequest = {
-  "request_id": string;
-};
-
 export type OptimizerActiveOperationResponse = {
   "starts_available": boolean;
   "operation": OptimizerOperationResponse | null;
-};
-
-export type OptimizerExportJSONResponse = {
-  "metadata": OptimizerExportMetadataResponse;
-  "run": OptimizerRecommendationsResponse;
-};
-
-export type OptimizerExportMetadataResponse = {
-  "run_id": string;
-  "basket_revision": number;
-  "mode"?: "orders_20" | "full_portfolio" | null;
-  "policy_revision_id": string;
-  "source_generation": number;
-  "as_of": string;
-  "proposed_trade_date": string | null;
-  "solver_version": string;
-  "actionable": false;
-  "input_fingerprint": string | null;
-  "source_checksum": string | null;
-  "warnings": Array<string>;
-  "frozen_display_context": FrozenRunDisplayContextResponse;
-  "optimizer_metrics"?: Record<string, JSONValue>;
 };
 
 export type OptimizerOperationResponse = {
@@ -316,6 +408,150 @@ export type OptimizerSelectionInput = {
   "request_id": string;
   "basket_revision": number;
   "selected_group_ids": Array<string>;
+  "save_as_new"?: boolean;
+};
+
+export type OrderActivityResponse = {
+  "order_id": string;
+  "listing": OrderCheckResponse;
+  "observed_at": string;
+  "start_date": string;
+  "end_date": string;
+  "transaction_count": number;
+  "missing_order_numbers": number;
+  "excluded_before_start": number;
+  "unlinked_trades": Array<OrderTransaction>;
+  "comparisons": Array<OrderTransaction>;
+  "evidence_notices": Array<string>;
+  "fills_observed_at": string;
+  "fills": Array<ObservedFill>;
+  "fill_total": string | null;
+  "fill_status": "pending" | "consistent" | "conflict";
+  "linked_shares": string | null;
+  "cumulative_shares": string | null;
+};
+
+export type OrderApproval = {
+  "approval_token": string;
+  "request_id": string;
+  "confirm": boolean;
+};
+
+export type OrderCheckResponse = {
+  "observed_at": string;
+  "orders": Array<BrokerOrder>;
+  "messages": Array<string>;
+  "budget_changed"?: boolean;
+};
+
+export type OrderLot = {
+  "lot_id": string;
+  "shares": string;
+};
+
+export type OrderPreviewResponse = {
+  "approval_token"?: string | null;
+  "review": OrderReviewResponse;
+  "broker": BrokerPreviewTerms;
+  "observed_at": string;
+  "expires_at": string | null;
+  "blockers": Array<string>;
+};
+
+export type OrderReceipt = {
+  "broker_order_id": string | null;
+};
+
+export type OrderReceiptLink = {
+  "run_id": string;
+  "basket_revision": number;
+  "leg_id": string;
+  "claimed_at": string;
+  "broker_order_id": string;
+  "placed_at": string;
+  "confirmed_placement": boolean;
+};
+
+export type OrderReservationDeletion = {
+  "run_id": string;
+  "basket_revision": number;
+  "leg_id": string;
+  "claimed_at": string;
+  "confirmed_not_placed": boolean;
+};
+
+export type OrderReviewInput = {
+  "run_id": string;
+  "basket_revision": number;
+};
+
+export type OrderReviewResponse = {
+  "side": "BUY" | "SELL";
+  "lots": Array<OrderLot>;
+  "estimated_gain_usd": string | null;
+  "run_id": string;
+  "basket_revision": number;
+  "leg_id": string;
+  "ticker": string;
+  "shares": string;
+  "estimated_unit_price_usd": string;
+  "estimated_notional_usd": string;
+  "quote_as_of": string | null;
+  "quote_status": string | null;
+  "proposed_trade_date": string;
+  "cash_usd": string;
+  "settled_buying_power_usd": string;
+};
+
+export type OrderSaleAccounting = {
+  "accounted_shares": string;
+  "verified_gross_gain_usd": string;
+  "verified_net_gain_usd": string;
+  "outstanding_gain_hold_usd": string;
+};
+
+export type OrderSubmission = {
+  "run_id": string;
+  "basket_revision": number;
+  "leg_id": string;
+  "side": "BUY" | "SELL";
+  "ticker": string;
+  "shares": string;
+  "claimed_at": string;
+  "broker_order_id": string | null;
+  "receipt_at": string | null;
+  "status": string;
+  "filled": string | null;
+  "observed_at": string | null;
+  "notices": Array<string>;
+  "sale_accounting"?: OrderSaleAccounting | null;
+  "can_delete_reservation"?: boolean;
+  "rejection_code"?: number | string | null;
+  "rejection_message"?: string | null;
+};
+
+export type OrderTransaction = {
+  "transaction_id": string;
+  "order_no": string | null;
+  "comparison": "order number" | "order ID only" | "ambiguous" | "unlinked" | "verified";
+  "detail": TransactionDetailEvidence | null;
+  "trade_date": string;
+  "post_date": string | null;
+  "settlement_date": string | null;
+  "shares": string | null;
+  "transaction_type": string | null;
+  "ticker": string | null;
+  "amount_usd": string | null;
+  "reported_price": string | null;
+  "reported_fee": string | null;
+};
+
+export type PlanLotResponse = {
+  "broker_lot_id": string;
+  "acquired_date": string;
+  "available_shares": string;
+  "cost_per_share_usd": string;
+  "st_lt": "ST" | "LT";
 };
 
 export type PolicyDocument = {
@@ -415,7 +651,9 @@ export type PortfolioReadyResponse = {
   "positions_market_value_usd": string | null;
   "portfolio_total_usd": string | null;
   "prices_updated_at"?: string | null;
+  "unrefreshed_tickers"?: Array<string>;
   "unpriced_tickers"?: Array<string>;
+  "unpriced_candidates"?: Array<string>;
   "position_count": number;
   "positions": Array<PositionResponse>;
   "unassigned_tickers": Array<string>;
@@ -424,6 +662,16 @@ export type PortfolioReadyResponse = {
   "allocation": AllocationResponse;
   "current_sleeves"?: Array<CurrentSleeveResponse> | null;
   "us_transition": USTransitionResponse | null;
+};
+
+export type PositionCheckResponse = {
+  "ticker": string;
+  "position_id": string;
+  "position_quantity": string;
+  "position_as_of": string;
+  "lots_observed_at": string;
+  "lots": Array<InspectedLot>;
+  "open_orders": OrderCheckResponse;
 };
 
 export type PositionResponse = {
@@ -439,7 +687,8 @@ export type PositionResponse = {
 };
 
 export type PriceRefreshResponse = {
-  "prices_updated_at": string;
+  "prices_updated_at": string | null;
+  "unrefreshed_tickers"?: Array<string>;
 };
 
 export type ProvisionalTotals = {
@@ -477,7 +726,16 @@ export type RecommendationLegResponse = {
   "sequence": number;
   "dependencies": Array<string>;
   "selected_lots": Array<SelectedLotResponse>;
+  "plan_lots"?: Array<PlanLotResponse>;
   "details": Record<string, JSONValue>;
+};
+
+export type ReportLot = {
+  "acquired": string;
+  "shares": string;
+  "cost_per_share": string;
+  "term": "Short" | "Long";
+  "gain": string;
 };
 
 export type RunPolicyAllowedSecurityResponse = {
@@ -536,10 +794,16 @@ export type StockExitResponse = {
 export type SyncOperationResponse = {
   "operation_id": string;
   "status_url": string;
+  "scope": "all" | "holdings" | "transactions";
   "status": "active" | "completed" | "failed";
   "stage"?: string | null;
   "result"?: SyncResponseDTO | null;
   "error"?: ErrorEnvelope | null;
+};
+
+export type SyncRequest = {
+  "request_id": string;
+  "scope"?: "all" | "holdings" | "transactions";
 };
 
 export type SyncResponseDTO = {
@@ -559,6 +823,13 @@ export type SyncStatusResponse = {
   "completed_at": string | null;
   "last_error_code": string | null;
   "last_error_summary": string | null;
+};
+
+export type TransactionDetailEvidence = {
+  "observed_at": string;
+  "order_no": string | null;
+  "shares": string | null;
+  "conflicting_fields": Array<string>;
 };
 
 export type TransitionBudget = {
@@ -750,7 +1021,7 @@ export interface ApiOperations {
   "POST /api/v1/portfolio/sync": {
     path: Record<never, never>;
     query: Record<never, never>;
-    request: OperationRequest;
+    request: SyncRequest;
     responses: {
       "202": OperationAccepted;
       "403": ErrorEnvelope;
@@ -1046,26 +1317,6 @@ export interface ApiOperations {
       "503": ErrorEnvelope;
     };
   };
-  "GET /api/v1/optimizer/runs/{run_id}/export": {
-    path: {
-  "run_id": string;
-};
-    query: {
-  "basket_revision": number;
-  "format"?: string;
-};
-    request: never;
-    responses: {
-      "200": OptimizerExportJSONResponse | string;
-      "403": ErrorEnvelope;
-      "404": ErrorEnvelope;
-      "409": ErrorEnvelope;
-      "422": ErrorEnvelope;
-      "500": ErrorEnvelope;
-      "502": ErrorEnvelope;
-      "503": ErrorEnvelope;
-    };
-  };
   "GET /api/v1/wash-sales": {
     path: Record<never, never>;
     query: Record<never, never>;
@@ -1158,6 +1409,21 @@ export interface ApiOperations {
       "503": ErrorEnvelope;
     };
   };
+  "POST /api/v1/transition/gains": {
+    path: Record<never, never>;
+    query: Record<never, never>;
+    request: GainReviewInput;
+    responses: {
+      "200": GainReview;
+      "403": ErrorEnvelope;
+      "404": ErrorEnvelope;
+      "409": ErrorEnvelope;
+      "422": ErrorEnvelope;
+      "500": ErrorEnvelope;
+      "502": ErrorEnvelope;
+      "503": ErrorEnvelope;
+    };
+  };
   "GET /api/v1/auth/etrade/status": {
     path: Record<never, never>;
     query: Record<never, never>;
@@ -1203,20 +1469,132 @@ export interface ApiOperations {
       "503": ErrorEnvelope;
     };
   };
-  "POST /api/v1/orders/{leg_id}/preview": {
-    path: {
-  "leg_id": string;
-};
+  "GET /api/v1/orders/submissions": {
+    path: Record<never, never>;
     query: Record<never, never>;
     request: never;
     responses: {
-      "503": ErrorEnvelope;
+      "200": Array<OrderSubmission>;
       "403": ErrorEnvelope;
       "404": ErrorEnvelope;
       "409": ErrorEnvelope;
       "422": ErrorEnvelope;
       "500": ErrorEnvelope;
       "502": ErrorEnvelope;
+      "503": ErrorEnvelope;
+    };
+  };
+  "POST /api/v1/orders/delete-reservation": {
+    path: Record<never, never>;
+    query: Record<never, never>;
+    request: OrderReservationDeletion;
+    responses: {
+      "204": void;
+      "403": ErrorEnvelope;
+      "404": ErrorEnvelope;
+      "409": ErrorEnvelope;
+      "422": ErrorEnvelope;
+      "500": ErrorEnvelope;
+      "502": ErrorEnvelope;
+      "503": ErrorEnvelope;
+    };
+  };
+  "POST /api/v1/orders/link-receipt": {
+    path: Record<never, never>;
+    query: Record<never, never>;
+    request: OrderReceiptLink;
+    responses: {
+      "204": void;
+      "403": ErrorEnvelope;
+      "404": ErrorEnvelope;
+      "409": ErrorEnvelope;
+      "422": ErrorEnvelope;
+      "500": ErrorEnvelope;
+      "502": ErrorEnvelope;
+      "503": ErrorEnvelope;
+    };
+  };
+  "POST /api/v1/orders/check": {
+    path: Record<never, never>;
+    query: Record<never, never>;
+    request: never;
+    responses: {
+      "200": OrderCheckResponse;
+      "403": ErrorEnvelope;
+      "404": ErrorEnvelope;
+      "409": ErrorEnvelope;
+      "422": ErrorEnvelope;
+      "500": ErrorEnvelope;
+      "502": ErrorEnvelope;
+      "503": ErrorEnvelope;
+    };
+  };
+  "POST /api/v1/orders/check-funding": {
+    path: Record<never, never>;
+    query: {
+  "ticker": string;
+};
+    request: never;
+    responses: {
+      "200": FundingCheckResponse;
+      "403": ErrorEnvelope;
+      "404": ErrorEnvelope;
+      "409": ErrorEnvelope;
+      "422": ErrorEnvelope;
+      "500": ErrorEnvelope;
+      "502": ErrorEnvelope;
+      "503": ErrorEnvelope;
+    };
+  };
+  "POST /api/v1/orders/check-activity": {
+    path: Record<never, never>;
+    query: {
+  "order_id": string;
+};
+    request: never;
+    responses: {
+      "200": OrderActivityResponse;
+      "403": ErrorEnvelope;
+      "404": ErrorEnvelope;
+      "409": ErrorEnvelope;
+      "422": ErrorEnvelope;
+      "500": ErrorEnvelope;
+      "502": ErrorEnvelope;
+      "503": ErrorEnvelope;
+    };
+  };
+  "POST /api/v1/orders/check-position": {
+    path: Record<never, never>;
+    query: {
+  "ticker": string;
+};
+    request: never;
+    responses: {
+      "200": PositionCheckResponse;
+      "403": ErrorEnvelope;
+      "404": ErrorEnvelope;
+      "409": ErrorEnvelope;
+      "422": ErrorEnvelope;
+      "500": ErrorEnvelope;
+      "502": ErrorEnvelope;
+      "503": ErrorEnvelope;
+    };
+  };
+  "POST /api/v1/orders/{leg_id}/preview": {
+    path: {
+  "leg_id": string;
+};
+    query: Record<never, never>;
+    request: OrderReviewInput;
+    responses: {
+      "200": OrderPreviewResponse;
+      "403": ErrorEnvelope;
+      "404": ErrorEnvelope;
+      "409": ErrorEnvelope;
+      "422": ErrorEnvelope;
+      "500": ErrorEnvelope;
+      "502": ErrorEnvelope;
+      "503": ErrorEnvelope;
     };
   };
   "POST /api/v1/orders/{leg_id}/submit": {
@@ -1224,15 +1602,16 @@ export interface ApiOperations {
   "leg_id": string;
 };
     query: Record<never, never>;
-    request: never;
+    request: OrderApproval;
     responses: {
-      "503": ErrorEnvelope;
+      "200": OrderReceipt;
       "403": ErrorEnvelope;
       "404": ErrorEnvelope;
       "409": ErrorEnvelope;
       "422": ErrorEnvelope;
       "500": ErrorEnvelope;
       "502": ErrorEnvelope;
+      "503": ErrorEnvelope;
     };
   };
 }

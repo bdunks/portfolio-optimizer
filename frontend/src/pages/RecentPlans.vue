@@ -204,7 +204,9 @@ const rows = computed(
         !issue && row.status === 'confirmed' && hasValidRunLinkage(row.plan) ? row.plan : null;
       const savedTime = formatEasternInstant(row.candidate.createdAt);
       const adjusted = row.candidate.eventRevision === null;
-      const scope = plan ? confirmedPlanScopeLabel[plan.mode] : 'Saved plan unavailable';
+      const scope = plan
+        ? `${confirmedPlanScopeLabel[plan.mode]}${row.candidate.original ? ' · Adjusted plan' : ''}`
+        : 'Saved plan unavailable';
       const label = `${scope} · First saved: ${savedTime}`;
       const outcome =
         plan &&
@@ -267,7 +269,7 @@ watch(
     if (!visible) {
       pendingOpen.value = null;
       comparisonAttempt.value = null;
-    } else if (!recentSummaries.value && !loading.value) void refresh();
+    } else void refresh();
   },
   { flush: 'sync' },
 );

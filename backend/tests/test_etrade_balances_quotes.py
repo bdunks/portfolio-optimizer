@@ -114,6 +114,7 @@ def _adapter(
     responses: Sequence[requests.Response | Exception],
     *,
     configured_account_id_key: str | None = ACCOUNT_KEY,
+    pacing_clock: FakePacingClock | None = None,
 ) -> tuple[EtradeReadAdapter, EtradeOAuthService, StubAdapter]:
     fixed_clock = FixedClock()
     transport = StubAdapter(
@@ -131,7 +132,7 @@ def _adapter(
     )
     oauth.start()
     oauth.verify("123456")
-    pacing_clock = FakePacingClock()
+    pacing_clock = pacing_clock or FakePacingClock()
     reader = EtradeReadAdapter(
         oauth,
         environment="sandbox",
@@ -248,6 +249,129 @@ def _raise_code(operation: Callable[[], object], code: str) -> AppError:
     return captured.value
 
 
+def test_order_funding_reports_holds_without_adjusting_cash_or_promoting_closing_quote() -> None:
+    balance = _balance_payload(
+        computed={
+            "cashAvailableForInvestment": "100.00",
+            "settledCashForInvestment": "100.00",
+            "fundsWithheldFromPurchasePower": "3.50",
+            "fundsWithheldFromWithdrawal": 0,
+            "unSettledCashForInvestment": "7.25",
+            "OpenCalls": {"cashCall": "-0.00"},
+        }
+    )
+    response = balance["BalanceResponse"]
+    assert isinstance(response, dict)
+    response["Cash"] = {"fundsForOpenOrdersCash": "10.123456789012345678"}
+    prior = NOW - timedelta(days=1)
+    quote = _quote("AAA", date_time_utc=_epoch_seconds(prior), status="CLOSING")
+    reader, _, _ = _adapter(
+        [
+            _response(_account_payload()),
+            _response(status=204),
+            _response(balance),
+            _response(_quote_payload(quote)),
+        ]
+    )
+    result = reader.check_funding("AAA")
+    assert result.investable_cash_usd == result.settled_buying_power_usd == "100.00"
+    assert result.open_order_cash_usd == "10.123456789012345678"
+    assert result.withheld_purchase_power_usd == "3.50"
+    assert result.withheld_withdrawal_usd == "0"
+    assert result.unsettled_cash_usd == "7.25"
+    assert result.cash_call_usd == "0.00"
+    assert result.quote_status == "CLOSING"
+    assert result.quote_as_of == prior
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "code"),
+    [
+        ("Cash", [], "etrade_read_response_malformed"),
+        ("OpenCalls", [], "etrade_read_response_malformed"),
+        ("OpenCalls", {"cashCall": "NaN"}, "etrade_read_quantity_invalid"),
+    ],
+)
+def test_order_funding_rejects_malformed_balance_evidence(
+    field: str, value: object, code: str
+) -> None:
+    balance = _balance_payload()
+    response = balance["BalanceResponse"]
+    assert isinstance(response, dict)
+    parent = response if field == "Cash" else response["Computed"]
+    parent[field] = value
+    reader, _, _ = _adapter(
+        [_response(_account_payload()), _response(status=204), _response(balance)]
+    )
+    _raise_code(lambda: reader.check_funding("AAA"), code)
+
+
+@pytest.mark.parametrize("missing", [True, False])
+def test_order_funding_keeps_quote_gaps_and_source_times_explicit(missing: bool) -> None:
+    quotes = (
+        _response(status=204)
+        if missing
+        else _response(_quote_payload(_quote("AAA", date_time_utc=_MISSING, status="DELAYED")))
+    )
+    reader, _, _ = _adapter(
+        [
+            _response(_account_payload()),
+            _response(status=204),
+            _response(_balance_payload()),
+            quotes,
+        ]
+    )
+    result = reader.check_funding("AAA")
+    assert result.balance_as_of == _EPOCH + timedelta(milliseconds=1_797_912_345_678)
+    assert result.balance_observed_at == result.quote_observed_at == NOW
+    assert result.quote_as_of is None
+    assert result.quote_quality == ("missing" if missing else "unusable")
+    assert result.last_trade_usd == (None if missing else "10.02")
+    assert result.quote_status == (None if missing else "DELAYED")
+
+
+def test_order_funding_accepts_null_key_and_preserves_zero_scale_without_blank_status() -> None:
+    balance = _balance_payload(
+        computed={"cashAvailableForInvestment": "-0.00", "settledCashForInvestment": "-0.000"}
+    )
+    response = balance["BalanceResponse"]
+    assert isinstance(response, dict)
+    response["accountIdKey"] = None
+    cash: dict[str, object] = {"fundsForOpenOrdersCash": None}
+    response["Cash"] = cash
+    reader, _, _ = _adapter(
+        [
+            _response(_account_payload()),
+            _response(status=204),
+            _response(balance),
+            _response(_quote_payload(_quote("AAA", status="  ", last="-0.0000"))),
+        ]
+    )
+    result = reader.check_funding("AAA")
+    assert result.investable_cash_usd == "0.00"
+    assert result.settled_buying_power_usd == "0.000"
+    assert result.open_order_cash_usd is None
+    assert result.withheld_purchase_power_usd is None
+    assert result.withheld_withdrawal_usd is None
+    assert result.unsettled_cash_usd is None
+    assert result.cash_call_usd is None
+    assert result.last_trade_usd == "0.0000"
+    assert result.quote_quality == "unusable"
+    assert result.quote_status is None
+
+
+def test_order_funding_rejects_non_string_quote_status() -> None:
+    reader, _, _ = _adapter(
+        [
+            _response(_account_payload()),
+            _response(status=204),
+            _response(_balance_payload()),
+            _response(_quote_payload(_quote("AAA", status=False))),
+        ]
+    )
+    _raise_code(lambda: reader.check_funding("AAA"), "etrade_read_quotes_malformed")
+
+
 def test_balances_preserve_exact_distinct_values_identity_metadata_and_never_publish() -> None:
     quote_response = _quote_payload(_quote("AAA"))
     reader, _, transport = _adapter(
@@ -288,7 +412,11 @@ def test_balances_preserve_exact_distinct_values_identity_metadata_and_never_pub
             "?instType=BROKERAGE&realTimeNAV=true"
         )
         assert urlsplit(_request_url(calls[2])).path == "/v1/market/quote/AAA"
-        assert parse_qs(urlsplit(_request_url(calls[2])).query) == {"detailFlag": ["FUNDAMENTAL"]}
+        assert parse_qs(urlsplit(_request_url(calls[2])).query) == {
+            "detailFlag": ["FUNDAMENTAL"],
+            "skipMiniOptionsCheck": ["true"],
+            "overrideSymbolCount": ["true"],
+        }
         assert all(call.method == "GET" for call in calls)
         assert all(_header_text(call).startswith("OAuth ") for call in calls)
         assert all("access-secret-test" not in str(call.headers) for call in calls)
@@ -300,13 +428,29 @@ def test_balances_preserve_exact_distinct_values_identity_metadata_and_never_pub
         engine.dispose()
 
 
-def test_balance_identity_mismatch_and_missing_identity_fail_closed() -> None:
-    mismatch, _, mismatch_transport = _adapter(
-        [_response(_account_payload()), _response(_balance_payload(account_id=999))]
+@pytest.mark.parametrize(
+    ("identity", "code"),
+    [
+        ({"accountId": 999}, "etrade_read_balance_account_mismatch"),
+        ({"accountIdKey": "other"}, "etrade_read_balance_account_mismatch"),
+        ({"accountIdKey": ""}, "etrade_read_account_id_invalid"),
+    ],
+)
+def test_balance_identity_mismatch_stops_before_quote(
+    identity: dict[str, object], code: str
+) -> None:
+    balance = _balance_payload()
+    response = balance["BalanceResponse"]
+    assert isinstance(response, dict)
+    response.update(identity)
+    reader, _, transport = _adapter(
+        [_response(_account_payload()), _response(status=204), _response(balance)]
     )
-    _raise_code(mismatch.fetch_balances, "etrade_read_balance_account_mismatch")
-    assert len(_api_calls(mismatch_transport)) == 2
+    _raise_code(lambda: reader.check_funding("AAA"), code)
+    assert len(_api_calls(transport)) == 3
 
+
+def test_missing_account_identity_stops_before_balance() -> None:
     missing_account = dict(_account_payload())
     account_list = missing_account["AccountListResponse"]
     assert isinstance(account_list, dict)
@@ -372,8 +516,19 @@ def test_balance_required_documented_shape_and_values_are_validated(
     _raise_code(reader.fetch_balances, expected_code)
 
 
-def test_quote_union_batches_at_twenty_five_and_preserves_quote_metadata() -> None:
-    held_symbols = [f"H{index:02d}" for index in range(25)]
+def test_quote_batches_have_independent_pacing_after_account_reads() -> None:
+    clock = FakePacingClock()
+    reader, _, _ = _adapter(
+        [_response(_account_payload()), _response(status=204), _response(status=204)],
+        pacing_clock=clock,
+    )
+    reader.list_accounts()
+    reader.get_quotes((), [f"Q{i:02d}" for i in range(51)])
+    assert clock.sleeps == pytest.approx([0.1])
+
+
+def test_quote_union_batches_at_fifty_and_preserves_quote_metadata() -> None:
+    held_symbols = [f"H{index:02d}" for index in range(50)]
     first_batch = [_quote(symbol) for symbol in held_symbols]
     reader, _, transport = _adapter(
         [
@@ -392,14 +547,19 @@ def test_quote_union_batches_at_twenty_five_and_preserves_quote_metadata() -> No
     assert result.complete
     assert result.requested_symbols == (*held_symbols, "REPLACEMENT")
 
-    assert len(result.records) == 26
+    assert len(result.records) == 51
     batch_sizes = [
         len(urlsplit(_request_url(call)).path.rsplit("/", maxsplit=1)[-1].split(","))
         for call in _api_calls(transport)
     ]
-    assert batch_sizes == [25, 1]
+    assert batch_sizes == [50, 1]
     assert all(
-        parse_qs(urlsplit(_request_url(call)).query) == {"detailFlag": ["FUNDAMENTAL"]}
+        parse_qs(urlsplit(_request_url(call)).query)
+        == {
+            "detailFlag": ["FUNDAMENTAL"],
+            "skipMiniOptionsCheck": ["true"],
+            "overrideSymbolCount": ["true"],
+        }
         for call in _api_calls(transport)
     )
     assert all(_header_text(call).startswith("OAuth ") for call in _api_calls(transport))
@@ -450,6 +610,8 @@ def test_empty_missing_and_unusable_quote_coverage_is_explicit() -> None:
 def test_bad_quote_timestamps_fail_closed() -> None:
     cases: list[tuple[object, str]] = [
         ("not-an-epoch", "unusable"),
+        (0, "unusable"),
+        (-1, "unusable"),
         (Decimal("1797912345.5"), "unusable"),
         (_MISSING, "unusable"),
     ]
@@ -465,15 +627,14 @@ def test_bad_quote_timestamps_fail_closed() -> None:
 
 
 def test_nonpositive_and_missing_last_trade_prices_are_unusable() -> None:
-    rows = (
-        _quote("ZERO", last=Decimal(0)),
-        _quote("NO-PRICE", last=None),
-    )
+    absent = _quote("ABSENT")
+    absent["Fundamental"] = dict[str, object]()
+    rows = (_quote("ZERO", last=Decimal(0)), _quote("NO-PRICE", last=None), absent)
     reader, _, _ = _adapter([_response(_quote_payload(*rows))])
-    result = reader.get_quotes([_position("ZERO"), _position("NO-PRICE")], [])
+    result = reader.get_quotes([_position(ticker) for ticker in ("ZERO", "NO-PRICE", "ABSENT")], [])
 
     assert not result.complete
-    assert result.unusable_symbols == ("ZERO", "NO-PRICE")
+    assert result.unusable_symbols == ("ZERO", "NO-PRICE", "ABSENT")
     assert all(record.quality == "unusable" for record in result.records)
     assert result.records[0].last_usd == Decimal(0)
 
@@ -495,14 +656,6 @@ def test_duplicate_foreign_malformed_and_batch_cap_responses_fail_closed() -> No
         "etrade_read_quote_symbol_foreign",
     )
 
-    malformed_reader, _, _ = _adapter(
-        [_response(_quote_payload({"Product": {"symbol": "AAA"}, "Fundamental": {}}))]
-    )
-    _raise_code(
-        lambda: malformed_reader.get_quotes([_position("AAA")], []),
-        "etrade_read_quote_price_missing",
-    )
-
     bad_price_reader, _, _ = _adapter(
         [
             _response(
@@ -518,7 +671,7 @@ def test_duplicate_foreign_malformed_and_batch_cap_responses_fail_closed() -> No
     )
 
     bounded_reader, _, bounded_transport = _adapter([])
-    excessive = [_position(f"X{index:04d}") for index in range(2501)]
+    excessive = [_position(f"X{index:04d}") for index in range(5001)]
     _raise_code(
         lambda: bounded_reader.get_quotes(excessive, []),
         "etrade_read_quote_batch_limit",
@@ -530,7 +683,7 @@ def test_duplicate_foreign_malformed_and_batch_cap_responses_fail_closed() -> No
 def test_later_quote_batch_failure_returns_no_partial_coverage_after_bounded_retries(
     failure_kind: str,
 ) -> None:
-    first_batch = [_quote(f"B{index:02d}") for index in range(25)]
+    first_batch = [_quote(f"B{index:02d}") for index in range(50)]
     if failure_kind == "rate-limit":
         failures: list[requests.Response | Exception] = [_response(status=429) for _ in range(3)]
     elif failure_kind == "timeout":
@@ -538,7 +691,7 @@ def test_later_quote_batch_failure_returns_no_partial_coverage_after_bounded_ret
     else:
         failures = [_response({"QuoteResponse": {}})]
     reader, _, transport = _adapter([_response(_quote_payload(*first_batch)), *failures])
-    held = [_position(f"B{index:02d}") for index in range(25)] + [_position("LAST")]
+    held = [_position(f"B{index:02d}") for index in range(50)] + [_position("LAST")]
 
     expected_code = {
         "rate-limit": "etrade_read_http_error",

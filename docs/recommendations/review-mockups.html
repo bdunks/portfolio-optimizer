@@ -16,7 +16,7 @@
   body, h1, h2, h3, p, dl, dd, figure { margin:0 }
   nav { background:#162e3c; color:white; position:sticky; top:0; z-index:1 }
   nav div, main { max-width:1440px; margin:auto; padding-inline:clamp(12px,3vw,48px) }
-  nav div, .row, .actions, .links, .checks label {
+  nav div, .row, .actions, .links {
     display:flex; align-items:center; flex-wrap:wrap; gap:8px 16px
   }
   nav div { padding-block:10px; gap:6px 22px }
@@ -86,9 +86,6 @@
   .tick { display:inline-grid; place-items:center; width:18px; height:18px; margin-top:2px;
     border:1px solid #748998; border-radius:4px; line-height:1; font-size:13px }
   .on { color:white; background:var(--teal); border-color:var(--teal) }
-  .checks label { min-height:44px; padding:8px 0; border-bottom:1px solid var(--line) }
-  .checks b { margin-left:auto }
-  input { accent-color:var(--teal); width:18px; height:18px; margin:0 }
   .phones { display:flex; flex-wrap:wrap; gap:24px; justify-content:center }
   .phones figure { width:min(390px,100%); margin:0; container-type:inline-size }
   .phone { min-height:844px; padding:18px 16px; font-size:14px }
@@ -121,7 +118,6 @@
     tr > :first-child { grid-column:1/-1; font-weight:650 }
     td[data-label]::before { content:attr(data-label); display:block; font-size:12px; color:var(--muted) }
     .compare tr td:last-child { background:transparent }
-    .checks b { margin-left:0 }
     .action { padding:9px 10px }
   }
   @media (max-width:1100px) {
@@ -148,7 +144,7 @@
     <a href="#results">01 Plans</a>
     <a href="#orders">02 Orders</a>
     <a href="#adjust">03 Adjust</a>
-    <a href="#checklist">04 Checklist</a>
+    <a href="#confirmation">04 Confirmation</a>
     <a href="#narrow">05 Narrow</a>
     <a href="#compare">06 Compare</a>
   </div>
@@ -161,7 +157,7 @@
       <div class="screen">
         <div class="row rule">
           <h1>Recommendations</h1>
-          <div class="actions"><span class="action plain">Recent plans</span><span class="action">New plan ▾</span><span class="action primary">Export ▾</span></div>
+          <div class="actions"><span class="action plain">Recent plans</span><span class="action">New plan ▾</span></div>
         </div>
         <div class="row space meta">
           <span><b class="accent">Current plan</b> &nbsp; / &nbsp; Proposed Apr 6, 2026</span>
@@ -278,7 +274,7 @@
         </tbody>
         </table>
         <p class="cut">Orders 4–19 omitted from this drawing.</p>
-        <div class="row small"><span>Planning only. No orders placed.</span><span>Export uses the entire confirmed revision.</span></div>
+        <div class="row small"><span>Planning only. No orders placed.</span></div>
       </div>
     </figure>
     <figure>
@@ -286,7 +282,7 @@
       <div class="screen flow">
         <div class="row rule">
           <h1>Recommendations</h1>
-          <div class="actions"><span class="action plain">Recent plans</span><span class="action">New plan ▾</span><span class="action primary">Export ▾</span></div>
+          <div class="actions"><span class="action plain">Recent plans</span><span class="action">New plan ▾</span></div>
         </div>
         <div class="row meta"><span><b>Saved plan · Read-only</b> &nbsp; / &nbsp; Proposed Apr 6, 2026</span><span>Full portfolio · Revision 1</span></div>
         <h2 class="headline">$10,000.00 in proposed stock sales across 44 positions.</h2>
@@ -303,10 +299,9 @@
     <div class="index">01 / Results</div>
     <h2>Lead with the decision.</h2>
     <p><b>How to use these studies.</b> The dark index, captions and notes are annotations. Disclosures open examples. Outlined actions are illustrations, not working controls. All data is fictional.</p>
-    <p><b>First screen.</b> Keep the outcome, caveats, export and start of the list visible. A loss is not automatically a tax saving.</p>
+    <p><b>First screen.</b> Keep the outcome, caveats and start of the list visible. A loss is not automatically a tax saving.</p>
     <p><b>One group.</b> No rank contest, select-all controls or filter with a single option. The proposed orders are the review.</p>
     <p><b>Saved.</b> Keep the same disclosures, limitations and list below this header. Remove editing, not evidence. Never show the next-run default as the saved scope.</p>
-    <p><b>Export.</b> CSV and JSON act on this revision, not the visible rows. Run identity and support codes stay in details.</p>
   </aside>
 </section>
 
@@ -420,7 +415,7 @@
         </div>
         <p class="space"><b>Shared purchase:</b> WIDE appears once. Its size may change if you remove a funding group.</p>
         <div class="row space">
-          <span class="note">1 unapplied change. Totals and exports still use revision 3.</span>
+          <span class="note">1 unapplied change. Totals still use revision 3.</span>
           <div class="actions"><span class="action">Discard changes</span><span class="action primary">Apply &amp; recalculate</span></div>
         </div>
       </div>
@@ -451,33 +446,14 @@
   </aside>
 </section>
 
-<section id="checklist" aria-label="Checklist and separate confirmation">
+<section id="confirmation" aria-label="Estimate confirmation">
   <div class="sheet">
-    <figure>
-      <figcaption>Transition plan · temporary checklist excerpt · initial state</figcaption>
-      <div class="screen">
-        <div class="row rule"><h1>Trade checklist</h1><span class="meta">Apr 6, 2026 · Revision 1</span></div>
-        <p class="note info space">For your reference only. Checks clear when you leave this review. They don’t record trades or change the plan or budget.</p>
-        <div class="row space"><h2>01 &nbsp; Sell XYZ</h2><span>12.375 shares · 3 lots</span></div>
-        <div class="checks">
-          <label><input type="checkbox">EX-101 · Jan 5, 2026<b>4.125 shares</b></label>
-          <label><input type="checkbox">EX-102 · Mar 4, 2025<b>2 shares</b></label>
-          <label><input type="checkbox">EX-103 · Sep 3, 2024<b>6.25 shares</b></label>
-          <p class="small gap">If sold Apr 6, avoid buying XYZ through May 6. Next eligible date: May 7.</p>
-          <p class="cut">Orders 02–17 omitted from this drawing.</p>
-          <label><input type="checkbox">18 &nbsp; Buy WIDE<b>85.25 shares</b></label>
-          <label><input type="checkbox">19 &nbsp; Buy INTL<b>59.90 shares</b></label>
-          <p class="small gap">Both buys depend on sales 01–17. Check that proceeds have settled.</p>
-        </div>
-        <div class="row space"><span class="small">Counting is optional and separate from this list.</span><span class="action">Review budget impact</span></div>
-      </div>
-    </figure>
     <figure>
       <figcaption>Separate confirmation · after a successful estimate review</figcaption>
       <div class="screen flow">
         <div class="row rule"><h1>Count the whole estimate?</h1><span class="meta">Apr 6 · Revision 1 · 19 orders · 92 sell lots</span></div>
         <p>Count this plan once against your provisional limits. This won’t change synced holdings or actual year-to-date tax figures.</p>
-        <p class="note"><b>Includes every order, even if skipped, partially filled or unchecked.</b> Skipped losses, different fills or unrelated trades could leave you with less room than shown.</p>
+        <p class="note"><b>Includes every order, even if skipped or partially filled.</b> Skipped losses, different fills or unrelated trades could leave you with less room than shown.</p>
         <table class="dense" aria-label="Provisional transition estimates">
         <thead>
           <tr>
@@ -547,8 +523,7 @@
   </div>
   <aside>
     <div class="index">04 / Transition</div>
-    <h2>Two independent actions.</h2>
-    <p><b>Reminders.</b> Try checking a box in the illustration. It has no connection to the static confirmation example below. One reminder per sell lot or consolidated buy.</p>
+    <h2>Confirm the estimate.</h2>
     <p><b>Review first.</b> Open a separate estimate review, not a second order list. Show all-plan consequences before the explicit decision. Back returns without counting.</p>
     <p><b>Budget.</b> Use the returned preview for all columns. Do not sum independent tax estimates or calculate headroom from rounded amounts.</p>
     <p><b>Afterward.</b> The receipt replaces confirmation. Sync and planning are separate manual actions. Unknown write outcomes require a status check, not a retry.</p>
@@ -560,7 +535,7 @@
     <figure>
       <figcaption>390 × 844 · saved result</figcaption>
       <div class="screen phone">
-        <div class="row rule"><h1>Recommendations</h1><span class="action primary">Export ▾</span></div>
+        <div class="row rule"><h1>Recommendations</h1></div>
         <div class="row gap"><span class="accent">Recent plans</span><span class="action">New plan ▾</span></div>
         <p class="meta space"><b>Saved plan · Read-only</b> &nbsp; / &nbsp; 20-order limit</p>
         <p class="meta">Proposed Apr 6, 2026 · Revision 1</p>
@@ -770,7 +745,7 @@
     <h2>Show effort beside benefit.</h2>
     <p><b>Browse safely.</b> Selection here is for comparison only. Do not replace the current review until Open is chosen.</p>
     <p><b>Direction matters.</b> The last column is right minus left. Reversing the reference must update labels, signs and copy. The percentage denominator is the larger proposal, not account value.</p>
-    <p><b>Do not rank a winner.</b> These are already saved results. Comparing never runs the optimizer, merges orders, exports a difference or counts an estimate.</p>
+    <p><b>Do not rank a winner.</b> These are already saved results. Comparing never runs the optimizer, merges orders or counts an estimate.</p>
     <p><b>Verify each result.</b> An unverified revision contributes no figures. Different policies do not hide confirmed outcomes. See <a href="../design/saved-plan-comparison.html">two Full portfolio plans</a> for the financial comparison.</p>
   </aside>
 </section>

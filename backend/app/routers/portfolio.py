@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from datetime import datetime
 from typing import Any
 from uuid import UUID
 
@@ -12,16 +11,21 @@ from app.broker.etrade_read import EtradeReadAdapter
 from app.db.models import Account, Policy, SyncState
 from app.dependencies import AppRuntime, get_runtime, get_session
 from app.domain.decimal_math import exact_difference
-from app.domain.portfolio_accounting import evaluate_portfolio, position_market_value
+from app.domain.financial_inputs import configured_buy_candidates
+from app.domain.portfolio_accounting import (
+    evaluate_portfolio,
+    planning_mark_fraction_from_inputs,
+    position_market_value,
+)
 from app.domain.trade_dates import resolve_proposed_trade_date
 from app.routers.responses import API_ERROR_RESPONSES
 from app.schemas import (
     ActiveSyncResponse,
     OperationAccepted,
-    OperationRequest,
     PortfolioResponse,
     PriceRefreshResponse,
     SyncOperationResponse,
+    SyncRequest,
 )
 from app.services.errors import AppError
 from app.services.financial_input_loader import load_financial_inputs
@@ -43,10 +47,14 @@ runtime_dependency = Depends(get_runtime)
     responses=API_ERROR_RESPONSES,
 )
 async def sync_endpoint(
-    payload: OperationRequest, request: Request, runtime: AppRuntime = runtime_dependency
+    payload: SyncRequest, request: Request, runtime: AppRuntime = runtime_dependency
 ) -> OperationAccepted:
     return await runtime.sync_operations.start(
-        payload.request_id, request.state.correlation_id, runtime.broker, runtime.publication_hook
+        payload.request_id,
+        payload.scope,
+        request.state.correlation_id,
+        runtime.broker,
+        runtime.publication_hook,
     )
 
 
@@ -67,14 +75,14 @@ async def sync_status(
     response_model=PriceRefreshResponse,
     responses=API_ERROR_RESPONSES,
 )
-def refresh_prices_endpoint(runtime: AppRuntime = runtime_dependency) -> dict[str, datetime]:
+def refresh_prices_endpoint(runtime: AppRuntime = runtime_dependency) -> PriceRefreshResponse:
     if not isinstance(runtime.broker, EtradeReadAdapter):
         raise AppError(
             "broker_unavailable",
             "Refresh Prices requires a configured E*TRADE read adapter",
             status_code=503,
         )
-    return {"prices_updated_at": refresh_prices(runtime.session_factory, runtime.broker)}
+    return refresh_prices(runtime.session_factory, runtime.broker)
 
 
 @router.get("/api/v1/portfolio", response_model=PortfolioResponse, responses=API_ERROR_RESPONSES)
@@ -83,6 +91,11 @@ def portfolio(
 ) -> dict[str, Any]:
     account = session.get(Account, 1)
     state = session.get(SyncState, 1)
+    coverage = (
+        {key: value for key, value in state.coverage.items() if key != "unrefreshed_tickers"}
+        if state
+        else {}
+    )
     if account is None:
         return {
             "status": "not_synced",
@@ -91,7 +104,7 @@ def portfolio(
             "cash_usd": "0",
             "portfolio_total_usd": "0",
             "positions": [],
-            "coverage": state.coverage if state else {},
+            "coverage": coverage,
             "sync": _sync_status(state),
             "allocation": {"current": None, "proposed": None, "target": None},
             "us_transition": None,
@@ -175,11 +188,20 @@ def portfolio(
         ),
         "portfolio_total_usd": str(portfolio_total) if portfolio_total is not None else None,
         "unpriced_tickers": sorted(unpriced),
+        "unpriced_candidates": sorted(
+            candidate.ticker
+            for candidate in configured_buy_candidates(inputs)
+            if inputs.position_for(candidate.ticker) is None
+            and planning_mark_fraction_from_inputs(inputs, candidate.ticker) is None
+        )
+        if inputs.uses_etrade_market_quotes
+        else [],
         "prices_updated_at": state.prices_updated_at if state else None,
+        "unrefreshed_tickers": list(state.unrefreshed_tickers) if state else [],
         "position_count": len(positions),
         "positions": position_rows,
         "unassigned_tickers": sorted(set(unresolved)),
-        "coverage": state.coverage if state else {},
+        "coverage": coverage,
         "sync": _sync_status(state),
         "allocation": allocation,
         "current_sleeves": current_sleeves,

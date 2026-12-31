@@ -7,11 +7,13 @@ from typing import Annotated, Literal
 from uuid import UUID
 
 from pydantic import (
+    AwareDatetime,
     BaseModel,
     BeforeValidator,
     ConfigDict,
     Field,
     PrivateAttr,
+    StrictBool,
     StrictInt,
     field_validator,
 )
@@ -302,6 +304,13 @@ class OperationRequest(StrictModel):
     request_id: UUID
 
 
+SyncScope = Literal["all", "holdings", "transactions"]
+
+
+class SyncRequest(OperationRequest):
+    scope: SyncScope = "all"
+
+
 class OptimizerRunInput(OperationRequest):
     mode: OptimizerMode = "orders_20"
     proposed_trade_date: date | None = None
@@ -310,6 +319,7 @@ class OptimizerRunInput(OperationRequest):
 class OptimizerSelectionInput(OperationRequest):
     basket_revision: Annotated[StrictInt, Field(ge=0)]
     selected_group_ids: list[str]
+    save_as_new: bool = False
 
     @field_validator("selected_group_ids")
     @classmethod
@@ -383,6 +393,7 @@ class HealthResponse(StrictModel):
     broker_mode: str
     live_broker_enabled: Literal[False]
     order_submission_enabled: Literal[False]
+    worktree_snapshot: bool = False
 
 
 class SyncResponseDTO(StrictModel):
@@ -395,6 +406,7 @@ class SyncResponseDTO(StrictModel):
 
 
 class SyncOperationResponse(OperationAccepted):
+    scope: SyncScope
     status: Literal["active", "completed", "failed"]
     stage: str | None = None
     result: SyncResponseDTO | None = None
@@ -405,8 +417,233 @@ class ActiveSyncResponse(StrictModel):
     operation: SyncOperationResponse | None
 
 
+class BrokerOrderLeg(StrictModel):
+    symbol: str
+    security_type: str
+    action: str
+    ordered: str | None
+    filled: str | None
+    average_price: str | None
+    progress: str
+    estimated_commission: str | None = None
+    estimated_fees: str | None = None
+
+
+class BrokerOrderDetail(StrictModel):
+    status: str
+    messages: list[str]
+    legs: list[BrokerOrderLeg]
+    order_number: str | None = None
+    order_value: str | None = None
+    placed_at: datetime | None = None
+    executed_at: datetime | None = None
+
+
+class BrokerOrder(StrictModel):
+    order_id: str
+    order_type: str
+    messages: list[str]
+    details: list[BrokerOrderDetail]
+
+
+class OrderReviewInput(StrictModel):
+    run_id: UUID
+    basket_revision: int = Field(ge=1, le=SQLITE_INT_MAX, strict=True)
+
+
+class OrderLot(StrictModel):
+    lot_id: str
+    shares: str
+
+
+class OrderReviewResponse(StrictModel):
+    side: Literal["BUY", "SELL"]
+    lots: list[OrderLot]
+    full_position_exit: bool = Field(exclude=True)
+    estimated_gain_usd: str | None
+    run_id: str
+    basket_revision: int
+    leg_id: str
+    ticker: str
+    shares: str
+    estimated_unit_price_usd: str
+    estimated_notional_usd: str
+    quote_as_of: datetime | None
+    quote_status: str | None
+    proposed_trade_date: date
+    cash_usd: str
+    settled_buying_power_usd: str
+
+
+class BrokerPreviewTerms(StrictModel):
+    preview_time: datetime | None
+    market_session: Literal["REGULAR"]
+    execution_date: date | None
+    estimated_order_value_usd: str | None
+    estimated_commission_usd: str | None
+    estimated_fees_usd: str | None
+    estimated_total_usd: str | None = None
+    estimated_net_usd: str | None
+    messages: list[str]
+    disclosures: list[str]
+    blockers: list[str]
+
+
+class OrderApproval(StrictModel):
+    approval_token: str = Field(pattern=r"^[0-9a-f]{64}$")
+    request_id: UUID
+    confirm: StrictBool
+
+
+class OrderReceipt(StrictModel):
+    broker_order_id: str | None
+
+
+class OrderPreviewResponse(StrictModel):
+    approval_token: str | None = None
+    review: OrderReviewResponse
+    broker: BrokerPreviewTerms
+    observed_at: datetime
+    expires_at: datetime | None
+    blockers: list[str]
+
+
+class OrderSaleAccounting(StrictModel):
+    accounted_shares: str
+    verified_gross_gain_usd: str
+    verified_net_gain_usd: str
+    outstanding_gain_hold_usd: str
+
+
+class OrderAttempt(OrderReviewInput):
+    leg_id: str = Field(min_length=1, max_length=128)
+    claimed_at: AwareDatetime
+
+
+class OrderReceiptLink(OrderAttempt):
+    broker_order_id: str = Field(pattern=r"^[1-9][0-9]{0,18}$")
+    placed_at: AwareDatetime
+    confirmed_placement: StrictBool
+
+
+class OrderReservationDeletion(OrderAttempt):
+    confirmed_not_placed: StrictBool
+
+
+class OrderSubmission(StrictModel):
+    run_id: str
+    basket_revision: int
+    leg_id: str
+    side: Literal["BUY", "SELL"]
+    ticker: str
+    shares: str
+    claimed_at: datetime
+    broker_order_id: str | None
+    receipt_at: datetime | None
+    status: str
+    filled: str | None
+    observed_at: datetime | None
+    notices: list[str]
+    sale_accounting: OrderSaleAccounting | None = None
+    can_delete_reservation: bool = False
+    rejection_code: int | str | None = None
+    rejection_message: str | None = None
+
+
+class OrderCheckResponse(StrictModel):
+    observed_at: datetime
+    orders: list[BrokerOrder]
+    messages: list[str]
+    budget_changed: bool = False
+
+
+class FundingCheckResponse(StrictModel):
+    ticker: str
+    listing: OrderCheckResponse
+    investable_cash_usd: str
+    settled_buying_power_usd: str
+    open_order_cash_usd: str | None
+    withheld_purchase_power_usd: str | None
+    withheld_withdrawal_usd: str | None
+    unsettled_cash_usd: str | None
+    cash_call_usd: str | None
+    balance_as_of: datetime | None
+    balance_observed_at: datetime
+    quote_observed_at: datetime
+    quote_as_of: datetime | None
+    quote_status: str | None
+    last_trade_usd: str | None
+    quote_quality: Literal["good", "missing", "unusable"]
+
+
+class TransactionDetailEvidence(StrictModel):
+    observed_at: datetime
+    order_no: str | None
+    shares: str | None
+    conflicting_fields: list[str]
+
+
+class ObservedFill(StrictModel):
+    executed_at: datetime | None
+    shares: str
+    price: str | None
+
+
+class OrderTransaction(StrictModel):
+    transaction_id: str
+    order_no: str | None
+    comparison: Literal["order number", "order ID only", "ambiguous", "unlinked", "verified"]
+    detail: TransactionDetailEvidence | None
+    trade_date: date
+    post_date: date | None
+    settlement_date: date | None
+    shares: str | None
+    transaction_type: str | None
+    ticker: str | None
+    amount_usd: str | None
+    reported_price: str | None
+    reported_fee: str | None
+
+
+class OrderActivityResponse(StrictModel):
+    order_id: str
+    listing: OrderCheckResponse
+    observed_at: datetime
+    start_date: date
+    end_date: date
+    transaction_count: int
+    missing_order_numbers: int
+    excluded_before_start: int
+    unlinked_trades: list[OrderTransaction]
+    comparisons: list[OrderTransaction]
+    evidence_notices: list[str]
+    fills_observed_at: datetime
+    fills: list[ObservedFill]
+    fill_total: str | None
+    fill_status: Literal["pending", "consistent", "conflict"]
+    linked_shares: str | None
+    cumulative_shares: str | None
+
+
 class PriceRefreshResponse(StrictModel):
-    prices_updated_at: datetime
+    prices_updated_at: datetime | None
+    unrefreshed_tickers: list[str] = Field(default_factory=list)
+
+
+class InspectedLot(StrictModel):
+    lot_id: str
+    acquired_date: date
+    remaining: str
+
+
+class PositionCheckResponse(StrictModel):
+    ticker: str
+    position_id: str
+    position_quantity: str
+    position_as_of: datetime
+    lots_observed_at: datetime
+    lots: list[InspectedLot]
+    open_orders: OrderCheckResponse
 
 
 class PositionResponse(StrictModel):
@@ -516,7 +753,9 @@ class PortfolioReadyResponse(StrictModel):
     positions_market_value_usd: str | None
     portfolio_total_usd: str | None
     prices_updated_at: datetime | None = None
+    unrefreshed_tickers: list[str] = Field(default_factory=list)
     unpriced_tickers: list[str] = Field(default_factory=list)
+    unpriced_candidates: list[str] = Field(default_factory=list)
     position_count: int
     positions: list[PositionResponse]
     unassigned_tickers: list[str]
@@ -719,6 +958,14 @@ class SelectedLotResponse(StrictModel):
     selected: bool
 
 
+class PlanLotResponse(StrictModel):
+    broker_lot_id: str
+    acquired_date: date
+    available_shares: str
+    cost_per_share_usd: str
+    st_lt: Literal["ST", "LT"]
+
+
 class RecommendationLegResponse(StrictModel):
     leg_id: str
     side: Literal["BUY", "SELL"]
@@ -733,6 +980,7 @@ class RecommendationLegResponse(StrictModel):
     sequence: int
     dependencies: list[str]
     selected_lots: list[SelectedLotResponse]
+    plan_lots: list[PlanLotResponse] = Field(default_factory=list)
     details: dict[str, JSONValue]
 
 
@@ -894,26 +1142,3 @@ class EtradeAuthStatusResponse(StrictModel):
     pending_expires_at: datetime | None = None
     last_activity_at: datetime | None = None
     renewal_due: bool = False
-
-
-class OptimizerExportMetadataResponse(StrictModel):
-    run_id: str
-    basket_revision: int
-    mode: OptimizerMode | None = None
-    policy_revision_id: str
-    source_generation: int
-    as_of: datetime
-    proposed_trade_date: date | None
-    solver_version: str
-
-    actionable: Literal[False]
-    input_fingerprint: str | None
-    source_checksum: str | None
-    warnings: list[str]
-    frozen_display_context: FrozenRunDisplayContextResponse
-    optimizer_metrics: dict[str, JSONValue] = Field(default_factory=dict)
-
-
-class OptimizerExportJSONResponse(StrictModel):
-    metadata: OptimizerExportMetadataResponse
-    run: OptimizerRecommendationsResponse

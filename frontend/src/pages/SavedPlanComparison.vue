@@ -90,7 +90,11 @@ const plans = computed(() =>
   }),
 );
 const report = computed(() =>
-  savedPlanMeasures(plans.value[0]?.plan ?? null, plans.value[1]?.plan ?? null),
+  savedPlanMeasures(
+    plans.value[0]?.plan ?? null,
+    plans.value[1]?.plan ?? null,
+    entries.value.some((entry) => Boolean(entry.candidate.original)),
+  ),
 );
 const hasResult = computed(() => plans.value.some(({ plan }) => plan !== null));
 const sharedCautions = computed<string[]>(() => {

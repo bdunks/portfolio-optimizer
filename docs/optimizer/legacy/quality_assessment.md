@@ -32,7 +32,7 @@ A valid basket can still miss a better trade. Investigate **permission**, **disc
 
 ## Inspecting saved decision diagnostics
 
-In the app, reopen **Activity → Optimizer run** to inspect frozen assumptions. See [read-only API instructions](../../README.md#review-recent-optimizer-runs). For private diagnostics, generate isolated synthetic databases from `backend/`:
+In the app, reopen **Activity → Optimizer run** to inspect frozen assumptions. See [read-only API instructions](../../../README.md#review-recent-optimizer-runs). For private diagnostics, generate isolated synthetic databases from `backend/`:
 
 ```sh
 scratch=$(mktemp -d)
@@ -47,7 +47,7 @@ SELECT id, json_extract(metrics, '$._decision_diagnostics') AS evidence
 FROM optimizer_run;
 ```
 
-- A successful selection replaces the saved evidence; a rejected selection does not. Older rows may lack it. Revision metadata is not proof of a clean checkout. Diagnostics are not an API, export or extra solve.
+- A successful selection replaces the saved evidence; a rejected selection does not. Older rows may lack it. Revision metadata is not proof of a clean checkout. Diagnostics are not an API or extra solve.
 - Read `screening`, each variant's `sell_pass` and `winning_shortlist_final_counts`. SELL counts are lots; BUY counts are ranked candidates. Ticker counts are distinct within a row, not additive across stages. Use untyped subtotals because types overlap.
 - A pruning reason describes the first failed check for a trigger and its clearances. It cannot prove that relaxing that check would select the trade. Distinguish rank choice from lack of order capacity.
 - Trace `winning_region.solver_quantities` through repair and final validation. Samples are bounded: check truncation and skipped-region counts separately. A truncated sample is not necessarily an incomplete search.
@@ -56,10 +56,10 @@ FROM optimizer_run;
 
 For an offline synthetic check run `uv run pytest tests/test_ivv_transition.py` from `backend/`. It exercises provider parsing, cache publication, optimization and reopening without live calls.
 
-**Owner only:** For a current-schema local database, the [alignment report](../../backend/scripts/report_us_alignment.py) reads aggregate gaps without migrating, refreshing or creating runs:
+**Owner only:** For a current-schema local database, the [alignment report](../../../backend/scripts/report_us_alignment.py) reads aggregate gaps without migrating, refreshing or creating runs:
 
 ```sh
-uv run --offline python -m scripts.report_us_alignment data/portfolio.sqlite3
+uv run --offline python -m scripts.report_us_alignment "${XDG_DATA_HOME:-$HOME/.local/share}/portfolio-optimizer/portfolio.sqlite3"
 ```
 
 A null comparison is not a zero gap. Real provider and broker verification requires a human.

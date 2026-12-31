@@ -180,12 +180,14 @@ it('recovers sync progress after reload and refreshes the published generation w
     Promise.resolve({
       operation_id,
       status_url: '/sync',
+      scope: 'holdings' as const,
       status: 'active' as const,
       stage: 'Reading tax lots for holding 3',
     });
   status.mockImplementationOnce(reading).mockImplementationOnce(reading);
   const first = workspace(client).store;
-  const pending = first.syncPortfolio();
+  const pending = first.syncPortfolio('holdings');
+  await first.syncPortfolio('transactions');
   await vi.advanceTimersByTimeAsync(0);
   expect(first.syncStage).toBe('Reading tax lots for holding 3');
   first.$dispose();
@@ -195,10 +197,11 @@ it('recovers sync progress after reload and refreshes the published generation w
   const observed = reloaded.observeSync();
   await vi.advanceTimersByTimeAsync(0);
   expect(reloaded.actionState.syncPortfolio.pending).toBe(true);
+  expect(reloaded.activeSyncScope).toBe('holdings');
   expect(reloaded.syncStage).toBe('Reading tax lots for holding 3');
   await vi.runAllTimersAsync();
   await observed;
-  expect(start).toHaveBeenCalledTimes(1);
+  expect(start).toHaveBeenCalledExactlyOnceWith(expect.any(String), 'holdings');
   expect(status.mock.calls.every(([id]) => id === start.mock.calls[0]![0])).toBe(true);
   expect(reloaded.portfolio?.sync.generation).toBe(2);
   expect(reloaded.actionState.syncPortfolio.pending).toBe(false);
@@ -217,6 +220,7 @@ it('checks a lost start response by ID and keeps the previous portfolio on broke
       Promise.resolve({
         operation_id,
         status_url: '/sync',
+        scope: 'all',
         status: 'failed',
         error: {
           code: 'broker_sync_failed',
@@ -269,6 +273,7 @@ function transitionWorkspace(overrides: Partial<ApiClient> = {}) {
       Promise.resolve({
         operation_id,
         status_url: '/sync',
+        scope: 'all',
         status: 'completed',
         result: {
           generation: ++generation,
@@ -1142,6 +1147,51 @@ it('requires a reviewed policy start and keeps saved tax facts locked while paus
   }
 });
 
+it('warns on Recommendations about unrefreshed tickers without blocking retained-quote planning', async () => {
+  const partial: PortfolioReadyResponse = {
+    ...portfolio,
+    unrefreshed_tickers: ['BBB'],
+    unpriced_tickers: [],
+  };
+  const { client } = transitionWorkspace({
+    getActiveOptimizerOperation: () => Promise.resolve({ starts_available: true, operation: null }),
+    getPortfolio: () => Promise.resolve(partial),
+  });
+  const { store, pinia } = workspace(client);
+  const renderRecommendations = async () => {
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/', component: { render: () => null } },
+        { path: '/recommendations', component: RecommendationsPage },
+      ],
+    });
+    await router.push('/recommendations');
+    await router.isReady();
+    return renderToString(createSSRApp(RecommendationsPage).use(pinia).use(router));
+  };
+  try {
+    await store.ensureInitialWorkspace();
+    await store.observeOptimizer();
+    await store.loadTransition();
+    const carried = await renderRecommendations();
+    expect(carried).toContain('E*TRADE did not refresh BBB.');
+    expect(carried).toContain('Plans can use the last usable quotes.');
+    expect(carried).toMatch(/<a[^>]*href="\/"[^>]*>Overview<\/a>/);
+    expect(carried).toMatch(
+      /<button(?=[^>]*name="start-optimizer")(?![^>]* disabled(?:[ =]|>))[^>]*>/,
+    );
+
+    partial.unpriced_tickers = ['BBB'];
+    await store.refreshWorkspace();
+    const unpriced = await renderRecommendations();
+    expect(unpriced).toContain('Missing prices block new plans until usable quotes are saved.');
+    expect(unpriced).not.toContain('Plans can use the last usable quotes.');
+  } finally {
+    store.$dispose();
+  }
+});
+
 it('keeps both entry points disabled when the API reports starts unavailable', async () => {
   const createRun = vi.fn<ApiClient['createRun']>();
   const { store, pinia } = workspace({
@@ -1219,55 +1269,73 @@ it('refreshes prices without syncing and makes an old run stale in the same gene
   expect(store.currentRunView).toBe('current');
 });
 
-it('retires an unreadable price conflict only after the recovered sync publication can be read', async () => {
-  const error = new ApiError(
-    'etrade_pricing_inputs_changed',
-    'Inputs changed',
-    null,
-    'price-conflict',
-    409,
-  );
-  const readError = new ApiError('unavailable', 'Portfolio read failed');
-  const statusError = new ApiError('network_error', 'Sync status unavailable');
-  const synced = { ...portfolio, sync: { ...portfolio.sync, generation: 2 } };
-  const getPortfolio = vi
-    .fn<ApiClient['getPortfolio']>()
-    .mockResolvedValueOnce(portfolio)
-    .mockRejectedValueOnce(readError)
-    .mockRejectedValueOnce(readError)
-    .mockResolvedValue(synced);
-  const refreshPrices = vi.fn<ApiClient['refreshPrices']>().mockRejectedValue(error);
-  const syncPortfolio = vi
-    .fn<ApiClient['syncPortfolio']>()
-    .mockRejectedValue(new ApiError('network_error', 'Sync start response lost'));
-  const { client } = transitionWorkspace({ getPortfolio, refreshPrices, syncPortfolio });
-  vi.spyOn(client, 'getSyncOperation').mockRejectedValueOnce(statusError);
-  const { store } = workspace(client);
-  try {
-    await store.ensureInitialWorkspace();
-    await expect(store.refreshPrices()).rejects.toBe(error);
-    expect(store.actionState.loadPortfolio.error).toBe(readError);
-    expect(store.priceRefreshOutcome).toBe('conflict');
+it.each(['all', 'holdings'] as const)(
+  'reconciles a prior price conflict after recovering a %s sync',
+  async (scope) => {
+    const error = new ApiError(
+      'etrade_pricing_inputs_changed',
+      'Inputs changed',
+      null,
+      'price-conflict',
+      409,
+    );
+    const readError = new ApiError('unavailable', 'Portfolio read failed');
+    const statusError = new ApiError('network_error', 'Sync status unavailable');
+    const synced = { ...portfolio, sync: { ...portfolio.sync, generation: 2 } };
+    const getPortfolio = vi
+      .fn<ApiClient['getPortfolio']>()
+      .mockResolvedValueOnce(portfolio)
+      .mockRejectedValueOnce(readError)
+      .mockRejectedValueOnce(readError)
+      .mockResolvedValue(synced);
+    const refreshPrices = vi.fn<ApiClient['refreshPrices']>().mockRejectedValue(error);
+    const syncPortfolio = vi
+      .fn<ApiClient['syncPortfolio']>()
+      .mockRejectedValue(
+        scope === 'all'
+          ? new ApiError('network_error', 'Sync start response lost')
+          : new ApiError('sync_operation_busy', 'Sync already running', null, 'busy', 409),
+      );
+    const { client } = transitionWorkspace({
+      getPortfolio,
+      refreshPrices,
+      syncPortfolio,
+      getActiveSyncOperation: () =>
+        Promise.resolve({
+          operation: { operation_id: 'other-tab', status_url: '/sync', status: 'active', scope },
+        }),
+    });
+    const readStatus = client.getSyncOperation!;
+    vi.spyOn(client, 'getSyncOperation')
+      .mockRejectedValueOnce(statusError)
+      .mockImplementation(async (id) => ({ ...(await readStatus(id)), scope }));
+    const { store } = workspace(client);
+    try {
+      await store.ensureInitialWorkspace();
+      await expect(store.refreshPrices()).rejects.toBe(error);
+      expect(store.actionState.loadPortfolio.error).toBe(readError);
+      expect(store.priceRefreshOutcome).toBe('conflict');
 
-    await expect(store.syncPortfolio()).rejects.toBe(statusError);
-    expect(store.actionState.refreshPrices.error).toBe(error);
-    await store.observeSync();
-    expect(store.priceRefreshOutcome).toBe('conflict');
-    expect(store.actionState.refreshPrices.error).toBe(error);
-    expect(store.actionState.loadPortfolio.error).toBe(readError);
-    expect(store.portfolio).toEqual(portfolio);
+      await expect(store.syncPortfolio('all')).rejects.toBe(statusError);
+      expect(store.actionState.refreshPrices.error).toBe(error);
+      await store.observeSync();
+      expect(store.priceRefreshOutcome).toBe('conflict');
+      expect(store.actionState.refreshPrices.error).toBe(error);
+      expect(store.actionState.loadPortfolio.error).toBe(readError);
+      expect(store.portfolio).toEqual(portfolio);
 
-    await store.refreshWorkspace();
-    expect(store.portfolio).toEqual(synced);
-    expect(store.priceRefreshOutcome).toBeNull();
-    expect(store.actionState.refreshPrices.error).toBeNull();
-    expect(store.actionState.loadPortfolio.error).toBeNull();
-    expect(refreshPrices).toHaveBeenCalledTimes(1);
-    expect(syncPortfolio).toHaveBeenCalledTimes(1);
-  } finally {
-    store.$dispose();
-  }
-});
+      await store.refreshWorkspace();
+      expect(store.portfolio).toEqual(synced);
+      expect(store.priceRefreshOutcome).toBe(scope === 'all' ? null : 'conflict');
+      expect(store.actionState.refreshPrices.error).toBe(scope === 'all' ? null : error);
+      expect(store.actionState.loadPortfolio.error).toBeNull();
+      expect(refreshPrices).toHaveBeenCalledTimes(1);
+      expect(syncPortfolio).toHaveBeenCalledTimes(1);
+    } finally {
+      store.$dispose();
+    }
+  },
+);
 it.each(['unconfirmed', 'published'] as const)(
   'distinguishes a %s price POST from a failed local read without replaying the POST',
   async (outcome) => {
@@ -1334,7 +1402,7 @@ it('a local read already in flight does not clear a newer price rejection', asyn
     store.$dispose();
   }
 });
-it.each(['prices', 'generation'] as const)(
+it.each(['prices', 'generation', 'unrefreshed'] as const)(
   'reconciles a price conflict against changed %s without replaying the POST',
   async (changed) => {
     const { run, portfolio: prior, policy } = recommendationReviewFixture('shared-buy');
@@ -1350,7 +1418,9 @@ it.each(['prices', 'generation'] as const)(
     const winner =
       changed === 'prices'
         ? { ...prior, prices_updated_at: '2026-01-02T00:00:00Z' }
-        : { ...prior, sync: { ...prior.sync, generation: prior.sync.generation + 1 } };
+        : changed === 'unrefreshed'
+          ? { ...prior, unrefreshed_tickers: ['AAA'] }
+          : { ...prior, sync: { ...prior.sync, generation: prior.sync.generation + 1 } };
     const getPortfolio = vi
       .fn<ApiClient['getPortfolio']>()
       .mockResolvedValueOnce(prior)
@@ -1409,17 +1479,22 @@ it.each(['prices', 'generation'] as const)(
       }
       expect(store.portfolio).toEqual(winner);
       expect(store.resourceFreshness.portfolio.status).toBe('fresh');
-      expect(plan.runPresentation.value.state).toBe('stale');
-      expect(plan.canChangeSelection.value).toBe(false);
+      expect(plan.runPresentation.value.state).toBe(
+        changed === 'unrefreshed' ? 'current' : 'stale',
+      );
+      if (changed !== 'unrefreshed') expect(plan.canChangeSelection.value).toBe(false);
       expect(store.actionState.refreshPrices.error).toBe(error);
       expect(store.priceRefreshOutcome).toBe('conflict');
-      if (changed === 'prices') {
+      if (changed === 'prices' || changed === 'unrefreshed') {
         await store.refreshWorkspace();
         expect(store.portfolio).toEqual(winner);
         expect(store.priceRefreshOutcome).toBe('conflict');
         expect(store.actionState.refreshPrices.error).toBe(error);
 
-        const newer = { ...winner, prices_updated_at: '2026-01-03T00:00:00Z' };
+        const newer =
+          changed === 'unrefreshed'
+            ? { ...winner, unrefreshed_tickers: [] }
+            : { ...winner, prices_updated_at: '2026-01-03T00:00:00Z' };
         getPortfolio.mockResolvedValueOnce(newer);
         await store.refreshWorkspace();
         expect(store.portfolio).toEqual(newer);
@@ -1441,7 +1516,12 @@ it('reconciles an observed terminal sync policy conflict without reposting', asy
   const winnerPolicy = { ...previousPolicy, policy_revision_id: 'changed-policy' };
   const winner = { ...prior, sync: { ...prior.sync, last_error_code: code } };
   const failedRead = new ApiError('unavailable', 'Saved policy read failed');
-  const active = { operation_id: 'synthetic', status_url: '/sync', status: 'active' } as const;
+  const active = {
+    operation_id: 'synthetic',
+    status_url: '/sync',
+    scope: 'all',
+    status: 'active',
+  } as const;
   const getSyncOperation = vi.fn<ApiClient['getSyncOperation']>().mockResolvedValue({
     ...active,
     status: 'failed',
@@ -2484,6 +2564,83 @@ function browse(store: ReturnType<ReturnType<typeof createWorkspaceStore>>) {
   const plans = scope.run(() => useSavedPlans(store, () => location.value))!;
   return { plans, location, close: () => scope.stop() };
 }
+
+it('saves a reopened plan as a separate result and compares it with its older source', async () => {
+  const original = {
+    ...optimizerRun('run-1'),
+    policy_revision_id: 'old-policy',
+    input_fingerprint: 'frozen',
+  };
+  const adjusted = { ...original, run_id: 'adjusted-copy' };
+  const reply = Promise.withResolvers<OptimizerOperationResponse>();
+  const recalculateSelection = vi.fn<ApiClient['recalculateSelection']>((_, input) =>
+    Promise.resolve(operation(input.request_id, 'active', undefined, 'selection')),
+  );
+  const getRecommendations = vi.fn<ApiClient['getRecommendations']>((id) =>
+    Promise.resolve(id === adjusted.run_id ? adjusted : original),
+  );
+  const { store } = workspace({
+    getActiveOptimizerOperation: activeLookup,
+    getOptimizerOperation: () => reply.promise,
+    getRecommendations,
+    getHealth: () => Promise.resolve(health),
+    getPortfolio: () => Promise.resolve(portfolio),
+    getPolicy: () =>
+      Promise.resolve({ policy: defaults, defaults, policy_revision_id: 'policy-1' }),
+    recalculateSelection,
+    getActivity: (query) =>
+      Promise.resolve({
+        ...activityPage,
+        items:
+          query?.event_type === 'production_recommendation_selection'
+            ? []
+            : [
+                {
+                  ...activityPage.items[0]!,
+                  event_type: 'production_optimizer_run',
+                  details: {
+                    run_id: adjusted.run_id,
+                    input_fingerprint: adjusted.input_fingerprint,
+                    source_run_id: original.run_id,
+                    source_basket_revision: original.basket_revision,
+                  },
+                },
+              ],
+      }),
+  });
+  const { plans, close } = browse(store);
+  try {
+    await store.ensureInitialWorkspace();
+    await store.openSavedRun(original.run_id);
+    const accepted = await store.recalculateSelection({ selected_group_ids: [] });
+    expect(recalculateSelection).toHaveBeenCalledExactlyOnceWith(original.run_id, {
+      request_id: accepted.operation_id,
+      basket_revision: original.basket_revision,
+      selected_group_ids: [],
+      save_as_new: true,
+    });
+    expect(store.currentRun).toBe(original);
+    reply.resolve(operation(accepted.operation_id, 'completed', adjusted, 'selection'));
+    await store.observeOptimizer();
+    expect(store.currentRun).toBe(adjusted);
+    expect(store.currentRunView).toBe('saved');
+
+    await plans.loadRecentSummaries();
+    expect(plans.recentSummaries.value?.map((row) => row.candidate.runId)).toEqual([
+      adjusted.run_id,
+      original.run_id,
+    ]);
+    const pair = await plans.loadPair(original.run_id, adjusted.run_id);
+    expect(pair).toMatchObject([
+      { status: 'confirmed', plan: original },
+      { status: 'confirmed', plan: adjusted },
+    ]);
+    expect(store.currentRun).toBe(adjusted);
+  } finally {
+    close();
+    store.$dispose();
+  }
+});
 
 it('browses bounded distinct saved plans without replacing the review, operation, transition or Activity', async () => {
   const getActivity = vi.fn<ApiClient['getActivity']>(readSavedPlanEvents);

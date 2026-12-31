@@ -1,6 +1,6 @@
 # Allocation policy · Targets, permissions and limits
 
-**Which rules apply?** An investor should be able to check the allocation, see what may be sold, and understand the limits on a plan before changing anything. The [approved interactive reference](policy.html) specifies the layout, control emphasis and wording. Follow the [app-wide standard](README.md) and inspect the implemented Recommendations report for shared patterns. The [functional](../01_functional_specification.md) and [technical](../02_technical_specification.md) specifications and the optimizer [financial](../optimizer/functional_specification.md) and [technical](../optimizer/technical_specification.md) rules govern behavior and precision.
+**Which rules apply?** An investor should be able to check the allocation, see what may be sold, and understand the limits on a plan before changing anything. Use the [interactive reference](policy.html) for layout and emphasis. Historical examples of gross limits or required buybacks do not define policy. Follow the [app-wide standard](README.md) and inspect the implemented Recommendations report for shared patterns. The [functional](../01_functional_specification.md) and [technical](../02_technical_specification.md) specifications govern application behavior and precision. The [optimizer guide](../optimizer/README.md) governs all financial rules, including where an illustration differs.
 
 Open `policy.html` directly in a browser. The scenario, width, theme and reset controls are for reviewers only. The drawing uses synthetic data, illustrates selected interactions and makes no requests. It does not implement persistence, eligibility, a complete validator or transition accounting. Do not ship its script, hard-code its examples or treat a missing state as permission to omit a safeguard.
 
@@ -26,23 +26,23 @@ Show sleeve count, **Sleeve roles** and **Add sleeve** with the section title. W
 
 ### Stock sales and limits
 
-Place **Individual stocks** (**Hold** / **Exit all over time**), **Gross gains allowed** and **Maximum added tax** together. On compact layouts keep the two limits paired where possible. An ETF target never opts into selling stocks. A full exit targets zero individual stocks over time, not forced liquidation. Use the supplied benchmark, thresholds and minimum, not constants copied from the drawing.
+Place **Individual stocks** (**Hold** / **Exit all over time**), **Net gains allowed** and **Maximum added tax** together. On compact layouts keep the two limits paired where possible. An ETF target never opts into selling stocks. A full exit targets zero individual stocks over time, not forced liquidation. Use the supplied benchmark, thresholds and minimum, not constants copied from the drawing.
 
 Keep plan limits, the gain comparison, IVV warnings and protected holdings visible. Compare stock sales at a gain with the **best validated no-gain plan**, not merely loss-first. Require the extra stock retirement minimum or a positive smaller increase that finishes the exit. No valid comparison means no gain permission. IVV guides trims; worsening absolute gaps beyond the warning thresholds do not veto sales. Hold completion funds and strategic ETF lots at gains or breakeven, including at a zero target.
 
-Use **How do the two limits interact?** for the example: a $500.00 gain and a $500.00 loss still use $500.00 of gross gains; if modeled tax is unchanged they use $0.00 of added tax. Blank means **Uncapped** independently. Zero gross gains bars appreciated sales; zero added tax alone does not. Preserve both per-plan and shared checks.
+For **How do the two limits interact?**, a $500 gain and a $500 loss use zero net gain room. The added tax depends on holding periods and the starting tax position. Blank removes the corresponding limit. Zero remains binding. Apply both plan and transition checks. Show [ranking and review tolerances](../optimizer/choosing_a_plan.md) separately from financial limits.
 
 ### Tax facts and ETF loss harvesting
 
 Align short-term and long-term marginal rates, loss carryforwards and actual realized results this year. Repeat term labels on narrow layouts. Show missing rates as **Not provided** and tax estimates as **Unavailable**, not zero. Accept percentage inputs and preserve the lossless rate conversion. Present signed realized losses distinctly from nonnegative carryforwards. Keep edited values lossless; formatting on blur is for display only. For 120% say **Enter a percentage from 0 to 100.** Preserve the rate-order check.
 
-The **Retained-loss target** limits discounted credit, not losses harvested. Distinguish the fixed deduction and discount assumptions. Pair the two minimum losses for the ETF lot quantity sold, using sale value for the percentage. Both enabled tests must pass; zero disables only that test. Neither governs a stock exit. Keep the tax-benefit, wash and funded replacement requirements and zero-target exception under **When can an ETF be sold?**
+The **Retained-loss target** limits discounted credit, not losses harvested. Distinguish the fixed deduction and discount assumptions. Pair the two minimum losses for the ETF lot quantity sold, using sale value for the percentage. Both enabled tests must pass; zero disables only that test. Neither governs a stock exit. Under **When can an ETF be sold?**, explain the marginal tax benefit, wash restrictions and allocation bounds after pooling the proceeds.
 
 ### Managed transition
 
 Keep this lifecycle separate from the save action. Link to its status from the limits section. **Review saved facts and limits** reveals the saved opening reference, never unsaved edits. Preserve start eligibility, explicit review, year and revision checks. A transition is not consent to sell stocks. Keep recovery and unverified states visible without exposing locked edits.
 
-Show locked facts as legible read-only values while active **and paused**, including the retained-loss assumption. Leave eligible allocation, ETF, harvest and ceiling edits available. Reconcile **Opening limit · Saved limit per plan · Shared limit · Counted to date · Remaining** for gross gains and cumulative modeled tax, with signed counted results and limitations. Use verified budget evidence matching the saved policy. Never sum independent tax estimates, hide an overage or credit proposed trades as counted. Preserve unavailable, uncapped and exhausted states.
+Show locked facts as legible read-only values while active **and paused**, including the retained-loss assumption. Leave eligible allocation, ETF, harvest and ceiling edits available. Reconcile **Opening limit · Saved limit per plan · Shared limit · Counted to date · Remaining** for net gains and cumulative modeled tax, with signed counted results and limitations. Use verified budget evidence matching the saved policy. Never sum independent tax estimates, hide an overage or credit proposed trades as counted. Preserve unavailable, uncapped and exhausted states.
 
 **Pause** does not unlock facts or reset usage. **Finish managed transition?** names the consequence and focuses **Keep transition** first. Finishing unlocks facts without posting estimates to actuals. Keep finished estimates historical. Preserve changed-facts and year-rollover recovery, explicit restart and review. Counting a frozen estimate remains a separate action in Recommendations.
 
@@ -58,7 +58,7 @@ The synthetic $1,250,000.00 account uses the [Overview](overview.md) allocation 
 | Municipal bonds | 10.00% | 10.00% | ±1.00 pp | 9.00–11.00% | Within | VTEB, MUB |
 | Cash | 3.00% | 3.00% | ±1.00 pp | 2.00–4.00% | Within | None |
 
-Saved: exit all over time; gross gains $12,500.00, added tax $0.00. Short/long rates 37.00% / 20.00%; carryforwards $1,250.00 / $0.00; actual realized −$450.75 / +$6,840.20. Retained-loss target $3,000.00. Harvest thresholds 3.00% and $100.00.
+Saved: exit all over time; net gain allowance $12,500.00, added tax $0.00. Short/long rates 37.00% / 20.00%; carryforwards $1,250.00 / $0.00; actual realized −$450.75 / +$6,840.20. Retained-loss target $3,000.00. Harvest thresholds 3.00% and $100.00.
 
 | Scenario (`state`) | What to inspect |
 | --- | --- |
@@ -66,7 +66,7 @@ Saved: exit all over time; gross gains $12,500.00, added tax $0.00. Short/long r
 | `short` | US target 59.75%, total 99.75%; **Add 0.25 pp to reach 100%.** Change developed markets to 21.25% to recover. |
 | `etfs` | Open US detail. ITOT restricted through 2027-01-07, next eligible 2027-01-08. Move VTI up; try adding VEA or VB. |
 | `invalid` | Short-term rate 120%; follow the correction to the field and restore 37%. |
-| `first` | No saved policy or sleeves. Hold stocks, missing rates, $0.00 gross gains and uncapped added tax. |
+| `first` | No saved policy or sleeves. Show the supplied unsaved defaults, including Hold stocks and missing rates. Never reinterpret an older gross allowance as a saved net limit. |
 | `active`, `paused` | 2026 opening limits $7,500.00 / $1,500.00. Counted gross $500.00, short/long −$500.00 / +$500.00, cumulative tax $0.00. Remaining $7,000.00 / $0.00. Inspect lock, pause/resume and finish/cancel. |
 
 ## Acceptance evidence

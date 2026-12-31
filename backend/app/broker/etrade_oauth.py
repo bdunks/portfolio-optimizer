@@ -6,12 +6,14 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, time, timedelta
 from urllib.parse import parse_qs, urlencode
+from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 import requests
 from requests.adapters import BaseAdapter, HTTPAdapter
 from requests_oauthlib import OAuth1Session
 
+from app.broker.etrade_credentials import AccessStore, AccessToken
 from app.services.errors import AppError
 
 logger = logging.getLogger(__name__)
@@ -24,8 +26,7 @@ ACCESS_TOKEN_URL = "https://api.etrade.com/oauth/access_token"
 RENEW_TOKEN_URL = "https://api.etrade.com/oauth/renew_access_token"
 AUTHORIZE_URL = "https://us.etrade.com/e/t/etws/authorize"
 PENDING_TOKEN_TTL = timedelta(minutes=5)
-RENEW_AFTER_IDLE = timedelta(minutes=90)
-EXPIRE_AFTER_IDLE = timedelta(hours=2)
+RENEW_AFTER_IDLE = timedelta(hours=2)
 EASTERN = ZoneInfo("America/New_York")
 
 
@@ -36,16 +37,8 @@ class _PendingToken:
     expires_at: datetime
 
 
-@dataclass(slots=True)
-class _AccessToken:
-    token: str
-    secret: str
-    last_activity_at: datetime
-    expires_at: datetime
-
-
 class EtradeOAuthService:
-    """In-memory OAuth lifecycle with an owned HTTP transport."""
+    """Own the HTTP transport and serialize access to the current OAuth grant."""
 
     def __init__(
         self,
@@ -54,6 +47,7 @@ class EtradeOAuthService:
         *,
         transport: BaseAdapter | None = None,
         clock: Callable[[], datetime] | None = None,
+        store: AccessStore | None = None,
     ) -> None:
         self._consumer_key = consumer_key if consumer_key and consumer_key.strip() else None
         self._consumer_secret = (
@@ -63,8 +57,20 @@ class EtradeOAuthService:
         self._clock = clock or (lambda: datetime.now(UTC))
         self._lock = threading.RLock()
         self._pending: _PendingToken | None = None
-        self._access: _AccessToken | None = None
+        self._store = store if self.available else None
+        self._session_id = uuid4().hex
         self._expired_access: tuple[datetime, datetime] | None = None
+        self._access: AccessToken | None = None
+        if self._store is not None and (saved := self._store.load()) is not None:
+            now = self._now()
+            midnight = now.astimezone(EASTERN).replace(hour=0, minute=0, second=0, microsecond=0)
+            if (
+                midnight <= saved.last_activity_at <= now
+                and saved.expires_at == self._next_eastern_midnight(now)
+            ):
+                self._access = saved
+            else:
+                self._store.clear()
 
     @property
     def available(self) -> bool:
@@ -132,13 +138,15 @@ class EtradeOAuthService:
             )
             token, secret = self._parse_token_pair(response.text, "access-token")
             issued_at = self._now()
-            self._access = _AccessToken(
+            self._session_id = uuid4().hex
+            self._access = AccessToken(
                 token=token,
                 secret=secret,
                 last_activity_at=issued_at,
                 expires_at=self._next_eastern_midnight(issued_at),
             )
             self._expired_access = None
+            self._save_access_locked(self._access)
             return self._status_locked(issued_at)
 
     def status(self) -> dict[str, object]:
@@ -146,19 +154,44 @@ class EtradeOAuthService:
         with self._lock:
             return self._status_locked(self._now())
 
-    def auth_for_read(self) -> OAuth1Session:
-        """Ensure usable credentials and return an OAuth signer for a future broker read."""
-        with self._lock:
-            self._require_available()
-            now = self._now()
-            access = self._access
-            if access is None:
-                raise self._auth_required_error()
-            if self._access_is_expired(access, now):
-                self._expire_access_locked()
-                raise self._auth_expired_error()
+    def _save_access_locked(self, access: AccessToken) -> None:
+        if self._store is not None:
+            self._store.save(access)
 
-            if now - access.last_activity_at > RENEW_AFTER_IDLE:
+    def _active_access(self, now: datetime, expected_session_id: str | None = None) -> AccessToken:
+        self._require_available()
+        if self._access is None:
+            raise self._auth_required_error()
+        if now >= self._access.expires_at:
+            self._expire_access_locked()
+            raise self._auth_expired_error()
+        if expected_session_id is not None and self._session_id != expected_session_id:
+            raise AppError(
+                "etrade_preview_session", "E*TRADE session changed. Review again.", status_code=409
+            )
+        return self._access
+
+    def preview_session_id(self) -> str:
+        """Opaque login epoch, not a credential. Checking never renews access."""
+        with self._lock:
+            self._active_access(self._now())
+            return self._session_id
+
+    def auth_for_placement(self, login: str) -> OAuth1Session:
+        """Sign a single attempt without renewal or replay."""
+        with self._lock:
+            now = self._now()
+            access = self._active_access(now, login)
+            if now - access.last_activity_at >= RENEW_AFTER_IDLE:
+                raise self._auth_expired_error()
+            return self._auth(token=access.token, token_secret=access.secret)
+
+    def auth_for_read(self, *, expected_session_id: str | None = None) -> OAuth1Session:
+        """Return an OAuth signer for a broker read or explicit preview."""
+        with self._lock:
+            now = self._now()
+            access = self._active_access(now, expected_session_id)
+            if now - access.last_activity_at >= RENEW_AFTER_IDLE:
                 try:
                     response = self._request(
                         "renew-access-token",
@@ -173,28 +206,37 @@ class EtradeOAuthService:
                     self._expire_access_locked()
                     raise
                 renewed_at = self._now()
-                if self._access_is_expired(
-                    _AccessToken(token, secret, renewed_at, access.expires_at), renewed_at
-                ):
+                if renewed_at >= access.expires_at:
                     self._expire_access_locked()
                     raise self._auth_expired_error()
-                access = _AccessToken(token, secret, renewed_at, access.expires_at)
+                access = AccessToken(
+                    token=token,
+                    secret=secret,
+                    last_activity_at=renewed_at,
+                    expires_at=access.expires_at,
+                )
                 self._access = access
+                self._save_access_locked(access)
 
-            return self._auth(token=access.token, token_secret=access.secret)
+            session = self._auth(token=access.token, token_secret=access.secret)
 
-    def record_activity(self) -> None:
-        """Record a successful future broker read; status and auth preparation do not count."""
+            def invalidate_rejected_grant(response: requests.Response, **_: object) -> None:
+                if response.status_code == 401:
+                    with self._lock:
+                        # A late rejection must not sign out a renewed or replacement grant.
+                        if self._access is access:
+                            self._expire_access_locked()
+
+            session.hooks["response"].append(invalidate_rejected_grant)
+            return session
+
+    def record_activity(self, *, expected_session_id: str | None = None) -> None:
+        """Record successful broker activity, not status or auth preparation."""
         with self._lock:
-            self._require_available()
             now = self._now()
-            access = self._access
-            if access is None:
-                raise self._auth_required_error()
-            if self._access_is_expired(access, now):
-                self._expire_access_locked()
-                raise self._auth_expired_error()
+            access = self._active_access(now, expected_session_id)
             access.last_activity_at = now
+            self._save_access_locked(access)
 
     def _request(
         self,
@@ -234,7 +276,7 @@ class EtradeOAuthService:
                 status_code=502,
                 details={"operation": operation, "upstream_status": response.status_code},
             )
-        logger.info("E*TRADE OAuth %s request completed (HTTP 200)", operation)
+        logger.debug("E*TRADE OAuth %s request completed (HTTP 200)", operation)
         return response
 
     def _auth(
@@ -280,36 +322,9 @@ class EtradeOAuthService:
     def _parse_renewal_pair(
         self, body: str, current_token: str, current_secret: str
     ) -> tuple[str, str]:
-        if not body:
+        if body.strip() in {"", "Access Token has been renewed"}:
             return current_token, current_secret
-        try:
-            fields = parse_qs(body, keep_blank_values=True, strict_parsing=True, max_num_fields=20)
-        except ValueError:
-            logger.warning("E*TRADE OAuth renew-access-token response was invalid")
-            raise AppError(
-                "etrade_oauth_invalid_response",
-                "E*TRADE returned an invalid renew-access-token response.",
-                status_code=502,
-                details={"operation": "renew-access-token"},
-            ) from None
-        token_values = fields.get("oauth_token", [])
-        secret_values = fields.get("oauth_token_secret", [])
-        if not token_values and not secret_values:
-            return current_token, current_secret
-        if (
-            len(token_values) != 1
-            or not token_values[0]
-            or len(secret_values) != 1
-            or not secret_values[0]
-        ):
-            logger.warning("E*TRADE OAuth renew-access-token response was invalid")
-            raise AppError(
-                "etrade_oauth_invalid_response",
-                "E*TRADE returned an invalid renew-access-token response.",
-                status_code=502,
-                details={"operation": "renew-access-token"},
-            )
-        return token_values[0], secret_values[0]
+        return self._parse_token_pair(body, "renew-access-token")
 
     def _status_locked(self, now: datetime) -> dict[str, object]:
         if not self.available:
@@ -326,7 +341,7 @@ class EtradeOAuthService:
             pending = None
 
         access = self._access
-        if access is not None and self._access_is_expired(access, now):
+        if access is not None and now >= access.expires_at:
             self._expire_access_locked()
             access = None
 
@@ -335,11 +350,11 @@ class EtradeOAuthService:
                 status="authenticated",
                 available=True,
                 authenticated=True,
-                message="E*TRADE OAuth tokens are active in backend memory; no account is bound.",
+                message="E*TRADE authorization is available.",
                 expires_at=access.expires_at,
-                idle_expires_at=access.last_activity_at + EXPIRE_AFTER_IDLE,
+                idle_expires_at=access.last_activity_at + RENEW_AFTER_IDLE,
                 last_activity_at=access.last_activity_at,
-                renewal_due=now - access.last_activity_at > RENEW_AFTER_IDLE,
+                renewal_due=now - access.last_activity_at >= RENEW_AFTER_IDLE,
                 pending_expires_at=pending.expires_at if pending is not None else None,
             )
         if pending is not None:
@@ -358,7 +373,7 @@ class EtradeOAuthService:
                 authenticated=False,
                 message="E*TRADE OAuth tokens expired; start a new authorization.",
                 expires_at=expires_at,
-                idle_expires_at=last_activity_at + EXPIRE_AFTER_IDLE,
+                idle_expires_at=last_activity_at + RENEW_AFTER_IDLE,
                 last_activity_at=last_activity_at,
             )
         return self._status_payload(
@@ -408,9 +423,8 @@ class EtradeOAuthService:
         if self._access is not None:
             self._expired_access = (self._access.expires_at, self._access.last_activity_at)
             self._access = None
-
-    def _access_is_expired(self, access: _AccessToken, now: datetime) -> bool:
-        return now >= access.expires_at or now >= access.last_activity_at + EXPIRE_AFTER_IDLE
+            if self._store is not None:
+                self._store.clear()
 
     def _auth_required_error(self) -> AppError:
         if self._expired_access is not None:

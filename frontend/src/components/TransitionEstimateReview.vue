@@ -155,9 +155,9 @@ async function count() {
     </div>
     <Alert variant="warning">
       <AlertDescription>
-        Counting uses the whole estimate, even for skipped trades, partial fills or unchecked
-        reminders. Skipped losses, different fills or unrelated trades can leave less headroom than
-        shown. These are provisional limits, not actual gains or tax.
+        Counting uses the whole estimate, even for skipped trades or partial fills. Skipped losses,
+        different fills or unrelated trades can leave less headroom than shown. These are
+        provisional limits, not actual gains or tax.
       </AlertDescription>
     </Alert>
     <div v-if="portfolio" class="grid gap-1 border-t border-border pt-3 text-sm">
@@ -249,11 +249,6 @@ async function count() {
         <TransitionBudgetTable :budget="liveBudget" report />
       </template>
       <p v-else class="m-0 text-sm">{{ missingLiveBudget }}</p>
-      <p class="m-0 text-sm">
-        After external trades, we recommend Sync Portfolio in Overview before planning again. You
-        can continue without it. Refresh Prices alone does not update holdings, lots, cash or wash
-        history.
-      </p>
       <p v-if="canPlanAfterCount" class="m-0 text-sm">
         When you’re ready, use Plan Next Batch under New plan.
       </p>
@@ -315,8 +310,8 @@ async function count() {
               {{ confirmation.order_count }} orders · {{ confirmation.sell_lots.length }} SELL lots
             </span>
             <span>
-              Count this frozen basket once against provisional limits, even if trades were skipped,
-              partly filled or left unchecked. Actual YTD and synced holdings do not change.
+              Count this frozen basket once against provisional limits, even if trades were skipped
+              or partly filled. Actual YTD and synced holdings do not change.
             </span>
             <span>
               Skipped losses, different fills and unrelated trades can reduce actual headroom.

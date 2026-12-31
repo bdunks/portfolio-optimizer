@@ -291,8 +291,30 @@ it('keeps published omissions visible during unconfirmed sync and clears them on
   expect(complete).not.toContain('Totals and analysis exclude');
 });
 
+it.each(['prices', 'holdings'])(
+  'labels the active %s sync and allows planning from usable saved inputs',
+  async (choice) => {
+    holdingsReport();
+    const store = storeRef.current!;
+    const action = choice === 'prices' ? 'refreshPrices' : 'syncPortfolio';
+    store.actionState = { ...(store.actionState as object), [action]: { pending: true } };
+    store.activeSyncScope = choice === 'prices' ? null : choice;
+    vi.stubGlobal('localStorage', { getItem: () => 'prices' });
+    try {
+      const html = await renderOverview();
+      const button = html.match(/<button[^>]*aria-busy="true"[^>]*>.*?<\/button>/)?.[0];
+      expect(button).toContain(`Syncing ${choice}…`);
+      expect(html).toMatch(
+        /<button(?=[^>]*name="start-optimizer")(?![^>]* disabled(?:[ =]|>))[^>]*>/,
+      );
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  },
+);
+
 it.each(['unsaved policy', 'updating'] as const)(
-  'does not claim missing assignments from %s',
+  'shows assignment guidance only for verified saved data during %s',
   async (state) => {
     const portfolio = holdingsReport();
     portfolio.positions = [
@@ -311,16 +333,21 @@ it.each(['unsaved policy', 'updating'] as const)(
     }
 
     const html = await renderOverview();
-    expect(html).toContain('Policy range comparison is unavailable.');
-    expect(html).not.toMatch(/needs an allocation|Check the ETF lists|Unassigned · SYN/);
-    expect(html).not.toContain('Current weights compared with policy targets and ranges');
+    if (state === 'unsaved policy') {
+      expect(html).toContain('Policy range comparison is unavailable.');
+      expect(html).not.toMatch(/needs an allocation|Check the ETF lists|Unassigned · SYN/);
+      expect(html).not.toContain('Current weights compared with policy targets and ranges');
+    } else {
+      expect(html).toContain('Check the ETF lists');
+      expect(html).toContain('for SYN');
+    }
     expect(html).toMatch(
       /<button(?=[^>]*name="start-optimizer")(?=[^>]* disabled(?:[ =]|>))[^>]*>/,
     );
     expect(html).toContain(
       state === 'unsaved policy'
         ? 'Planning needs a verified portfolio and saved policy.'
-        : 'Wait for the portfolio update to finish.',
+        : 'Resolve the holding issues above before planning.',
     );
   },
 );
@@ -335,10 +362,12 @@ it('keeps known cash, lots and assignment guidance when missing prices prevent c
   portfolio.portfolio_total_usd = null;
   portfolio.current_sleeves = null;
   portfolio.unpriced_tickers = ['GAP'];
+  portfolio.unrefreshed_tickers = ['MUB'];
   portfolio.unassigned_tickers = ['MUB'];
   const html = (await renderOverview()).replaceAll(/<!--.*?-->/g, '');
   expect(html).toContain('Portfolio value is unavailable.');
   expect(html).toContain('GAP has no usable price.');
+  expect(html).toContain('No held prices updated.');
   expect(html).toContain('Missing held quote: GAP');
   expect(html).toMatch(/Investable cash<\/dt><dd[^>]*>\$10\.00/);
   expect(html).toMatch(/Settled buying power<\/dt><dd[^>]*>\$0\.00/);
@@ -346,10 +375,37 @@ it('keeps known cash, lots and assignment guidance when missing prices prevent c
   expect(html).toMatch(/href="\/lots"[^>]*>[^<]*13 tax lots/);
   expect(html).toMatch(/Allocation Policy<\/a> for MUB/);
   expect(html).not.toContain('Current weights compared with policy targets and ranges');
-  expect(html).toContain('New plans need usable prices. Select Refresh Prices above.');
+  expect(html).toContain('New plans need usable prices. Choose Prices from the sync menu.');
   expect(html).toMatch(/<button(?=[^>]*name="start-optimizer")(?=[^>]* disabled(?:[ =]|>))[^>]*>/);
 });
 
+it('warns about carried-forward prices without blocking new plans', async () => {
+  const portfolio = holdingsReport();
+  const position = portfolio.positions[0]!;
+  portfolio.positions = [
+    { ...position, ticker: 'AAA' },
+    { ...position, ticker: 'BBB' },
+  ];
+  portfolio.unrefreshed_tickers = ['BBB'];
+  const html = await renderOverview();
+  expect(html).toContain('role="status"');
+  expect(html).toContain('1 of 2 held prices updated.');
+  expect(html).toContain('Previous quotes are still in use for BBB.');
+  expect(html).toContain('Portfolio totals and weights include carried-forward prices.');
+  expect(html).toMatch(/Portfolio value<\/dt><dd[^>]*>\$100\.00/);
+  expect(html).toMatch(/<button(?=[^>]*name="start-optimizer")(?![^>]* disabled(?:[ =]|>))[^>]*>/);
+
+  portfolio.unrefreshed_tickers = ['AAA', 'BBB'];
+  const noneUpdated = await renderOverview();
+  expect(noneUpdated).toContain('No held prices updated.');
+  expect(noneUpdated).toContain('Previous quotes are still in use for AAA, BBB.');
+
+  portfolio.unpriced_tickers = ['AAA'];
+  portfolio.portfolio_total_usd = null;
+  const mixed = await renderOverview();
+  expect(mixed).toContain('Previous quotes are still in use for BBB.');
+  expect(mixed).not.toContain('Portfolio totals and weights include carried-forward prices.');
+});
 it('reports normal policy ranges on a complete cash-only E*TRADE portfolio without quotes', async () => {
   const portfolio = holdingsReport();
   portfolio.source = 'ETRADE';
@@ -448,12 +504,19 @@ it('uses the oldest actual held trade by instant, not source-offset text or a po
 
 it.each([
   ['rejected', 'etrade_quote_read_failed', 'Prices could not be refreshed.'],
+  ['rejected', 'etrade_sync_quote_unavailable', 'Prices could not be refreshed.'],
   ['unconfirmed', 'network_error', 'Price refresh status is unconfirmed.'],
   ['published', 'network_error', 'The saved portfolio could not be loaded.'],
 ])('explains the %s price refresh outcome before the figures', async (outcome, code, headline) => {
   const portfolio = holdingsReport();
   const published = outcome === 'published';
-  const error = new ApiError(code, 'Synthetic failure', null, 'request-reference');
+  const missingQuote = code === 'etrade_sync_quote_unavailable';
+  const error = new ApiError(
+    code,
+    'Synthetic failure',
+    missingQuote ? { tickers: ['AAA'] } : null,
+    'request-reference',
+  );
   const store = storeRef.current!;
   store.priceRefreshOutcome = outcome;
   store.actionState = {
@@ -471,12 +534,25 @@ it.each([
   expect(html.indexOf(headline)).toBeLessThan(html.indexOf('>Portfolio value</dt>'));
   expect(html.includes('The broker price refresh completed.')).toBe(published);
   expect(html.includes('Previous prices are still in use.')).toBe(outcome === 'rejected');
+  expect(html.includes('E*TRADE did not return usable prices for AAA.')).toBe(missingQuote);
+  if (missingQuote) expect(html).not.toContain('Choose Prices from the sync menu to retry.');
   expect(html.includes('Reload the page to check saved prices without refreshing again.')).toBe(
     outcome === 'unconfirmed',
   );
   expect(html).toContain('Request technical details');
   expect(html).toContain('request-reference');
   expect(html).not.toContain('within its policy range');
+});
+
+it('shows transaction details from the last failed sync and unavailable buy prices', async () => {
+  const portfolio = holdingsReport();
+  portfolio.sync.last_error_code = 'incomplete_transaction_history';
+  portfolio.sync.last_error_summary =
+    "Unsupported transaction 'Assignment' on 2026-11-10, AAA, quantity 3";
+  portfolio.unpriced_candidates = ['ITOT'];
+  const html = await renderOverview();
+  expect(html).toContain('2026-11-10, AAA, quantity 3');
+  expect(html).toContain('Missing BUY prices: ITOT');
 });
 
 it('distinguishes verified input conflicts from a newer transient sync failure', async () => {
@@ -490,7 +566,7 @@ it('distinguishes verified input conflicts from a newer transient sync failure',
   expect(verified).toContain('This sync did not replace the changed data.');
   expect(verified).toMatch(/This refresh did not replace the\s+changed data\./);
   expect(verified).not.toMatch(
-    /still in use|Showing the last portfolio|try (Sync Portfolio|Refresh Prices) again/i,
+    /still in use|Showing the last portfolio|retry the sync|Choose Prices from the sync menu to retry/i,
   );
 
   store.actionState = {

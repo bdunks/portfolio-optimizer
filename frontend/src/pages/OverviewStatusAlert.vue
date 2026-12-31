@@ -18,6 +18,18 @@ const emit = defineEmits<{ connection: [] }>();
 const store = useWorkspaceStore();
 const portfolio = computed(() => (store.portfolio?.status === 'ready' ? store.portfolio : null));
 const pricesError = computed(() => store.actionState.refreshPrices?.error);
+const unusableQuoteTickers = computed(() => {
+  const error = pricesError.value;
+  if (error?.code !== 'etrade_sync_quote_unavailable') return '';
+  const details = error.details;
+  if (!details || typeof details !== 'object' || !('tickers' in details)) return '';
+  const { tickers } = details;
+  return Array.isArray(tickers)
+    ? tickers
+        .filter((ticker): ticker is string => typeof ticker === 'string' && ticker.trim() !== '')
+        .join(', ')
+    : '';
+});
 const persistedSyncError = computed(
   () => store.portfolio?.sync.last_error_code || store.portfolio?.sync.last_error_summary,
 );
@@ -31,8 +43,21 @@ const syncConflictCode = computed(() => {
   const code = store.actionState.syncPortfolio.error?.code ?? store.portfolio?.sync.last_error_code;
   return isPortfolioInputConflict(code) ? code : null;
 });
+const historyError = computed(() => {
+  const error = store.actionState.syncPortfolio.error;
+  const sync = store.portfolio?.sync;
+  if ((error?.code ?? sync?.last_error_code) !== 'incomplete_transaction_history') return null;
+  return error?.message ?? sync?.last_error_summary;
+});
 const omissions = computed(() => portfolio.value?.sync.omitted_tickers ?? []);
 const unpriced = computed(() => portfolio.value?.unpriced_tickers ?? []);
+const unrefreshed = computed(() => portfolio.value?.unrefreshed_tickers ?? []);
+const retained = computed(() =>
+  unrefreshed.value.filter((ticker) => !unpriced.value.includes(ticker)),
+);
+const updatedCount = computed(
+  () => (portfolio.value?.positions.length ?? 0) - retained.value.length - unpriced.value.length,
+);
 const portfolioUnverified = computed(() =>
   ['stale', 'error'].includes(store.resourceFreshness.portfolio?.status),
 );
@@ -82,7 +107,12 @@ const incomplete = computed(
       </template>
       <template v-else-if="store.actionState.syncPortfolio.error?.code === 'sync_interrupted'">
         <strong>Portfolio sync was interrupted.</strong> It was not restarted. Check the E*TRADE
-        connection before using Sync Portfolio again.
+        connection before retrying the sync.
+      </template>
+      <template v-else-if="historyError">
+        <strong>Transaction sync failed.</strong> {{ historyError }} Check the transaction in
+        E*TRADE. See <RouterLink to="/activity" class="inline-action">Activity</RouterLink> for
+        details.
       </template>
       <template v-else-if="syncConflictCode">
         <strong>{{
@@ -108,9 +138,9 @@ const incomplete = computed(
           <button type="button" class="inline-action" @click="emit('connection')">
             Data &amp; connection
           </button>
-          and try Sync Portfolio again.</template
+          and retry the sync.</template
         >
-        <template v-else> Check the E*TRADE connection and try Sync Portfolio again.</template>
+        <template v-else> Check the E*TRADE connection and retry the sync.</template>
       </template>
     </AlertDescription>
   </Alert>
@@ -138,9 +168,12 @@ const incomplete = computed(
         Reconnect in
         <button type="button" class="inline-action" @click="emit('connection')">
           Data &amp; connection</button
-        >, then try Refresh Prices again.
+        >, then choose Prices from the sync menu again.
       </template>
-      <template v-else> Try Refresh Prices again.</template>
+      <template v-else-if="unusableQuoteTickers">
+        E*TRADE did not return usable prices for {{ unusableQuoteTickers }}.
+      </template>
+      <template v-else> Choose Prices from the sync menu to retry.</template>
     </AlertDescription>
   </Alert>
   <Alert
@@ -167,14 +200,35 @@ const incomplete = computed(
       Reload the page to check the saved data. Reloading does not start a sync.
     </AlertDescription>
   </Alert>
+  <Alert v-if="unrefreshed.length" class="notice caution" role="status">
+    <AlertDescription>
+      <strong v-if="updatedCount > 0"
+        >{{ updatedCount }} of {{ portfolio?.positions.length }} held prices updated.</strong
+      >
+      <strong v-else>No held prices updated.</strong>
+      E*TRADE did not return usable prices for {{ unrefreshed.join(', ') }}.
+      <template v-if="retained.length"
+        >Previous quotes are still in use for {{ retained.join(', ') }}.</template
+      >
+      <template v-if="retained.length && !unpriced.length">
+        Portfolio totals and weights include carried-forward prices.
+      </template>
+    </AlertDescription>
+  </Alert>
   <Alert v-if="unpriced.length" class="notice bad">
     <AlertDescription>
       <strong
         >{{ unpriced.join(', ') }} {{ unpriced.length === 1 ? 'has' : 'have' }} no usable
         price.</strong
       >
-      Select Refresh Prices to value
+      Choose Prices from the sync menu to value
       {{ unpriced.length === 1 ? 'this holding' : 'these holdings' }}. New plans need usable prices.
+    </AlertDescription>
+  </Alert>
+  <Alert v-if="portfolio?.unpriced_candidates?.length" class="notice caution" role="status">
+    <AlertDescription>
+      <strong>Missing BUY prices: {{ portfolio.unpriced_candidates.join(', ') }}.</strong>
+      New plans can run but cannot buy these funds. Choose Sync All to retry.
     </AlertDescription>
   </Alert>
   <Alert v-if="assignment?.unsupported.length || assignment?.unassigned.length" class="notice bad">
@@ -182,7 +236,8 @@ const incomplete = computed(
       <strong>Planning is blocked.</strong>
       <template v-if="assignment.unsupported.length">
         Check the broker security classification for {{ assignment.unsupported.join(', ') }}, then
-        sync again. A policy assignment cannot resolve an unsupported security type.
+        choose Holdings or Sync All. A policy assignment cannot resolve an unsupported security
+        type.
       </template>
       <template v-if="assignment.unassigned.length">
         Check the ETF lists in
@@ -197,14 +252,14 @@ const incomplete = computed(
       <p v-if="omissions.length">
         <strong>{{ omissions.join(', ') }} excluded.</strong>
         E*TRADE did not return {{ omissions.length === 1 ? 'its' : 'their' }} tax lots. Totals and
-        analysis exclude {{ omissions.join(', ') }} until a full sync retrieves them.
+        analysis exclude {{ omissions.join(', ') }} until Holdings or Sync All retrieves them.
       </p>
       <p v-if="incomplete && !syncError">
         Required data is missing from the saved portfolio. Check
         <button type="button" class="inline-action" @click="emit('connection')">
           Data &amp; connection
         </button>
-        and try Sync Portfolio.
+        and choose Sync All.
       </p>
     </AlertDescription>
   </Alert>

@@ -1,0 +1,82 @@
+import { createPinia } from 'pinia';
+import { effectScope } from 'vue';
+import { afterEach, expect, it, vi } from 'vitest';
+import { createApiClient } from '@/services/api';
+import { createWorkspaceStore } from '@/stores/workspace-store';
+import type { EtradeAuthStatusResponse } from '@/types/api';
+import { useLocalBuyReview } from './useLocalBuyReview';
+
+const midnight = '2026-07-10T04:00:00Z';
+let dispose: (() => void) | undefined;
+
+afterEach(() => {
+  dispose?.();
+  dispose = undefined;
+  vi.useRealTimers();
+});
+
+async function prepare(idleExpiresAt: string, brokerMode = 'etrade') {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date('2026-07-10T03:59:50Z'));
+  const status: EtradeAuthStatusResponse = {
+    available: true,
+    authenticated: true,
+    status: 'authenticated',
+    message: 'Connected',
+    account_id_key: null,
+    phase: 3,
+    expires_at: midnight,
+    idle_expires_at: idleExpiresAt,
+  };
+  const fetcher = vi.fn<typeof fetch>((path) => {
+    if (path === '/health') {
+      return Promise.resolve(
+        Response.json({
+          status: 'ok',
+          schema_ready: true,
+          broker_mode: brokerMode,
+          live_broker_enabled: false,
+          order_submission_enabled: false,
+        }),
+      );
+    }
+    if (path === '/api/v1/auth/etrade/status') return Promise.resolve(Response.json(status));
+    throw new Error(`Unexpected request: ${typeof path === 'string' ? path : 'non-string URL'}`);
+  });
+  const store = createWorkspaceStore(createApiClient(fetcher))(createPinia());
+  const scope = effectScope();
+  dispose = () => {
+    scope.stop();
+    store.$dispose();
+  };
+  const review = scope.run(() => useLocalBuyReview(store))!;
+  await store.loadHealth();
+  return { ...review, fetcher, store };
+}
+
+it('checks local E*TRADE status on entry', async () => {
+  const review = await prepare(midnight);
+  await review.store.loadEtradeAuthStatus();
+  expect(review.localReviewBlock.value).toContain('Check the managed E*TRADE connection');
+  await review.checkConnection();
+  expect(review.localReviewBlock.value).toBeNull();
+});
+
+it('does not query E*TRADE status in a non-E*TRADE workspace', async () => {
+  const review = await prepare(midnight, 'unavailable');
+  await review.checkConnection();
+  expect(review.fetcher).toHaveBeenCalledOnce();
+  expect(review.localReviewBlock.value).not.toBeNull();
+});
+
+it('keeps local review past idle renewal and withdraws it at midnight without polling', async () => {
+  const review = await prepare('2026-07-10T03:59:55Z');
+  await review.checkConnection();
+  vi.advanceTimersByTime(5_000);
+  expect(review.localReviewBlock.value).toBeNull();
+  vi.advanceTimersByTime(4_999);
+  expect(review.localReviewBlock.value).toBeNull();
+  vi.advanceTimersByTime(1);
+  expect(review.localReviewBlock.value).toContain('Check the managed E*TRADE connection');
+  expect(review.fetcher).toHaveBeenCalledTimes(2);
+});

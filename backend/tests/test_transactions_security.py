@@ -284,6 +284,7 @@ def test_sync_can_be_observed_and_deduplicated_while_publication_is_blocked(
             assert saving.wait(timeout=10)
             active = client.get(f"{path}/operations/active").json()["operation"]
             assert active["operation_id"] == payload["request_id"]
+            assert active["scope"] == "all"
             assert active["stage"] == "Saving portfolio"
             assert client.get(start.json()["status_url"]).json() == active
             assert client.post(path, json=payload).json() == start.json()

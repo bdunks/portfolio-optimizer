@@ -26,34 +26,14 @@
           v-if="readyPortfolio"
           class="report-actions flex flex-wrap items-center gap-x-3 gap-y-2"
         >
-          <Button
-            type="button"
-            variant="link"
-            class="prices-action"
-            :aria-disabled="!canRefreshPrices"
-            :aria-describedby="connectionOpen ? 'overview-prices-scope' : undefined"
-            :aria-busy="pricesPending"
-            @click="refreshPrices"
-          >
-            <LoaderCircle
-              v-if="pricesPending"
-              aria-hidden="true"
-              data-icon="inline-start"
-              class="animate-spin"
-            />
-            <RefreshCw v-else aria-hidden="true" data-icon="inline-start" />
-            {{ pricesPending ? 'Refreshing prices…' : 'Refresh Prices' }}
-          </Button>
-          <Button
-            type="button"
-            variant="outline"
-            :aria-disabled="syncPending || pricesPending"
-            :aria-describedby="connectionOpen ? 'overview-sync-scope' : undefined"
-            :aria-busy="store.actionState.syncPortfolio.pending"
-            @click="syncPortfolio"
-          >
-            {{ syncLabel }}
-          </Button>
+          <OverviewSyncAction
+            :choice="syncChoice"
+            :label="syncLabel"
+            :pending="syncPending || pricesPending || checkingSync"
+            :checking="checkSyncStatus"
+            @run="runSyncAction"
+            @select="selectSyncAction"
+          />
           <Button
             id="overview-plan-trigger"
             :variant="planOpen ? 'outline' : 'default'"
@@ -78,7 +58,7 @@
         variant="outline"
         type="button"
         :disabled="syncPending"
-        @click="syncPortfolio"
+        @click="runSyncAction(syncChoice)"
         >{{ syncLabel }}</Button
       >
       <div v-if="readyPortfolio" class="report-meta">
@@ -128,16 +108,15 @@
           "
           :show-sync-status="checkSyncStatus || !!store.syncStage"
         >
-          <Button
-            data-first-sync
-            size="lg"
-            class="@max-[680px]:min-h-11"
-            type="button"
-            :aria-disabled="syncPending"
-            :aria-busy="syncPending"
-            @click="syncPortfolio"
-            >{{ syncLabel }}</Button
-          >
+          <OverviewSyncAction
+            first
+            :choice="syncChoice"
+            :label="syncLabel"
+            :pending="syncPending || pricesPending || checkingSync"
+            :checking="checkSyncStatus"
+            @run="runSyncAction"
+            @select="selectSyncAction"
+          />
         </EtradeOAuthPanel>
         <OverviewSyncStatus
           :portfolio="readyPortfolio"
@@ -183,9 +162,8 @@
         </p>
         <p role="status" class="sr-only">{{ confirmedAnnouncement }}</p>
         <p v-if="currentAdvance" role="status" class="estimate-counted">
-          <strong>Estimate counted.</strong> This changes provisional limits, not holdings. After
-          external trades, sync before planning again to update lots, cash and wash history. Sync is
-          optional.
+          <strong>Estimate counted.</strong> This changes provisional limits. Holdings are
+          unchanged.
         </p>
       </div>
       <section
@@ -241,9 +219,6 @@
         </p>
         <OptimizerStartControls overview :ready="plannerReady" @started="closePlanner" />
         <p v-if="plannerBlock" role="status" class="planner-hint">{{ plannerBlock }}</p>
-        <p v-else-if="inputsUncertain" class="planner-hint">
-          The update is unconfirmed. Planning uses the latest saved local inputs.
-        </p>
       </section>
 
       <template v-if="readyPortfolio && finding">
@@ -313,7 +288,7 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue';
-import { ArrowDown, ChevronDown, LoaderCircle, RefreshCw } from '@lucide/vue';
+import { ArrowDown, ChevronDown } from '@lucide/vue';
 import { Button } from '@/components/ui/button';
 import AllocationTargets from '@/components/AllocationTargets.vue';
 import ApiActionError from '@/components/ApiActionError.vue';
@@ -335,6 +310,13 @@ import {
   selectRequiredPortfolioCoverage,
 } from '@/stores/workspace-selectors';
 import OverviewStatusAlert from './OverviewStatusAlert.vue';
+import OverviewSyncAction from './OverviewSyncAction.vue';
+import {
+  readSyncChoice,
+  rememberSyncChoice,
+  syncChoices,
+  type SyncChoice,
+} from './overview-sync-choice';
 import OverviewSyncStatus from './OverviewSyncStatus.vue';
 
 const store = useWorkspaceStore();
@@ -400,29 +382,26 @@ const pricesPending = computed(() => !!store.actionState.refreshPrices?.pending)
 const syncPending = computed(() => store.actionState.syncPortfolio.pending);
 const checkingSync = ref(false);
 const updateNotice = ref('');
+const syncChoice = ref(readSyncChoice());
+const syncProgress = computed(() => {
+  if (pricesPending.value) return 'Syncing prices…';
+  return store.activeSyncScope ? `Syncing ${store.activeSyncScope}…` : 'Checking sync status…';
+});
 const updateStatus = computed(() => {
   if (store.syncStage) {
-    return `Syncing portfolio · ${store.syncStage}. Reloading will not restart the sync.`;
+    return `${syncProgress.value} ${store.syncStage}. Reloading will not restart the sync.`;
   }
   if (
     (pricesPending.value && store.priceRefreshOutcome === 'conflict') ||
     (syncPending.value && isPortfolioInputConflict(store.actionState.syncPortfolio.error?.code))
   )
     return 'Checking the saved portfolio and policy…';
-  if (pricesPending.value) return 'Refreshing held prices…';
+  if (pricesPending.value) return syncProgress.value;
   if (checkingSync.value) return 'Checking portfolio sync status…';
   return syncPending.value ? '' : updateNotice.value;
 });
 const planOpen = ref(false);
 const connectionOpen = ref(false);
-const canRefreshPrices = computed(
-  () =>
-    readyPortfolio.value?.source.toUpperCase() === 'ETRADE' &&
-    readyPortfolio.value.sync.complete &&
-    readyPortfolio.value.sync.generation > 0 &&
-    !pricesPending.value &&
-    !store.actionState.syncPortfolio.pending,
-);
 const checkSyncStatus = computed(
   () =>
     checkingSync.value ||
@@ -431,15 +410,11 @@ const checkSyncStatus = computed(
       store.actionState.syncPortfolio.error?.code ?? '',
     ),
 );
-const syncLabel = computed(() =>
-  store.actionState.syncPortfolio.pending
-    ? checkingSync.value && !store.syncStage
-      ? 'Checking sync status…'
-      : 'Syncing portfolio…'
-    : checkSyncStatus.value
-      ? 'Check sync status'
-      : 'Sync Portfolio',
-);
+const syncLabel = computed(() => {
+  if (checkingSync.value && !store.syncStage) return 'Checking sync status…';
+  if (pricesPending.value || syncPending.value || checkingSync.value) return syncProgress.value;
+  return checkSyncStatus.value ? 'Check sync status' : syncChoices[syncChoice.value];
+});
 const oldestQuote = computed(
   () =>
     readyPortfolio.value?.positions
@@ -459,11 +434,7 @@ const lotCount = computed(() =>
     : null,
 );
 const assignmentVerified = computed(
-  () =>
-    workspaceReadiness.value.dataReady &&
-    !store.workspaceResourceLoadPending &&
-    !syncPending.value &&
-    !pricesPending.value,
+  () => workspaceReadiness.value.dataReady && !store.workspaceResourceLoadPending,
 );
 const assignment = computed(() =>
   readyPortfolio.value
@@ -525,15 +496,16 @@ const estimateCounted = computed(() => {
 const inputsUncertain = computed(
   () => checkSyncStatus.value || store.priceRefreshOutcome === 'unconfirmed',
 );
-const inputsUpdating = computed(() => syncPending.value || pricesPending.value);
 const plannerBlock = computed(() => {
   const portfolio = readyPortfolio.value;
   if (!portfolio) return '';
   if (portfolio.unpriced_tickers?.length)
-    return 'New plans need usable prices. Select Refresh Prices above.';
-  if (assignment.value?.unsupported.length || assignment.value?.unassigned.length)
+    return 'New plans need usable prices. Choose Prices from the sync menu.';
+  if (
+    (workspaceReadiness.value.dataReady && portfolio.unassigned_tickers.length) ||
+    assignment.value?.unsupported.length
+  )
     return 'Resolve the holding issues above before planning.';
-  if (inputsUpdating.value) return 'Wait for the portfolio update to finish.';
   if (!workspaceReadiness.value.dataReady)
     return 'Planning needs a verified portfolio and saved policy.';
   if (store.optimizerStartsAvailable === null) return 'Checking optimizer availability…';
@@ -543,8 +515,7 @@ const plannerReady = computed(
   () => workspaceReadiness.value.canRunOptimizer && !plannerBlock.value,
 );
 const currentnessPending = computed(
-  () =>
-    runPresentation.value.state === 'current' && (inputsUncertain.value || inputsUpdating.value),
+  () => runPresentation.value.state === 'current' && inputsUncertain.value,
 );
 const noConfirmedProposal = computed(
   () =>
@@ -642,15 +613,23 @@ function recheckConnection() {
   }
 }
 
-async function syncPortfolio(): Promise<void> {
-  if (syncPending.value || pricesPending.value) return;
+function selectSyncAction(choice: SyncChoice): void {
+  if (syncPending.value || pricesPending.value || checkSyncStatus.value) return;
+  syncChoice.value = choice;
+  rememberSyncChoice(choice);
+  void runSyncAction(choice);
+}
+
+async function runSyncAction(choice: SyncChoice): Promise<void> {
+  if (syncPending.value || pricesPending.value || checkingSync.value) return;
+  if (!checkSyncStatus.value && choice === 'prices') return refreshPrices();
   updateNotice.value = '';
   try {
     // An uncertain request can only be looked up, never replaced by a new start.
     if (checkSyncStatus.value) {
       checkingSync.value = true;
       await store.observeSync();
-    } else await store.syncPortfolio();
+    } else if (choice !== 'prices') await store.syncPortfolio(choice);
   } catch {
     // Keep the store's structured error visible beside the operation.
   } finally {
@@ -660,11 +639,12 @@ async function syncPortfolio(): Promise<void> {
 }
 
 async function refreshPrices(): Promise<void> {
-  if (!canRefreshPrices.value) return;
   updateNotice.value = '';
   try {
-    await store.refreshPrices();
-    updateNotice.value = 'Held prices updated. Holdings, lots and cash are unchanged.';
+    const result = await store.refreshPrices();
+    updateNotice.value = result.unrefreshed_tickers?.length
+      ? ''
+      : 'Held prices updated. Holdings, lots and cash are unchanged.';
   } catch {
     // Keep the store's structured error visible beside the operation.
   } finally {
@@ -685,7 +665,7 @@ onMounted(() => {
     async (generation, prior) => {
       if (generation == null || prior == null || generation === prior || !syncPending.value) return;
       const focusedFirstSync = document.activeElement?.hasAttribute('data-first-sync');
-      if (generation === store.syncPublishedGeneration) updateNotice.value = 'Portfolio synced.';
+      if (generation === store.syncPublishedGeneration) updateNotice.value = 'Sync completed.';
       if (focusedFirstSync) {
         await nextTick();
         document.getElementById('overview-connection-trigger')?.focus();
@@ -790,7 +770,6 @@ onMounted(() => {
 .data-action[aria-expanded='true'] svg {
   rotate: 180deg;
 }
-.report-actions > .prices-action,
 .data-action {
   padding-inline: 0;
 }
@@ -974,9 +953,6 @@ dd {
     font-size: 0.8125rem;
     padding-inline: 10px;
   }
-  .report-actions > .prices-action {
-    padding-inline: 0;
-  }
   .report-meta {
     margin: 2px 0 16px;
     gap: 0 10px;
@@ -1012,9 +988,6 @@ dd {
   }
   .report-actions > button {
     padding-inline: 2px;
-  }
-  .prices-action:not([aria-busy='true']) :deep(svg) {
-    display: none;
   }
   #overview-plan-trigger {
     gap: 4px;

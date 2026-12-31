@@ -107,8 +107,6 @@ describe('shared workspace lifecycle selectors', () => {
         portfolio,
         activePolicy,
         resourceFreshness: freshResources,
-        syncPending: true,
-
         resourceReadsPending: true,
       }),
     ).toMatchObject({ dataReady: true, pending: true, canRunOptimizer: false });

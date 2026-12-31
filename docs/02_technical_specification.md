@@ -2,7 +2,7 @@
 
 The [functional specification](01_functional_specification.md) defines financial and user-facing behavior. This document covers architecture, persistence, integrations, tax calculations and API contracts.
 
-**Optimizer:** [Priorities](optimizer/README.md) · [Financial rules](optimizer/functional_specification.md) · [Search and validation](optimizer/technical_specification.md) · [Quality assessment](optimizer/quality_assessment.md)
+**Optimizer:** [Priorities](optimizer/README.md) · [Financial rules](optimizer/functional_specification.md) · [Search and validation](optimizer/legacy/technical_specification.md) · [Quality assessment](optimizer/legacy/quality_assessment.md)
 
 ## 1. Architecture & stack
 
@@ -16,7 +16,7 @@ The [functional specification](01_functional_specification.md) defines financial
 | Broker & market data | E\*TRADE OAuth 1.0a (`oob`) read adapter; Vanguard JSON and iShares CSV ETF look-through |
 | Testing & checks | Pytest, Hypothesis, Ruff, Pyrefly (`strict`); Vitest, Playwright, ESLint/Prettier, `vue-tsc` |
 
-Architecture is a **modular monolith** managing one configured E\*TRADE account—no microservices, message queues, Docker, PostgreSQL, or React. Solves run off the FastAPI event loop in a supervised, cancellable process with bounded concurrency. The [optimizer specification](optimizer/technical_specification.md#selection-and-publication) defines completion and publication without an elapsed-time limit.
+Architecture is a **modular monolith** managing one configured E\*TRADE account—no microservices, message queues, Docker, PostgreSQL, or React. Solves run off the FastAPI event loop in a supervised, cancellable process with bounded concurrency. The [optimizer specification](optimizer/legacy/technical_specification.md#selection-and-publication) defines completion and publication without an elapsed-time limit.
 
 ## 2. Module boundaries
 
@@ -179,7 +179,7 @@ Preview is explicit and applies to one proposed order. Manual placement is avail
 
 The optimizer consumes frozen local inputs and returns a self-contained, independently validated basket or an explicit explanation of why none was published. It does not fetch broker data or execute trades.
 
-The [optimizer technical specification](optimizer/technical_specification.md) defines candidate generation, tax-region sizing, rounding, hard limits, exposure calculations, ranking and publication. The shared tax calculation below applies to every alternative and to provisional budget checks.
+The [optimizer technical specification](optimizer/legacy/technical_specification.md) defines candidate generation, tax-region sizing, rounding, hard limits, exposure calculations, ranking and publication. The shared tax calculation below applies to every alternative and to provisional budget checks.
 
 Broker holdings and remaining lot balances have at most three decimal places. Keep them and their costs unchanged. For new recommendations, require positive multiples of 0.001 share for each SELL lot allocation and BUY. Prefer full exits, omit rounded zeros and use the repaired, revalidated quantities for accounting and publication. Preserve historical recommendations as recorded. When previewing or counting a verified pre-grid transition basket, recheck the exact saved allocations under the original SELL precision rule without rounding them.
 
@@ -207,7 +207,7 @@ With basket realized P/L $\Delta S = \sum_{l \in \text{ST}} g_l$, $\Delta L = \s
 
 If either tax rate is `null`, report realized ST/LT P/L and set `estimated_tax_benefit_usd = null` (`status = "tax_profile_incomplete"`). Continue to enforce the gain budget. Reject positive-gain sales and reject nonempty baskets if a maximum incremental tax cost is configured but cannot be verified.
 
-For solver treatment of this piecewise function, see [sizing and repair](optimizer/technical_specification.md#sizing-and-repair). See [tax and gain ceilings](optimizer/technical_specification.md#tax-and-gain-ceilings) for the opening, counted and proposed comparisons.
+For solver treatment of this piecewise function, see [sizing and repair](optimizer/legacy/technical_specification.md#sizing-and-repair). See [tax and gain ceilings](optimizer/legacy/technical_specification.md#tax-and-gain-ceilings) for the opening, counted and proposed comparisons.
 
 ## 7. Wash-sale implementation (`domain/wash.py`, `services/wash_sales.py`)
 
@@ -306,7 +306,7 @@ For optimizer creation, reads and selection, persist group-level wash notices wi
   - *Optimizer:* test the public outcomes in functional §§2–4 and 7, including protected mixed lots, mandatory clearance and replacement bundles, marginal tax value, cash-only and pooled funding, stock retirement vs dilution, advisory IVV gaps after rounding, partial and unavailable data, budget boundaries, canonical orders and rejected re-solves.
   - *Repeated planning:* verify both modes, independent comparison, locked facts, local replanning, whole-basket confirmation and retries without a new sync, remaining budgets, stale results, restart and Activity reset. Test stage progress, cancellation, worker cleanup and no publication after cancellation using deterministic controls, not elapsed-time assertions.
   - *Manual orders:* use minimal offline examples grounded in documented or human-verified fields. Check admission races, recovery, replay, partial and duplicate fills, reservations, count-versus-dispatch exclusion and independent tickets. No automated broker access or parallel synthetic broker.
-  - *Offline search quality:* follow the [quality assessment protocol](optimizer/quality_assessment.md). Measure performance separately from application tests.
+  - *Offline search quality:* follow the [quality assessment protocol](optimizer/legacy/quality_assessment.md). Measure performance separately from application tests.
   - *API, persistence & UI:* Alembic migration upgrade, atomic policy saves, OpenAPI/TypeScript contract sync, Vitest unit/store tests, and Playwright E2E flows against a temporary local SQLite backend.
 - **Wash review examples (synthetic):** For D = December 13 and verified November 6–December 6 coverage, the required window is November 13–December 13 inclusive. With no other blocker, flag December 7–13 on an affected loss SELL and preferred BUY; do not switch ETF rank. A breakeven SELL alone gets no notice.
 - With the same gap, a known recent acquisition not fully disposed of blocks the affected loss sale. Proven full disposal in the same group removes that conflict, not the date-gap notice. An executed loss still within its restriction or a proposed same-ticker loss blocks the BUY despite the gap. Unknown executed loss attribution remains distinct from a missing date.

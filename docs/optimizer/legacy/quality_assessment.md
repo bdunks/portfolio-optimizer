@@ -32,7 +32,7 @@ A valid basket can still miss a better trade. Investigate **permission**, **disc
 
 ## Inspecting saved decision diagnostics
 
-In the app, reopen **Activity → Optimizer run** to inspect frozen assumptions. See [read-only API instructions](../../README.md#review-recent-optimizer-runs). For private diagnostics, generate isolated synthetic databases from `backend/`:
+In the app, reopen **Activity → Optimizer run** to inspect frozen assumptions. See [read-only API instructions](../../../README.md#review-recent-optimizer-runs). For private diagnostics, generate isolated synthetic databases from `backend/`:
 
 ```sh
 scratch=$(mktemp -d)
@@ -56,7 +56,7 @@ FROM optimizer_run;
 
 For an offline synthetic check run `uv run pytest tests/test_ivv_transition.py` from `backend/`. It exercises provider parsing, cache publication, optimization and reopening without live calls.
 
-**Owner only:** For a current-schema local database, the [alignment report](../../backend/scripts/report_us_alignment.py) reads aggregate gaps without migrating, refreshing or creating runs:
+**Owner only:** For a current-schema local database, the [alignment report](../../../backend/scripts/report_us_alignment.py) reads aggregate gaps without migrating, refreshing or creating runs:
 
 ```sh
 uv run --offline python -m scripts.report_us_alignment "${XDG_DATA_HOME:-$HOME/.local/share}/portfolio-optimizer/portfolio.sqlite3"

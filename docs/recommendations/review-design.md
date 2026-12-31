@@ -88,7 +88,7 @@ Source inventory: `frontend/src/pages/RecommendationsPage.vue` and `frontend/src
 
 ## Boundaries and handoff
 
-The [functional specification](../01_functional_specification.md) §§4–7, [technical specification](../02_technical_specification.md) §§4.5 and 8–9, and optimizer [financial](../optimizer/functional_specification.md) and [publication](../optimizer/technical_specification.md) rules take precedence. Relevant Backlog decisions: `d-0004` (owner-only broker access), `d-0005` (unique orders), `d-0113` (quantity precision), `d-0057` (history gaps), `d-0084` (two scopes), `d-0090` (confirmed revisions) and `d-0100` (whole estimate, advisory sync).
+The [functional specification](../01_functional_specification.md) §§4–7, [technical specification](../02_technical_specification.md) §§4.5 and 8–9, and optimizer [financial](../optimizer/functional_specification.md) and [publication](../optimizer/legacy/technical_specification.md) rules take precedence. Relevant Backlog decisions: `d-0004` (owner-only broker access), `d-0005` (unique orders), `d-0113` (quantity precision), `d-0057` (history gaps), `d-0084` (two scopes), `d-0090` (confirmed revisions) and `d-0100` (whole estimate, advisory sync).
 
 ### G1 handoff: read saved plans without opening them
 

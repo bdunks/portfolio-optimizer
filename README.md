@@ -80,7 +80,7 @@ run_id='<run ID from the list>'
 curl -fsS "$api/optimizer/runs/$run_id/recommendations"
 ```
 
-Activity returns newest first; use `limit=1` for just the latest run. Both requests are read-only: they neither rerun the optimizer nor contact the broker. For screening, pruning, and solver diagnostics, see the [synthetic SQLite inspection workflow](docs/optimizer/quality_assessment.md#inspecting-saved-decision-diagnostics). Those private diagnostics are not in the API response.
+Activity returns newest first; use `limit=1` for just the latest run. Both requests are read-only: they neither rerun the optimizer nor contact the broker. For screening, pruning, and solver diagnostics, see the [synthetic SQLite inspection workflow](docs/optimizer/legacy/quality_assessment.md#inspecting-saved-decision-diagnostics). Those private diagnostics are not in the API response.
 
 ## Documentation
 
@@ -89,4 +89,4 @@ Activity returns newest first; use `limit=1` for just the latest run. Both reque
 - [Functional specification](docs/01_functional_specification.md)
 - [Technical specification](docs/02_technical_specification.md)
 - [How the optimizer chooses trades](docs/optimizer/README.md)
-- [Read-only US exposure and data coverage check](docs/optimizer/quality_assessment.md#checking-ivv-coverage)
+- [Read-only US exposure and data coverage check](docs/optimizer/legacy/quality_assessment.md#checking-ivv-coverage)
